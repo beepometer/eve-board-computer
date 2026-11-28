@@ -17,7 +17,11 @@ public sealed class MarketService
     public Task<List<MarketPrice>?> GetPricesAsync(CancellationToken ct = default)
         => _client.GetAsync<List<MarketPrice>>("/markets/prices/", ct);
 
-    public Task<List<MarketOrder>?> GetOrdersAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
+    public async Task<List<MarketOrder>?> GetOrdersAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
+        => (await GetOrdersPageAsync(regionId, orderType, typeId, page, ct)).Data;
+
+    /// <summary>One page of orders plus the total page count.</summary>
+    public Task<EsiPage<List<MarketOrder>>> GetOrdersPageAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
     {
         var normalizedOrderType = orderType?.Trim().ToLowerInvariant();
         if (normalizedOrderType is not ("buy" or "sell" or "all"))
@@ -27,7 +31,24 @@ public sealed class MarketService
         var url = $"/markets/{regionId}/orders/?order_type={normalizedOrderType}&page={page}";
         if (typeId.HasValue)
             url += $"&type_id={typeId.Value}";
-        return _client.GetAsync<List<MarketOrder>>(url, ct);
+        return _client.GetPageAsync<List<MarketOrder>>(url, ct);
+    }
+
+    /// <summary>
+    /// All orders for one type in a region, following pagination up to maxPages.
+    /// </summary>
+    public async Task<(List<MarketOrder> Orders, int TotalPages, bool Truncated)> GetAllOrdersForTypeAsync(
+        long regionId, long typeId, int maxPages = 5, CancellationToken ct = default)
+    {
+        var first = await GetOrdersPageAsync(regionId, "all", typeId, 1, ct);
+        var orders = new List<MarketOrder>(first.Data ?? []);
+        var lastPage = Math.Min(first.TotalPages, maxPages);
+        for (var page = 2; page <= lastPage; page++)
+        {
+            var next = await GetOrdersPageAsync(regionId, "all", typeId, page, ct);
+            orders.AddRange(next.Data ?? []);
+        }
+        return (orders, first.TotalPages, first.TotalPages > maxPages);
     }
 
     public Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
@@ -38,6 +59,12 @@ public sealed class MarketService
 
     public Task<MarketGroup?> GetMarketGroupAsync(long marketGroupId, CancellationToken ct = default)
         => _client.GetAsync<MarketGroup>($"/markets/groups/{marketGroupId}/", ct);
+
+    public Task<EsiPage<List<long>>> GetTypesInRegionPageAsync(long regionId, int page = 1, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
+        return _client.GetPageAsync<List<long>>($"/markets/{regionId}/types/?page={page}", ct);
+    }
 
     /// <summary>Type IDs that have active market orders in the region.</summary>
     public Task<List<long>?> GetTypesInRegionAsync(long regionId, int page = 1, CancellationToken ct = default)

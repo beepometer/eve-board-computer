@@ -35,7 +35,7 @@ public sealed class EsiClient : IDisposable
         PropertyNameCaseInsensitive = true
     };
 
-    private sealed record CachedResponse(string? ETag, string Body, DateTimeOffset? Expires);
+    private sealed record CachedResponse(string? ETag, string Body, DateTimeOffset? Expires, int? Pages);
 
     public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger)
     {
@@ -55,6 +55,13 @@ public sealed class EsiClient : IDisposable
     /// Returns null only for 404 (resource does not exist).
     /// </summary>
     public async Task<T?> GetAsync<T>(string path, CancellationToken ct = default)
+        => (await GetPageAsync<T>(path, ct)).Data;
+
+    /// <summary>
+    /// GET that also reports ESI's X-Pages header (total pages for paginated
+    /// routes; 1 when the route is not paginated). Data is null only for 404.
+    /// </summary>
+    public async Task<EsiPage<T>> GetPageAsync<T>(string path, CancellationToken ct = default)
     {
         var url = AppendDatasource(path);
         var cached = _cache.Get<CachedResponse>(url);
@@ -63,7 +70,7 @@ public sealed class EsiClient : IDisposable
         if (cached?.Expires is { } expires && DateTimeOffset.UtcNow < expires)
         {
             _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
-            return JsonSerializer.Deserialize<T>(cached.Body, JsonOptions);
+            return new EsiPage<T>(JsonSerializer.Deserialize<T>(cached.Body, JsonOptions), cached.Pages ?? 1);
         }
 
         for (var attempt = 0; ; attempt++)
@@ -84,8 +91,9 @@ public sealed class EsiClient : IDisposable
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
-                Cache(url, cached with { Expires = response.Content.Headers.Expires });
-                return JsonSerializer.Deserialize<T>(cached.Body, JsonOptions);
+                var pages304 = ReadPages(response) ?? cached.Pages;
+                Cache(url, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
+                return new EsiPage<T>(JsonSerializer.Deserialize<T>(cached.Body, JsonOptions), pages304 ?? 1);
             }
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -96,7 +104,7 @@ public sealed class EsiClient : IDisposable
 
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                return default;
+                return new EsiPage<T>(default, 0);
             }
 
             await EnsureSuccessAsync(response, url, ct);
@@ -104,12 +112,13 @@ public sealed class EsiClient : IDisposable
             var body = await response.Content.ReadAsStringAsync(ct);
             var etag = response.Headers.ETag?.Tag;
             var expiry = response.Content.Headers.Expires;
+            var pages = ReadPages(response);
             if (etag is not null || expiry is not null)
             {
-                Cache(url, new CachedResponse(etag, body, expiry));
+                Cache(url, new CachedResponse(etag, body, expiry, pages));
             }
 
-            return JsonSerializer.Deserialize<T>(body, JsonOptions);
+            return new EsiPage<T>(JsonSerializer.Deserialize<T>(body, JsonOptions), pages ?? 1);
         }
     }
 
@@ -288,6 +297,10 @@ public sealed class EsiClient : IDisposable
         }
     }
 
+    private static int? ReadPages(HttpResponseMessage response)
+        => response.Headers.TryGetValues("X-Pages", out var values)
+           && int.TryParse(values.FirstOrDefault(), out var pages) ? pages : null;
+
     private string AppendDatasource(string path)
     {
         var separator = path.Contains('?') ? '&' : '?';
@@ -296,3 +309,6 @@ public sealed class EsiClient : IDisposable
 
     public void Dispose() => _cache.Dispose();
 }
+
+/// <summary>One ESI response plus the route's total page count (X-Pages).</summary>
+public sealed record EsiPage<T>(T? Data, int TotalPages);

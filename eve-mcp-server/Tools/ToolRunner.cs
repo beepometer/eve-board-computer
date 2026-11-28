@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using eve_mcp_server.Esi;
 
 namespace eve_mcp_server.Tools;
@@ -11,6 +12,30 @@ namespace eve_mcp_server.Tools;
 /// </summary>
 internal static class ToolRunner
 {
+    // Compact output: every byte returned here lands in the model's context window
+    internal static readonly JsonSerializerOptions OutputOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    /// <summary>Parse a comma-separated list of numeric IDs (deduplicated, order kept).</summary>
+    public static List<long> ParseIds(string? csv, string paramName, int max = 1000)
+    {
+        var ids = new List<long>();
+        if (string.IsNullOrWhiteSpace(csv))
+            return ids;
+        foreach (var part in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!long.TryParse(part, out var id))
+                throw new ArgumentException($"'{part}' is not a numeric ID.", paramName);
+            if (!ids.Contains(id))
+                ids.Add(id);
+        }
+        if (ids.Count > max)
+            throw new ArgumentException($"At most {max} IDs are accepted, got {ids.Count}.", paramName);
+        return ids;
+    }
+
     public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null)
     {
         try
@@ -18,7 +43,7 @@ internal static class ToolRunner
             var result = await action();
             if (result is null && notFoundMessage is not null)
                 return notFoundMessage;
-            return JsonSerializer.Serialize(result);
+            return JsonSerializer.Serialize(result, OutputOptions);
         }
         catch (EsiApiException ex)
         {

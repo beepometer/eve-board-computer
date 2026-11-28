@@ -17,9 +17,13 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     public HttpRequestMessage LastRequest => _requests[^1];
 
     /// <summary>Queue a response to be returned on the next SendAsync call.</summary>
-    public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null)
+    public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null, int? pages = null)
     {
         var response = new HttpResponseMessage(statusCode);
+        if (pages is not null)
+        {
+            response.Headers.TryAddWithoutValidation("X-Pages", pages.Value.ToString());
+        }
         if (body is not null)
         {
             response.Content = new StringContent(
@@ -44,8 +48,8 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     }
 
     /// <summary>Queue a 200 OK response with a JSON body.</summary>
-    public MockHttpMessageHandler QueueJsonResponse<T>(T body, string? etag = null, TimeSpan? expiresIn = null)
-        => QueueResponse(HttpStatusCode.OK, body, etag, expiresIn);
+    public MockHttpMessageHandler QueueJsonResponse<T>(T body, string? etag = null, TimeSpan? expiresIn = null, int? pages = null)
+        => QueueResponse(HttpStatusCode.OK, body, etag, expiresIn, pages);
 
     /// <summary>Queue a 404 Not Found response.</summary>
     public MockHttpMessageHandler Queue404()

@@ -21,20 +21,12 @@ public static class UniverseTools
         CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetRegionAsync(regionId, ct), "Region not found.");
 
-    [McpServerTool(Name = "eve_get_constellations"), Description("Get a list of all EVE Online constellation IDs.")]
-    public static Task<string> GetConstellations(UniverseService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetConstellationsAsync(ct));
-
     [McpServerTool(Name = "eve_get_constellation"), Description("Get details about a specific constellation including its name, region, and system IDs.")]
     public static Task<string> GetConstellation(
         UniverseService svc,
         [Description("The EVE constellation ID")] long constellationId,
         CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetConstellationAsync(constellationId, ct), "Constellation not found.");
-
-    [McpServerTool(Name = "eve_get_solar_systems"), Description("Get a list of all EVE Online solar system IDs.")]
-    public static Task<string> GetSolarSystems(UniverseService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetSystemsAsync(ct));
 
     [McpServerTool(Name = "eve_get_solar_system"), Description("Get details about a specific solar system including its name, security status, constellation, stations, stargates, and planets.")]
     public static Task<string> GetSolarSystem(
@@ -119,11 +111,54 @@ public static class UniverseTools
     public static Task<string> GetAncestries(UniverseService svc, CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetAncestriesAsync(ct));
 
-    [McpServerTool(Name = "eve_get_system_jumps"), Description("Get the number of ship jumps per solar system in the last hour.")]
-    public static Task<string> GetSystemJumps(UniverseService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetSystemJumpsAsync(ct));
+    [McpServerTool(Name = "eve_get_system_jumps"), Description("Ship jumps in the last hour, for given solar systems or (without systemIds) the busiest systems. Systems with zero jumps are simply absent from ESI's data.")]
+    public static Task<string> GetSystemJumps(
+        UniverseService svc,
+        SearchService search,
+        [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
+        [Description("Without systemIds: how many of the busiest systems to return (default 20, max 100)")] int top = 20,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
+            var all = await svc.GetSystemJumpsAsync(ct) ?? [];
+            var rows = ids.Count > 0
+                ? ids.Select(id => all.FirstOrDefault(j => j.SystemId == id) ?? new Models.SystemJumps { SystemId = id }).ToList()
+                : all.OrderByDescending(j => j.ShipJumps).Take(Math.Clamp(top, 1, 100)).ToList();
+            var names = await search.TryGetNamesAsync(rows.Select(r => r.SystemId), ct);
+            return rows.Select(r => new { system_id = r.SystemId, name = names.GetValueOrDefault(r.SystemId), ship_jumps = r.ShipJumps }).ToList();
+        });
 
-    [McpServerTool(Name = "eve_get_system_kills"), Description("Get the number of NPC and player ship kills per solar system in the last hour.")]
-    public static Task<string> GetSystemKills(UniverseService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetSystemKillsAsync(ct));
+    [McpServerTool(Name = "eve_get_system_kills"), Description("Ship, pod and NPC kills in the last hour, for given solar systems or (without systemIds) the systems with the most player ship kills. Systems with no kills are absent from ESI's data.")]
+    public static Task<string> GetSystemKills(
+        UniverseService svc,
+        SearchService search,
+        [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
+        [Description("Without systemIds: how many systems to return (default 20, max 100)")] int top = 20,
+        [Description("Without systemIds: rank by 'ship' (default), 'pod' or 'npc' kills")] string sortBy = "ship",
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
+            Func<Models.SystemKills, long> key = sortBy?.Trim().ToLowerInvariant() switch
+            {
+                "ship" or null => k => k.ShipKills,
+                "pod" => k => k.PodKills,
+                "npc" => k => k.NpcKills,
+                _ => throw new ArgumentException("sortBy must be 'ship', 'pod' or 'npc'.", nameof(sortBy))
+            };
+            var all = await svc.GetSystemKillsAsync(ct) ?? [];
+            var rows = ids.Count > 0
+                ? ids.Select(id => all.FirstOrDefault(k => k.SystemId == id) ?? new Models.SystemKills { SystemId = id }).ToList()
+                : all.OrderByDescending(key).Take(Math.Clamp(top, 1, 100)).ToList();
+            var names = await search.TryGetNamesAsync(rows.Select(r => r.SystemId), ct);
+            return rows.Select(r => new
+            {
+                system_id = r.SystemId,
+                name = names.GetValueOrDefault(r.SystemId),
+                ship_kills = r.ShipKills,
+                pod_kills = r.PodKills,
+                npc_kills = r.NpcKills
+            }).ToList();
+        });
 }

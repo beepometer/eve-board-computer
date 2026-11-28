@@ -1,3 +1,4 @@
+using System.Text.Json;
 using eve_mcp_server.Services;
 using eve_mcp_server.Tools;
 
@@ -6,6 +7,7 @@ namespace eve_mcp_server.Tests.Tools;
 public class MarketToolsTests
 {
     private readonly MarketService _svc;
+    private readonly SearchService _search;
     private readonly MockHttpMessageHandler _handler;
 
     public MarketToolsTests()
@@ -13,46 +15,120 @@ public class MarketToolsTests
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         _svc = new MarketService(client);
+        _search = new SearchService(client);
     }
 
     [Fact]
-    public async Task GetMarketPrices_ReturnsJson()
+    public async Task GetMarketPrices_ReturnsOnlyRequestedTypes()
     {
         _handler.QueueJsonResponse(new[]
         {
-            new { type_id = 34, average_price = 5.5, adjusted_price = 5.2 }
+            new { type_id = 34, average_price = 5.5, adjusted_price = 5.2 },
+            new { type_id = 35, average_price = 9.9, adjusted_price = 9.1 }
         });
+        _handler.QueueJsonResponse(new[] { new { id = 34, name = "Tritanium", category = "inventory_type" } });
 
-        var result = await MarketTools.GetMarketPrices(_svc, CancellationToken.None);
+        var result = await MarketTools.GetMarketPrices(_svc, _search, "34", CancellationToken.None);
 
-        Assert.Contains("34", result);
+        Assert.Contains("Tritanium", result);
         Assert.Contains("5.5", result);
+        Assert.DoesNotContain("9.9", result);
     }
 
     [Fact]
-    public async Task GetMarketOrders_PassesParametersCorrectly()
+    public async Task GetMarketPrices_WithoutTypeIds_IsRejectedWithoutHttpCall()
     {
+        var result = await MarketTools.GetMarketPrices(_svc, _search, "", CancellationToken.None);
+
+        Assert.StartsWith("Invalid parameter", result);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task GetMarketSummary_ComputesBestPricesSpreadAndDepth()
+    {
+        _handler.QueueJsonResponse(new object[]
+        {
+            new { order_id = 1, type_id = 34, location_id = 60003760, price = 4.0, volume_remain = 100, is_buy_order = false },
+            new { order_id = 2, type_id = 34, location_id = 60003760, price = 4.1, volume_remain = 50, is_buy_order = false },
+            new { order_id = 3, type_id = 34, location_id = 60003760, price = 9.0, volume_remain = 999, is_buy_order = false },
+            new { order_id = 4, type_id = 34, location_id = 60003760, price = 3.0, volume_remain = 70, is_buy_order = true }
+        });
+        _handler.QueueJsonResponse(Array.Empty<object>()); // names lookup
+
+        var result = await MarketTools.GetMarketSummary(_svc, _search, 10000002, "34", null, CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(result);
+        var item = doc.RootElement.GetProperty("items")[0];
+        var sell = item.GetProperty("sell");
+        Assert.Equal(4.0, sell.GetProperty("best_price").GetDouble());
+        Assert.Equal(150, sell.GetProperty("volume_within_5pct_of_best").GetInt64());
+        Assert.Equal(1149, sell.GetProperty("total_volume").GetInt64());
+        Assert.Equal(3.0, item.GetProperty("buy").GetProperty("best_price").GetDouble());
+        Assert.Equal(25.0, item.GetProperty("spread_pct").GetDouble());
+    }
+
+    [Fact]
+    public async Task GetMarketSummary_FollowsPagination()
+    {
+        _handler.QueueJsonResponse(new[] { new { order_id = 1, type_id = 34, price = 5.0, volume_remain = 1, is_buy_order = false } }, pages: 2);
+        _handler.QueueJsonResponse(new[] { new { order_id = 2, type_id = 34, price = 4.0, volume_remain = 1, is_buy_order = false } }, pages: 2);
         _handler.QueueJsonResponse(Array.Empty<object>());
 
-        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "sell", 34, 1, CancellationToken.None);
+        var result = await MarketTools.GetMarketSummary(_svc, _search, 10000002, "34", null, CancellationToken.None);
+
+        Assert.Contains("page=2", _handler.Requests[1].RequestUri!.ToString());
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal(4.0, doc.RootElement.GetProperty("items")[0].GetProperty("sell").GetProperty("best_price").GetDouble());
+    }
+
+    [Fact]
+    public async Task GetMarketOrders_PassesParametersAndReportsPages()
+    {
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 7);
+
+        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "sell", 34, 1, 25, null, CancellationToken.None);
 
         var uri = _handler.LastRequest.RequestUri!.ToString();
         Assert.Contains("/markets/10000002/orders/", uri);
         Assert.Contains("order_type=sell", uri);
         Assert.Contains("type_id=34", uri);
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal(7, doc.RootElement.GetProperty("total_pages").GetInt32());
     }
 
     [Fact]
-    public async Task GetMarketHistory_ReturnsJson()
+    public async Task GetMarketOrders_SortsBestFirstAndLimits()
+    {
+        _handler.QueueJsonResponse(new object[]
+        {
+            new { order_id = 1, type_id = 34, price = 6.0, volume_remain = 1, is_buy_order = false },
+            new { order_id = 2, type_id = 34, price = 4.0, volume_remain = 1, is_buy_order = false },
+            new { order_id = 3, type_id = 34, price = 5.0, volume_remain = 1, is_buy_order = false }
+        });
+
+        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "sell", 34, 1, 2, null, CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(result);
+        var orders = doc.RootElement.GetProperty("orders");
+        Assert.Equal(2, orders.GetArrayLength());
+        Assert.Equal(4.0, orders[0].GetProperty("price").GetDouble());
+        Assert.Equal(5.0, orders[1].GetProperty("price").GetDouble());
+    }
+
+    [Fact]
+    public async Task GetMarketHistory_ReturnsMostRecentDays()
     {
         _handler.QueueJsonResponse(new[]
         {
-            new { date = "2024-01-01", average = 5.5, volume = 1000000L }
+            new { date = "2024-01-01", average = 5.5, volume = 1000000L },
+            new { date = "2024-01-02", average = 5.6, volume = 1000000L }
         });
 
-        var result = await MarketTools.GetMarketHistory(_svc, 10000002, 34, CancellationToken.None);
+        var result = await MarketTools.GetMarketHistory(_svc, 10000002, 34, 1, CancellationToken.None);
 
-        Assert.Contains("2024-01-01", result);
+        Assert.Contains("2024-01-02", result);
+        Assert.DoesNotContain("2024-01-01", result);
     }
 
     [Fact]
@@ -68,7 +144,7 @@ public class MarketToolsTests
     [Fact]
     public async Task GetMarketOrders_InvalidOrderType_IsRejectedWithoutHttpCall()
     {
-        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "sell&page=99", null, 1, CancellationToken.None);
+        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "sell&page=99", null, 1, 25, null, CancellationToken.None);
 
         Assert.StartsWith("Invalid parameter", result);
         Assert.Empty(_handler.Requests);
@@ -77,7 +153,7 @@ public class MarketToolsTests
     [Fact]
     public async Task GetMarketOrders_InvalidPage_IsRejectedWithoutHttpCall()
     {
-        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "all", null, 0, CancellationToken.None);
+        var result = await MarketTools.GetMarketOrders(_svc, 10000002, "all", null, 0, 25, null, CancellationToken.None);
 
         Assert.StartsWith("Invalid parameter", result);
         Assert.Empty(_handler.Requests);

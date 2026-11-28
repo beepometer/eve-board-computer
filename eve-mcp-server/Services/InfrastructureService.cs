@@ -13,7 +13,18 @@ public sealed class InfrastructureService
     public InfrastructureService(EsiClient client) => _client = client;
 
     public Task<List<long>?> GetRouteAsync(long originId, long destinationId, CancellationToken ct = default)
-        => _client.GetAsync<List<long>>($"/route/{originId}/{destinationId}/", ct);
+        => GetRouteAsync(originId, destinationId, "shortest", null, ct);
+
+    public Task<List<long>?> GetRouteAsync(long originId, long destinationId, string flag, IReadOnlyCollection<long>? avoid, CancellationToken ct = default)
+    {
+        var normalized = flag?.Trim().ToLowerInvariant();
+        if (normalized is not ("shortest" or "secure" or "insecure"))
+            throw new ArgumentException("flag must be 'shortest', 'secure' or 'insecure'.", nameof(flag));
+        var url = $"/route/{originId}/{destinationId}/?flag={normalized}";
+        if (avoid is { Count: > 0 })
+            url += "&avoid=" + string.Join(',', avoid);
+        return _client.GetAsync<List<long>>(url, ct);
+    }
 
     public Task<List<IndustryFacility>?> GetIndustryFacilitiesAsync(CancellationToken ct = default)
         => _client.GetAsync<List<IndustryFacility>>("/industry/facilities/", ct);

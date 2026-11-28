@@ -15,4 +15,8 @@
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="eve-mcp-server.Tests" />
+  </ItemGroup>
+
 </Project>
