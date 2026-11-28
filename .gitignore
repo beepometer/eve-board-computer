@@ -58,3 +58,4 @@ lcov.info
 *.tmp
 
 publish/
+publish-*/

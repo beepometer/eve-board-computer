@@ -5,6 +5,8 @@ using Microsoft.Extensions.Logging;
 using eve_mcp_server.Auth;
 using eve_mcp_server.Esi;
 using eve_mcp_server.Logs;
+using eve_mcp_server.Sde;
+using eve_mcp_server.Tools;
 using eve_mcp_server.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -61,5 +63,20 @@ builder.Services.AddSingleton(sp => new EveSsoService(
     sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveSsoService)),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
 builder.Services.AddSingleton<CharacterDataService>();
+
+// CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
+builder.Services.AddSingleton(builder.Configuration.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
+builder.Services.AddSingleton<SdeService>();
+
+// zKillboard (recent kills for route danger)
+builder.Services.AddHttpClient(nameof(ZkillClient), http =>
+{
+    http.Timeout = TimeSpan.FromSeconds(20);
+    http.DefaultRequestHeaders.UserAgent.ParseAdd(esiOptions.UserAgent);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
+});
+builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
 
 await builder.Build().RunAsync();

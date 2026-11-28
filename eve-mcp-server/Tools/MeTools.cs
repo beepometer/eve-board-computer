@@ -23,6 +23,7 @@ public static class MeTools
     public static Task<string> Overview(
         CharacterDataService me,
         CharacterService chars,
+        eve_mcp_server.Sde.SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -65,6 +66,18 @@ public static class MeTools
             var training = ordered.FirstOrDefault();
             var paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null);
 
+            // With the SDE: how much of the queue an Alpha clone cannot train
+            int? beyondAlpha = null;
+            if (limited.Count > 0 && ordered.Count > 0)
+            {
+                try
+                {
+                    var sde = await sdeService.GetAsync(ct);
+                    beyondAlpha = ordered.Count(q => q.FinishedLevel > sde.AlphaCaps.GetValueOrDefault(q.SkillId));
+                }
+                catch (ArgumentException) { /* SDE not installed */ }
+            }
+
             return new
             {
                 character = who.Name,
@@ -95,8 +108,14 @@ public static class MeTools
                 {
                     length = ordered.Count,
                     paused,
-                    paused_hint = paused ? "Queue is not training. Common causes: Alpha clone with Omega-only skills queued, or the queue was paused in game." : null,
-                    training_now = training is null ? null : $"{N(training.SkillId)} {Roman(training.FinishedLevel)}",
+                    entries_beyond_alpha_cap = beyondAlpha,
+                    paused_hint = !paused ? null
+                        : limited.Count > 0 && skills!.TotalSp + (skills.UnallocatedSp ?? 0) >= 5_000_000
+                            ? $"Alpha clone with {skills.TotalSp + (skills.UnallocatedSp ?? 0):N0} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
+                        : beyondAlpha > 0 ? $"{beyondAlpha} of {ordered.Count} queued levels are Omega-only, so an Alpha clone cannot train them. Remove them (or go Omega) to resume training."
+                        : "Queue is not training: it was probably paused in game.",
+                    training_now = training is null || paused ? null : $"{N(training.SkillId)} {Roman(training.FinishedLevel)}",
+                    next_in_queue = training is not null && paused ? $"{N(training.SkillId)} {Roman(training.FinishedLevel)}" : null,
                     training_now_finishes = training?.FinishDate,
                     queue_ends = ordered.LastOrDefault()?.FinishDate
                 },
@@ -508,6 +527,27 @@ public static class MeTools
 
             var names = await me.Search.TryGetNamesAsync(ids, ct);
             result["names"] = names.Count > 0 ? names.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value) : null;
+
+            // Readable views of the two lists people actually act on
+            if (result["standings"] is JsonElement st && st.ValueKind == JsonValueKind.Array)
+                result["standings"] = st.EnumerateArray()
+                    .Select(s => new
+                    {
+                        from = names.GetValueOrDefault(s.GetProperty("from_id").GetInt64(), s.GetProperty("from_id").GetInt64().ToString()),
+                        type = s.GetProperty("from_type").GetString(),
+                        standing = Math.Round(s.GetProperty("standing").GetDouble(), 2)
+                    })
+                    .OrderBy(s => s.type).ThenByDescending(s => s.standing).ToList();
+            if (result["loyalty_points"] is JsonElement lp && lp.ValueKind == JsonValueKind.Array)
+                result["loyalty_points"] = lp.EnumerateArray()
+                    .Select(l => new
+                    {
+                        corporation = names.GetValueOrDefault(l.GetProperty("corporation_id").GetInt64()),
+                        corporation_id = l.GetProperty("corporation_id").GetInt64(),
+                        lp = l.GetProperty("loyalty_points").GetInt64()
+                    })
+                    .OrderByDescending(l => l.lp).ToList();
+            result.Remove("names");
             result["character"] = who.Name;
             return result;
         });
