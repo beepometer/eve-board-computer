@@ -9,17 +9,28 @@ using eve_mcp_server.Sde;
 using eve_mcp_server.Tools;
 using eve_mcp_server.Services;
 
-var builder = Host.CreateApplicationBuilder(args);
+// --computer: run only the board computer (voice/intel engine), without MCP, e.g. from Windows startup
+var computerOnly = args.Contains("--computer");
+
+// Settings (appsettings.json) live next to the executable, whatever the working directory is
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
 builder.Logging.AddConsole(consoleLogOptions =>
 {
     // stdout carries the JSON-RPC stream; all logs must go to stderr
     consoleLogOptions.LogToStandardErrorThreshold = LogLevel.Trace;
 });
 
-builder.Services
-    .AddMcpServer()
-    .WithStdioServerTransport()
-    .WithToolsFromAssembly();
+if (!computerOnly)
+{
+    builder.Services
+        .AddMcpServer()
+        .WithStdioServerTransport()
+        .WithToolsFromAssembly();
+}
 
 // Overridable via appsettings.json or ESI__* environment variables
 var esiOptions = builder.Configuration.GetSection("ESI").Get<EsiClientOptions>() ?? new EsiClientOptions();
@@ -83,5 +94,10 @@ builder.Services.AddHttpClient(nameof(ZkillClient), http =>
     AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
 });
 builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
+
+// Board computer: background intel engine with voice (one active instance per Windows session)
+builder.Services.AddSingleton(builder.Configuration.GetSection("Computer").Get<eve_mcp_server.Computer.ComputerOptions>() ?? new eve_mcp_server.Computer.ComputerOptions());
+builder.Services.AddSingleton<eve_mcp_server.Computer.BoardComputer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<eve_mcp_server.Computer.BoardComputer>());
 
 await builder.Build().RunAsync();

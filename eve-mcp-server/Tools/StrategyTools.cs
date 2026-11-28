@@ -397,6 +397,27 @@ public static class StrategyTools
 
 // ---- zKillboard ----
 
+public sealed class LiveKill
+{
+    [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
+    [JsonPropertyName("esi")] public LiveKillEsi? Esi { get; set; }
+    [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }
+}
+
+public sealed class LiveKillEsi
+{
+    [JsonPropertyName("killmail_time")] public DateTime KillmailTime { get; set; }
+    [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
+    [JsonPropertyName("victim")] public LiveVictim? Victim { get; set; }
+    [JsonPropertyName("attackers")] public List<ZkillAttacker> Attackers { get; set; } = [];
+}
+
+public sealed class LiveVictim
+{
+    [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
+    [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
+}
+
 public sealed class ZkillKill
 {
     [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
@@ -411,6 +432,7 @@ public sealed class ZkillAttacker
     [JsonPropertyName("alliance_id")] public long? AllianceId { get; set; }
     [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
     [JsonPropertyName("ship_type_id")] public long? ShipTypeId { get; set; }
+    [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
 }
 
 public sealed class ZkillMeta
@@ -430,6 +452,49 @@ public sealed class ZkillClient
     private DateTimeOffset _last = DateTimeOffset.MinValue;
 
     public ZkillClient(HttpClient http) => _http = http;
+
+    private readonly Dictionary<long, (DateTimeOffset At, JsonElement Stats)> _statsCache = new();
+
+    /// <summary>zKillboard character stats (danger/gang ratio, recent ships, 7-day activity). Cached 30 minutes.</summary>
+    public async Task<JsonElement> CharacterStatsAsync(long characterId, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_statsCache.TryGetValue(characterId, out var hit) && hit.At > DateTimeOffset.UtcNow.AddMinutes(-30))
+                return hit.Stats;
+            var wait = _last.AddMilliseconds(350) - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, ct);
+            _last = DateTimeOffset.UtcNow;
+            using var response = await _http.GetAsync($"https://zkillboard.com/api/stats/characterID/{characterId}/", ct);
+            response.EnsureSuccessStatusCode();
+            var stats = await JsonSerializer.DeserializeAsync<JsonElement>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            _statsCache[characterId] = (DateTimeOffset.UtcNow, stats);
+            return stats;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>R2Z2 live feed: the newest sequence number.</summary>
+    public async Task<long> LiveSequenceAsync(CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(await _http.GetStringAsync("https://r2z2.zkillboard.com/ephemeral/sequence.json", ct));
+        return doc.RootElement.GetProperty("sequence").GetInt64();
+    }
+
+    /// <summary>R2Z2 live feed: one killmail by sequence, or null if it does not exist yet.</summary>
+    public async Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{sequence}.json", ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            return null;
+        response.EnsureSuccessStatusCode();
+        return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+    }
 
     public async Task<List<ZkillKill>> RecentKillsAsync(long systemId, int pastSeconds, CancellationToken ct)
     {

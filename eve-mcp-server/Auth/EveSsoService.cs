@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated scopes to request. Default: every read scope, no write scopes.</summary>
+    /// <summary>Space-separated scopes to request. Default: every read scope plus the in-game action scopes.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Encrypted token file. Default: %LOCALAPPDATA%\eve-mcp-server\tokens.bin.</summary>
@@ -27,15 +27,26 @@ public sealed class SsoOptions
     public string CallbackUrl => $"http://localhost:{CallbackPort}/callback";
 
     public IReadOnlyList<string> RequestedScopes =>
-        string.IsNullOrWhiteSpace(Scopes) ? DefaultReadScopes : Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string.IsNullOrWhiteSpace(Scopes) ? DefaultScopes : Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>
-    /// Everything that only reads. Deliberately excluded (they change things in
-    /// game): mail send/organize, calendar respond, fleet write, contacts write,
-    /// fittings write, UI open window / write waypoint.
-    /// esi-planets.manage_planets is included: despite the name it is the only
-    /// scope for reading your planetary colonies (ESI has no PI write endpoints).
+    /// Every read scope plus the action scopes the board-computer tools use.
+    /// esi-planets.manage_planets is the only scope for reading planetary
+    /// colonies (ESI has no PI write endpoints).
     /// </summary>
+    public static IReadOnlyList<string> DefaultScopes => [.. DefaultReadScopes, .. ActionScopes];
+
+    /// <summary>In-game actions CCP exposes through ESI (no client automation involved).</summary>
+    public static readonly IReadOnlyList<string> ActionScopes =
+    [
+        "esi-ui.write_waypoint.v1", "esi-ui.open_window.v1",
+        "esi-fittings.write_fittings.v1",
+        "esi-mail.send_mail.v1", "esi-mail.organize_mail.v1",
+        "esi-characters.write_contacts.v1",
+        "esi-fleets.write_fleet.v1",
+        "esi-calendar.respond_calendar_events.v1",
+    ];
+
     public static readonly IReadOnlyList<string> DefaultReadScopes =
     [
         "publicData",

@@ -132,7 +132,11 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void DefaultScopes_ContainNoWriteScopes()
+    public void DefaultScopes_IncludeActionScopes()
+        => Assert.Contains("esi-ui.write_waypoint.v1", SsoOptions.DefaultScopes);
+
+    [Fact]
+    public void ReadScopes_ContainNoWriteScopes()
     {
         string[] forbidden = ["send_mail", "organize_mail", "respond_calendar", "write_fleet", "write_contacts", "write_fittings", "open_window", "write_waypoint"];
 

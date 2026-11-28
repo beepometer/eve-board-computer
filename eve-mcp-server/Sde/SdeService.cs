@@ -29,12 +29,15 @@ public sealed record SdeDungeon(string Name, long? FactionId, string? Descriptio
 public sealed record SdeTypeList(string Name, List<long> Types, List<long> Groups);
 /// <summary>Skill → required level per certificate grade (basic, standard, improved, advanced, elite).</summary>
 public sealed record SdeCertificate(string Name, Dictionary<long, int[]> Skills);
+public sealed record SdeMaterial(long TypeId, long Quantity);
+/// <summary>Manufacturing recipe: blueprint, inputs per run, output per run, seconds per run.</summary>
+public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials, long ProductQuantity, int Seconds);
 
 /// <summary>The slice of the SDE the strategy tools need, small enough to load in a moment.</summary>
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -46,6 +49,11 @@ public sealed class SdeLite
     public Dictionary<long, SdeCertificate> Certificates { get; set; } = [];
     /// <summary>Implant → attribute bonus [charisma, intelligence, memory, perception, willpower].</summary>
     public Dictionary<long, int[]> ImplantBonuses { get; set; } = [];
+    /// <summary>Reprocessing output per portion.</summary>
+    public Dictionary<long, List<SdeMaterial>> TypeMaterials { get; set; } = [];
+    public Dictionary<long, int> PortionSizes { get; set; } = [];
+    /// <summary>Product type → its manufacturing blueprint.</summary>
+    public Dictionary<long, SdeBlueprint> ManufacturedBy { get; set; } = [];
     public Dictionary<long, SdeType> Types { get; set; } = [];
     public Dictionary<long, SdeGroup> Groups { get; set; } = [];
     public Dictionary<long, string> Categories { get; set; } = [];
@@ -194,6 +202,8 @@ public sealed class SdeService
         {
             double? volume = r.TryGetProperty("volume", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
             d.Types[Key(r)] = new SdeType(En(r, "name"), L(r, "groupID"), B(r, "published"), volume);
+            if (L(r, "portionSize") is > 1 and var portion)
+                d.PortionSizes[Key(r)] = (int)portion;
         }
 
         foreach (var r in Rows("typeDogma.jsonl"))
@@ -299,6 +309,19 @@ public sealed class SdeService
             d.Missions[Key(r)] = new SdeMission(En(r, "name"), kind, dungeon, L(r, "factionID") is > 0 and var mf ? mf : null,
                 courierType, courierQty, briefing, rewardType, rewardQty, bonusType, bonusQty, bonusSeconds,
                 mentioned.Count > 0 ? mentioned : null);
+        }
+        foreach (var r in Rows("typeMaterials.jsonl"))
+            if (r.TryGetProperty("materials", out var mats))
+                d.TypeMaterials[Key(r)] = mats.EnumerateArray().Select(m => new SdeMaterial(L(m, "materialTypeID"), L(m, "quantity"))).ToList();
+        foreach (var r in Rows("blueprints.jsonl"))
+        {
+            if (!r.TryGetProperty("activities", out var act) || !act.TryGetProperty("manufacturing", out var mf)
+                || !mf.TryGetProperty("products", out var products))
+                continue;
+            var mats = mf.TryGetProperty("materials", out var mm)
+                ? mm.EnumerateArray().Select(m => new SdeMaterial(L(m, "typeID"), L(m, "quantity"))).ToList() : [];
+            foreach (var prod in products.EnumerateArray())
+                d.ManufacturedBy.TryAdd(L(prod, "typeID"), new SdeBlueprint(Key(r), mats, L(prod, "quantity"), (int)L(mf, "time")));
         }
         foreach (var r in Rows("certificates.jsonl"))
         {

@@ -1,0 +1,693 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Channels;
+using eve_mcp_server.Auth;
+using eve_mcp_server.Esi;
+using eve_mcp_server.Logs;
+using eve_mcp_server.Sde;
+using eve_mcp_server.Services;
+using eve_mcp_server.Tools;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace eve_mcp_server.Computer;
+
+/// <summary>Board computer settings, saved to computer.json in the data folder.</summary>
+public sealed class ComputerConfig
+{
+    public bool Enabled { get; set; } = true;
+    public bool Voice { get; set; } = true;
+    /// <summary>-10 (slow) … 10 (fast).</summary>
+    public int VoiceRate { get; set; } = 1;
+    public string? VoiceName { get; set; }
+    /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
+    public int SpeakPriority { get; set; } = 1;
+    /// <summary>Jumps around the character that count as "near".</summary>
+    public int Radius { get; set; } = 5;
+    /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>
+    public List<string> IntelChannels { get; set; } = ["intel"];
+    public bool Killfeed { get; set; } = true;
+    public bool ChatIntel { get; set; } = true;
+    public bool CombatAlerts { get; set; } = true;
+    public bool SystemReports { get; set; } = true;
+    public bool Watchers { get; set; } = true;
+    /// <summary>Character to follow (name); default the only logged-in one.</summary>
+    public string? Character { get; set; }
+}
+
+public sealed record Alert(DateTime Time, int Priority, string Kind, string Text);
+
+public sealed class ComputerOptions
+{
+    public string? DataPath { get; set; }
+
+    public string Folder => string.IsNullOrWhiteSpace(DataPath)
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "eve-mcp-server")
+        : DataPath;
+}
+
+/// <summary>
+/// The board computer: a background service that watches the live killfeed,
+/// intel/chat logs, the combat log and the character's state, and turns what
+/// matters into spoken and logged alerts. One instance per Windows session
+/// speaks (named mutex); others stay passive.
+/// </summary>
+public sealed partial class BoardComputer : BackgroundService
+{
+    private readonly EveSsoService _sso;
+    private readonly CharacterDataService _me;
+    private readonly SdeService _sdeService;
+    private readonly EveLogService _logs;
+    private readonly ZkillClient _zkill;
+    private readonly UniverseService _universe;
+    private readonly ILogger<BoardComputer> _logger;
+    private readonly ComputerOptions _options;
+
+    private readonly object _lock = new();
+    private readonly LinkedList<Alert> _alerts = new();
+    private readonly Channel<string> _speech = Channel.CreateUnbounded<string>();
+    private readonly Dictionary<string, DateTime> _cooldowns = new();
+
+    private ComputerConfig _config;
+    private Mutex? _mutex;
+    private bool _active;
+    private SdeLite? _sde;
+    private StoredCharacter? _who;
+    private long _systemId;
+    private bool _online;
+    private Dictionary<long, int> _near = new();
+    private long _killSequence;
+    private int _killsSeen;
+    private DateTime _started = DateTime.UtcNow;
+
+    public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
+        UniverseService universe, ComputerOptions options, ILogger<BoardComputer> logger)
+    {
+        _sso = sso;
+        _me = me;
+        _sdeService = sdeService;
+        _logs = logs;
+        _zkill = zkill;
+        _universe = universe;
+        _options = options;
+        _logger = logger;
+        _config = LoadConfig();
+    }
+
+    // ---- public surface for the tools ----
+
+    public ComputerConfig Config { get { lock (_lock) return _config; } }
+
+    public object Status() => new
+    {
+        running = _active,
+        note = _active ? null : "Another Claude/EVE board computer instance is the active one (or startup failed); this one is passive.",
+        since = _started,
+        character = _who?.Name,
+        online = _online,
+        system = _sde?.Systems.GetValueOrDefault(_systemId)?.Name,
+        systems_watched = _near.Count,
+        radius = _config.Radius,
+        voice = _config.Voice,
+        killfeed = _config.Killfeed ? $"on ({_killsSeen} kills processed)" : "off",
+        chat_intel = _config.ChatIntel ? string.Join(", ", _config.IntelChannels) : "off",
+        combat_alerts = _config.CombatAlerts,
+        watchers = _config.Watchers,
+        alert_log = AlertLogPath,
+        last_alerts = Recent(5)
+    };
+
+    public List<Alert> Recent(int count, DateTime? since = null)
+    {
+        lock (_lock)
+            return _alerts.Where(a => since is null || a.Time >= since).TakeLast(count).ToList();
+    }
+
+    public void Configure(Action<ComputerConfig> change)
+    {
+        lock (_lock)
+        {
+            change(_config);
+            SaveConfig(_config);
+        }
+        if (_sde is not null && _systemId != 0)
+            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+    }
+
+    public void Say(string text) => _speech.Writer.TryWrite(text);
+
+    private string ConfigPath => Path.Combine(_options.Folder, "computer.json");
+    public string AlertLogPath => Path.Combine(_options.Folder, "computer-alerts.log");
+
+    private ComputerConfig LoadConfig()
+    {
+        try
+        {
+            if (File.Exists(ConfigPath))
+                return JsonSerializer.Deserialize<ComputerConfig>(File.ReadAllText(ConfigPath)) ?? new ComputerConfig();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            _logger.LogWarning(ex, "Board computer config unreadable; using defaults");
+        }
+        return new ComputerConfig();
+    }
+
+    private void SaveConfig(ComputerConfig c)
+    {
+        Directory.CreateDirectory(_options.Folder);
+        File.WriteAllText(ConfigPath, JsonSerializer.Serialize(c, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    // ---- alerts ----
+
+    /// <summary>Record an alert; speak it if loud enough and not a repeat of the same key within the cooldown.</summary>
+    private void Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null)
+    {
+        if (key is not null)
+        {
+            lock (_lock)
+            {
+                if (_cooldowns.TryGetValue(key, out var until) && until > DateTime.UtcNow)
+                    return;
+                _cooldowns[key] = DateTime.UtcNow + (cooldown ?? TimeSpan.FromMinutes(2));
+            }
+        }
+        var alert = new Alert(DateTime.UtcNow, priority, kind, text);
+        lock (_lock)
+        {
+            _alerts.AddLast(alert);
+            while (_alerts.Count > 300)
+                _alerts.RemoveFirst();
+        }
+        try
+        {
+            Directory.CreateDirectory(_options.Folder);
+            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {kind}: {text}{Environment.NewLine}");
+        }
+        catch (IOException) { /* log is best effort */ }
+        if (_config.Voice && priority >= _config.SpeakPriority)
+            _speech.Writer.TryWrite(speech ?? text);
+    }
+
+    private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
+
+    // ---- main loop ----
+
+    protected override async Task ExecuteAsync(CancellationToken stop)
+    {
+        // One speaking instance per Windows session; passive instances take over when it exits.
+        // The mutex is owned by a dedicated thread, because mutexes belong to the thread that acquired them.
+        var acquired = new TaskCompletionSource();
+        var owner = new Thread(() =>
+        {
+            _mutex = new Mutex(false, @"Local\EveBoardComputer");
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_mutex.WaitOne(TimeSpan.FromSeconds(15))) break;
+                }
+                catch (AbandonedMutexException) { break; } // previous owner died; we own it now
+            }
+            if (stop.IsCancellationRequested) { acquired.TrySetCanceled(); return; }
+            acquired.TrySetResult();
+            stop.WaitHandle.WaitOne();
+            try { _mutex.ReleaseMutex(); } catch (ApplicationException) { /* not owned */ }
+        }) { IsBackground = true, Name = "board-computer-mutex" };
+        owner.Start();
+        try { await acquired.Task.WaitAsync(stop); }
+        catch (OperationCanceledException) { return; }
+        _active = true;
+        _started = DateTime.UtcNow;
+        _logger.LogInformation("Board computer: active");
+
+        try { _sde = await _sdeService.GetAsync(stop); }
+        catch (Exception ex) when (ex is ArgumentException or IOException)
+        {
+            _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
+        }
+
+        var tasks = new List<Task>
+        {
+            Guard("speech", SpeechLoop, stop),
+            Guard("position", PositionLoop, stop),
+            Guard("killfeed", KillfeedLoop, stop),
+            Guard("chat", ChatLoop, stop),
+            Guard("combat", CombatLoop, stop),
+            Guard("watchers", WatchLoop, stop),
+        };
+        await Task.WhenAll(tasks);
+    }
+
+    /// <summary>Keep a loop alive: log and restart it after unexpected errors.</summary>
+    private async Task Guard(string name, Func<CancellationToken, Task> loop, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+                await loop(stop);
+                return;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Board computer {Loop} loop failed; restarting in 30s", name);
+                await Task.Delay(TimeSpan.FromSeconds(30), stop);
+            }
+        }
+    }
+
+    // ---- speech ----
+
+    private async Task SpeechLoop(CancellationToken stop)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+        synth.SetOutputToDefaultAudioDevice();
+        await foreach (var text in _speech.Reader.ReadAllAsync(stop))
+        {
+            if (!_config.Voice)
+                continue;
+            try
+            {
+                if (_config.VoiceName is { } v && synth.Voice.Name != v)
+                    synth.SelectVoice(v);
+                synth.Rate = Math.Clamp(_config.VoiceRate, -10, 10);
+                await Task.Run(() => synth.Speak(text), stop);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                _logger.LogWarning(ex, "Speech failed");
+            }
+        }
+    }
+
+    public static List<string> Voices()
+    {
+        if (!OperatingSystem.IsWindows())
+            return [];
+        using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+        return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+    }
+
+    // ---- position ----
+
+    private StoredCharacter? PickCharacter()
+    {
+        var all = _sso.Characters;
+        if (_config.Character is { } name)
+            return all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        return all.Count == 1 ? all[0] : all.FirstOrDefault();
+    }
+
+    private async Task PositionLoop(CancellationToken stop)
+    {
+        var lastOnlineCheck = DateTime.MinValue;
+        while (!stop.IsCancellationRequested)
+        {
+            if (_config.Enabled && _sde is not null && PickCharacter() is { } who)
+            {
+                _who = who;
+                try
+                {
+                    if (DateTime.UtcNow - lastOnlineCheck > TimeSpan.FromSeconds(60))
+                    {
+                        var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
+                        if (online && !_online)
+                            Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.");
+                        _online = online;
+                        lastOnlineCheck = DateTime.UtcNow;
+                    }
+                    if (_online)
+                    {
+                        var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
+                        if (loc is not null && loc.SolarSystemId != _systemId)
+                        {
+                            var first = _systemId == 0;
+                            _systemId = loc.SolarSystemId;
+                            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+                            if (!first)
+                                await ReportSystem(stop);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException)
+                {
+                    _logger.LogDebug(ex, "Position poll failed");
+                }
+            }
+            await Task.Delay(TimeSpan.FromSeconds(_online ? 10 : 30), stop);
+        }
+    }
+
+    private async Task ReportSystem(CancellationToken stop)
+    {
+        if (!_config.SystemReports || _sde is null || !_sde.Systems.TryGetValue(_systemId, out var sys))
+            return;
+        var kills = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == _systemId);
+        var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
+        var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
+        var shipKills = kills?.ShipKills ?? 0;
+        var text = $"Entered {sys.Name} ({band} {sec:0.0}). {shipKills} ship kills and {kills?.PodKills ?? 0} pod kills in the last hour.";
+        var priority = sys.Security < 0.45 || shipKills >= 5 ? 1 : 0;
+        var speech = shipKills > 0
+            ? $"{sys.Name}. {band}, {sec:0.0}. {shipKills} ship {(shipKills == 1 ? "kill" : "kills")} in the last hour."
+            : $"{sys.Name}. {band}.";
+        Raise(priority, "system", text, speech);
+    }
+
+    // ---- killfeed ----
+
+    private async Task KillfeedLoop(CancellationToken stop)
+    {
+        var misses = 0;
+        while (!stop.IsCancellationRequested)
+        {
+            if (!_config.Enabled || !_config.Killfeed || _near.Count == 0)
+            {
+                _killSequence = 0;
+                await Task.Delay(TimeSpan.FromSeconds(10), stop);
+                continue;
+            }
+            try
+            {
+                if (_killSequence == 0)
+                {
+                    _killSequence = await _zkill.LiveSequenceAsync(stop) + 1;
+                    _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _near.Count);
+                }
+                var kill = await _zkill.LiveKillAsync(_killSequence, stop);
+                if (kill is null)
+                {
+                    // Caught up: wait for the next kill. Resync if the feed skipped ahead.
+                    if (++misses > 30)
+                    {
+                        var latest = await _zkill.LiveSequenceAsync(stop);
+                        if (latest > _killSequence) _killSequence = latest;
+                        misses = 0;
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(2), stop);
+                    continue;
+                }
+                misses = 0;
+                _killSequence++;
+                if (++_killsSeen % 100 == 0)
+                    _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _killSequence);
+                ProcessKill(kill);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !stop.IsCancellationRequested)
+            {
+                _logger.LogWarning("Killfeed: {Error} at sequence {Sequence}; skipping it", ex.Message, _killSequence);
+                _killSequence++; // never get stuck on one bad entry
+                await Task.Delay(TimeSpan.FromSeconds(3), stop);
+            }
+        }
+    }
+
+    private void ProcessKill(LiveKill kill)
+    {
+        if (_sde is null || kill.Esi is not { } esi || !_near.TryGetValue(esi.SolarSystemId, out var jumps))
+            return;
+        if (kill.Zkb?.Npc == true)
+            return;
+        var system = _sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? esi.SolarSystemId.ToString();
+        var victim = esi.Victim is { } v ? _sde.Types.GetValueOrDefault(v.ShipTypeId)?.Name ?? "ship" : "ship";
+        var mine = esi.Victim?.CharacterId == _who?.CharacterId;
+        var attackers = esi.Attackers.Count;
+        var mainShip = esi.Attackers.Select(a => a.ShipTypeId ?? 0).Where(t => t > 0).GroupBy(t => t)
+            .OrderByDescending(g => g.Count()).Select(g => _sde.Types.GetValueOrDefault(g.Key)?.Name).FirstOrDefault();
+        var onGate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000;
+        var value = kill.Zkb?.TotalValue ?? 0;
+        var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
+        var text = $"Kill {where} in {system}: {victim} ({value / 1e6:0.#}M ISK) by {attackers} {(attackers == 1 ? "pilot" : "pilots")}"
+                   + (mainShip is null ? "" : $" in {mainShip}") + (onGate ? ", on a stargate" : "") + $". https://zkillboard.com/kill/{kill.KillmailId}/";
+        var priority = mine ? 2 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
+        var speech = mine ? $"Ship lost. Your {victim} was destroyed in {system}."
+            : $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
+        // One spoken alert per system per 3 minutes; the rest are logged
+        Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3));
+    }
+
+    // ---- chat intel ----
+
+    private sealed class Tail
+    {
+        public long Offset;
+        public string? Channel;
+        public string? Listener;
+    }
+
+    private readonly Dictionary<string, Tail> _tails = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task ChatLoop(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5), stop);
+            if (!_config.Enabled || !_config.ChatIntel || _sde is null || !_logs.Exists)
+                continue;
+            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Chatlogs"));
+            if (!dir.Exists)
+                continue;
+            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
+            {
+                if (!_tails.TryGetValue(file.FullName, out var tail))
+                {
+                    var info = _logs.Describe(file, LogKind.Chat);
+                    // Start at the end: only new messages matter
+                    _tails[file.FullName] = tail = new Tail { Offset = file.Length, Channel = info.Channel, Listener = info.Listener };
+                    continue;
+                }
+                if (tail.Channel is null || !_config.IntelChannels.Any(c => tail.Channel.Contains(c, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                foreach (var line in ReadNew(file, tail, Encoding.Unicode))
+                    HandleIntel(tail.Channel, line);
+            }
+        }
+    }
+
+    /// <summary>New complete lines since the last read (UTF-16 chat logs or UTF-8 game logs).</summary>
+    private static IEnumerable<string> ReadNew(FileInfo file, Tail tail, Encoding encoding)
+    {
+        file.Refresh();
+        if (file.Length < tail.Offset)
+            tail.Offset = 0; // file was replaced
+        if (file.Length == tail.Offset)
+            return [];
+        using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        stream.Seek(tail.Offset, SeekOrigin.Begin);
+        var buffer = new byte[file.Length - tail.Offset];
+        var read = stream.Read(buffer, 0, buffer.Length);
+        if (encoding is UnicodeEncoding && read % 2 == 1)
+            read--;
+        var text = encoding.GetString(buffer, 0, read);
+        var lastNewline = text.LastIndexOf('\n');
+        if (lastNewline < 0)
+            return [];
+        var complete = text[..(lastNewline + 1)];
+        tail.Offset += encoding.GetByteCount(complete);
+        return complete.Split('\n').Select(l => l.Replace("﻿", "").Trim()).Where(l => l.Length > 0).ToList();
+    }
+
+    private void HandleIntel(string channel, string line)
+    {
+        var m = ChatLine().Match(line);
+        if (!m.Success || _sde is null)
+            return;
+        var speaker = m.Groups[1].Value.Trim();
+        var message = EveLogService.StripTags(m.Groups[2].Value);
+        if (speaker == "EVE System")
+            return;
+        var systems = FindSystems(message).Where(s => _near.ContainsKey(s)).Distinct().ToList();
+        if (systems.Count == 0)
+            return;
+        var nearest = systems.OrderBy(s => _near[s]).First();
+        var jumps = _near[nearest];
+        var name = _sde.Systems[nearest].Name;
+        var clear = ClearWords().IsMatch(message);
+        var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
+        var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
+        var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
+        var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
+        Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45));
+    }
+
+    /// <summary>System names mentioned in a message (1–3 word names, any case).</summary>
+    internal IEnumerable<long> FindSystems(string message)
+    {
+        if (_sde is null)
+            yield break;
+        var words = Word().Matches(message).Select(w => w.Value).ToList();
+        for (var i = 0; i < words.Count; i++)
+            for (var n = 3; n >= 1; n--)
+            {
+                if (i + n > words.Count) continue;
+                var candidate = string.Join(' ', words.Skip(i).Take(n));
+                if (candidate.Length >= 3 && _sde.SystemByName.TryGetValue(candidate, out var id))
+                {
+                    yield return id;
+                    break;
+                }
+            }
+    }
+
+    [GeneratedRegex(@"^\[\s*[\d\. :]+\]\s*(.+?)\s>\s(.*)$")]
+    private static partial Regex ChatLine();
+
+    [GeneratedRegex(@"\b(clr|clear|cleared|nv|no visual)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ClearWords();
+
+    [GeneratedRegex(@"[A-Za-z0-9][A-Za-z0-9\-]*")]
+    private static partial Regex Word();
+
+    // ---- combat log ----
+
+    private async Task CombatLoop(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), stop);
+            if (!_config.Enabled || !_config.CombatAlerts || !_logs.Exists)
+                continue;
+            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Gamelogs"));
+            if (!dir.Exists)
+                continue;
+            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
+            {
+                if (!_tails.TryGetValue(file.FullName, out var tail))
+                {
+                    _tails[file.FullName] = new Tail { Offset = file.Length };
+                    continue;
+                }
+                foreach (var line in ReadNew(file, tail, Encoding.UTF8))
+                    HandleCombat(EveLogService.StripTags(line));
+            }
+        }
+    }
+
+    private void HandleCombat(string line)
+    {
+        // "(combat) Warp scramble attempt from Pilot [CORP](Ship) to you!" and disruption/web variants
+        var m = Tackle().Match(line);
+        if (!m.Success)
+            return;
+        var kind = m.Groups[1].Value.ToLowerInvariant();
+        var from = m.Groups[2].Value.Trim();
+        var shortName = from.Split('[', '(')[0].Trim();
+        Raise(2, "combat", $"{m.Groups[1].Value} from {from}.", $"Warning. {kind} from {shortName}.", key: $"tackle:{kind}:{shortName}", cooldown: TimeSpan.FromSeconds(30));
+    }
+
+    [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
+    private static partial Regex Tackle();
+
+    // ---- watchers ----
+
+    private readonly HashSet<long> _seenJobs = [];
+    private readonly HashSet<long> _seenNotifications = [];
+    private readonly HashSet<long> _undercutOrders = [];
+    private DateTime _queueWarned = DateTime.MinValue;
+
+    private async Task WatchLoop(CancellationToken stop)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(20), stop);
+        var first = true;
+        var round = 0;
+        while (!stop.IsCancellationRequested)
+        {
+            if (_config.Enabled && _config.Watchers && PickCharacter() is { } who)
+            {
+                try { await Watch(who, first, round, stop); }
+                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException)
+                {
+                    _logger.LogDebug(ex, "Watchers failed");
+                }
+                first = false;
+                round++;
+            }
+            await Task.Delay(TimeSpan.FromMinutes(5), stop);
+        }
+    }
+
+    private async Task Watch(StoredCharacter who, bool first, int round, CancellationToken stop)
+    {
+        string Name(long id) => _sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
+
+        // Skill queue
+        var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop) ?? [];
+        var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
+        if (DateTime.UtcNow - _queueWarned > TimeSpan.FromHours(12))
+        {
+            if (queue.Count == 0)
+            {
+                Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.");
+                _queueWarned = DateTime.UtcNow;
+            }
+            else if (end is { } e && e < DateTime.UtcNow.AddHours(24) && e > DateTime.UtcNow)
+            {
+                Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - DateTime.UtcNow).TotalHours:0} h).",
+                    $"Skill queue runs out in {(e - DateTime.UtcNow).TotalHours:0} hours.");
+                _queueWarned = DateTime.UtcNow;
+            }
+        }
+
+        // Industry jobs finished
+        var jobs = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop) ?? [];
+        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow))
+            if (_seenJobs.Add(j.JobId) && !first)
+                Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
+                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
+
+        // Important notifications (every other round: ESI caches them 10 minutes and rate-limits this route tightly)
+        var notes = round % 2 == 0 ? await _me.GetAsync<List<AdvisorTools.NotificationRow>>(who, "notifications", stop) ?? [] : [];
+        foreach (var n in notes.OrderBy(n => n.Timestamp))
+            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
+            {
+                var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
+                if (important)
+                    Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.");
+            }
+
+        // Market orders undercut (every third round ≈ 15 minutes)
+        if (round % 3 == 0)
+        {
+            var orders = await _me.GetAsync<List<CharOrder>>(who, "orders", stop) ?? [];
+            foreach (var g in orders.GroupBy(o => (o.RegionId, o.TypeId)).Take(15))
+            {
+                var book = (await _me.Market.GetAllOrdersForTypeAsync(g.Key.RegionId, g.Key.TypeId, 2, stop)).Orders;
+                foreach (var o in g)
+                {
+                    var isBuy = o.IsBuyOrder == true;
+                    var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
+                    var beaten = rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price);
+                    if (beaten && _undercutOrders.Add(o.OrderId))
+                        Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
+                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.");
+                    else if (!beaten)
+                        _undercutOrders.Remove(o.OrderId);
+                }
+            }
+        }
+
+        // Planetary extractors expiring within 2 hours (every 6th round ≈ 30 minutes)
+        if (round % 6 == 0)
+        {
+            foreach (var p in await _me.GetAsync<List<EconomyTools.PlanetRow>>(who, "planets", stop) ?? [])
+            {
+                var detail = await _me.GetAsync<EconomyTools.PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
+                foreach (var pin in detail?.Pins ?? [])
+                    if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
+                        Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
+                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3));
+            }
+        }
+    }
+
+    private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");
+}

@@ -28,6 +28,7 @@ public sealed class CharacterDataService
     }
 
     public UniverseService Universe => _universe;
+    public EsiClient Client => _client;
     public SearchService Search => _search;
     public MarketService Market => _market;
 

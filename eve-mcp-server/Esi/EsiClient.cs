@@ -177,6 +177,34 @@ public sealed class EsiClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Authenticated write (POST/PUT/DELETE) for in-game actions. Never cached.
+    /// Returns the raw response body ("" for 204 No Content).
+    /// </summary>
+    public async Task<string> WriteAsync(HttpMethod method, string path, object? content, EsiAuth auth, CancellationToken ct = default)
+    {
+        var url = AppendDatasource(path);
+        for (var attempt = 0; ; attempt++)
+        {
+            await WaitIfErrorLimitExhaustedAsync(ct);
+            using var request = new HttpRequestMessage(method, url);
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
+            if (content is not null)
+                request.Content = JsonContent.Create(content);
+
+            using var response = await SendAsync(request, url, ct);
+            TrackErrorLimits(response);
+            TrackRateLimits(response);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                await DelayForRetryOrThrowAsync(response, url, attempt, ct);
+                continue;
+            }
+            await EnsureSuccessAsync(response, url, ct);
+            return await response.Content.ReadAsStringAsync(ct);
+        }
+    }
+
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string url, CancellationToken ct)
     {
         try
