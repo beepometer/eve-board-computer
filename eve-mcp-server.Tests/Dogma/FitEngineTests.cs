@@ -77,6 +77,33 @@ public class FitEngineTests
     }
 
     [Fact]
+    public void TacticalMode_SharpshooterMultipliesDamageByFourThirds()
+    {
+        if (Data.Value is null) return;
+        var (sde, dogma) = Data.Value!.Value;
+        const string fit = """
+            [Confessor, modes]
+            True Sansha Heat Sink
+
+            [Empty Med slot]
+
+            Small Focused Pulse Laser II, Conflagration S
+            """;
+        double Dps(string? mode)
+        {
+            var parsed = FitTools.Parse(fit, sde);
+            var e = new FitEngine(dogma, sde, parsed.ShipTypeId);
+            if (mode is not null) e.SetMode(sde.Types.First(kv => kv.Value.Name == $"Confessor {mode} Mode").Key);
+            foreach (var m in parsed.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
+            foreach (var s in sde.Skills.Keys.Where(s => sde.Types[s].Published)) e.AddSkill(s, 5);
+            e.Wire();
+            return System.Text.Json.JsonSerializer.SerializeToElement(FitStats.Compute(e)).GetProperty("damage").GetProperty("dps").GetDouble();
+        }
+        // In-game check 2026-11-29: 4 guns showed 337 without the mode and 449 in Sharpshooter (x1.333, not stacking-penalized)
+        Assert.Equal(Dps("Defense") / 0.75, Dps("Sharpshooter"), 0);
+    }
+
+    [Fact]
     public void Stats_ProduceSaneNumbersForARealFit()
     {
         if (Data.Value is null) return;

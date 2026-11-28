@@ -26,6 +26,7 @@ public static class FitStats
     /// <summary>Damage profile weights in the order em, thermal, kinetic, explosive.</summary>
     public static object Compute(FitEngine e, double[]? profile = null)
     {
+        // (tactical mode effects are applied by the engine like any other modifier source)
         var ship = e.Ship;
         var online = e.Modules.Where(m => m.State >= ModuleState.Online).ToList();
         var active = e.Modules.Where(m => m.State >= ModuleState.Active).ToList();

@@ -20,7 +20,7 @@ public sealed record DogmaAttribute(string Name, double Default, bool Stackable,
 /// </summary>
 public sealed class DogmaData
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public int Version { get; set; }
     public Dictionary<long, Dictionary<int, double>> TypeAttributes { get; set; } = [];
@@ -50,8 +50,10 @@ public sealed class DogmaData
             }
         }
 
+        // Group 1306: tactical destroyer modes
         bool Wanted(long typeId) => typeId == CharacterTypeId
-            || (sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && Categories.Contains(g.CategoryId));
+            || (sde.Types.TryGetValue(typeId, out var t) && (t.GroupId == 1306
+                || (sde.Groups.TryGetValue(t.GroupId, out var g) && Categories.Contains(g.CategoryId))));
 
         foreach (var r in Rows("dogmaAttributes.jsonl"))
         {

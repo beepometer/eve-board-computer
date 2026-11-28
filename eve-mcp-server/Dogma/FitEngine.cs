@@ -2,7 +2,7 @@ using eve_mcp_server.Sde;
 
 namespace eve_mcp_server.Dogma;
 
-public enum ItemKind { Character, Ship, Module, Charge, Drone, Skill, Implant }
+public enum ItemKind { Character, Ship, Module, Charge, Drone, Skill, Implant, Mode }
 
 /// <summary>Module state: offline modules do nothing; online gives passive/online effects; active also applies active effects.</summary>
 public enum ModuleState { Offline = 0, Online = 1, Active = 2 }
@@ -50,6 +50,10 @@ public sealed class FitEngine
     public List<DogmaItem> Drones { get; } = [];
     public List<DogmaItem> Skills { get; } = [];
     public List<DogmaItem> Implants { get; } = [];
+    /// <summary>Tactical destroyer mode (Defense/Sharpshooter/Propulsion), if any.</summary>
+    public DogmaItem? Mode { get; private set; }
+
+    public void SetMode(long typeId) => Mode = Make(typeId, ItemKind.Mode);
 
     public FitEngine(DogmaData dogma, SdeLite sde, long shipTypeId)
     {
@@ -109,6 +113,7 @@ public sealed class FitEngine
         yield return Ship;
         foreach (var s in Skills) yield return s;
         foreach (var i in Implants) yield return i;
+        if (Mode is not null) yield return Mode;
         foreach (var m in Modules)
         {
             yield return m;
@@ -252,7 +257,8 @@ public sealed class FitEngine
         var penalized = new List<double>();
         foreach (var (source, f) in factors)
         {
-            if (penalize && !PenaltyExempt.Contains(source.CategoryId))
+            // Ship hulls, skills, implants, subsystems and tactical modes are never stacking-penalized
+            if (penalize && source.Kind != ItemKind.Mode && !PenaltyExempt.Contains(source.CategoryId))
                 penalized.Add(f);
             else
                 result *= f;

@@ -20,6 +20,7 @@ public static partial class FitTools
         [Description("'mine' (default when logged in), 'trained', or 'all5'")] string skills = "mine",
         [Description("Optional: enemy faction for EHP (e.g. 'Guristas', 'Blood Raiders') or weights 'em,th,kin,exp' like '0,0.4,0.6,0'")] string? enemy = null,
         [Description("Optional: a second EFT fit to compare against")] string? compareWith = null,
+        [Description("Tactical destroyers: 'defense', 'sharpshooter' or 'propulsion'. Default: full stats in Defense plus a per-mode summary.")] string? tacticalMode = null,
         [Description("Optional: character name or ID")] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -55,12 +56,19 @@ public static partial class FitTools
 
             var profile = ParseProfile(enemy);
 
-            async Task<object> Run(string eft)
+            // Tactical destroyer modes are separate items: "<Hull> Defense Mode" etc. (group 1306)
+            Dictionary<string, long> ModesFor(long shipTypeId)
             {
-                var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
-                    ? await CurrentShip(me, who ?? me.ResolveCharacter(character), sde, ct)
-                    : Parse(eft, sde);
+                var hull = sde.Types.GetValueOrDefault(shipTypeId)?.Name;
+                return hull is null ? [] : sde.Types
+                    .Where(kv => kv.Value.GroupId == 1306 && kv.Value.Name.StartsWith(hull + " ") && kv.Value.Name.EndsWith(" Mode"))
+                    .ToDictionary(kv => kv.Value.Name[(hull.Length + 1)..^5].ToLowerInvariant(), kv => kv.Key);
+            }
+
+            FitEngine Build(ParsedFit parsed, long? modeType)
+            {
                 var engine = new FitEngine(dogma, sde, parsed.ShipTypeId);
+                if (modeType is { } mt) engine.SetMode(mt);
                 foreach (var m in parsed.Modules)
                     engine.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
                 foreach (var d in parsed.Drones)
@@ -79,7 +87,46 @@ public static partial class FitTools
                     foreach (var i in implants)
                         engine.AddImplant(i);
                 engine.Wire();
-                return new { name = parsed.Name, unknown = parsed.Unknown.Count > 0 ? parsed.Unknown : null, stats = FitStats.Compute(engine, profile) };
+                return engine;
+            }
+
+            async Task<object> Run(string eft)
+            {
+                var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
+                    ? await CurrentShip(me, who ?? me.ResolveCharacter(character), sde, ct)
+                    : Parse(eft, sde);
+                var modes = ModesFor(parsed.ShipTypeId);
+                if (modes.Count == 0)
+                    return new { name = parsed.Name, unknown = parsed.Unknown.Count > 0 ? parsed.Unknown : null, stats = FitStats.Compute(Build(parsed, null), profile) };
+
+                var chosen = tacticalMode?.Trim().ToLowerInvariant() ?? "defense";
+                if (!modes.TryGetValue(chosen, out var chosenType))
+                    throw new ArgumentException($"mode must be one of: {string.Join(", ", modes.Keys)}.");
+                var summary = modes.OrderBy(m => m.Key).ToDictionary(m => m.Key, m =>
+                {
+                    var s = System.Text.Json.JsonSerializer.SerializeToElement(FitStats.Compute(Build(parsed, m.Value), profile));
+                    var dmg = s.GetProperty("damage");
+                    var nav = s.GetProperty("navigation");
+                    var firstWeapon = dmg.GetProperty("weapons").EnumerateArray().Select(w => w.GetProperty("range").GetString()).FirstOrDefault();
+                    return (object)new
+                    {
+                        dps = dmg.GetProperty("dps").GetDouble(),
+                        weapon_range = firstWeapon,
+                        ehp = s.GetProperty("tank").GetProperty("ehp").GetDouble(),
+                        speed_with_prop = nav.TryGetProperty("velocity_with_prop", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetDouble() : nav.GetProperty("max_velocity").GetDouble(),
+                        align_s = nav.GetProperty("align_time_s").GetDouble(),
+                        signature_m = nav.GetProperty("signature_m").GetDouble(),
+                        lock_range_km = s.GetProperty("targeting").GetProperty("lock_range_km").GetDouble()
+                    };
+                });
+                return new
+                {
+                    name = parsed.Name,
+                    unknown = parsed.Unknown.Count > 0 ? parsed.Unknown : null,
+                    mode = chosen,
+                    modes = summary,
+                    stats = FitStats.Compute(Build(parsed, chosenType), profile)
+                };
             }
 
             var a = await Run(fit);
