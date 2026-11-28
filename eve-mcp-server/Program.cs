@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using eve_mcp_server.Auth;
 using eve_mcp_server.Esi;
 using eve_mcp_server.Logs;
 using eve_mcp_server.Services;
@@ -45,5 +46,20 @@ builder.Services.AddSingleton<InfrastructureService>();
 // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
 builder.Services.AddSingleton(builder.Configuration.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions());
 builder.Services.AddSingleton<EveLogService>();
+
+// EVE SSO (PKCE, no client secret). EveSso__ClientId enables the character tools.
+builder.Services.AddSingleton(builder.Configuration.GetSection("EveSso").Get<SsoOptions>() ?? new SsoOptions());
+builder.Services.AddSingleton<TokenStore>();
+builder.Services.AddHttpClient(nameof(EveSsoService), http =>
+{
+    http.Timeout = TimeSpan.FromSeconds(30);
+    http.DefaultRequestHeaders.UserAgent.ParseAdd(esiOptions.UserAgent);
+});
+builder.Services.AddSingleton(sp => new EveSsoService(
+    sp.GetRequiredService<SsoOptions>(),
+    sp.GetRequiredService<TokenStore>(),
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveSsoService)),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
+builder.Services.AddSingleton<CharacterDataService>();
 
 await builder.Build().RunAsync();

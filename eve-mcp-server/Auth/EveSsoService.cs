@@ -1,0 +1,398 @@
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using eve_mcp_server.Esi;
+using Microsoft.Extensions.Logging;
+
+namespace eve_mcp_server.Auth;
+
+/// <summary>EVE SSO settings, bound from the "EveSso" section (EveSso__ClientId, ...).</summary>
+public sealed class SsoOptions
+{
+    /// <summary>Client ID of the application registered at developers.eveonline.com. Not a secret.</summary>
+    public string? ClientId { get; set; }
+
+    /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
+    public int CallbackPort { get; set; } = 8642;
+
+    /// <summary>Space-separated scopes to request. Default: every read scope, no write scopes.</summary>
+    public string? Scopes { get; set; }
+
+    /// <summary>Encrypted token file. Default: %LOCALAPPDATA%\eve-mcp-server\tokens.bin.</summary>
+    public string? TokenFile { get; set; }
+
+    public string CallbackUrl => $"http://localhost:{CallbackPort}/callback";
+
+    public IReadOnlyList<string> RequestedScopes =>
+        string.IsNullOrWhiteSpace(Scopes) ? DefaultReadScopes : Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// Everything that only reads. Deliberately excluded (they change things in
+    /// game): mail send/organize, calendar respond, fleet write, contacts write,
+    /// fittings write, UI open window / write waypoint.
+    /// esi-planets.manage_planets is included: despite the name it is the only
+    /// scope for reading your planetary colonies (ESI has no PI write endpoints).
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultReadScopes =
+    [
+        "publicData",
+        "esi-calendar.read_calendar_events.v1",
+        "esi-location.read_location.v1", "esi-location.read_ship_type.v1", "esi-location.read_online.v1",
+        "esi-mail.read_mail.v1",
+        "esi-skills.read_skills.v1", "esi-skills.read_skillqueue.v1",
+        "esi-wallet.read_character_wallet.v1", "esi-wallet.read_corporation_wallet.v1", "esi-wallet.read_corporation_wallets.v1",
+        "esi-search.search_structures.v1",
+        "esi-clones.read_clones.v1", "esi-clones.read_implants.v1",
+        "esi-characters.read_contacts.v1", "esi-characters.read_loyalty.v1", "esi-characters.read_chat_channels.v1",
+        "esi-characters.read_medals.v1", "esi-characters.read_standings.v1", "esi-characters.read_agents_research.v1",
+        "esi-characters.read_blueprints.v1", "esi-characters.read_corporation_roles.v1", "esi-characters.read_fatigue.v1",
+        "esi-characters.read_notifications.v1", "esi-characters.read_titles.v1", "esi-characters.read_fw_stats.v1",
+        "esi-characters.read_freelance_jobs.v1",
+        "esi-universe.read_structures.v1",
+        "esi-killmails.read_killmails.v1", "esi-killmails.read_corporation_killmails.v1",
+        "esi-corporations.read_corporation_membership.v1", "esi-corporations.read_structures.v1",
+        "esi-corporations.track_members.v1", "esi-corporations.read_divisions.v1", "esi-corporations.read_contacts.v1",
+        "esi-corporations.read_titles.v1", "esi-corporations.read_blueprints.v1", "esi-corporations.read_standings.v1",
+        "esi-corporations.read_starbases.v1", "esi-corporations.read_container_logs.v1", "esi-corporations.read_facilities.v1",
+        "esi-corporations.read_medals.v1", "esi-corporations.read_fw_stats.v1", "esi-corporations.read_projects.v1",
+        "esi-corporations.read_freelance_jobs.v1",
+        "esi-assets.read_assets.v1", "esi-assets.read_corporation_assets.v1",
+        "esi-planets.manage_planets.v1", "esi-planets.read_customs_offices.v1",
+        "esi-fleets.read_fleet.v1",
+        "esi-fittings.read_fittings.v1",
+        "esi-markets.structure_markets.v1", "esi-markets.read_character_orders.v1", "esi-markets.read_corporation_orders.v1",
+        "esi-industry.read_character_jobs.v1", "esi-industry.read_corporation_jobs.v1",
+        "esi-industry.read_character_mining.v1", "esi-industry.read_corporation_mining.v1",
+        "esi-contracts.read_character_contracts.v1", "esi-contracts.read_corporation_contracts.v1",
+        "esi-alliances.read_contacts.v1",
+        "esi-structures.read_corporation.v1", "esi-structures.read_character.v1",
+        "esi-activities.read_character.v1", "esi-access.read_lists.v1",
+        "esi.activity.char:read", "esi.cosmetic.char:read",
+    ];
+}
+
+/// <summary>
+/// EVE SSO (OAuth2 authorization code + PKCE, no client secret). Logs a
+/// character in through the browser, keeps refresh tokens encrypted on disk,
+/// and hands out short-lived access tokens, refreshing them as needed.
+/// </summary>
+public sealed class EveSsoService
+{
+    private const string AuthorizeUrl = "https://login.eveonline.com/v2/oauth/authorize";
+    private const string TokenUrl = "https://login.eveonline.com/v2/oauth/token";
+
+    private readonly SsoOptions _options;
+    private readonly TokenStore _store;
+    private readonly HttpClient _http;
+    private readonly ILogger<EveSsoService> _logger;
+
+    private readonly Dictionary<long, (string Token, DateTimeOffset Expires)> _accessTokens = new();
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly object _loginLock = new();
+    private PendingLogin? _pending;
+
+    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger)
+    {
+        _options = options;
+        _store = store;
+        _http = http;
+        _logger = logger;
+    }
+
+    public bool Configured => !string.IsNullOrWhiteSpace(_options.ClientId);
+
+    public SsoOptions Options => _options;
+
+    public IReadOnlyList<StoredCharacter> Characters => _store.Load();
+
+    // ---- login ----
+
+    public sealed record LoginResult(bool Success, string Message, StoredCharacter? Character);
+
+    private sealed class PendingLogin
+    {
+        public required string State { get; init; }
+        public required string Verifier { get; init; }
+        public required string Url { get; init; }
+        public required HttpListener Listener { get; init; }
+        public required Task<LoginResult> Completion { get; init; }
+        public DateTimeOffset Started { get; } = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>
+    /// Start (or rejoin) a login: listens on the callback port, opens the
+    /// browser, and returns the URL plus a task that completes when the
+    /// browser comes back (or after 5 minutes).
+    /// </summary>
+    public (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin()
+    {
+        if (!Configured)
+            throw new InvalidOperationException("EveSso__ClientId is not set.");
+
+        lock (_loginLock)
+        {
+            if (_pending is { } p && !p.Completion.IsCompleted)
+                return (p.Url, p.Completion, false);
+
+            var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+            var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+            var state = Base64Url(RandomNumberGenerator.GetBytes(16));
+            var url = AuthorizeUrl
+                      + "?response_type=code"
+                      + "&redirect_uri=" + Uri.EscapeDataString(_options.CallbackUrl)
+                      + "&client_id=" + Uri.EscapeDataString(_options.ClientId!)
+                      + "&scope=" + Uri.EscapeDataString(string.Join(' ', _options.RequestedScopes))
+                      + "&code_challenge=" + challenge
+                      + "&code_challenge_method=S256"
+                      + "&state=" + state;
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://localhost:{_options.CallbackPort}/");
+            try
+            {
+                listener.Start();
+            }
+            catch (HttpListenerException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot listen on {_options.CallbackUrl} ({ex.Message}). Is another login or program using port {_options.CallbackPort}?");
+            }
+
+            var completion = RunCallbackAsync(listener, state, verifier);
+            _pending = new PendingLogin { State = state, Verifier = verifier, Url = url, Listener = listener, Completion = completion };
+
+            var opened = TryOpenBrowser(url);
+            return (url, completion, opened);
+        }
+    }
+
+    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        timeout.Token.Register(() => { try { listener.Stop(); } catch { /* already stopped */ } });
+        try
+        {
+            while (true)
+            {
+                HttpListenerContext ctx;
+                try
+                {
+                    ctx = await listener.GetContextAsync();
+                }
+                catch (Exception) when (timeout.IsCancellationRequested)
+                {
+                    return new LoginResult(false, "Login timed out after 5 minutes. Run eve_auth_login again.", null);
+                }
+
+                if (ctx.Request.Url?.AbsolutePath.TrimEnd('/') != "/callback")
+                {
+                    await Respond(ctx, 404, "Not found.");
+                    continue;
+                }
+
+                var query = System.Web.HttpUtility.ParseQueryString(ctx.Request.Url.Query);
+                if (query["state"] != state)
+                {
+                    await Respond(ctx, 400, "This login link is stale. Close this tab and start the login again.");
+                    continue;
+                }
+                if (query["error"] is { } error)
+                {
+                    await Respond(ctx, 400, $"Login was not completed: {WebUtility.HtmlEncode(error)}.");
+                    return new LoginResult(false, $"EVE SSO returned an error: {error}", null);
+                }
+                var code = query["code"];
+                if (string.IsNullOrEmpty(code))
+                {
+                    await Respond(ctx, 400, "No authorization code received.");
+                    continue;
+                }
+
+                try
+                {
+                    var tokens = await RequestTokenAsync(new Dictionary<string, string>
+                    {
+                        ["grant_type"] = "authorization_code",
+                        ["code"] = code,
+                        ["client_id"] = _options.ClientId!,
+                        ["code_verifier"] = verifier
+                    }, CancellationToken.None);
+                    var character = Save(tokens);
+                    await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab and go back to Claude.");
+                    return new LoginResult(true, $"Logged in as {character.Name} ({character.Scopes.Count} scopes).", character);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException)
+                {
+                    _logger.LogError(ex, "SSO token exchange failed");
+                    await Respond(ctx, 500, "Token exchange failed. See Claude for details.");
+                    return new LoginResult(false, $"Token exchange failed: {ex.Message}", null);
+                }
+            }
+        }
+        finally
+        {
+            try { listener.Stop(); listener.Close(); } catch { /* ignore */ }
+        }
+    }
+
+    private static async Task Respond(HttpListenerContext ctx, int status, string message)
+    {
+        var html = $"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>EVE login</title></head>" +
+                   $"<body style=\"font-family:sans-serif;background:#111;color:#ddd;padding:3em\"><h2>{message}</h2></body></html>";
+        var bytes = Encoding.UTF8.GetBytes(html);
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "text/html; charset=utf-8";
+        ctx.Response.ContentLength64 = bytes.Length;
+        await ctx.Response.OutputStream.WriteAsync(bytes);
+        ctx.Response.Close();
+    }
+
+    private bool TryOpenBrowser(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not open the browser");
+            return false;
+        }
+    }
+
+    // ---- tokens ----
+
+    /// <summary>Access token for a stored character, refreshed when it is about to expire.</summary>
+    public async Task<EsiAuth> GetAuthAsync(long characterId, CancellationToken ct)
+    {
+        lock (_accessTokens)
+        {
+            if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
+                return new EsiAuth(characterId, cached.Token);
+        }
+
+        await _refreshLock.WaitAsync(ct);
+        try
+        {
+            lock (_accessTokens)
+            {
+                if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
+                    return new EsiAuth(characterId, cached.Token);
+            }
+
+            var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
+                         ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
+            TokenResponse tokens;
+            try
+            {
+                tokens = await RequestTokenAsync(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["refresh_token"] = stored.RefreshToken,
+                    ["client_id"] = _options.ClientId ?? throw new SsoException("EveSso__ClientId is not set.")
+                }, ct);
+            }
+            catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
+            {
+                _store.Remove(characterId);
+                throw new SsoException($"The login for {stored.Name} was revoked or expired. Run eve_auth_login again.");
+            }
+            Save(tokens);
+            lock (_accessTokens)
+                return new EsiAuth(characterId, _accessTokens[characterId].Token);
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    public bool Logout(long characterId)
+    {
+        lock (_accessTokens)
+            _accessTokens.Remove(characterId);
+        return _store.Remove(characterId);
+    }
+
+    private StoredCharacter Save(TokenResponse tokens)
+    {
+        var claims = JwtClaims.Parse(tokens.AccessToken, _options.ClientId!);
+        var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
+        _store.Upsert(character);
+        lock (_accessTokens)
+            _accessTokens[claims.CharacterId] = (tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
+        return character;
+    }
+
+    private async Task<TokenResponse> RequestTokenAsync(Dictionary<string, string> form, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, TokenUrl) { Content = new FormUrlEncodedContent(form) };
+        using var response = await _http.SendAsync(request, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new SsoException($"SSO token endpoint returned {(int)response.StatusCode}: {(body.Length > 300 ? body[..300] : body)}");
+        return JsonSerializer.Deserialize<TokenResponse>(body) ?? throw new SsoException("Empty token response.");
+    }
+
+    private static string Base64Url(byte[] bytes)
+        => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private sealed class TokenResponse
+    {
+        [JsonPropertyName("access_token")] public string AccessToken { get; set; } = "";
+        [JsonPropertyName("refresh_token")] public string RefreshToken { get; set; } = "";
+        [JsonPropertyName("expires_in")] public int ExpiresIn { get; set; }
+    }
+}
+
+public sealed class SsoException(string message) : Exception(message);
+
+/// <summary>
+/// Claims read from an SSO access token. The token comes straight from the
+/// SSO token endpoint over TLS, so its signature is not re-verified here; we
+/// only sanity-check issuer, audience and subject before trusting the IDs.
+/// </summary>
+internal sealed record JwtClaims(long CharacterId, string Name, List<string> Scopes)
+{
+    public static JwtClaims Parse(string jwt, string clientId)
+    {
+        var parts = jwt.Split('.');
+        if (parts.Length != 3)
+            throw new SsoException("Access token is not a JWT.");
+        var payload = parts[1].Replace('-', '+').Replace('_', '/');
+        payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+        using var doc = JsonDocument.Parse(Convert.FromBase64String(payload));
+        var root = doc.RootElement;
+
+        var iss = root.TryGetProperty("iss", out var i) ? i.GetString() : null;
+        if (iss is not ("login.eveonline.com" or "https://login.eveonline.com"))
+            throw new SsoException($"Unexpected token issuer '{iss}'.");
+        if (root.TryGetProperty("aud", out var aud))
+        {
+            var audiences = aud.ValueKind == JsonValueKind.Array
+                ? aud.EnumerateArray().Select(a => a.GetString()).ToList()
+                : [aud.GetString()];
+            if (!audiences.Contains(clientId))
+                throw new SsoException("Token was issued for a different application.");
+        }
+
+        // sub: "CHARACTER:EVE:<id>"
+        var sub = root.GetProperty("sub").GetString() ?? "";
+        if (!sub.StartsWith("CHARACTER:EVE:", StringComparison.Ordinal) || !long.TryParse(sub[14..], out var id))
+            throw new SsoException($"Unexpected token subject '{sub}'.");
+
+        var scopes = new List<string>();
+        if (root.TryGetProperty("scp", out var scp))
+        {
+            if (scp.ValueKind == JsonValueKind.Array)
+                scopes.AddRange(scp.EnumerateArray().Select(s => s.GetString()!).Where(s => s is not null));
+            else if (scp.GetString() is { } single)
+                scopes.Add(single);
+        }
+        return new JwtClaims(id, root.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "", scopes);
+    }
+}

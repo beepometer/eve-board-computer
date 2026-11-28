@@ -61,10 +61,22 @@ public sealed class EsiClient : IDisposable
     /// GET that also reports ESI's X-Pages header (total pages for paginated
     /// routes; 1 when the route is not paginated). Data is null only for 404.
     /// </summary>
-    public async Task<EsiPage<T>> GetPageAsync<T>(string path, CancellationToken ct = default)
+    public Task<EsiPage<T>> GetPageAsync<T>(string path, CancellationToken ct = default)
+        => GetPageAsync<T>(path, null, ct);
+
+    /// <summary>Authenticated GET (character endpoints). Returns null data only for 404.</summary>
+    public async Task<T?> GetAsync<T>(string path, EsiAuth? auth, CancellationToken ct = default)
+        => (await GetPageAsync<T>(path, auth, ct)).Data;
+
+    /// <summary>
+    /// GET with optional SSO bearer token. Authenticated responses are cached
+    /// per character, so one character's data is never served to another.
+    /// </summary>
+    public async Task<EsiPage<T>> GetPageAsync<T>(string path, EsiAuth? auth, CancellationToken ct = default)
     {
         var url = AppendDatasource(path);
-        var cached = _cache.Get<CachedResponse>(url);
+        var cacheKey = auth is null ? url : $"{url}#char={auth.CharacterId}";
+        var cached = _cache.Get<CachedResponse>(cacheKey);
 
         // Honor Expires: ESI forbids re-requesting a resource before its cache expiry.
         if (cached?.Expires is { } expires && DateTimeOffset.UtcNow < expires)
@@ -78,6 +90,10 @@ public sealed class EsiClient : IDisposable
             await WaitIfErrorLimitExhaustedAsync(ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (auth is not null)
+            {
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
+            }
             if (cached?.ETag is not null)
             {
                 request.Headers.IfNoneMatch.ParseAdd(cached.ETag);
@@ -92,7 +108,7 @@ public sealed class EsiClient : IDisposable
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
                 var pages304 = ReadPages(response) ?? cached.Pages;
-                Cache(url, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
+                Cache(cacheKey, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
                 return new EsiPage<T>(JsonSerializer.Deserialize<T>(cached.Body, JsonOptions), pages304 ?? 1);
             }
 
@@ -115,7 +131,7 @@ public sealed class EsiClient : IDisposable
             var pages = ReadPages(response);
             if (etag is not null || expiry is not null)
             {
-                Cache(url, new CachedResponse(etag, body, expiry, pages));
+                Cache(cacheKey, new CachedResponse(etag, body, expiry, pages));
             }
 
             return new EsiPage<T>(JsonSerializer.Deserialize<T>(body, JsonOptions), pages ?? 1);
@@ -309,6 +325,9 @@ public sealed class EsiClient : IDisposable
 
     public void Dispose() => _cache.Dispose();
 }
+
+/// <summary>An SSO access token for one character.</summary>
+public sealed record EsiAuth(long CharacterId, string AccessToken);
 
 /// <summary>One ESI response plus the route's total page count (X-Pages).</summary>
 public sealed record EsiPage<T>(T? Data, int TotalPages);

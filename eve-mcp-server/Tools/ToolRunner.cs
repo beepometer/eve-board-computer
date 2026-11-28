@@ -53,6 +53,14 @@ internal static class ToolRunner
         {
             return $"Invalid parameter: {ex.Message}";
         }
+        catch (eve_mcp_server.Auth.SsoException ex)
+        {
+            return $"EVE login problem: {ex.Message}";
+        }
+        catch (InvalidOperationException ex) when (ex.Source == "eve-mcp-server")
+        {
+            return $"Cannot do that right now: {ex.Message}";
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return $"Could not read local file: {ex.Message}";
