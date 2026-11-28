@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using eve_mcp_server.Esi;
+using eve_mcp_server.Logs;
 using eve_mcp_server.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -40,5 +41,9 @@ builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<CharacterService>();
 builder.Services.AddSingleton<GameplayService>();
 builder.Services.AddSingleton<InfrastructureService>();
+
+// Local EVE client logs (read-only). Override the folder with EveLogs__Path.
+builder.Services.AddSingleton(builder.Configuration.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions());
+builder.Services.AddSingleton<EveLogService>();
 
 await builder.Build().RunAsync();

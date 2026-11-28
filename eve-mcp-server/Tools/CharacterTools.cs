@@ -47,10 +47,6 @@ public static class CharacterTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync(() => svc.GetCorporationAsync(corporationId, ct), "Corporation not found.");
 
-    [McpServerTool(Name = "eve_get_alliances"), Description("Get a list of all alliance IDs in EVE Online.")]
-    public static Task<string> GetAlliances(CharacterService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetAlliancesAsync(ct));
-
     [McpServerTool(Name = "eve_get_alliance"), Description("Get public information about an alliance (name, ticker, founding date, executor corporation).")]
     public static Task<string> GetAlliance(
         CharacterService svc,

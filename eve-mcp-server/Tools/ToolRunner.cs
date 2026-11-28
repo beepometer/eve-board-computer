@@ -53,5 +53,9 @@ internal static class ToolRunner
         {
             return $"Invalid parameter: {ex.Message}";
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"Could not read local file: {ex.Message}";
+        }
     }
 }

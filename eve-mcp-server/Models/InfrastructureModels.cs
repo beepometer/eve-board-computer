@@ -47,37 +47,96 @@ public sealed class CostIndex
     public double CostIndexValue { get; set; }
 }
 
-public sealed class SovereigntyMap
+/// <summary>GET /sovereignty/systems (compatibility date 2026-05-19+), which replaced /sovereignty/map and /sovereignty/structures.</summary>
+public sealed class SovereigntySystemsResponse
 {
-    [JsonPropertyName("system_id")]
-    public long SystemId { get; set; }
-
-    [JsonPropertyName("alliance_id")]
-    public long? AllianceId { get; set; }
-
-    [JsonPropertyName("corporation_id")]
-    public long? CorporationId { get; set; }
-
-    [JsonPropertyName("faction_id")]
-    public long? FactionId { get; set; }
+    [JsonPropertyName("solar_systems")]
+    public List<SovereigntySystem> SolarSystems { get; set; } = [];
 }
 
-public sealed class SovereigntyStructure
+public sealed class SovereigntySystem
+{
+    [JsonPropertyName("solar_system_id")]
+    public long SolarSystemId { get; set; }
+
+    [JsonPropertyName("claim")]
+    public SovereigntyClaim? Claim { get; set; }
+}
+
+/// <summary>Exactly one of Faction, Alliance or Unclaimed is set.</summary>
+public sealed class SovereigntyClaim
+{
+    [JsonPropertyName("faction")]
+    public SovereigntyFactionClaim? Faction { get; set; }
+
+    [JsonPropertyName("alliance")]
+    public SovereigntyAllianceClaim? Alliance { get; set; }
+
+    [JsonPropertyName("unclaimed")]
+    public bool? Unclaimed { get; set; }
+}
+
+public sealed class SovereigntyFactionClaim
+{
+    [JsonPropertyName("faction_id")]
+    public long FactionId { get; set; }
+}
+
+public sealed class SovereigntyAllianceClaim
 {
     [JsonPropertyName("alliance_id")]
     public long AllianceId { get; set; }
 
-    [JsonPropertyName("solar_system_id")]
-    public long SolarSystemId { get; set; }
+    [JsonPropertyName("corporation_id")]
+    public long? CorporationId { get; set; }
 
-    [JsonPropertyName("structure_id")]
-    public long StructureId { get; set; }
+    [JsonPropertyName("claimed_since")]
+    public DateTime? ClaimedSince { get; set; }
 
-    [JsonPropertyName("structure_type_id")]
-    public long StructureTypeId { get; set; }
+    [JsonPropertyName("is_capital_system")]
+    public bool? IsCapitalSystem { get; set; }
 
-    [JsonPropertyName("vulnerability_occupancy_level")]
-    public double? VulnerabilityOccupancyLevel { get; set; }
+    [JsonPropertyName("sovereignty_hub")]
+    public SovereigntyHub? SovereigntyHub { get; set; }
+
+    /// <summary>Development indices (military/industrial/strategic levels, ADM); kept raw as CCP extends it.</summary>
+    [JsonPropertyName("development")]
+    public System.Text.Json.JsonElement? Development { get; set; }
+}
+
+public sealed class SovereigntyHub
+{
+    [JsonPropertyName("id")]
+    public long Id { get; set; }
+
+    [JsonPropertyName("vulnerability_window")]
+    public VulnerabilityWindow? VulnerabilityWindow { get; set; }
+}
+
+public sealed class VulnerabilityWindow
+{
+    [JsonPropertyName("start")]
+    public DateTime Start { get; set; }
+
+    [JsonPropertyName("end")]
+    public DateTime End { get; set; }
+}
+
+/// <summary>POST /route/{origin}/{destination} request (compatibility date 2025-09-30+).</summary>
+public sealed class RouteRequest
+{
+    [JsonPropertyName("preference")]
+    public string Preference { get; set; } = "Shorter";
+
+    [JsonPropertyName("avoid_systems")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<long>? AvoidSystems { get; set; }
+}
+
+public sealed class RouteResponse
+{
+    [JsonPropertyName("route")]
+    public List<long> Route { get; set; } = [];
 }
 
 public sealed class InsurancePrice

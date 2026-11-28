@@ -8,6 +8,7 @@ public class InfrastructureToolsTests
 {
     private readonly InfrastructureService _svc;
     private readonly UniverseService _universe;
+    private readonly SearchService _search;
     private readonly MockHttpMessageHandler _handler;
 
     public InfrastructureToolsTests()
@@ -16,24 +17,25 @@ public class InfrastructureToolsTests
         _handler = handler;
         _svc = new InfrastructureService(client);
         _universe = new UniverseService(client);
+        _search = new SearchService(client);
     }
 
     [Fact]
     public async Task GetRoute_ReturnsNamedHopsWithSecurityBands()
     {
-        _handler.QueueJsonResponse(new[] { 30000142L, 30002813L });
+        _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
         _handler.QueueJsonResponse(new { system_id = 30000142, name = "Jita", security_status = 0.9459 });
         _handler.QueueJsonResponse(new { system_id = 30002813, name = "Tama", security_status = 0.3 });
 
         var result = await InfrastructureTools.GetRoute(_svc, _universe, 30000142, 30002813, "secure", "30000144", CancellationToken.None);
 
-        var uri = _handler.Requests[0].RequestUri!.ToString();
-        Assert.Contains("flag=secure", uri);
-        Assert.Contains("avoid=30000144", uri);
+        var body = _handler.RequestBodies[0]!;
+        Assert.Contains("\"preference\":\"Safer\"", body);
+        Assert.Contains("\"avoid_systems\":[30000144]", body);
         using var doc = JsonDocument.Parse(result);
         Assert.Equal(1, doc.RootElement.GetProperty("jumps").GetInt32());
-        Assert.Equal(1, doc.RootElement.GetProperty("highsec").GetInt32());
-        Assert.Equal(1, doc.RootElement.GetProperty("lowsec").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("highsec_systems").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("lowsec_systems").GetInt32());
         Assert.Equal("Tama", doc.RootElement.GetProperty("route")[1].GetProperty("name").GetString());
     }
 
@@ -67,40 +69,50 @@ public class InfrastructureToolsTests
         => Assert.Equal(expected, InfrastructureTools.SecurityBand(security));
 
     [Fact]
-    public async Task GetSovereigntyMap_FiltersBySystem()
+    public async Task GetSovereignty_FiltersBySystemAndNamesOwners()
     {
-        _handler.QueueJsonResponse(new[]
+        _handler.QueueJsonResponse(new
         {
-            new { system_id = 30000001, alliance_id = 99000001 },
-            new { system_id = 30000002, alliance_id = 99000002 }
+            solar_systems = new object[]
+            {
+                new { solar_system_id = 30000001, claim = new { faction = new { faction_id = 500007 } } },
+                new { solar_system_id = 30000208, claim = new { alliance = new { alliance_id = 99003581, sovereignty_hub = new { id = 1034510825648, vulnerability_window = new { start = "2026-11-29T09:30:00Z", end = "2026-11-29T12:30:00Z" } } } } }
+            }
         });
+        _handler.QueueJsonResponse(new[] { new { id = 99003581, name = "Fraternity.", category = "alliance" } });
 
-        var result = await InfrastructureTools.GetSovereigntyMap(_svc, "30000001", null, CancellationToken.None);
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, "30000208", null, CancellationToken.None);
 
-        Assert.Contains("30000001", result);
-        Assert.DoesNotContain("30000002", result);
+        Assert.Contains("Fraternity.", result);
+        Assert.Contains("\"owner\":\"alliance\"", result);
+        Assert.Contains("2026-11-29T09:30:00Z", result);
+        Assert.DoesNotContain("500007", result);
     }
 
     [Fact]
-    public async Task GetSovereigntyMap_ByAlliance_ReturnsCount()
+    public async Task GetSovereignty_ByAlliance_ReturnsCount()
     {
-        _handler.QueueJsonResponse(new[]
+        _handler.QueueJsonResponse(new
         {
-            new { system_id = 30000001, alliance_id = 99000001 },
-            new { system_id = 30000002, alliance_id = 99000001 },
-            new { system_id = 30000003, alliance_id = 99000002 }
+            solar_systems = new object[]
+            {
+                new { solar_system_id = 30000001, claim = new { alliance = new { alliance_id = 99000001 } } },
+                new { solar_system_id = 30000002, claim = new { alliance = new { alliance_id = 99000001 } } },
+                new { solar_system_id = 30000003, claim = new { alliance = new { alliance_id = 99000002 } } }
+            }
         });
+        _handler.QueueJsonResponse(Array.Empty<object>());
 
-        var result = await InfrastructureTools.GetSovereigntyMap(_svc, null, 99000001, CancellationToken.None);
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, null, 99000001, CancellationToken.None);
 
         using var doc = JsonDocument.Parse(result);
         Assert.Equal(2, doc.RootElement.GetProperty("systems_held").GetInt32());
     }
 
     [Fact]
-    public async Task GetSovereigntyMap_WithoutFilter_IsRejectedWithoutHttpCall()
+    public async Task GetSovereignty_WithoutFilter_IsRejectedWithoutHttpCall()
     {
-        var result = await InfrastructureTools.GetSovereigntyMap(_svc, null, null, CancellationToken.None);
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, null, null, CancellationToken.None);
 
         Assert.StartsWith("Invalid parameter", result);
         Assert.Empty(_handler.Requests);

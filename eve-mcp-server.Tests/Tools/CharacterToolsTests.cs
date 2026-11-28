@@ -102,16 +102,6 @@ public class CharacterToolsTests
     }
 
     [Fact]
-    public async Task GetAlliances_ReturnsAllianceIds()
-    {
-        _handler.QueueJsonResponse(new[] { 99000001L, 99000002L });
-
-        var result = await CharacterTools.GetAlliances(_svc, CancellationToken.None);
-
-        Assert.Contains("99000001", result);
-    }
-
-    [Fact]
     public async Task GetAlliance_ReturnsAllianceJson()
     {
         _handler.QueueJsonResponse(new { name = "Test Alliance", ticker = "TALI" });

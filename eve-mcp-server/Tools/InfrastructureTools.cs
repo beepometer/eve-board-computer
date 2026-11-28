@@ -56,16 +56,32 @@ public static class InfrastructureTools
             {
                 flag,
                 jumps = Math.Max(0, hops.Count - 1),
-                highsec = hops.Count(h => h.band == "high"),
-                lowsec = hops.Count(h => h.band == "low"),
-                nullsec = hops.Count(h => h.band == "null"),
+                // Counts of systems on the route, origin and destination included
+                highsec_systems = hops.Count(h => h.band == "high"),
+                lowsec_systems = hops.Count(h => h.band == "low"),
+                nullsec_systems = hops.Count(h => h.band == "null"),
                 route = hops
             };
         }, "Could not calculate route (no path, or a system ID is wrong).");
 
-    [McpServerTool(Name = "eve_get_industry_facilities"), Description("Get public industry facilities that can be used for manufacturing, research, etc.")]
-    public static Task<string> GetIndustryFacilities(InfrastructureService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetIndustryFacilitiesAsync(ct));
+    [McpServerTool(Name = "eve_get_industry_facilities"), Description("Public (NPC station) industry facilities in a region or in given solar systems.")]
+    public static Task<string> GetIndustryFacilities(
+        InfrastructureService svc,
+        [Description("Optional: region ID")] long? regionId = null,
+        [Description("Optional: comma-separated solar system IDs, max 100")] string? systemIds = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync(async () =>
+        {
+            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 100);
+            if (ids.Count == 0 && regionId is null)
+                throw new ArgumentException("Give regionId and/or systemIds (the full list is ~250 KB).");
+            var wanted = ids.ToHashSet();
+            return (await svc.GetIndustryFacilitiesAsync(ct) ?? [])
+                .Where(f => (regionId is null || f.RegionId == regionId)
+                            && (wanted.Count == 0 || wanted.Contains(f.SolarSystemId)))
+                .Take(300)
+                .ToList();
+        });
 
     [McpServerTool(Name = "eve_get_industry_systems"), Description("Industry cost indices (job cost multiplier per activity: manufacturing, research, copying, invention, reaction) for the given solar systems.")]
     public static Task<string> GetIndustrySystems(
@@ -81,9 +97,10 @@ public static class InfrastructureTools
             return (await svc.GetIndustrySystemsAsync(ct) ?? []).Where(s => wanted.Contains(s.SolarSystemId)).ToList();
         });
 
-    [McpServerTool(Name = "eve_get_sovereignty_map"), Description("Who holds sovereignty: filter by solar systems and/or an alliance. With allianceId only, returns that alliance's system count and IDs.")]
-    public static Task<string> GetSovereigntyMap(
+    [McpServerTool(Name = "eve_get_sovereignty"), Description("Sovereignty per solar system: owning alliance/corp or NPC faction (or unclaimed), claim date, capital system, sovereignty hub with its vulnerability window, and development levels (military/industrial/strategic, defense multiplier). Filter by systems; with allianceId only, returns that alliance's holdings.")]
+    public static Task<string> GetSovereignty(
         InfrastructureService svc,
+        SearchService search,
         [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
         [Description("Optional: alliance ID, to list the systems it holds")] long? allianceId = null,
         CancellationToken ct = default)
@@ -91,34 +108,60 @@ public static class InfrastructureTools
         {
             var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
             if (ids.Count == 0 && allianceId is null)
-                throw new ArgumentException("Give systemIds and/or allianceId (the full map is ~400 KB).");
+                throw new ArgumentException("Give systemIds and/or allianceId (the full list is ~5,500 systems).");
             var wanted = ids.ToHashSet();
-            var rows = (await svc.GetSovereigntyMapAsync(ct) ?? [])
-                .Where(s => (wanted.Count == 0 || wanted.Contains(s.SystemId))
-                            && (allianceId is null || s.AllianceId == allianceId))
-                .ToList();
-            if (ids.Count == 0)
-                return new { alliance_id = allianceId, systems_held = rows.Count, system_ids = rows.Select(r => r.SystemId).ToList() };
-            return rows;
-        });
-
-    [McpServerTool(Name = "eve_get_sovereignty_structures"), Description("Sovereignty structures (TCUs, IHubs) with vulnerability (ADM) levels, filtered by alliance and/or solar systems.")]
-    public static Task<string> GetSovereigntyStructures(
-        InfrastructureService svc,
-        [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
-        [Description("Optional: alliance ID")] long? allianceId = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
-            if (ids.Count == 0 && allianceId is null)
-                throw new ArgumentException("Give systemIds and/or allianceId (the full list is ~640 KB).");
-            var wanted = ids.ToHashSet();
-            return (await svc.GetSovereigntyStructuresAsync(ct) ?? [])
+            var rows = (await svc.GetSovereigntySystemsAsync(ct) ?? [])
                 .Where(s => (wanted.Count == 0 || wanted.Contains(s.SolarSystemId))
-                            && (allianceId is null || s.AllianceId == allianceId))
-                .Take(500)
+                            && (allianceId is null || s.Claim?.Alliance?.AllianceId == allianceId))
                 .ToList();
+
+            var names = await search.TryGetNamesAsync(rows.SelectMany(r => new long?[]
+            {
+                r.SolarSystemId, r.Claim?.Alliance?.AllianceId, r.Claim?.Faction?.FactionId
+            }.OfType<long>()), ct);
+
+            object Row(Models.SovereigntySystem s)
+            {
+                var a = s.Claim?.Alliance;
+                var f = s.Claim?.Faction;
+                return new
+                {
+                    system_id = s.SolarSystemId,
+                    system = names.GetValueOrDefault(s.SolarSystemId),
+                    owner = a is not null ? "alliance" : f is not null ? "faction" : "unclaimed",
+                    alliance_id = a?.AllianceId,
+                    alliance = a is null ? null : names.GetValueOrDefault(a.AllianceId),
+                    corporation_id = a?.CorporationId,
+                    faction_id = f?.FactionId,
+                    faction = f is null ? null : names.GetValueOrDefault(f.FactionId),
+                    claimed_since = a?.ClaimedSince,
+                    capital = a?.IsCapitalSystem == true ? true : (bool?)null,
+                    hub_id = a?.SovereigntyHub?.Id,
+                    vulnerable_from = a?.SovereigntyHub?.VulnerabilityWindow?.Start,
+                    vulnerable_until = a?.SovereigntyHub?.VulnerabilityWindow?.End,
+                    development = a?.Development
+                };
+            }
+
+            if (ids.Count == 0)
+            {
+                // Holdings overview stays compact (~40 bytes/system); details via systemIds
+                return new
+                {
+                    alliance_id = allianceId,
+                    alliance = names.GetValueOrDefault(allianceId!.Value),
+                    systems_held = rows.Count,
+                    capital = rows.Where(r => r.Claim?.Alliance?.IsCapitalSystem == true)
+                        .Select(r => names.GetValueOrDefault(r.SolarSystemId) ?? r.SolarSystemId.ToString()).FirstOrDefault(),
+                    systems = rows.Take(500).Select(r => new
+                    {
+                        id = r.SolarSystemId,
+                        name = names.GetValueOrDefault(r.SolarSystemId)
+                    }).ToList(),
+                    note = "pass systemIds for hub, vulnerability window and development details"
+                };
+            }
+            return rows.Select(Row).ToList();
         });
 
     [McpServerTool(Name = "eve_get_dogma_attribute"), Description("Get details about a specific dogma attribute (name, description, default value, high/low is good, etc.).")]

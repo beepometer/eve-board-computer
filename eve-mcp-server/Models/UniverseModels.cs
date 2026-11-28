@@ -404,7 +404,7 @@ public sealed class Bloodline
     public long CorporationId { get; set; }
 
     [JsonPropertyName("ship_type_id")]
-    public long ShipTypeId { get; set; }
+    public long? ShipTypeId { get; set; }
 
     [JsonPropertyName("charisma")]
     public int Charisma { get; set; }

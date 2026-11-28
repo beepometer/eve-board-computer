@@ -56,3 +56,5 @@ lcov.info
 ## Misc
 *.log
 *.tmp
+
+publish/

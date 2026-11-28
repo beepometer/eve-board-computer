@@ -18,10 +18,14 @@ public class InfrastructureServiceTests
     [Fact]
     public async Task GetRouteAsync_ReturnsSystemIds()
     {
-        _handler.QueueJsonResponse(new[] { 30000142L, 30000144L, 30000148L });
+        _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30000144L, 30000148L } });
 
         var result = await _svc.GetRouteAsync(30000142, 30000148);
 
+        Assert.Equal(HttpMethod.Post, _handler.LastRequest.Method);
+        var body = _handler.RequestBodies[^1]!;
+        Assert.Contains("\"preference\":\"Shorter\"", body);
+        Assert.DoesNotContain("avoid_systems", body);
         Assert.NotNull(result);
         Assert.Equal(3, result.Count);
         Assert.Equal(30000142L, result[0]);
@@ -58,18 +62,25 @@ public class InfrastructureServiceTests
     }
 
     [Fact]
-    public async Task GetSovereigntyMapAsync_ReturnsSovMap()
+    public async Task GetSovereigntySystemsAsync_ParsesClaimVariants()
     {
-        var sovMap = new[]
+        _handler.QueueJsonResponse(new
         {
-            new { system_id = 30000001, alliance_id = 99000001 }
-        };
-        _handler.QueueJsonResponse(sovMap);
+            solar_systems = new object[]
+            {
+                new { solar_system_id = 30000001, claim = new { faction = new { faction_id = 500007 } } },
+                new { solar_system_id = 30000208, claim = new { alliance = new { alliance_id = 99003581, corporation_id = 98599770 } } },
+                new { solar_system_id = 30000300, claim = new { unclaimed = true } }
+            }
+        });
 
-        var result = await _svc.GetSovereigntyMapAsync();
+        var result = await _svc.GetSovereigntySystemsAsync();
 
         Assert.NotNull(result);
-        Assert.Single(result);
+        Assert.Contains("/sovereignty/systems", _handler.LastRequest.RequestUri!.ToString());
+        Assert.Equal(500007, result[0].Claim!.Faction!.FactionId);
+        Assert.Equal(99003581, result[1].Claim!.Alliance!.AllianceId);
+        Assert.True(result[2].Claim!.Unclaimed);
     }
 
     [Fact]

@@ -48,7 +48,17 @@ public static class GameplayTools
     public static Task<string> GetIncursions(GameplayService svc, CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetIncursionsAsync(ct));
 
-    [McpServerTool(Name = "eve_get_insurance_prices"), Description("Get insurance prices for all ship types including payout levels.")]
-    public static Task<string> GetInsurancePrices(GameplayService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetInsurancePricesAsync(ct));
+    [McpServerTool(Name = "eve_get_insurance_prices"), Description("Insurance cost and payout per level (Basic → Platinum) for the given ship types.")]
+    public static Task<string> GetInsurancePrices(
+        GameplayService svc,
+        [Description("Comma-separated ship type IDs, max 50")] string typeIds,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync(async () =>
+        {
+            var ids = ToolRunner.ParseIds(typeIds, nameof(typeIds), 50);
+            if (ids.Count == 0)
+                throw new ArgumentException("typeIds is required (the full list is ~200 KB).", nameof(typeIds));
+            var wanted = ids.ToHashSet();
+            return (await svc.GetInsurancePricesAsync(ct) ?? []).Where(p => wanted.Contains(p.TypeId)).ToList();
+        });
 }

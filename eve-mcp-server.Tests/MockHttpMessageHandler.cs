@@ -13,8 +13,13 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     private readonly Queue<HttpResponseMessage> _responses = new();
     private readonly List<HttpRequestMessage> _requests = new();
 
+    private readonly List<string?> _bodies = new();
+
     public IReadOnlyList<HttpRequestMessage> Requests => _requests;
     public HttpRequestMessage LastRequest => _requests[^1];
+
+    /// <summary>Request bodies captured at send time (the client disposes requests afterwards).</summary>
+    public IReadOnlyList<string?> RequestBodies => _bodies;
 
     /// <summary>Queue a response to be returned on the next SendAsync call.</summary>
     public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null, int? pages = null)
@@ -101,6 +106,7 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         _requests.Add(request);
+        _bodies.Add(request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult());
         if (_responses.Count == 0)
             throw new InvalidOperationException($"No queued response for {request.Method} {request.RequestUri}");
         return Task.FromResult(_responses.Dequeue());
