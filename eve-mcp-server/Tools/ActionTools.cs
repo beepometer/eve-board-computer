@@ -32,7 +32,7 @@ public static class ActionTools
 
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
-        SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct)
+        SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
     {
         var list = names.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var result = new Dictionary<string, (long, string)>(StringComparer.OrdinalIgnoreCase);
@@ -47,6 +47,17 @@ public static class ActionTools
             {
                 foreach (var p in pairs ?? [])
                     result.TryAdd(p.Name, (p.Id, cat));
+            }
+            // A name can exist in several categories (there is a character called "Jita"):
+            // windows/destinations want places and items first, mail/contacts/fleet want people first
+            if (placesFirst)
+            {
+                Take(r?.Systems, "solar_system");
+                Take(r?.Stations, "station");
+                Take(r?.InventoryTypes, "inventory_type");
+                Take(r?.Regions, "region");
+                Take(r?.Constellations, "constellation");
+                Take(r?.Factions, "faction");
             }
             Take(r?.Characters, "character");
             Take(r?.Corporations, "corporation");
@@ -87,7 +98,7 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var sde = await TrySde(sdeService, ct);
-            var hit = (await ResolveAsync(search, sde, [destination], ct)).Values.FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
+            var hit = (await ResolveAsync(search, sde, [destination], ct, placesFirst: true)).Values.FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
             if (hit.Id == 0)
                 throw new ArgumentException($"Unknown destination '{destination}'.", nameof(destination));
             var clear = !addWaypoint;
@@ -97,7 +108,7 @@ public static class ActionTools
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name };
         });
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corp, alliance, item, system, station…), or 'contract' (by contract ID). The character must be in game.")]
+    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a system, station, item, corp, alliance, character…), or 'contract' (by contract ID). The character must be in game AND the EVE window must have focus, otherwise the client ignores it silently. Names prefer places/items over same-named characters.")]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
@@ -114,7 +125,7 @@ public static class ActionTools
             else
             {
                 var sde = await TrySde(sdeService, ct);
-                var hits = await ResolveAsync(search, sde, [target], ct);
+                var hits = await ResolveAsync(search, sde, [target], ct, placesFirst: true);
                 var hit = w == "market" ? hits.Values.FirstOrDefault(v => v.Category is "inventory_type" or "id") : hits.Values.FirstOrDefault();
                 if (hit.Id == 0 && w == "market" && sde is not null && new SkillPlanner(sde).FindType(target) is { } t)
                     hit = (t.Id, "inventory_type");
