@@ -108,7 +108,7 @@ public static class ActionTools
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name };
         });
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a system, station, item, corp, alliance, character…), or 'contract' (by contract ID). The character must be in game AND the EVE window must have focus, otherwise the client ignores it silently. Names prefer places/items over same-named characters.")]
+    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
@@ -125,8 +125,13 @@ public static class ActionTools
             else
             {
                 var sde = await TrySde(sdeService, ct);
-                var hits = await ResolveAsync(search, sde, [target], ct, placesFirst: true);
-                var hit = w == "market" ? hits.Values.FirstOrDefault(v => v.Category is "inventory_type" or "id") : hits.Values.FirstOrDefault();
+                // Market wants items; CCP's info window only opens for characters, corporations and alliances
+                var hits = await ResolveAsync(search, sde, [target], ct, placesFirst: w == "market");
+                var hit = w == "market"
+                    ? hits.Values.FirstOrDefault(v => v.Category is "inventory_type" or "id")
+                    : hits.Values.FirstOrDefault(v => v.Category is "character" or "corporation" or "alliance" or "id");
+                if (hit.Id == 0 && w == "info" && hits.Count > 0)
+                    throw new ArgumentException($"'{target}' is a {hits.Values.First().Category}: the game's API only opens info windows for characters, corporations and alliances.");
                 if (hit.Id == 0 && w == "market" && sde is not null && new SkillPlanner(sde).FindType(target) is { } t)
                     hit = (t.Id, "inventory_type");
                 id = hit.Id != 0 ? hit.Id : throw new ArgumentException($"Unknown '{target}'.", nameof(target));
