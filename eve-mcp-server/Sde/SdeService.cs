@@ -30,6 +30,8 @@ public sealed record SdeTypeList(string Name, List<long> Types, List<long> Group
 /// <summary>Skill → required level per certificate grade (basic, standard, improved, advanced, elite).</summary>
 public sealed record SdeCertificate(string Name, Dictionary<long, int[]> Skills);
 public sealed record SdeMaterial(long TypeId, long Quantity);
+/// <summary>A wormhole type: code (e.g. "H296"), destination class, lifetime, mass limits.</summary>
+public sealed record SdeWormhole(string Code, int TargetClass, double LifetimeHours, double TotalMass, double JumpMass, double MassRegen);
 /// <summary>Manufacturing recipe: blueprint, inputs per run, output per run, seconds per run.</summary>
 public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials, long ProductQuantity, int Seconds);
 
@@ -37,7 +39,7 @@ public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials,
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 7;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -54,6 +56,10 @@ public sealed class SdeLite
     public Dictionary<long, int> PortionSizes { get; set; } = [];
     /// <summary>Product type → its manufacturing blueprint.</summary>
     public Dictionary<long, SdeBlueprint> ManufacturedBy { get; set; } = [];
+    public Dictionary<long, SdeWormhole> Wormholes { get; set; } = [];
+    /// <summary>Wormhole class per region / constellation (constellation wins). 1-6 C1-C6, 7 HS, 8 LS, 9 NS, 12 Thera, 13 shattered, 14-18 Drifter, 25 Pochven.</summary>
+    public Dictionary<long, int> RegionWormholeClass { get; set; } = [];
+    public Dictionary<long, int> ConstellationWormholeClass { get; set; } = [];
     public Dictionary<long, SdeType> Types { get; set; } = [];
     public Dictionary<long, SdeGroup> Groups { get; set; } = [];
     public Dictionary<long, string> Categories { get; set; } = [];
@@ -206,6 +212,7 @@ public sealed class SdeService
                 d.PortionSizes[Key(r)] = (int)portion;
         }
 
+        var wormholeValues = new Dictionary<long, Dictionary<int, double>>();
         foreach (var r in Rows("typeDogma.jsonl"))
         {
             if (!r.TryGetProperty("dogmaAttributes", out var attrs))
@@ -221,12 +228,24 @@ public sealed class SdeService
             var id = Key(r);
             if (reqs.Count > 0)
                 d.Requirements[id] = reqs;
+            // Wormhole types (group 988): destination class 1381, lifetime 1382 (min), mass 1383, regen 1384, jump mass 1385
+            if (d.Types.TryGetValue(id, out var wt) && wt.GroupId == 988)
+                wormholeValues[id] = values;
             int[] bonus = [(int)values.GetValueOrDefault(175), (int)values.GetValueOrDefault(176), (int)values.GetValueOrDefault(177),
                 (int)values.GetValueOrDefault(178), (int)values.GetValueOrDefault(179)];
             if (bonus.Any(b => b != 0))
                 d.ImplantBonuses[id] = bonus;
             if (values.TryGetValue(SkillRank, out var rank) && values.ContainsKey(PrimaryAttribute))
                 d.Skills[id] = new SdeSkill((int)rank, (int)values[PrimaryAttribute], (int)values.GetValueOrDefault(SecondaryAttribute));
+        }
+
+        // Wormhole types (group 988): destination class 1381, lifetime 1382 (min), mass 1383, regen 1384, jump mass 1385.
+        // Some (K162, the exit side) have no dogma row at all: their destination is unknown (0).
+        foreach (var (id, t) in d.Types.Where(kv => kv.Value.GroupId == 988 && kv.Value.Name.StartsWith("Wormhole ")))
+        {
+            var v = wormholeValues.GetValueOrDefault(id) ?? [];
+            d.Wormholes[id] = new SdeWormhole(t.Name.Replace("Wormhole ", ""), (int)v.GetValueOrDefault(1381),
+                v.GetValueOrDefault(1382) / 60.0, v.GetValueOrDefault(1383), v.GetValueOrDefault(1385), v.GetValueOrDefault(1384));
         }
 
         // All four Alpha grades are identical today; take the maximum per skill to be safe
@@ -239,7 +258,14 @@ public sealed class SdeService
             }
 
         foreach (var r in Rows("mapRegions.jsonl"))
+        {
             d.RegionNames[Key(r)] = En(r, "name");
+            if (L(r, "wormholeClassID") is > 0 and var wc)
+                d.RegionWormholeClass[Key(r)] = (int)wc;
+        }
+        foreach (var r in Rows("mapConstellations.jsonl"))
+            if (L(r, "wormholeClassID") is > 0 and var wc)
+                d.ConstellationWormholeClass[Key(r)] = (int)wc;
         foreach (var r in Rows("mapSolarSystems.jsonl"))
             d.Systems[Key(r)] = new SdeSystem(En(r, "name"), r.TryGetProperty("securityStatus", out var sec) ? sec.GetDouble() : 0,
                 L(r, "regionID"), L(r, "constellationID"));

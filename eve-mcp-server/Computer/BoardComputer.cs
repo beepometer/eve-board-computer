@@ -43,6 +43,13 @@ public sealed class ComputerConfig
     public bool Watchers { get; set; } = true;
     /// <summary>Character to follow (name); default the only logged-in one.</summary>
     public string? Character { get; set; }
+    /// <summary>Your own KOS list: pilot, corporation or alliance names (case-insensitive).</summary>
+    public List<string> RedList { get; set; } = [];
+    /// <summary>Show the always-on-top intel overlay.</summary>
+    public bool Overlay { get; set; } = false;
+    /// <summary>top-left, top-right, bottom-left, bottom-right</summary>
+    public string OverlayCorner { get; set; } = "top-right";
+    public double OverlayOpacity { get; set; } = 0.82;
 }
 
 public sealed record Alert(DateTime Time, int Priority, string Kind, string Text);
@@ -72,6 +79,7 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly UniverseService _universe;
     private readonly ILogger<BoardComputer> _logger;
     private readonly ComputerOptions _options;
+    private readonly HistoryStore _history;
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
@@ -89,10 +97,13 @@ public sealed partial class BoardComputer : BackgroundService
     private long _killSequence;
     private int _killsSeen;
     private DateTime _started = DateTime.UtcNow;
+    private long _shipTypeId;
+    private Overlay? _overlay;
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
-        UniverseService universe, ComputerOptions options, ILogger<BoardComputer> logger)
+        UniverseService universe, ComputerOptions options, HistoryStore history, ILogger<BoardComputer> logger)
     {
+        _history = history;
         _sso = sso;
         _me = me;
         _sdeService = sdeService;
@@ -124,6 +135,7 @@ public sealed partial class BoardComputer : BackgroundService
         combat_alerts = _config.CombatAlerts,
         watchers = _config.Watchers,
         alert_log = AlertLogPath,
+        overlay = _overlay?.Running == true ? $"on ({_config.OverlayCorner})" : "off",
         last_alerts = Recent(5)
     };
 
@@ -140,6 +152,7 @@ public sealed partial class BoardComputer : BackgroundService
             change(_config);
             SaveConfig(_config);
         }
+        UpdateOverlay();
         if (_sde is not null && _systemId != 0)
             _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
     }
@@ -200,6 +213,44 @@ public sealed partial class BoardComputer : BackgroundService
             _speech.Writer.TryWrite((speech ?? text, priority, kind));
     }
 
+    /// <summary>Start or stop the overlay to match the config (only the active instance shows it).</summary>
+    private void UpdateOverlay()
+    {
+        if (!_active || !OperatingSystem.IsWindows()) return;
+        if (_config.Overlay)
+        {
+            _overlay ??= new Overlay(OverlaySnapshot, () => _config);
+            _overlay.Start();
+        }
+        else
+        {
+            _overlay?.Stop();
+            _overlay = null;
+        }
+    }
+
+    private OverlayState OverlaySnapshot()
+    {
+        var since = DateTime.UtcNow.AddMinutes(-15);
+        List<Alert> recent;
+        lock (_lock) recent = _alerts.TakeLast(12).ToList();
+        var kills = recent.Where(a => a.Kind == "kill" && a.Time >= since).ToList();
+        List<Alert> all;
+        lock (_lock) all = _alerts.Where(a => a.Time >= since).ToList();
+        var nearbyKills = all.Where(a => a.Kind == "kill").ToList();
+        var intel = all.LastOrDefault(a => a.Kind == "intel");
+        var sys = _sde?.Systems.GetValueOrDefault(_systemId);
+        string? LastKill(Alert? a)
+        {
+            if (a is null) return null;
+            var m = Regex.Match(a.Text, @"Kill (.+?) in (.+?):");
+            return m.Success ? $"{m.Groups[2].Value} ({m.Groups[1].Value})" : null;
+        }
+        return new OverlayState(sys?.Name, sys is null ? null : Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
+            _sde?.Types.GetValueOrDefault(_shipTypeId)?.Name, _online, nearbyKills.Count, LastKill(nearbyKills.LastOrDefault()),
+            intel?.Text, recent.Where(a => a.Kind != "kill" || a.Priority >= 1).TakeLast(4).ToList());
+    }
+
     private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
 
     // ---- main loop ----
@@ -231,6 +282,8 @@ public sealed partial class BoardComputer : BackgroundService
         _active = true;
         _started = DateTime.UtcNow;
         _logger.LogInformation("Board computer: active");
+        UpdateOverlay();
+        stop.Register(() => _overlay?.Stop());
 
         try { _sde = await _sdeService.GetAsync(stop); }
         catch (Exception ex) when (ex is ArgumentException or IOException)
@@ -379,6 +432,8 @@ public sealed partial class BoardComputer : BackgroundService
                     }
                     if (_online)
                     {
+                        var shipNow = await _me.GetAsync<CharShip>(who, "ship", stop);
+                        if (shipNow is not null) _shipTypeId = shipNow.ShipTypeId;
                         var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
                         if (loc is not null && loc.SolarSystemId != _systemId)
                         {
@@ -669,6 +724,10 @@ public sealed partial class BoardComputer : BackgroundService
 
     private async Task Watch(StoredCharacter who, bool first, int round, CancellationToken stop)
     {
+        // Long-term history: hourly snapshot + journal merge
+        if (_history.LastSnapshot(who.CharacterId) is not { } lastSnap || lastSnap < DateTime.UtcNow.AddMinutes(-55))
+            await HistoryStore.CaptureAsync(_history, _me, who, stop);
+
         string Name(long id) => _sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
 
         // Skill queue

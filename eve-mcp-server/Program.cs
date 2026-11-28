@@ -29,7 +29,8 @@ if (!computerOnly)
     builder.Services
         .AddMcpServer()
         .WithStdioServerTransport()
-        .WithToolsFromAssembly();
+        .WithToolsFromAssembly()
+        .WithPromptsFromAssembly();
 }
 
 // Overridable via appsettings.json or ESI__* environment variables
@@ -98,6 +99,7 @@ builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpC
 
 // Board computer: background intel engine with voice (one active instance per Windows session)
 builder.Services.AddSingleton(builder.Configuration.GetSection("Computer").Get<eve_mcp_server.Computer.ComputerOptions>() ?? new eve_mcp_server.Computer.ComputerOptions());
+builder.Services.AddSingleton<eve_mcp_server.Computer.HistoryStore>();
 builder.Services.AddSingleton<eve_mcp_server.Computer.BoardComputer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<eve_mcp_server.Computer.BoardComputer>());
 

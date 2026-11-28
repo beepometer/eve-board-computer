@@ -25,6 +25,8 @@ public static partial class IntelTools
         CharacterDataService me,
         ZkillClient zkill,
         SdeService sdeService,
+        Esi.EsiClient esi,
+        Computer.BoardComputer computer,
         [Description("Pilot names, one per line (Local copy-paste) or comma-separated")] string pilots,
         [Description("Optional: your character (for contacts/standings)")] string? character = null,
         CancellationToken ct = default)
@@ -62,7 +64,17 @@ public static partial class IntelTools
                 var standing = new long?[] { p.Id, a?.CorporationId, a?.AllianceId }.OfType<long>()
                     .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs);
                 var friendly = a is not null && (a.CorporationId == myCorp || (myAlliance != 0 && a.AllianceId == myAlliance));
-                rows.Add(new PilotRow(p.Id, p.Name, a?.CorporationId, a?.AllianceId, standing, friendly));
+                var row = new PilotRow(p.Id, p.Name, a?.CorporationId, a?.AllianceId, standing, friendly);
+                var red = computer.Config.RedList;
+                if (red.Count > 0)
+                {
+                    var corpName = a?.CorporationId is { } cid ? groupNames.GetValueOrDefault(cid) : null;
+                    var allianceName = a?.AllianceId is { } aid ? groupNames.GetValueOrDefault(aid) : null;
+                    row.RedListed = red.Any(r => r.Equals(p.Name, StringComparison.OrdinalIgnoreCase)
+                                                 || r.Equals(corpName, StringComparison.OrdinalIgnoreCase)
+                                                 || r.Equals(allianceName, StringComparison.OrdinalIgnoreCase));
+                }
+                rows.Add(row);
             }
 
             // zKillboard detail for the pilots that are not friendly, most suspicious first
@@ -76,6 +88,20 @@ public static partial class IntelTools
                     detailed++;
                 }
                 catch (HttpRequestException) { /* zKill unavailable for this pilot */ }
+                try
+                {
+                    // Public character sheet and corp history: age (cyno alts), sec status (flashy), corp hopping
+                    var info = await esi.GetAsync<Models.CharacterPublicInfo>($"/characters/{r.Id}/", ct);
+                    if (info is not null)
+                    {
+                        r.AgeDays = (int)(DateTime.UtcNow - info.Birthday).TotalDays;
+                        r.SecStatus ??= info.SecurityStatus is { } ss ? Math.Round(ss, 1) : null;
+                    }
+                    var history = await esi.GetAsync<List<CorpHistoryRow>>($"/characters/{r.Id}/corporationhistory", ct) ?? [];
+                    r.CorpsLast90d = history.Count(h => h.StartDate > DateTime.UtcNow.AddDays(-90));
+                    r.CorpsTotal = history.Count;
+                }
+                catch (Esi.EsiApiException) { /* public data unavailable */ }
             }
 
             var ordered = rows.OrderByDescending(r => r.ThreatScore).ThenBy(r => r.Name).ToList();
@@ -93,6 +119,10 @@ public static partial class IntelTools
                 {
                     name = r.Name,
                     threat = r.Threat,
+                    score = r.Score,
+                    flags = r.Flags.Count > 0 ? r.Flags : null,
+                    age_days = r.AgeDays,
+                    corps_last_90d = r.CorpsLast90d,
                     corp = r.CorporationId is { } c ? groupNames.GetValueOrDefault(c) : null,
                     alliance = r.AllianceId is { } al ? groupNames.GetValueOrDefault(al) : null,
                     your_standing = r.Standing != 0 ? r.Standing : (double?)null,
@@ -108,7 +138,7 @@ public static partial class IntelTools
                     zkillboard = $"https://zkillboard.com/character/{r.Id}/"
                 }).ToList(),
                 zkill_checked = detailed,
-                note = "threat: kills in the last 7 days × danger ratio; 'cyno/cloaky/tackle' tags come from recent ships. Friendly = your corp/alliance or positive standing."
+                note = "score 1-10 combines zKill activity (7-day kills, danger ratio), your red list and standings, flashy security, cyno/cloaky/tackle ships, character age and corp hopping. Friendly = your corp/alliance or positive standing."
             };
         });
 
@@ -125,19 +155,65 @@ public static partial class IntelTools
         public int? Gang { get; private set; }
         public int? SoloKills { get; private set; }
         public int? Lost { get; private set; }
-        public double? SecStatus { get; private set; }
+        public double? SecStatus { get; set; }
         public string? Timezone { get; private set; }
         public List<string>? RecentShips { get; private set; }
         public List<string> Tags { get; } = [];
 
-        public double ThreatScore => Friendly || Standing > 0 ? -1 : (Kills7d ?? 0) * ((Danger ?? 50) / 100.0) + (Standing < 0 ? 20 : 0);
+        public bool RedListed { get; set; }
+        public int? AgeDays { get; set; }
+        public int? CorpsLast90d { get; set; }
+        public int? CorpsTotal { get; set; }
+        public List<string> RecentGroups { get; } = [];
 
-        public string Threat => Friendly || Standing > 0 ? "friendly"
-            : Kills7d is null ? (Standing < 0 ? "red (no zKill data)" : "unknown")
-            : ThreatScore >= 40 ? "very dangerous"
-            : ThreatScore >= 10 ? "dangerous"
-            : Kills7d > 0 ? "active"
-            : "quiet";
+        /// <summary>Flags that explain the score.</summary>
+        public List<string> Flags
+        {
+            get
+            {
+                var f = new List<string>();
+                if (RedListed) f.Add("RED LIST");
+                if (Standing < 0) f.Add($"negative standing {Standing:0.#}");
+                if (SecStatus <= -5) f.Add("flashy (sec ≤ -5)");
+                if (AgeDays < 30) f.Add($"new character ({AgeDays} d): possible cyno/scout alt");
+                if (CorpsLast90d >= 4) f.Add($"corp hopping ({CorpsLast90d} corps in 90 d)");
+                if (RecentGroups.Any(g => g is "Force Recon Ship" or "Black Ops" or "Covert Ops" or "Stealth Bomber")) f.Add("flies cloaky/cyno-capable ships");
+                if (RecentGroups.Any(g => g is "Interdictor" or "Heavy Interdiction Cruiser" or "Interceptor")) f.Add("flies tackle/bubbles");
+                if (RecentGroups.Any(g => g is "Dreadnought" or "Carrier" or "Force Auxiliary" or "Supercarrier" or "Titan")) f.Add("capital pilot");
+                return f;
+            }
+        }
+
+        /// <summary>Composite threat 1-10 (0 = friendly).</summary>
+        public int Score
+        {
+            get
+            {
+                if (Friendly || Standing > 0) return 0;
+                double s = 1;
+                if (Kills7d is { } k) s += Math.Min(4, Math.Log2(1 + k));          // activity: 1 kill → 1, 15 kills → 4
+                if (Danger is { } d) s += d / 100.0 * 1.5;                           // fights rather than feeds
+                if (RedListed) s += 3;
+                if (Standing < 0) s += 2;
+                if (SecStatus <= -5) s += 1;
+                if (RecentGroups.Any(g => g is "Force Recon Ship" or "Black Ops" or "Covert Ops" or "Stealth Bomber")) s += 1;
+                if (RecentGroups.Any(g => g is "Interdictor" or "Heavy Interdiction Cruiser" or "Interceptor")) s += 0.5;
+                if (AgeDays < 30) s += 1;
+                if (CorpsLast90d >= 4) s += 0.5;
+                return (int)Math.Clamp(Math.Round(s), 1, 10);
+            }
+        }
+
+        public double ThreatScore => Score;
+
+        public string Threat => Score switch
+        {
+            0 => "friendly",
+            >= 8 => "very dangerous",
+            >= 6 => "dangerous",
+            >= 4 => "active",
+            _ => Kills7d is null && !RedListed && Standing == 0 ? "unknown" : "quiet"
+        };
 
         public void Apply(JsonElement s, SdeLite sde)
         {
@@ -158,10 +234,41 @@ public static partial class IntelTools
                 {
                     var t = x.GetProperty("shipTypeID").GetInt64();
                     var group = sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId)?.Name : null;
+                    if (group is not null) RecentGroups.Add(group);
                     return $"{sde.Types.GetValueOrDefault(t)?.Name ?? t.ToString()}{(group is null ? "" : $" ({group})")}";
                 }).ToList();
         }
     }
+
+    private sealed class CorpHistoryRow
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("corporation_id")] public long CorporationId { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("start_date")] public DateTime StartDate { get; set; }
+    }
+
+    [McpServerTool(Name = "eve_redlist"), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
+    public static Task<string> RedList(
+        Computer.BoardComputer computer,
+        [Description("'list' (default), 'add' or 'remove'")] string action = "list",
+        [Description("add/remove: comma-separated names")] string? names = null)
+        => ToolRunner.RunAsync<object>(() =>
+        {
+            var list = (names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            switch (action.Trim().ToLowerInvariant())
+            {
+                case "add":
+                    computer.Configure(c => c.RedList = c.RedList.Concat(list).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                    break;
+                case "remove":
+                    computer.Configure(c => c.RedList = c.RedList.Where(r => !list.Contains(r, StringComparer.OrdinalIgnoreCase)).ToList());
+                    break;
+                case "list":
+                    break;
+                default:
+                    throw new ArgumentException("action must be list, add or remove.", nameof(action));
+            }
+            return Task.FromResult<object?>(new { red_list = computer.Config.RedList });
+        });
 
     private sealed class ContactRow
     {
