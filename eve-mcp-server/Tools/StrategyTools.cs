@@ -140,7 +140,7 @@ public static class StrategyTools
             var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
-            var ships = assets.Where(a => a.IsSingleton && IsShip(a.TypeId)).ToList();
+            var ships = assets.Where(a => IsShip(a.TypeId)).ToList();
             var names = await me.GetLocationNamesAsync(who, ships.Select(s => s.LocationId), ct);
 
             object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new

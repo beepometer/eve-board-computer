@@ -207,7 +207,7 @@ public static class MeTools
                 return cur.LocationId;
             }
 
-            var meta = await me.GetTypeMetaAsync(assets.Where(a => a.IsSingleton).Select(a => a.TypeId), ct);
+            var meta = await me.GetTypeMetaAsync(assets.Select(a => a.TypeId), ct);
             bool IsShip(CharAsset a) => meta.TryGetValue(a.TypeId, out var t) && t.CategoryId == 6;
 
             var groups = assets.GroupBy(RootOf).ToList();
@@ -287,7 +287,7 @@ public static class MeTools
             CharShip? active = null;
             try { active = await me.GetAsync<CharShip>(who, "ship", ct); } catch (EsiApiException) { /* scope missing */ }
 
-            var singletons = await me.GetTypeMetaAsync(assets.Where(a => a.IsSingleton).Select(a => a.TypeId), ct);
+            var singletons = await me.GetTypeMetaAsync(assets.Select(a => a.TypeId), ct);
             var ships = assets.Where(a => singletons.TryGetValue(a.TypeId, out var t) && t.CategoryId == 6).ToList();
             var fitted = assets.Where(a => ships.Any(s => s.ItemId == a.LocationId) && Eft.IsFitFlag(a.LocationFlag)).ToList();
             var meta = await me.GetTypeMetaAsync(ships.Select(s => s.TypeId).Concat(fitted.Select(f => f.TypeId)), ct);
@@ -307,6 +307,7 @@ public static class MeTools
                         item_id = s.ItemId,
                         type = typeName,
                         group = t?.GroupName,
+                        packaged = !s.IsSingleton ? true : (bool?)null,
                         name = isActive ? active!.ShipName : null,
                         active = isActive ? true : (bool?)null,
                         location = locations.GetValueOrDefault(s.LocationId, s.LocationId.ToString()),
