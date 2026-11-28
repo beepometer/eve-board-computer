@@ -78,6 +78,7 @@ builder.Services.AddSingleton<CharacterDataService>();
 // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
 builder.Services.AddSingleton(builder.Configuration.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
 builder.Services.AddSingleton<SdeService>();
+builder.Services.AddSingleton<eve_mcp_server.Dogma.DogmaService>();
 builder.Services.AddHttpClient(nameof(SdeService), http =>
 {
     http.Timeout = TimeSpan.FromMinutes(10);

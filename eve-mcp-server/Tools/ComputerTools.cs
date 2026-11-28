@@ -11,7 +11,7 @@ public static class ComputerTools
     [McpServerTool(Name = "eve_computer"), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute'.")]
     public static Task<string> Computer(
         BoardComputer computer,
-        [Description("status | alerts | configure | say | voices | mute | unmute")] string action = "status",
+        [Description("status | alerts | configure | say | test | voices | mute | unmute")] string action = "status",
         [Description("say: text to speak")] string? text = null,
         [Description("alerts: how many (default 20)")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
@@ -24,7 +24,11 @@ public static class ComputerTools
         [Description("configure: tackle/combat alerts on/off")] bool? combatAlerts = null,
         [Description("configure: system entry reports on/off")] bool? systemReports = null,
         [Description("configure: skill/industry/market/PI watchers on/off")] bool? watchers = null,
-        [Description("configure: character to follow")] string? character = null)
+        [Description("configure: character to follow")] string? character = null,
+        [Description("configure: 'windows' or 'piper' (local neural voice)")] string? voiceEngine = null,
+        [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
+        [Description("configure: chime before alerts on/off")] bool? chimes = null,
+        [Description("configure: volume 0.05-1.0")] double? volume = null)
         => ToolRunner.RunAsync<object>(() =>
         {
             object? result = action.Trim().ToLowerInvariant() switch
@@ -32,7 +36,8 @@ public static class ComputerTools
                 "status" => computer.Status(),
                 "alerts" => computer.Recent(Math.Clamp(count, 1, 300)),
                 "say" => Say(computer, text),
-                "voices" => BoardComputer.Voices(),
+                "voices" => computer.Voices(),
+                "test" => Test(computer),
                 "mute" => Set(computer, c => c.Voice = false),
                 "unmute" => Set(computer, c => c.Voice = true),
                 "configure" => Set(computer, c =>
@@ -48,11 +53,24 @@ public static class ComputerTools
                     if (systemReports is { } sr) c.SystemReports = sr;
                     if (watchers is { } w) c.Watchers = w;
                     if (character is not null) c.Character = character.Length == 0 ? null : character;
+                    if (voiceEngine is not null)
+                        c.VoiceEngine = voiceEngine.Trim().ToLowerInvariant() is "piper" ? "piper" : "windows";
+                    if (piperVoice is not null) c.PiperVoice = piperVoice.Trim();
+                    if (chimes is { } ch) c.Chimes = ch;
+                    if (volume is { } vol) c.Volume = Math.Clamp(vol, 0.05, 1.0);
                 }),
-                _ => throw new ArgumentException("action must be status, alerts, configure, say, voices, mute or unmute.", nameof(action))
+                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute or unmute.", nameof(action))
             };
             return Task.FromResult<object?>(result);
         });
+
+    private static object Test(BoardComputer computer)
+    {
+        computer.Say("Board computer online. All systems nominal.", 0);
+        computer.Say("Intel. Tama, two jumps out.", 1);
+        computer.Say("Warning. Warp scramble attempt from hostile frigate.", 2);
+        return new { playing = "three sample alerts: info, notable, urgent" };
+    }
 
     private static object Say(BoardComputer computer, string? text)
     {

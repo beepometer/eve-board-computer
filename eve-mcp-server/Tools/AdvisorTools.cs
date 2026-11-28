@@ -337,6 +337,14 @@ public static class AdvisorTools
         ["caldari"] = (500001, "Caldari State"), ["gallente"] = (500004, "Gallente Federation"), ["minmatar"] = (500002, "Minmatar Republic"),
     };
 
+    /// <summary>"Kinetic > Thermal"-style damage dealt by an NPC faction name, or null.</summary>
+    internal static string? DamageDealtBy(string enemy)
+    {
+        var key = enemy.Trim().ToLowerInvariant();
+        var hit = NpcDamageNames.FirstOrDefault(n => key.Contains(n.Key) || n.Key.Contains(key));
+        return hit.Key is null ? null : NpcDamage[hit.Value.Id].Deals;
+    }
+
     [McpServerTool(Name = "eve_mission_info"), Description("Mission intel from CCP's static data by mission name (partial names work): kill or courier, enemy faction per variant, what damage the enemy deals (tank) and is weak to (shoot), site description/threat, ship restrictions, courier cargo and volume, rewards and time bonus, and the briefing. Damage profiles are the common community reference for each NPC faction.")]
     public static Task<string> MissionInfo(
         SdeService sdeService,

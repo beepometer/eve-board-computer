@@ -19,8 +19,17 @@ public sealed class ComputerConfig
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; } = true;
     /// <summary>-10 (slow) … 10 (fast).</summary>
-    public int VoiceRate { get; set; } = 1;
+    public int VoiceRate { get; set; } = 0;
+    /// <summary>Windows voice name (null = best installed).</summary>
     public string? VoiceName { get; set; }
+    /// <summary>"windows" (built-in voices) or "piper" (local neural voice; opt-in).</summary>
+    public string VoiceEngine { get; set; } = "windows";
+    public string PiperVoice { get; set; } = "en_GB-jenny_dioco-medium";
+    public string PiperPath { get; set; } = "C:/Tools/eve-mcp-server-data/piper";
+    /// <summary>Soft chime before each spoken alert (tone depends on priority).</summary>
+    public bool Chimes { get; set; } = true;
+    /// <summary>0.05 … 1.0</summary>
+    public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
     public int SpeakPriority { get; set; } = 1;
     /// <summary>Jumps around the character that count as "near".</summary>
@@ -66,7 +75,7 @@ public sealed partial class BoardComputer : BackgroundService
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
-    private readonly Channel<string> _speech = Channel.CreateUnbounded<string>();
+    private readonly Channel<(string Text, int Priority, string Kind)> _speech = Channel.CreateUnbounded<(string, int, string)>();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
     private ComputerConfig _config;
@@ -135,7 +144,7 @@ public sealed partial class BoardComputer : BackgroundService
             _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
     }
 
-    public void Say(string text) => _speech.Writer.TryWrite(text);
+    public void Say(string text, int priority = 1) => _speech.Writer.TryWrite((text, priority, "say"));
 
     private string ConfigPath => Path.Combine(_options.Folder, "computer.json");
     public string AlertLogPath => Path.Combine(_options.Folder, "computer-alerts.log");
@@ -188,7 +197,7 @@ public sealed partial class BoardComputer : BackgroundService
         }
         catch (IOException) { /* log is best effort */ }
         if (_config.Voice && priority >= _config.SpeakPriority)
-            _speech.Writer.TryWrite(speech ?? text);
+            _speech.Writer.TryWrite((speech ?? text, priority, kind));
     }
 
     private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
@@ -269,32 +278,75 @@ public sealed partial class BoardComputer : BackgroundService
     {
         if (!OperatingSystem.IsWindows())
             return;
-        using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-        synth.SetOutputToDefaultAudioDevice();
-        await foreach (var text in _speech.Reader.ReadAllAsync(stop))
+        var voice = new VoiceOutput(_logger);
+        while (await _speech.Reader.WaitToReadAsync(stop))
         {
-            if (!_config.Voice)
+            // Let a burst arrive, then speak it as a whole instead of a long monologue
+            await Task.Delay(400, stop);
+            var batch = new List<(string Text, int Priority, string Kind)>();
+            while (_speech.Reader.TryRead(out var item))
+                batch.Add(item);
+            if (!_config.Voice || batch.Count == 0)
                 continue;
-            try
+            foreach (var (text, priority) in Compose(batch))
             {
-                if (_config.VoiceName is { } v && synth.Voice.Name != v)
-                    synth.SelectVoice(v);
-                synth.Rate = Math.Clamp(_config.VoiceRate, -10, 10);
-                await Task.Run(() => synth.Speak(text), stop);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
-                _logger.LogWarning(ex, "Speech failed");
+                try { await Task.Run(() => voice.Play(text, priority, _config), stop); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Speech failed");
+                }
             }
         }
     }
 
-    public static List<string> Voices()
+    /// <summary>
+    /// Urgent lines are spoken one by one (up to three); a pile of lesser alerts
+    /// becomes one short summary sentence, so the computer never rambles.
+    /// Test phrases ("say") are always spoken individually.
+    /// </summary>
+    internal static List<(string Text, int Priority)> Compose(List<(string Text, int Priority, string Kind)> batch)
     {
-        if (!OperatingSystem.IsWindows())
-            return [];
-        using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-        return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        var lines = new List<(string, int)>();
+        lines.AddRange(batch.Where(b => b.Kind == "say").Select(b => (b.Text, b.Priority)));
+        var alerts = batch.Where(b => b.Kind != "say").ToList();
+        var urgent = alerts.Where(b => b.Priority >= 2).ToList();
+        lines.AddRange(urgent.Take(3).Select(u => (u.Text, u.Priority)));
+        var rest = alerts.Where(b => b.Priority < 2).Concat(urgent.Skip(3)).ToList();
+        if (rest.Count <= 2)
+            lines.AddRange(rest.Select(r => (r.Text, r.Priority)));
+        else
+        {
+            var parts = rest.GroupBy(r => r.Kind).Select(g => g.Count() == 1 ? g.First().Text.TrimEnd('.')
+                : $"{g.Count()} {Plural(g.Key)}").ToList();
+            lines.Add((string.Join(". ", parts) + ".", rest.Max(r => r.Priority)));
+        }
+        return lines;
+    }
+
+    private static string Plural(string kind) => kind switch
+    {
+        "kill" => "kills nearby",
+        "intel" => "intel reports",
+        "market" => "market alerts",
+        "industry" => "industry jobs ready",
+        _ => "alerts"
+    };
+
+    public object Voices()
+    {
+        var windows = new List<string>();
+        if (OperatingSystem.IsWindows())
+        {
+            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        }
+        return new
+        {
+            engine = _config.VoiceEngine,
+            windows_voices = windows,
+            piper_voices = VoiceOutput.PiperVoices(_config),
+            note = "Piper is a local neural voice (offline). Enable with configure voiceEngine=piper piperVoice=<name>."
+        };
     }
 
     // ---- position ----
