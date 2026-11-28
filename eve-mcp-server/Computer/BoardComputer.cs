@@ -407,15 +407,41 @@ public sealed partial class BoardComputer : BackgroundService
     {
         if (!_config.SystemReports || _sde is null || !_sde.Systems.TryGetValue(_systemId, out var sys))
             return;
-        var kills = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == _systemId);
         var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
-        var shipKills = kills?.ShipKills ?? 0;
-        var text = $"Entered {sys.Name} ({band} {sec:0.0}). {shipKills} ship kills and {kills?.PodKills ?? 0} pod kills in the last hour.";
-        var priority = sys.Security < 0.45 || shipKills >= 5 ? 1 : 0;
-        var speech = shipKills > 0
-            ? $"{sys.Name}. {band}, {sec:0.0}. {shipKills} ship {(shipKills == 1 ? "kill" : "kills")} in the last hour."
-            : $"{sys.Name}. {band}.";
+        var esi = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == _systemId);
+
+        // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
+        int? pvp = null, gateKills = null;
+        try
+        {
+            var recent = (await _zkill.RecentKillsAsync(_systemId, 3600, stop)).Where(k => k.Zkb?.Npc != true).ToList();
+            pvp = recent.Count;
+            gateKills = recent.Count(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "zKillboard lookup for system report failed");
+        }
+
+        string text, speech;
+        int priority;
+        if (pvp is { } p)
+        {
+            var gates = gateKills > 0 ? $", {gateKills} on stargates" : "";
+            text = $"Entered {sys.Name} ({band} {sec:0.0}). {p} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
+            speech = p == 0
+                ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}. Quiet."
+                : $"{sys.Name}. {band}, {sec:0.0}. {p} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
+        }
+        else
+        {
+            var shipKills = esi?.ShipKills ?? 0;
+            text = $"Entered {sys.Name} ({band} {sec:0.0}). {shipKills} ship kills and {esi?.PodKills ?? 0} pod kills in the last hour (ESI; includes CONCORD kills).";
+            priority = sys.Security < 0.45 ? 1 : 0;
+            speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}.";
+        }
         Raise(priority, "system", text, speech);
     }
 
