@@ -1,0 +1,398 @@
+using System.ComponentModel;
+using System.Text.RegularExpressions;
+using eve_mcp_server.Sde;
+using eve_mcp_server.Services;
+using ModelContextProtocol.Server;
+
+namespace eve_mcp_server.Tools;
+
+/// <summary>
+/// Market decisions by item name: price checks and appraisals (lists,
+/// inventory copy-paste, EFT fits), hub-to-hub comparison, fit checks
+/// (price + can-I-fly + training), and LP store ISK/LP ranking.
+/// </summary>
+[McpServerToolType]
+public static partial class MarketAdvisorTools
+{
+    internal sealed record Hub(string Key, string Name, long RegionId, long StationId);
+
+    internal static readonly Hub[] Hubs =
+    [
+        new("jita", "Jita IV-4 (Caldari Navy Assembly Plant)", 10000002, 60003760),
+        new("amarr", "Amarr VIII (Oris) Emperor Family Academy", 10000043, 60008494),
+        new("dodixie", "Dodixie IX-20 (Federation Navy Assembly Plant)", 10000032, 60011866),
+        new("rens", "Rens VI-8 (Brutor Tribe Treasury)", 10000030, 60004588),
+        new("hek", "Hek VIII-12 (Boundless Creation Factory)", 10000042, 60005686),
+    ];
+
+    internal static Hub ResolveHub(string? hub)
+        => Hubs.FirstOrDefault(h => h.Key.Equals((hub ?? "jita").Trim(), StringComparison.OrdinalIgnoreCase))
+           ?? throw new ArgumentException($"hub must be one of: {string.Join(", ", Hubs.Select(h => h.Key))}.", nameof(hub));
+
+    // ---- item list parsing ----
+
+    internal sealed record Line(long TypeId, string Name, long Quantity, bool LoadedCharge);
+
+    /// <summary>
+    /// Parse EFT fits, inventory copy-paste (name TAB qty), "Name x5", "5x Name", or comma lists.
+    /// Unknown names are returned separately.
+    /// </summary>
+    internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde)
+    {
+        var planner = new SkillPlanner(sde);
+        var lines = new List<Line>();
+        var unknown = new List<string>();
+        string? ship = null;
+
+        var raw = text.Replace("\r", "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+        // A single line with commas is a comma list, unless the commas are thousands separators or an inventory paste
+        if (raw.Count == 1 && !raw[0].StartsWith('[') && raw[0].Contains(',') && !raw[0].Contains('\t')
+            && !QtyPrefix().IsMatch(raw[0]) && !QtySuffix().IsMatch(raw[0]))
+            raw = raw[0].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+
+        void Add(string name, long qty, bool charge)
+        {
+            var hit = sde.TypeByName.TryGetValue(name, out var id) ? (id, sde.Types[id].Name) : planner.FindType(name);
+            if (hit is null) { unknown.Add(name); return; }
+            lines.Add(new Line(hit.Value.Item1, hit.Value.Item2, Math.Max(1, qty), charge));
+        }
+
+        foreach (var l in raw)
+        {
+            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var header = EftHeader().Match(l);
+            if (header.Success)
+            {
+                ship = header.Groups[1].Value.Trim();
+                Add(ship, 1, false);
+                continue;
+            }
+            var tab = l.Split('\t');
+            if (tab.Length >= 2 && long.TryParse(tab[1].Replace(",", "").Replace(".", "").Replace(" ", ""), out var tq))
+            {
+                Add(tab[0].Trim(), tq, false);
+                continue;
+            }
+            var xSuffix = QtySuffix().Match(l);
+            if (xSuffix.Success)
+            {
+                Add(xSuffix.Groups[1].Value.Trim(), long.Parse(xSuffix.Groups[2].Value.Replace(",", "")), false);
+                continue;
+            }
+            var xPrefix = QtyPrefix().Match(l);
+            if (xPrefix.Success)
+            {
+                Add(xPrefix.Groups[2].Value.Trim(), long.Parse(xPrefix.Groups[1].Value.Replace(",", "")), false);
+                continue;
+            }
+            // "Module, Charge" (EFT loaded charge)
+            var comma = l.IndexOf(", ", StringComparison.Ordinal);
+            if (comma > 0 && !sde.TypeByName.ContainsKey(l))
+            {
+                Add(l[..comma].Trim(), 1, false);
+                Add(l[(comma + 2)..].Replace("/offline", "").Trim(), 1, true);
+                continue;
+            }
+            Add(l.Replace("/offline", "").Trim(), 1, false);
+        }
+        return (lines, unknown, ship);
+    }
+
+    [GeneratedRegex(@"^\[([^,\]]+),?[^\]]*\]$")]
+    private static partial Regex EftHeader();
+
+    [GeneratedRegex(@"^(.+?)\s+x\s?([\d,]+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex QtySuffix();
+
+    [GeneratedRegex(@"^([\d,]+)\s?x\s+(.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex QtyPrefix();
+
+    // ---- pricing ----
+
+    internal sealed record Quote(double? BestSell, double? BestBuy, long SellVolume, long BuyVolume);
+
+    /// <summary>Best sell/buy at one station for many types (bounded parallel order-book reads).</summary>
+    internal static async Task<Dictionary<long, Quote>> QuoteAsync(MarketService market, Hub hub, IEnumerable<long> typeIds, CancellationToken ct)
+    {
+        using var gate = new SemaphoreSlim(6);
+        var ids = typeIds.Distinct().ToList();
+        var quotes = await Task.WhenAll(ids.Select(async id =>
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                // PLEX trades only in the global PLEX market (region 19000001), at hub stations
+                var region = id == 44992 ? 19000001 : hub.RegionId;
+                var book = (await market.GetAllOrdersForTypeAsync(region, id, 3, ct)).Orders
+                    .Where(o => o.LocationId == hub.StationId).ToList();
+                var sells = book.Where(o => !o.IsBuyOrder).ToList();
+                var buys = book.Where(o => o.IsBuyOrder).ToList();
+                return (id, new Quote(sells.Count > 0 ? sells.Min(o => o.Price) : null, buys.Count > 0 ? buys.Max(o => o.Price) : null,
+                    sells.Sum(o => o.VolumeRemain), buys.Sum(o => o.VolumeRemain)));
+            }
+            catch (Esi.EsiApiException)
+            {
+                return (id, new Quote(null, null, 0, 0));
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+        return quotes.ToDictionary(q => q.id, q => q.Item2);
+    }
+
+    [McpServerTool(Name = "eve_price_check"), Description("Appraise items by NAME at a trade hub: paste a list ('Tritanium x1000', '5x Hobgoblin I', comma list), an inventory copy-paste, or an EFT fit. Returns per-line best sell (cost to buy now) and best buy (instant-sell value) at the hub station, totals, and unknown names.")]
+    public static Task<string> PriceCheck(
+        SdeService sdeService,
+        MarketService market,
+        [Description("Items: one per line or comma-separated; EFT fit text works")] string items,
+        [Description("Hub: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var sde = await sdeService.GetAsync(ct);
+            var h = ResolveHub(hub);
+            var (lines, unknown, _) = ParseItems(items, sde);
+            if (lines.Count == 0)
+                throw new ArgumentException("No known item names found.");
+            var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).Take(80).ToList();
+            var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
+            var rows = merged.Select(m =>
+            {
+                var q = quotes[m.Id];
+                return new
+                {
+                    item = m.Name,
+                    quantity = m.Qty,
+                    sell_each = q.BestSell,
+                    buy_each = q.BestBuy,
+                    buy_now_total = q.BestSell is { } s ? Math.Round(s * m.Qty) : (double?)null,
+                    instant_sell_total = q.BestBuy is { } b ? Math.Round(b * m.Qty) : (double?)null,
+                    thin = q.SellVolume < m.Qty ? true : (bool?)null
+                };
+            }).OrderByDescending(r => r.buy_now_total ?? 0).ToList();
+            return new
+            {
+                hub = h.Name,
+                lines = rows.Count,
+                total_buy_now = Math.Round(rows.Sum(r => r.buy_now_total ?? 0)),
+                total_instant_sell = Math.Round(rows.Sum(r => r.instant_sell_total ?? 0)),
+                no_sell_orders = rows.Where(r => r.sell_each is null).Select(r => r.item).ToList() is { Count: > 0 } ns ? ns : null,
+                unknown = unknown.Count > 0 ? unknown : null,
+                items = rows,
+                note = "thin = fewer units on sale at the hub than requested"
+            };
+        });
+
+    [McpServerTool(Name = "eve_compare_hubs"), Description("Compare item prices across the five trade hubs (Jita, Amarr, Dodixie, Rens, Hek): where to buy cheapest, where to sell highest, and the hauling margin between them. Up to 10 items by name.")]
+    public static Task<string> CompareHubs(
+        SdeService sdeService,
+        MarketService market,
+        [Description("Item names, comma-separated (max 10)")] string items,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var sde = await sdeService.GetAsync(ct);
+            var (lines, unknown, _) = ParseItems(items, sde);
+            var types = lines.Select(l => (l.TypeId, l.Name)).Distinct().Take(10).ToList();
+            if (types.Count == 0)
+                throw new ArgumentException("No known item names found.");
+            var perHub = new Dictionary<string, Dictionary<long, Quote>>();
+            foreach (var h in Hubs)
+                perHub[h.Key] = await QuoteAsync(market, h, types.Select(t => t.TypeId), ct);
+
+            return new
+            {
+                unknown = unknown.Count > 0 ? unknown : null,
+                items = types.Select(t =>
+                {
+                    var q = Hubs.Select(h => (Hub: h.Key, Q: perHub[h.Key][t.TypeId])).ToList();
+                    var cheapest = q.Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
+                    var bestBid = q.Where(x => x.Q.BestBuy is not null).OrderByDescending(x => x.Q.BestBuy).FirstOrDefault();
+                    var bestAsk = q.Where(x => x.Q.BestSell is not null).OrderByDescending(x => x.Q.BestSell).FirstOrDefault();
+                    return new
+                    {
+                        item = t.Name,
+                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy }),
+                        buy_cheapest_at = cheapest.Hub,
+                        instant_sell_best_at = bestBid.Hub,
+                        // Buy at the cheapest sell order, sell into the best buy order elsewhere
+                        instant_haul_margin_pct = cheapest.Q?.BestSell is { } c && bestBid.Q?.BestBuy is { } b && c > 0
+                            ? Math.Round((b - c) / c * 100, 1) : (double?)null,
+                        // Buy cheapest, relist as a sell order at the priciest hub
+                        relist_margin_pct = cheapest.Q?.BestSell is { } c2 && bestAsk.Q?.BestSell is { } a && c2 > 0
+                            ? Math.Round((a - c2) / c2 * 100, 1) : (double?)null
+                    };
+                }).ToList(),
+                note = "Margins ignore broker fees and sales tax (together roughly 3-8% depending on skills and standings) and hauling risk."
+            };
+        });
+
+    [McpServerTool(Name = "eve_fit_check"), Description("Check an EFT fit: what it costs at a hub (hull + modules + charges/drones), whether the logged-in character can fly the hull and use every module now, and the training plan (time) for what is missing.")]
+    public static Task<string> FitCheck(
+        SdeService sdeService,
+        MarketService market,
+        CharacterDataService me,
+        [Description("EFT fit text (as exported by the game or Pyfa)")] string eft,
+        [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
+        [Description("Optional: character name or ID")] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var sde = await sdeService.GetAsync(ct);
+            var h = ResolveHub(hub);
+            var (lines, unknown, shipName) = ParseItems(eft, sde);
+            if (lines.Count == 0)
+                throw new ArgumentException("No known items in the fit.");
+
+            var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
+            var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
+            var cost = merged.Sum(m => (quotes[m.Id].BestSell ?? 0) * m.Qty);
+
+            object? skills = null;
+            try
+            {
+                var who = me.ResolveCharacter(character);
+                var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+                var planner = new SkillPlanner(sde);
+                var blocked = merged.Select(m => (m.Name, Missing: planner.MissingFor(m.Id, levels))).Where(x => x.Missing.Count > 0).ToList();
+                var needed = new Dictionary<long, int>();
+                foreach (var m in merged)
+                    foreach (var (s, lvl) in planner.RequiredSkills(m.Id))
+                        needed[s] = Math.Max(lvl, needed.GetValueOrDefault(s));
+                var steps = planner.Plan(needed, levels, attrs);
+                skills = new
+                {
+                    character = who.Name,
+                    can_fly_everything_now = blocked.Count == 0,
+                    blocked_items = blocked.Select(b => new
+                    {
+                        item = b.Name,
+                        needs = b.Missing.Select(x => $"{x.Skill} {StrategyTools.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
+                    }).ToList(),
+                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : StrategyTools.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    training_steps = steps.Select(s => $"{s.Skill} {StrategyTools.Roman(s.Level)} ({StrategyTools.Duration(s.OmegaMinutes)})").ToList(),
+                    capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
+                };
+            }
+            catch (ArgumentException)
+            {
+                skills = "log in a character (eve_auth_login) for the skill check";
+            }
+
+            return new
+            {
+                ship = shipName,
+                hub = h.Name,
+                total_cost_buy_now = Math.Round(cost),
+                missing_on_market = merged.Where(m => quotes[m.Id].BestSell is null).Select(m => m.Name).ToList() is { Count: > 0 } x ? x : null,
+                unknown = unknown.Count > 0 ? unknown : null,
+                items = merged.Select(m => new { item = m.Name, qty = m.Qty, each = quotes[m.Id].BestSell }).OrderByDescending(i => (i.each ?? 0) * i.qty).ToList(),
+                skills
+            };
+        });
+
+    [McpServerTool(Name = "eve_lp_store"), Description("Best loyalty point store offers for a corporation, ranked by ISK per LP after ISK cost and required items, using live hub prices and 30-day trade volume (liquidity). Shows the character's LP balance with that corp when logged in.")]
+    public static Task<string> LpStore(
+        SdeService sdeService,
+        MarketService market,
+        InfrastructureService infra,
+        CharacterDataService me,
+        [Description("NPC corporation name (e.g. 'Ishukone Corporation', 'Emperor Family') or ID")] string corporation,
+        [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
+        [Description("Offers to return (default 15, max 40)")] int top = 15,
+        [Description("Optional: character name or ID (for LP balance)")] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var sde = await sdeService.GetAsync(ct);
+            var h = ResolveHub(hub);
+            var corpId = long.TryParse(corporation.Trim(), out var cid) ? cid
+                : sde.CorpNames.FirstOrDefault(c => c.Value.Equals(corporation.Trim(), StringComparison.OrdinalIgnoreCase)).Key is > 0 and var k ? k
+                : sde.CorpNames.Where(c => c.Value.Contains(corporation.Trim(), StringComparison.OrdinalIgnoreCase)).OrderBy(c => c.Value.Length).Select(c => c.Key).FirstOrDefault();
+            if (corpId == 0)
+                throw new ArgumentException($"Unknown NPC corporation '{corporation}'.", nameof(corporation));
+
+            var offers = await infra.GetLoyaltyStoreOffersAsync(corpId, ct) ?? [];
+            if (offers.Count == 0)
+                return new { corporation = sde.CorpNames.GetValueOrDefault(corpId), offers = 0, note = "This corporation has no LP store." };
+
+            // First pass on CCP average prices to pick candidates, then live hub prices for those
+            var avg = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AveragePrice ?? p.AdjustedPrice ?? 0);
+            double Est(Models.LoyaltyStoreOffer o) => o.LpCost <= 0 ? 0
+                : (avg.GetValueOrDefault(o.TypeId) * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => avg.GetValueOrDefault(r.TypeId) * r.Quantity)) / o.LpCost;
+            long? balance = null;
+            try
+            {
+                var who = me.ResolveCharacter(character);
+                var lp = await me.GetAsync<List<LpBalance>>(who, "loyalty/points", ct) ?? [];
+                balance = lp.FirstOrDefault(l => l.CorporationId == corpId)?.LoyaltyPoints ?? 0;
+            }
+            catch (ArgumentException) { /* not logged in */ }
+
+            var ranked = offers.Where(o => o.LpCost > 0).OrderByDescending(Est).ToList();
+            var candidates = ranked.Take(Math.Clamp(top, 1, 40) + 10)
+                .Concat(balance is { } bal ? ranked.Where(o => o.LpCost <= bal).Take(10) : [])
+                .DistinctBy(o => o.OfferId).ToList();
+
+            var quotes = await QuoteAsync(market, h, candidates.Select(o => o.TypeId).Concat(candidates.SelectMany(o => o.RequiredItems.Select(r => r.TypeId))), ct);
+            using var gate = new SemaphoreSlim(6);
+            var volumes = (await Task.WhenAll(candidates.Select(o => o.TypeId).Distinct().Select(async t =>
+            {
+                await gate.WaitAsync(ct);
+                try
+                {
+                    var hist = await market.GetHistoryAsync(h.RegionId, t, ct) ?? [];
+                    return (t, hist.TakeLast(30).Sum(x => x.Volume) / 30.0);
+                }
+                catch (Esi.EsiApiException) { return (t, 0.0); }
+                finally { gate.Release(); }
+            }))).ToDictionary(x => x.t, x => x.Item2);
+
+            var all = candidates.Select(o =>
+            {
+                var q = quotes.GetValueOrDefault(o.TypeId);
+                var reqCost = o.RequiredItems.Sum(r => (quotes.GetValueOrDefault(r.TypeId)?.BestSell ?? avg.GetValueOrDefault(r.TypeId)) * r.Quantity);
+                double? PerLp(double? price) => price is { } p ? Math.Round((p * o.Quantity - o.IskCost - reqCost) / o.LpCost, 0) : null;
+                var daily = volumes.GetValueOrDefault(o.TypeId);
+                return new
+                {
+                    item = sde.Types.GetValueOrDefault(o.TypeId)?.Name ?? o.TypeId.ToString(),
+                    quantity = o.Quantity,
+                    lp = o.LpCost,
+                    isk = o.IskCost,
+                    required_items = o.RequiredItems.Count == 0 ? null
+                        : o.RequiredItems.Select(r => $"{sde.Types.GetValueOrDefault(r.TypeId)?.Name ?? r.TypeId.ToString()} x{r.Quantity}").ToList(),
+                    isk_per_lp_instant_sell = PerLp(q?.BestBuy),
+                    isk_per_lp_sell_order = PerLp(q?.BestSell),
+                    daily_volume_30d = Math.Round(daily, 1),
+                    liquidity = daily >= 50 * o.Quantity ? "good" : daily >= 5 * o.Quantity ? "ok" : "thin",
+                    affordable_now = balance is { } b ? b / o.LpCost : (long?)null
+                };
+            })
+            .OrderByDescending(r => r.liquidity == "thin" ? 0 : 1)
+            .ThenByDescending(r => r.isk_per_lp_instant_sell ?? r.isk_per_lp_sell_order ?? 0)
+            .ToList();
+            var rows = all.Take(Math.Clamp(top, 1, 40)).ToList();
+            var affordable = balance is null ? null : all.Where(r => r.affordable_now > 0).Take(5).ToList();
+
+            return new
+            {
+                corporation = sde.CorpNames.GetValueOrDefault(corpId),
+                hub = h.Name,
+                lp_balance = balance,
+                offers_total = offers.Count,
+                best = rows,
+                best_affordable_now = affordable,
+                note = "ISK/LP after ISK cost and required items (bought at hub sell price). Instant sell = into buy orders; sell order = relist (slower, fees ~3-8%). Thin items may not sell at these prices."
+            };
+        });
+
+    internal sealed class LpBalance
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("corporation_id")] public long CorporationId { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("loyalty_points")] public long LoyaltyPoints { get; set; }
+    }
+}

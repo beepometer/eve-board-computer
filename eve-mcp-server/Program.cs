@@ -67,6 +67,11 @@ builder.Services.AddSingleton<CharacterDataService>();
 // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
 builder.Services.AddSingleton(builder.Configuration.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
 builder.Services.AddSingleton<SdeService>();
+builder.Services.AddHttpClient(nameof(SdeService), http =>
+{
+    http.Timeout = TimeSpan.FromMinutes(10);
+    http.DefaultRequestHeaders.UserAgent.ParseAdd(esiOptions.UserAgent);
+});
 
 // zKillboard (recent kills for route danger)
 builder.Services.AddHttpClient(nameof(ZkillClient), http =>

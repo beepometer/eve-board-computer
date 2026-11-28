@@ -22,11 +22,30 @@ public sealed record SdeReq(long SkillId, int Level);
 public sealed record SdeSkill(int Rank, int Primary, int Secondary);
 public sealed record SdeSystem(string Name, double Security, long RegionId, long ConstellationId);
 public sealed record SdeAgent(long Id, string Name, long CorporationId, long LocationId, int Level, int DivisionId, int AgentTypeId, bool IsLocator);
+public sealed record SdeMission(string Name, string Kind, long? DungeonId, long? FactionId, long? CourierTypeId, long? CourierQuantity,
+    string? Briefing, long? RewardTypeId, long? RewardQuantity, long? BonusTypeId, long? BonusQuantity, int? BonusSeconds,
+    List<long>? MentionedFactions = null);
+public sealed record SdeDungeon(string Name, long? FactionId, string? Description, List<long> AllowedShipLists);
+public sealed record SdeTypeList(string Name, List<long> Types, List<long> Groups);
+/// <summary>Skill → required level per certificate grade (basic, standard, improved, advanced, elite).</summary>
+public sealed record SdeCertificate(string Name, Dictionary<long, int[]> Skills);
 
 /// <summary>The slice of the SDE the strategy tools need, small enough to load in a moment.</summary>
 public sealed class SdeLite
 {
+    /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
+    public const int CurrentVersion = 3;
+
+    public int Version { get; set; }
     public int Build { get; set; }
+    public Dictionary<long, SdeMission> Missions { get; set; } = [];
+    public Dictionary<long, SdeDungeon> Dungeons { get; set; } = [];
+    public Dictionary<long, SdeTypeList> TypeLists { get; set; } = [];
+    /// <summary>Ship → mastery level (0..4) → certificate IDs.</summary>
+    public Dictionary<long, List<List<long>>> Masteries { get; set; } = [];
+    public Dictionary<long, SdeCertificate> Certificates { get; set; } = [];
+    /// <summary>Implant → attribute bonus [charisma, intelligence, memory, perception, willpower].</summary>
+    public Dictionary<long, int[]> ImplantBonuses { get; set; } = [];
     public Dictionary<long, SdeType> Types { get; set; } = [];
     public Dictionary<long, SdeGroup> Groups { get; set; } = [];
     public Dictionary<long, string> Categories { get; set; } = [];
@@ -97,6 +116,8 @@ public sealed class SdeService
 
             var fresh = File.Exists(LitePath) && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(LitePath) >= File.GetLastWriteTimeUtc(ZipPath));
             var data = fresh ? await LoadLiteAsync(ct) : null;
+            if (data is not null && data.Version != SdeLite.CurrentVersion)
+                data = null;
             if (data is null)
             {
                 data = await Task.Run(() => BuildFromZip(ct), ct);
@@ -137,7 +158,7 @@ public sealed class SdeService
 
     internal static SdeLite BuildFromZip(string zipPath, CancellationToken ct)
     {
-        var d = new SdeLite();
+        var d = new SdeLite { Version = SdeLite.CurrentVersion };
         using var zip = ZipFile.OpenRead(zipPath);
 
         IEnumerable<JsonElement> Rows(string name)
@@ -190,6 +211,10 @@ public sealed class SdeService
             var id = Key(r);
             if (reqs.Count > 0)
                 d.Requirements[id] = reqs;
+            int[] bonus = [(int)values.GetValueOrDefault(175), (int)values.GetValueOrDefault(176), (int)values.GetValueOrDefault(177),
+                (int)values.GetValueOrDefault(178), (int)values.GetValueOrDefault(179)];
+            if (bonus.Any(b => b != 0))
+                d.ImplantBonuses[id] = bonus;
             if (values.TryGetValue(SkillRank, out var rank) && values.ContainsKey(PrimaryAttribute))
                 d.Skills[id] = new SdeSkill((int)rank, (int)values[PrimaryAttribute], (int)values.GetValueOrDefault(SecondaryAttribute));
         }
@@ -230,6 +255,66 @@ public sealed class SdeService
             d.Divisions[Key(r)] = En(r, "name");
         foreach (var r in Rows("agentTypes.jsonl"))
             d.AgentTypes[Key(r)] = r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        foreach (var r in Rows("typeLists.jsonl"))
+        {
+            static List<long> Ids(JsonElement e, string p) => e.TryGetProperty(p, out var a) && a.ValueKind == JsonValueKind.Array
+                ? a.EnumerateArray().Select(x => x.GetInt64()).ToList() : [];
+            d.TypeLists[Key(r)] = new SdeTypeList(r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                Ids(r, "includedTypeIDs"), Ids(r, "includedGroupIDs"));
+        }
+        foreach (var r in Rows("dungeons.jsonl"))
+        {
+            var allowed = r.TryGetProperty("allowedShipsList", out var al) && al.ValueKind == JsonValueKind.Array
+                ? al.EnumerateArray().Select(x => x.GetInt64()).ToList() : [];
+            var desc = Clean(En(r, "description"), 500);
+            d.Dungeons[Key(r)] = new SdeDungeon(En(r, "name"), L(r, "factionID") is > 0 and var f ? f : null,
+                desc.Length > 0 ? desc : null, allowed);
+        }
+        foreach (var r in Rows("missions.jsonl"))
+        {
+            string? briefing = null;
+            var allText = new System.Text.StringBuilder();
+            if (r.TryGetProperty("messages", out var msgs))
+                foreach (var m in msgs.EnumerateArray())
+                {
+                    var en = m.TryGetProperty("en", out var e) ? e.GetString() ?? "" : "";
+                    allText.Append(en).Append(' ');
+                    if (m.TryGetProperty("_key", out var k) && k.GetString() == "messages.mission.briefing")
+                        briefing = Clean(en, 700);
+                }
+            // Many mission sites are missing from dungeons.jsonl: infer the enemy from the mission's own texts
+            var mentioned = FactionKeywords.Where(f => allText.ToString().Contains(f.Keyword, StringComparison.OrdinalIgnoreCase))
+                .Select(f => f.FactionId).Distinct().ToList();
+            long? dungeon = null, courierType = null, courierQty = null, rewardType = null, rewardQty = null, bonusType = null, bonusQty = null;
+            int? bonusSeconds = null;
+            var kind = "other";
+            if (r.TryGetProperty("killMission", out var km)) { kind = "kill"; dungeon = L(km, "dungeonID") is > 0 and var dg ? dg : null; }
+            if (r.TryGetProperty("courierMission", out var cm)) { kind = "courier"; courierType = L(cm, "objectiveTypeID"); courierQty = L(cm, "objectiveQuantity"); }
+            if (r.TryGetProperty("missionRewards", out var mr))
+            {
+                if (mr.TryGetProperty("reward", out var rw)) { rewardType = L(rw, "rewardTypeID"); rewardQty = L(rw, "rewardQuantity"); }
+                if (mr.TryGetProperty("bonusReward", out var br)) { bonusType = L(br, "rewardTypeID"); bonusQty = L(br, "rewardQuantity"); }
+                if (L(mr, "bonusTimeInterval") is > 0 and var bt) bonusSeconds = (int)bt;
+            }
+            d.Missions[Key(r)] = new SdeMission(En(r, "name"), kind, dungeon, L(r, "factionID") is > 0 and var mf ? mf : null,
+                courierType, courierQty, briefing, rewardType, rewardQty, bonusType, bonusQty, bonusSeconds,
+                mentioned.Count > 0 ? mentioned : null);
+        }
+        foreach (var r in Rows("certificates.jsonl"))
+        {
+            var skills = new Dictionary<long, int[]>();
+            if (r.TryGetProperty("skillTypes", out var st))
+                foreach (var s in st.EnumerateArray())
+                    skills[s.GetProperty("_key").GetInt64()] =
+                        new[] { "basic", "standard", "improved", "advanced", "elite" }.Select(g => (int)L(s, g)).ToArray();
+            d.Certificates[Key(r)] = new SdeCertificate(En(r, "name"), skills);
+        }
+        foreach (var r in Rows("masteries.jsonl"))
+            d.Masteries[Key(r)] = r.GetProperty("_value").EnumerateArray()
+                .OrderBy(l => l.GetProperty("_key").GetInt32())
+                .Select(l => l.GetProperty("_value").EnumerateArray().Select(c => c.GetInt64()).ToList())
+                .ToList();
+
         foreach (var r in Rows("npcCharacters.jsonl"))
         {
             if (!r.TryGetProperty("agent", out var a))
@@ -239,6 +324,22 @@ public sealed class SdeService
         }
         return d;
     }
+
+    private static readonly (string Keyword, long FactionId)[] FactionKeywords =
+    [
+        ("Gurista", 500010), ("Serpentis", 500020), ("Blood Raider", 500012), ("Sansha", 500019),
+        ("Angel Cartel", 500011), ("Angels", 500011), ("Mordu", 500018),
+    ];
+
+    private static string Clean(string html, int max)
+    {
+        var text = System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]*>", " "));
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+        return text.Length > max ? text[..max] + "…" : text;
+    }
+
+    /// <summary>Drop the loaded data so the next call reloads (after an SDE update).</summary>
+    public void Invalidate() => _data = null;
 
     private SdeLite BuildFromZip(CancellationToken ct)
     {
