@@ -28,10 +28,7 @@ public static class ComputerTools
         [Description("configure: 'windows' or 'piper' (local neural voice)")] string? voiceEngine = null,
         [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
         [Description("configure: chime before alerts on/off")] bool? chimes = null,
-        [Description("configure: volume 0.05-1.0")] double? volume = null,
-        [Description("configure: always-on-top overlay on/off (EVE windowed/borderless)")] bool? overlay = null,
-        [Description("configure: overlay corner top-left|top-right|bottom-left|bottom-right")] string? overlayCorner = null,
-        [Description("configure: overlay opacity 0.3-1.0")] double? overlayOpacity = null)
+        [Description("configure: volume 0.05-1.0")] double? volume = null)
         => ToolRunner.RunAsync<object>(() =>
         {
             object? result = action.Trim().ToLowerInvariant() switch
@@ -61,10 +58,6 @@ public static class ComputerTools
                     if (piperVoice is not null) c.PiperVoice = piperVoice.Trim();
                     if (chimes is { } ch) c.Chimes = ch;
                     if (volume is { } vol) c.Volume = Math.Clamp(vol, 0.05, 1.0);
-                    if (overlay is { } ov) c.Overlay = ov;
-                    if (overlayCorner is not null && overlayCorner.Trim().ToLowerInvariant() is "top-left" or "top-right" or "bottom-left" or "bottom-right")
-                        c.OverlayCorner = overlayCorner.Trim().ToLowerInvariant();
-                    if (overlayOpacity is { } op) c.OverlayOpacity = Math.Clamp(op, 0.3, 1.0);
                 }),
                 _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute or unmute.", nameof(action))
             };

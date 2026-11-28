@@ -2,8 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>eve_mcp_server</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -20,9 +19,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="eve-mcp-server.Tests" />
-    <!-- WinForms is only for the overlay; keep its namespaces out of the global usings -->
-    <Using Remove="System.Drawing" />
-    <Using Remove="System.Windows.Forms" />
   </ItemGroup>
 
   <ItemGroup>
