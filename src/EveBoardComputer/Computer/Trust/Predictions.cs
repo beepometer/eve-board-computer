@@ -129,27 +129,34 @@ public static class PredictionRules
         _ => "unlikely"
     };
 
+    public static string SpokenBand(string rule, double? confidence) => rule switch
+    {
+        "threat.gang" => "unrated",
+        "fight.duel" when confidence is { } win => BandOf(Math.Max(win, 1 - win)),
+        _ => BandOf(confidence ?? (ImpliedConfidence.TryGetValue(rule, out var implied) ? implied : (double?)null))
+    };
+
     /// <summary>The prediction an alert makes, or null when it makes none the logs can check.</summary>
     /// <param name="gateDestination">A stargate's other side (static data), to see the pilot pass a camp.</param>
     public static Prediction? Open(Alert a, Func<long, long?>? gateDestination = null)
     {
         var rule = a.RuleId ?? a.Kind;
         var id = $"{a.Time:yyyyMMddHHmmss}-{rule}-{(uint)HashCode.Combine(a.Text, a.Subject):x8}";
-        Prediction Make(string claim, double? confidence, TimeSpan window, bool implied = false, string? band = null) =>
-            new(id, a.Time, rule, claim, confidence, band ?? BandOf(confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied);
+        Prediction Make(string claim, double? confidence, TimeSpan window, bool implied = false) =>
+            new(id, a.Time, rule, claim, confidence, SpokenBand(rule, confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied);
         switch (rule)
         {
             case "threat.camp" when Long(a.Payload, "gate_id") is { } gate:
                 return Make("camp", a.Confidence, TimeSpan.FromMinutes(30)) with { GateId = gate, GateTo = gateDestination?.Invoke(gate) };
             case "threat.gang" when Bool(a.Payload, "closing") == true && a.Subject is not null:
-                return Make("gang_closing", a.Confidence, TimeSpan.FromMinutes(30));
+                return Make("gang_closing", null, TimeSpan.FromMinutes(30));
             case "intel.report" when a.SystemId is not null:
                 return Make("hostiles", a.Confidence, TimeSpan.FromMinutes(20)) with { Source = Str(a.Payload, "speaker") };
             case "intel.clear" when a.SystemId is not null:
                 return Make("clear", a.Confidence, TimeSpan.FromMinutes(15)) with { Source = Str(a.Payload, "speaker") };
             case "fight.duel" when a.Confidence is { } win:
                 // The band is about the more likely side: "about 30 percent" says "you probably lose"
-                return Make("duel_win", win, TimeSpan.FromMinutes(20), band: BandOf(Math.Max(win, 1 - win))) with { Ship = Str(a.Payload, "ship") };
+                return Make("duel_win", win, TimeSpan.FromMinutes(20)) with { Ship = Str(a.Payload, "ship") };
             case "fight.losing" or "fight.leave" or "fight.tackled_fading":
                 return Make("lose_if_stay", a.Confidence ?? ImpliedConfidence[rule], TimeSpan.FromMinutes(20), implied: a.Confidence is null);
             default:

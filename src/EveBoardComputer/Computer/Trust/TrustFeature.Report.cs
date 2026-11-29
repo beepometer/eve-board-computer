@@ -4,7 +4,6 @@ namespace EveBoardComputer.Computer;
 public sealed partial class TrustFeature
 {
     private volatile TrustReport? _report;
-    private volatile Dictionary<string, int>? _demotions;
 
     /// <summary>The calibration now (rebuilt after each settled prediction).</summary>
     public TrustReport Report => _report ??= Calibration.Build(Ledger.Outcomes(), Now);
@@ -12,17 +11,16 @@ public sealed partial class TrustFeature
     private void OnSettled(PredictionOutcome o)
     {
         _report = null;
-        _demotions = null;
         DebriefSettled(o);
     }
 
     partial void DebriefSettled(PredictionOutcome o);
 
     /// <summary>The alert bus's wording hook: a demoted rule's hedge word one or two steps softer.</summary>
-    private string Wording(string rule, string speech)
+    private string Wording(string rule, double? confidence, string speech)
     {
-        var demotions = _demotions ??= Report.Demotions();
-        return demotions.TryGetValue(rule, out var steps) ? Calibration.Soften(speech, steps) : speech;
+        var band = PredictionRules.SpokenBand(rule, confidence);
+        return Report.WordingSteps.TryGetValue((rule, band), out var steps) ? Calibration.Soften(speech, steps) : speech;
     }
 
     /// <summary>One line for the tray: the busiest hedge word's record, and what waits for the pilot.</summary>
@@ -30,7 +28,7 @@ public sealed partial class TrustFeature
     {
         var r = Report;
         var band = r.Bands.OrderByDescending(b => b.Scored).FirstOrDefault();
-        var softened = r.Rules.Count(x => x is { Applied: true, Demotion: > 0 });
+        var softened = r.WordingSteps.Keys.Select(x => x.Rule).Distinct().Count();
         var proposals = Proposals().Count;
         var parts = new List<string>
         {
