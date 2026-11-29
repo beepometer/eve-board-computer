@@ -248,13 +248,14 @@ public static class StrategyTools
 
     // ---- route danger ----
 
-    [McpServerTool(Name = "eve_route_danger"), Description("How dangerous a route is right now: plans it (shortest/secure/insecure), then checks recent PvP kills per system from zKillboard and ESI — kills, pod kills, kills on stargates (likely gate camps), attacker groups and ship types, total ISK lost — and rates each system. Origin/destination by name or ID.")]
+    [McpServerTool(Name = "eve_route_danger"), Description("How dangerous a route is right now: plans it (shortest/secure/insecure), then checks recent PvP kills per system from zKillboard and ESI — kills, pod kills, kills on stargates (likely gate camps), attacker groups and ship types, total ISK lost — and rates each system. Also says which systems are usually busy (or quiet) at this hour of the week, from zKillboard's kill heatmap (cached weekly). Origin/destination by name or ID.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
         UniverseService universe,
         SearchService search,
         ZkillClient zkill,
+        HazardPriorService hazard,
         [Description("Origin system name or ID")] string origin,
         [Description("Destination system name or ID")] string destination,
         [Description("'shortest' (default), 'secure' or 'insecure'")] string flag = "shortest",
@@ -280,6 +281,10 @@ public static class StrategyTools
                 try { kills[id] = await zkill.RecentKillsAsync(id, window * 3600, ct); }
                 catch (HttpRequestException) { zkillErrors++; }
             }
+            // The hour-of-week prior for the same systems: cached for a week, a few new lookups per call at most
+            try { await hazard.EnsureAsync(toCheck, 6, ct); }
+            catch (Exception ex) when (ex is HttpRequestException or ZkillBusyException or TaskCanceledException && !ct.IsCancellationRequested) { zkillErrors++; }
+            var now = DateTime.UtcNow;
 
             var shipTypes = kills.Values.SelectMany(k => k).SelectMany(k => k.Attackers.Select(a => a.ShipTypeId ?? 0))
                 .Where(t => t > 0).ToList();
@@ -299,12 +304,15 @@ public static class StrategyTools
                     : campGate is { } g && g.Count() >= 2 && recent > DateTime.UtcNow.AddMinutes(-60) ? "likely gate camp"
                     : pvp.Count >= 5 ? "high"
                     : "some activity";
+                var prior = hazard.Store.Get(id);
                 return new
                 {
                     jump = i,
                     system = s?.Name ?? id.ToString(),
                     security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
                     risk,
+                    usually = prior?.Usually(now),
+                    usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
                     ship_kills_last_hour = hourly.GetValueOrDefault(id)?.ShipKills,
                     pod_kills_last_hour = hourly.GetValueOrDefault(id)?.PodKills,
                     pvp_kills_window = kills.ContainsKey(id) ? pvp.Count : (int?)null,
@@ -329,9 +337,11 @@ public static class StrategyTools
                 jumps = route.Count - 1,
                 window_hours = window,
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
+                usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
                 systems,
                 note = (zkillErrors > 0 ? $"{zkillErrors} zKillboard lookups failed. " : "")
-                       + "High-sec systems are only checked on zKillboard when ESI saw ship kills there in the last hour. Data is recent history, not a guarantee."
+                       + "High-sec systems are only checked on zKillboard when ESI saw ship kills there in the last hour. Data is recent history, not a guarantee. "
+                       + "'usually' compares this hour of the week (UTC) with zKillboard's kill heatmap for the system (about the last 90 days)."
             };
         });
 

@@ -62,7 +62,7 @@ public sealed class CompositionTests
                 // Constructing starts nothing: the features only run once the engine is active
                 var computer = sp.GetRequiredService<BoardComputer>();
                 var features = sp.GetServices<IBoardFeature>().ToList();
-                Assert.Equal(["speech", "position", "killfeed", "chat", "gamelog", "watchers", "contracts", "briefing", "modules"], features.Select(f => f.Name));
+                Assert.Equal(["speech", "position", "killfeed", "hazard", "chat", "gamelog", "watchers", "contracts", "briefing", "modules"], features.Select(f => f.Name));
                 Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());
                 Assert.Same(sp.GetRequiredService<PilotTracker>(), sp.GetRequiredService<IPilotContext>());
                 Assert.Same(computer.Settings, sp.GetRequiredService<SettingsStore>());

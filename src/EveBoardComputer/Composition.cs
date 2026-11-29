@@ -95,6 +95,12 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
 
+        // Hour-of-week hazard prior (zKillboard heatmaps, cached weekly in the data folder): the engine's threat field and route danger
+        services.AddSingleton(sp => new HazardPriorStore(sp.GetRequiredService<ComputerOptions>().Folder));
+        services.TryAddSingleton<IHazardSource>(sp => new ZkillHazardSource(sp.GetRequiredService<ZkillClient>()));
+        services.AddSingleton(sp => new HazardPriorService(sp.GetRequiredService<HazardPriorStore>(), sp.GetRequiredService<IHazardSource>(),
+            sp.GetService<TimeProvider>()));
+
         // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
         services.AddSingleton<MissionService>();
 
@@ -148,6 +154,7 @@ public static class Composition
         services.AddBoardFeature<SpeechService>();
         services.AddBoardFeature<PositionFeature>();
         services.AddBoardFeature<KillfeedFeature>();
+        services.AddBoardFeature<HazardPriorFeature>();
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
         services.AddBoardFeature<WatchersFeature>();

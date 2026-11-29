@@ -45,6 +45,9 @@ public sealed class DataPathOptions
 
     /// <summary>The monthly danger baseline built from CCP's economic report.</summary>
     public string DangerBaseline => Path.Combine(Root, "danger-baseline.json");
+
+    /// <summary>Hour-of-week hazard profiles (zKillboard heatmaps, weekly) and how often the pilot visits each system; local only.</summary>
+    public string HazardPrior => Path.Combine(Root, Services.HazardPriorStore.FileName);
 }
 
 /// <summary>

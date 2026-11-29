@@ -16,7 +16,7 @@ public sealed class KillfeedFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly ILogger _logger;
-    private readonly ThreatField _threats = new();
+    private readonly ThreatField _threats;
     private long _killSequence;
     private int _killsSeen;
     private int _misses;
@@ -27,9 +27,12 @@ public sealed class KillfeedFeature : IBoardFeature
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null)
+    /// <param name="hazard">The hour-of-week hazard prior for camps and gangs (none: no prior).</param>
+    public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null,
+        HazardPriorStore? hazard = null)
     {
         _time = time ?? TimeProvider.System;
+        _threats = new ThreatField(hazard is null ? null : hazard.LogitShift);
         _feed = feed;
         _settings = settings;
         _alerts = alerts;
@@ -151,7 +154,7 @@ public sealed class KillfeedFeature : IBoardFeature
             .OrderBy(x => x.ap!.Value.Jumps)
             .Select(x => new
             {
-                pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps,
+                pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps, probability = x.g.Probability,
                 closing = x.ap.Value.Closing, earliest_arrival_min = Math.Round(x.ap.Value.Earliest.TotalMinutes, 1),
                 trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes)
             }).Take(10).ToList();
@@ -215,7 +218,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
                 $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
                 key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
-                facts: new AlertFacts("threat.gang", null, esi.SolarSystemId, gang.Key,
+                facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
                     new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId }));
         }
     }
