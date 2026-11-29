@@ -207,7 +207,9 @@ public static partial class MarketAdvisorTools
             var (lines, unknown, _) = ParseItems(items, sde);
             if (lines.Count == 0)
                 throw new ArgumentException("No known item names found.");
-            var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).Take(80).ToList();
+            var inventory = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
+            var merged = inventory.Take(80).ToList();
+            var omitted = inventory.Skip(80).Select(i => new { item = i.Name, quantity = i.Qty }).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
             var rows = merged.Select(m =>
             {
@@ -228,12 +230,13 @@ public static partial class MarketAdvisorTools
                     instant_sell_total = instantSell.QuotedTotal
                 };
             }).OrderByDescending(r => r.buy_now_total ?? 0).ToList();
-            var fullBuy = unknown.Count == 0 && rows.All(r => r.coverage == "complete" && r.buy_now_quantity == r.quantity);
-            var fullSell = unknown.Count == 0 && rows.All(r => r.coverage == "complete" && r.instant_sell_quantity == r.quantity);
+            var fullBuy = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.coverage == "complete" && r.buy_now_quantity == r.quantity);
+            var fullSell = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.coverage == "complete" && r.instant_sell_quantity == r.quantity);
             return new
             {
                 hub = h.Name,
                 lines = rows.Count,
+                omitted = omitted.Count > 0 ? omitted : null,
                 total_buy_now = fullBuy ? rows.Sum(r => r.buy_now_total) : null,
                 total_instant_sell = fullSell ? rows.Sum(r => r.instant_sell_total) : null,
                 partial_buy_now_total = !fullBuy && rows.Any(r => r.buy_now_total.HasValue) ? rows.Sum(r => r.buy_now_total) : null,

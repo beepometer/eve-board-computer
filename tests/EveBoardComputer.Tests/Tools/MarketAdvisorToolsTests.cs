@@ -39,6 +39,29 @@ public sealed class MarketAdvisorToolsTests
         Assert.Equal("Pyerite", Assert.Single(prices.RootElement.GetProperty("no_sell_orders").EnumerateArray()).GetString());
     }
 
+    [Fact]
+    public async Task PriceCheck_ReportsInventoryBeyondTheQuoteLimit()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        for (var i = 1; i <= 81; i++)
+        {
+            sde.Types[1000 + i] = new($"Test material {i}", 18, true, 1);
+            if (i <= 80) handler.QueueJsonResponse(new[] { Order(i, 10, 1) });
+        }
+        sde.Index();
+        var input = string.Join("\n", Enumerable.Range(1, 81).Select(i => $"Test material {i} x{i / 81 + 1}"));
+        using var quoted = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, new MarketService(esi), input));
+
+        var result = quoted.RootElement;
+        Assert.False(result.TryGetProperty("total_buy_now", out _));
+        Assert.Equal(800, result.GetProperty("partial_buy_now_total").GetDouble());
+        var omitted = Assert.Single(result.GetProperty("omitted").EnumerateArray());
+        Assert.Equal("Test material 81", omitted.GetProperty("item").GetString());
+        Assert.Equal(2, omitted.GetProperty("quantity").GetInt64());
+    }
+
     [Theory]
     [InlineData(1, 100, 19900, 7030)]
     [InlineData(4, 50, 9900, 3530)]
