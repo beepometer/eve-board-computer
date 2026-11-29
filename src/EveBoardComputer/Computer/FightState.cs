@@ -455,25 +455,34 @@ public sealed partial class FightState
             calls.Add(new Call(1, $"Primary: {order[0].Name} ({order[0].Reason}).", $"Primary {Short(order[0].Name)}. {order[0].Reason}.",
                 "Kill order: the target doing the most damage to you per second it takes to kill comes first; scramblers, webs and neuts before that.") { Rule = "fight.kill_order" });
         }
-        // Hit quality: grazing means range, missing means tracking
-        if (HitQuality() is { } q && _shots.TakeLast(20).Count() >= 10)
+        // Hit quality: mostly weak hits mean a low hit chance (range, usually); many misses with ordinary hits, tracking
+        if (HitQuality() is { } q && ShotMix() is { Shots: >= GrazingMinShots } mix)
         {
+            var est = RangeEstimate(now);
             // Also when the range estimate (hit words through the turret formula) is sure they sit in falloff
-            var falloff = RangeEstimate(now) is { Confident: true, Regime: "falloff", HitChance: < 0.75 };
-            if (!_saidGrazing && (q.Weak >= 0.35 || falloff))
+            var falloff = est is { Confident: true, Regime: "falloff", HitChance: < 0.75 };
+            var tracking = est is { Confident: true, Regime: "tracking" };
+            var grazing = mix.Grazing;
+            if (!_saidGrazing && !tracking && (grazing || falloff))
             {
                 _saidGrazing = true;
                 var (rangeText, rangeSpeech) = RangeWords(now);
-                var lead = q.Weak >= 0.35 ? $"{q.Weak:P0} of your hits are grazing: they are probably in falloff." : "Your hits and misses look like falloff.";
-                calls.Add(new Call(1, $"{lead}{rangeText} Longer-range crystal or Sharpshooter mode.",
-                    "Hits are grazing. Check range." + rangeSpeech, "Weak hits (grazes, glances) mean the target sits beyond your optimal range."
-                    + (rangeText.Length > 0 && RangeEstimate(now) is { } r ? " " + r.Why : "")) { Rule = "fight.range" });
+                var lead = grazing ? $"{mix.WeakOfHits:P0} of your hits are grazing: they are probably in falloff." : "Your hits and misses look like falloff.";
+                calls.Add(new Call(1, $"{lead}{rangeText} Longer-range ammo, or Sharpshooter mode.",
+                    "Hits are grazing. Check range." + rangeSpeech,
+                    $"Of your last {mix.Hits} hits {mix.Weak} were weak (grazes, glances). Under the hit roll a hit's quality only depends on your hit chance: "
+                    + "about a quarter of hits are weak when every shot could hit, most of them once the chance is under a half, which is about one falloff out "
+                    + "(or a target too fast for your tracking)."
+                    + (rangeText.Length > 0 && est is { } r ? " " + r.Why : "")) { Rule = "fight.range" });
             }
-            if (!_saidMissing && q.Miss >= 0.3)
+            // Many misses while enough hits are not mostly weak: tracking (with mostly weak hits it is range, said
+            // above; with only a few hits the roll cannot tell the two apart)
+            if (!_saidMissing && (tracking || (q.Miss >= 0.3 && mix.Hits >= GrazingMinHits && !grazing && !falloff)))
             {
                 _saidMissing = true;
                 calls.Add(new Call(1, $"{q.Miss:P0} of your shots miss: tracking. Slow down, change orbit, or let them come to you.",
-                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed.") { Rule = "fight.tracking" });
+                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed."
+                    + (tracking && est is { } r ? " " + r.Why : "")) { Rule = "fight.tracking" });
             }
         }
         // Crystal: once per family, when the targets' resists make it matter
@@ -547,6 +556,45 @@ public sealed partial class FightState
         var last = _shots.TakeLast(20).ToList();
         if (last.Count < 8) return null;
         return (last.Count(s => s.Weak) / (double)last.Count, last.Count(s => s.Miss) / (double)last.Count);
+    }
+
+    /// <summary>Your last shots: how many hit, how many of those hits were weak, how many missed.</summary>
+    public sealed record HitMix(int Shots, int Hits, int Weak, int Misses)
+    {
+        /// <summary>Weak hits (grazes, glances) as a share of the hits.</summary>
+        public double WeakOfHits => Hits == 0 ? 0 : Weak / (double)Hits;
+
+        /// <summary>Whether the hits say "low hit chance" (see <see cref="GrazingShare"/>).</summary>
+        public bool Grazing => Hits >= GrazingMinHits && WeakOfHits >= GrazingShare;
+    }
+
+    /// <summary>
+    /// The grazing call fires when at least this share of your recent hits are weak. Derived from the hit
+    /// roll (design doc section 7, <see cref="RangeInverter"/>): a shot hits with chance c, a hit rolls X
+    /// uniformly below c and the weak words (grazes, glances, lightly hits) are X from 0.01 to 0.26. So a
+    /// shot is weak with chance min(c, 0.26) − 0.01, never more than 25% of all shots: the old trigger
+    /// (35% of all shots) could only fire by luck. As a share of the hits it is (min(c, 0.26) − 0.01) ÷ c:
+    /// 25% when every shot could hit (optimal, tracking fine), about 50% at one falloff out (c = 0.5), 60%
+    /// at c ≈ 0.42 (about 1.1 falloffs) and 95% at 1.5 falloffs. Simulated 60-shot fights under that roll
+    /// fire at 1.5 falloffs about nine times in ten and at optimal under one in a hundred. The word bands are
+    /// the community's tables, not CCP's: #28 (real combat logs) should confirm the threshold.
+    /// </summary>
+    public const double GrazingShare = 0.6;
+
+    /// <summary>Hits needed in the window before their mix says anything.</summary>
+    public const int GrazingMinHits = 6;
+
+    /// <summary>Shots needed (hits and misses) before the hit-quality calls, and the window they look at.</summary>
+    public const int GrazingMinShots = 15, GrazingWindow = 30;
+
+    /// <summary>Your last <see cref="GrazingWindow"/> shots (null before the first).</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public HitMix? ShotMix()
+    {
+        if (_shots.Count == 0) return null;
+        var last = _shots.TakeLast(GrazingWindow).ToList();
+        var misses = last.Count(s => s.Miss);
+        return new HitMix(last.Count, last.Count - misses, last.Count(s => s.Weak), misses);
     }
 
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
@@ -692,7 +740,9 @@ public sealed partial class FightState
                 : null,
             crystal = CrystalChoice(now) is { } cr ? new { family = cr.Family, gain = cr.Gain, text = cr.Text, why = cr.Why } : null,
             shield_gone_at = ShieldGoneAt,
-            hit_quality = HitQuality() is { } q ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100) } : null,
+            hit_quality = HitQuality() is { } q
+                ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100), weak_of_hits_pct = ShotMix() is { Hits: > 0 } hm ? Math.Round(hm.WeakOfHits * 100) : (double?)null }
+                : null,
             kills = _kills.Count == 0 ? null : _kills.Select(k => new { name = k.Key, count = k.Value }).ToList(),
             kill_order = KillOrder(now).Take(4).Select(o => new { name = o.Name, reason = o.Reason }).ToList(),
             target = CurrentTarget,
