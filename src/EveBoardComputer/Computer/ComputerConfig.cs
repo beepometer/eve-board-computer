@@ -162,7 +162,7 @@ public sealed class ComputerOptions
 {
     public string? DataPath { get; set; }
 
-    /// <summary>Started on demand by Claude's process (--computer --on-demand): exit when another engine host is already active.</summary>
+    /// <summary>Started on demand by the MCP process (--computer --on-demand): exit when another engine host is already active.</summary>
     public bool ExitIfPassive { get; set; }
 
     /// <summary>"tray" or "computer": which kind of process hosts the engine (reported over the engine channel).</summary>

@@ -14,7 +14,7 @@ namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// The web control center: a dashboard for phones and other screens on the pilot's own network.
-/// Runs in the active board computer (tray or --computer), never in Claude's MCP instance. Every
+/// Runs in the active board computer (tray or --computer), never in the MCP process. Every
 /// API call needs a device session, obtained by pairing with the PIN from the tray.
 /// </summary>
 public sealed class WebUiServer : BackgroundService

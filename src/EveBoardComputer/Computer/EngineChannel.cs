@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// The engine channel: how Claude's MCP process reaches the board computer running in the tray
+/// The engine channel: how the MCP process reaches the board computer running in the tray
 /// (or --computer). A named pipe per Windows user (<c>\\.\pipe\EveBoardComputer-&lt;SID&gt;</c>), created
 /// with <see cref="PipeOptions.CurrentUserOnly"/> on both ends: only this user's processes can open it,
 /// and the client only talks to a pipe this user owns. One request per connection, one line of JSON
@@ -39,7 +39,7 @@ public static class EngineChannel
     /// <summary>
     /// Only this Windows user may open the pipe, and the user (not the Administrators group, which an
     /// elevated process would make the default owner) owns it: the client's current-user check then
-    /// passes whether the tray or Claude runs elevated or not.
+    /// passes whether the tray or the MCP process runs elevated or not.
     /// </summary>
     private static PipeSecurity UserOnlySecurity()
     {
@@ -169,7 +169,7 @@ public static class EngineChannel
                 await view.SayAsync(text.Length > 500 ? text[..500] : text, Get<int?>("priority") ?? 1, Get<DateTime?>("at") ?? DateTime.UtcNow, ct);
                 return true;
             case "fight_anchor":
-                await view.FightAnchorAsync(Get<double?>("shield"), Get<double?>("armor"), Get<double?>("hull"), Get<string>("source") ?? "Claude", ct);
+                await view.FightAnchorAsync(Get<double?>("shield"), Get<double?>("armor"), Get<double?>("hull"), Get<string>("source") ?? "MCP", ct);
                 return true;
             case "fight_repairer":
                 await view.FightRepairerAsync(Get<bool>("on"), ct);
@@ -263,9 +263,9 @@ public sealed class EngineOutcomeUncertainException(Exception cause)
     : InvalidOperationException("Engine outcome uncertain. Check its state before retrying.", cause) { }
 
 /// <summary>
-/// The board computer as Claude's MCP process sees it: every call goes to the engine host over the
+/// The board computer as the MCP process sees it: every call goes to the engine host over the
 /// engine channel. When none answers, it starts <c>eve-board-computer.exe --computer --on-demand</c>
-/// (detached, at most once a minute) and retries, so Claude-only users keep working. It never runs the engine itself.
+/// (detached, at most once a minute) and retries, so MCP clients work with the tray closed. It never runs the engine itself.
 /// </summary>
 public sealed class RemoteBoardComputer : IBoardComputerView
 {
@@ -285,13 +285,13 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         _startWait = startWait ?? TimeSpan.FromSeconds(20);
     }
 
-    /// <summary>Start the engine host next to this executable, detached from Claude's pipes.</summary>
+    /// <summary>Start the engine host next to this executable, detached from the MCP client's pipes.</summary>
     public static bool StartEngineProcess(DataPathOptions paths, ComputerOptions options)
     {
         var exe = Environment.ProcessPath;
         if (exe is null || !Path.GetFileNameWithoutExtension(exe).Equals("eve-board-computer", StringComparison.OrdinalIgnoreCase))
             return false;
-        // Shell execute: the child inherits no handles, so it never holds Claude's stdin/stdout open
+        // Shell execute: the child inherits no handles, so it never holds the MCP process's stdin/stdout open
         var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = true,

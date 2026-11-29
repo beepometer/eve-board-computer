@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
@@ -30,7 +32,7 @@ internal sealed partial class MainWindow
             "Characters" => CharactersSettings(),
             "Devices" => DevicesSettings(),
             "Notifications" => NotificationsSettings(),
-            "Integrations" => IntegrationsSettings(),
+            "AI assistants" => AssistantSettings(),
             "Diagnostics" => DiagnosticsSettings(),
             _ => throw new ArgumentOutOfRangeException(nameof(_setting))
         });
@@ -418,18 +420,58 @@ internal sealed partial class MainWindow
         return test;
     }
 
-    private Control IntegrationsSettings()
+    private Control AssistantSettings()
     {
+        const int buttonWidth = 140;
         var card = Column(card: true);
-        card.Controls.Add(Section("Connect Claude"));
-        card.Controls.Add(Row(Field("Claude Desktop"), Action("Get extension", () => Open(TrayApp.RepoUrl + "/releases/latest/download/eve-board-computer.mcpb"))));
-        var exe = _computer.IsDemo ? @"C:\Apps\EVE Board Computer\eve-board-computer.exe" : Environment.ProcessPath ?? "eve-board-computer.exe";
-        card.Controls.Add(Row(Field("Claude Code"), Action("Copy setup command", () =>
+        var exe = _computer.IsDemo ? @"C:\Apps\EVE Board Computer\eve-board-computer.exe" : Application.ExecutablePath;
+        card.Controls.Add(Row(Field("Claude Code"), SetupButton("Claude Code", "claude")));
+        card.Controls.Add(Row(Field("Claude Desktop"), Action("Download .mcpb", () =>
+            Open(TrayApp.RepoUrl + "/releases/latest/download/eve-board-computer.mcpb"), buttonWidth)));
+        card.Controls.Add(Row(Field("Codex CLI"), SetupButton("Codex CLI", "codex")));
+        card.Controls.Add(Row(Field("Other MCP client"), Action("Copy command", () =>
         {
-            Clipboard.SetText($"claude mcp add eve-board-computer -s user -- \"{exe}\"");
-            Feedback("Command copied");
-        })));
+            Clipboard.SetText($"\"{exe}\" --mcp");
+            Feedback("Copied", Theme.Good);
+        }, buttonWidth)));
         return card;
+
+        Button SetupButton(string label, string cli)
+        {
+            var button = ActionButton("Set up", buttonWidth);
+            button.AccessibleName = $"Set up {label}";
+            BindAction(button, async () =>
+            {
+                if (_computer.IsDemo) return;
+                var path = AssistantSetup.FindCli(cli, Environment.GetEnvironmentVariable("PATH"));
+                if (path is null)
+                {
+                    Feedback($"{label} not found", Theme.Warn);
+                    return;
+                }
+
+                button.Enabled = false;
+                Feedback(null);
+                try
+                {
+                    using var process = Process.Start(AssistantSetup.StartInfo(path, exe, claude: cli == "claude"));
+                    if (process is null) Feedback("Setup failed", Theme.Bad);
+                    else
+                    {
+                        await process.WaitForExitAsync(_lifetime.Token);
+                        if (!button.IsDisposed)
+                            Feedback(process.ExitCode == 0 ? $"Added to {label}" : $"{label} setup failed",
+                                process.ExitCode == 0 ? Theme.Good : Theme.Bad);
+                    }
+                }
+                catch (Win32Exception)
+                {
+                    if (!button.IsDisposed) Feedback($"{label} setup failed", Theme.Bad);
+                }
+                finally { if (!button.IsDisposed) button.Enabled = true; }
+            });
+            return button;
+        }
     }
 
     private Control DiagnosticsSettings()

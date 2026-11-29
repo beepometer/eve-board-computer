@@ -95,7 +95,7 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>A running feature by type (the trust feature for the web page and the tray), or null when it is not registered.</summary>
     public T? Feature<T>() where T : class, IBoardFeature => _features.OfType<T>().FirstOrDefault();
 
-    /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
+    /// <summary>The settings (only the engine host writes computer.json; the MCP process asks it over the engine channel).</summary>
     public SettingsStore Settings { get; }
 
     private void OnSettingsChanged()
@@ -104,7 +104,7 @@ public sealed class BoardComputer : BackgroundService
         ConfigChanged?.Invoke();
     }
 
-    /// <summary>Raised after settings changed (from the tray, Claude or a hand edit of the file).</summary>
+    /// <summary>Raised after settings changed (from the tray, MCP or a hand edit of the file).</summary>
     public event Action? ConfigChanged;
 
     /// <summary>Raised after an event is journaled.</summary>

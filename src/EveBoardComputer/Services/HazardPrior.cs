@@ -157,7 +157,7 @@ public sealed class ZkillHazardSource(ZkillClient zkill) : IHazardSource
 /// <summary>
 /// The hazard profiles on disk (hazard-prior.json in the data folder), with how often the pilot
 /// has been in each system (only on this PC; it decides which systems are worth a lookup).
-/// Shared by the engine and Claude's process: a save merges with what is on disk (newest profile
+/// Shared by the engine and the MCP process: a save merges with what is on disk (newest profile
 /// wins), and a change on disk is picked up within half a minute.
 /// </summary>
 public sealed class HazardPriorStore
