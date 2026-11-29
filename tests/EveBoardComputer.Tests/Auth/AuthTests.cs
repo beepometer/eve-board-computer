@@ -13,6 +13,7 @@ namespace EveBoardComputer.Tests.Auth;
 
 public sealed class AuthTests : IDisposable
 {
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromMinutes(1);
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "eve-auth-test-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -107,32 +108,35 @@ public sealed class AuthTests : IDisposable
             waiting.SetResult();
             return await response.Task.WaitAsync(ct);
         });
-        using var http = new HttpClient(next);
+        using var http = new HttpClient(next) { Timeout = Timeout.InfiniteTimeSpan };
         var sso = new EveSsoService(options, first, http, NullLogger<EveSsoService>.Instance);
-        var timeout = TimeSpan.FromSeconds(10);
-        using var stop = new CancellationTokenSource(timeout);
+        using var stop = new CancellationTokenSource();
         var pending = sso.GetAuthAsync(1, stop.Token);
-        await waiting.Task.WaitAsync(timeout);
-
-        var replacement = original with { GrantId = Guid.NewGuid() };
-        if (signInAgain) second.Upsert(replacement);
-        else Assert.True(second.Remove(1));
-        response.SetResult(TokenResponse("late-rotation"));
-
-        await Assert.ThrowsAsync<SsoException>(() => pending);
-        if (signInAgain)
+        try
         {
-            var current = Assert.Single(first.Load());
-            Assert.Equal(replacement.GrantId, current.GrantId);
-            Assert.Equal(replacement.RefreshToken, current.RefreshToken);
-            await Assert.ThrowsAsync<HttpRequestException>(() => sso.GetAuthAsync(1, stop.Token));
+            await waiting.Task.WaitAsync(TestTimeout);
+            var replacement = original with { GrantId = Guid.NewGuid() };
+            if (signInAgain) second.Upsert(replacement);
+            else Assert.True(second.Remove(1));
+            response.SetResult(TokenResponse("late-rotation"));
+
+            var error = await Assert.ThrowsAsync<SsoException>(() => pending.WaitAsync(TestTimeout));
+            Assert.Contains("changed during refresh", error.Message);
+            if (signInAgain)
+            {
+                var current = Assert.Single(first.Load());
+                Assert.Equal(replacement.GrantId, current.GrantId);
+                Assert.Equal(replacement.RefreshToken, current.RefreshToken);
+                await Assert.ThrowsAsync<HttpRequestException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+            }
+            else
+            {
+                Assert.Empty(first.Load());
+                await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+                Assert.Equal(1, requestCount);
+            }
         }
-        else
-        {
-            Assert.Empty(first.Load());
-            await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token));
-            Assert.Equal(1, requestCount);
-        }
+        finally { await stop.CancelAsync(); }
     }
 
     [Theory]
@@ -181,31 +185,35 @@ public sealed class AuthTests : IDisposable
                 return Task.FromResult(TokenResponse("fresh"));
             sent.SetResult();
             return firstResponse.Task.WaitAsync(ct);
-        }));
+        })) { Timeout = Timeout.InfiniteTimeSpan };
         var time = new TestClock(new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero));
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance, time);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = new CancellationTokenSource();
 
         var first = sso.GetAuthAsync(1, stop.Token);
-        await sent.Task.WaitAsync(stop.Token);
-        var refresh = sso.GetAuthAsync(1, stop.Token);
-        var login = sso.ExchangeCodeAsync("code", "verifier", stop.Token);
-        firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        try
         {
-            Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120)) }
-        });
+            await sent.Task.WaitAsync(TestTimeout);
+            var refresh = sso.GetAuthAsync(1, stop.Token);
+            var login = sso.ExchangeCodeAsync("code", "verifier", stop.Token);
+            firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120)) }
+            });
 
-        var result = await Assert.ThrowsAsync<SsoException>(() => first);
-        Assert.Contains("10:02:00Z", result.Message);
-        await Assert.ThrowsAsync<SsoException>(() => refresh);
-        await Assert.ThrowsAsync<SsoException>(() => login);
-        time.Now = time.Now.AddSeconds(119);
-        await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token));
-        Assert.Equal(1, calls);
-        time.Now = time.Now.AddSeconds(1);
-        var fresh = await sso.ExchangeCodeAsync("new-code", "verifier", stop.Token);
-        Assert.Equal("fresh", fresh.RefreshToken);
-        Assert.Equal(2, calls);
+            var result = await Assert.ThrowsAsync<SsoException>(() => first.WaitAsync(TestTimeout));
+            Assert.Contains("10:02:00Z", result.Message);
+            await Assert.ThrowsAsync<SsoException>(() => refresh.WaitAsync(TestTimeout));
+            await Assert.ThrowsAsync<SsoException>(() => login.WaitAsync(TestTimeout));
+            time.Now = time.Now.AddSeconds(119);
+            await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+            Assert.Equal(1, calls);
+            time.Now = time.Now.AddSeconds(1);
+            var fresh = await sso.ExchangeCodeAsync("new-code", "verifier", stop.Token).WaitAsync(TestTimeout);
+            Assert.Equal("fresh", fresh.RefreshToken);
+            Assert.Equal(2, calls);
+        }
+        finally { await stop.CancelAsync(); }
     }
 
     [Theory]

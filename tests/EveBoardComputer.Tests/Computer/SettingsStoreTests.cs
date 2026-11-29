@@ -294,28 +294,33 @@ public class SettingsStoreTests
             using var store = new SettingsStore(path, watch: false);
             store.Update(c => c.Radius = 5);
             File.WriteAllText(path, """{"Radius":2}""");
-            var timeout = TimeSpan.FromSeconds(10);
+            var timeout = TimeSpan.FromSeconds(30);
             var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var updateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var resume = new ManualResetEventSlim();
-            var reload = Task.Run(() => store.Reload(() =>
+            var reload = RunWorker(() => store.Reload(() =>
             {
                 read.SetResult();
-                Assert.True(resume.Wait(timeout));
+                // Only the test can release the reload while it is checking the overlapping update.
+                resume.Wait();
             }));
-            await read.Task.WaitAsync(timeout);
-            var update = Task.Run(() =>
-            {
-                updateStarted.SetResult();
-                store.Update(c => c.Radius = 10);
-            });
+            Task? update = null;
             try
             {
+                await read.Task.WaitAsync(timeout);
+                update = RunWorker(() =>
+                {
+                    updateStarted.SetResult();
+                    store.Update(c => c.Radius = 10);
+                });
                 await updateStarted.Task.WaitAsync(timeout);
                 Assert.NotSame(update, await Task.WhenAny(update, Task.Delay(250)));
             }
-            finally { resume.Set(); }
-            await Task.WhenAll(reload, update).WaitAsync(timeout);
+            finally
+            {
+                resume.Set();
+                await (update is null ? reload : Task.WhenAll(reload, update)).WaitAsync(timeout);
+            }
 
             store.Update(c => c.Character = "Pilot");
             Assert.Equal(10, store.Current.Radius);
@@ -323,6 +328,10 @@ public class SettingsStoreTests
             Assert.Equal(10, restarted.Current.Radius);
         }
         finally { Directory.Delete(dir, true); }
+
+        // The two workers block on a signal or lock, so keep them off the shared test thread pool.
+        static Task RunWorker(Action action)
+            => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private sealed class SettingsLogger : ILogger
