@@ -53,7 +53,8 @@ public static class EngineChannel
 
     /// <summary>Answer requests on <paramref name="pipeName"/> until cancelled.</summary>
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
-    public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
+    public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra,
+        ILogger? logger, CancellationToken stop, Action<string>? handled = null)
     {
         const int maxHandlers = 8;
         var handlers = new List<Task>(maxHandlers);
@@ -74,7 +75,7 @@ public static class EngineChannel
                     throw;
                 }
                 // A synchronous command can block its own handler while other connections are served.
-                handlers.Add(Task.Run(() => RunHandlerAsync(server, view, extra, logger, stop)));
+                handlers.Add(Task.Run(() => RunHandlerAsync(server, view, extra, logger, stop, handled)));
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -82,25 +83,27 @@ public static class EngineChannel
     }
 
     private static async Task RunHandlerAsync(Stream server, IBoardComputerView view, Func<string, JsonNode?>? extra,
-        ILogger? logger, CancellationToken stop)
+        ILogger? logger, CancellationToken stop, Action<string>? handled)
     {
         try
         {
             await using (server)
             {
                 stop.ThrowIfCancellationRequested();
-                await HandleAsync(server, view, extra, logger, stop);
+                await HandleAsync(server, view, extra, logger, stop, handled);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex) { logger?.LogWarning(ex, "Engine channel handler failed"); }
     }
 
-    private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
+    private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, JsonNode?>? extra,
+        ILogger? logger, CancellationToken stop, Action<string>? handled)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
         cts.CancelAfter(TimeSpan.FromSeconds(60));
         JsonObject response;
+        string? completed = null;
         try
         {
             var line = await ReadLineAsync(pipe, cts.Token);
@@ -110,6 +113,7 @@ public static class EngineChannel
             cts.Token.ThrowIfCancellationRequested();
             var result = extra?.Invoke(method) ?? await DispatchAsync(view, method, p, cts.Token);
             response = new JsonObject { ["ok"] = true, ["r"] = result };
+            completed = method;
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or FormatException or InvalidOperationException && ex is not ObjectDisposedException)
         {
@@ -129,6 +133,10 @@ public static class EngineChannel
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         {
             // the caller went away
+        }
+        finally
+        {
+            if (completed is not null) handled?.Invoke(completed);
         }
     }
 
@@ -372,6 +380,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerView view, ComputerOptions options,
     IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger) : BackgroundService
 {
+    private int _yielding;
+
     protected override Task ExecuteAsync(CancellationToken stop) => computer.RunChannelAsync(ServeAsync, stop);
 
     private async Task ServeAsync(CancellationToken stop)
@@ -381,7 +391,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
         {
             try
             {
-                await EngineChannel.ServeAsync(EngineChannel.PipeName, view, Extra, logger, stop);
+                await EngineChannel.ServeAsync(EngineChannel.PipeName, view, Extra, logger, stop, AfterRequest);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -398,32 +408,30 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
             case "hello":
                 return new JsonObject { ["protocol"] = EngineChannel.Protocol, ["host"] = options.Host, ["pid"] = Environment.ProcessId, ["active"] = computer.Summary.Active };
             case "yield":
-                // The tray always wins: a headless engine steps aside when the tray starts
-                if (options.Host == "tray") return new JsonObject { ["yielding"] = false };
-                logger.LogInformation("The tray is starting: handing the engine over");
-                // Stop on another thread: host shutdown waits for this handler to finish.
-                _ = Task.Run(lifetime.StopApplication);
-                return new JsonObject { ["yielding"] = true };
+                return new JsonObject { ["yielding"] = options.Host != "tray" };
             default:
                 return null;
         }
     }
 
-    /// <summary>Tray start: ask a running headless engine (--computer) to hand over. Quick and best effort.</summary>
-    public static bool AskHeadlessEngineToYield()
+    private void AfterRequest(string method)
+    {
+        if (method != "yield" || options.Host == "tray" || Interlocked.Exchange(ref _yielding, 1) != 0) return;
+        logger.LogInformation("The tray is starting: handing the engine over");
+        // Stop on another thread: host shutdown waits for this handler to finish.
+        _ = Task.Run(lifetime.StopApplication);
+    }
+
+    /// <summary>One bounded attempt to ask a headless engine to hand over.</summary>
+    internal static async Task AskHeadlessEngineToYieldAsync(string pipeName, CancellationToken stop)
     {
         try
         {
-            var hello = EngineChannel.CallAsync(EngineChannel.PipeName, "hello", null, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(3), CancellationToken.None)
-                .GetAwaiter().GetResult();
-            if (hello?["host"]?.GetValue<string>() != "computer") return false;
-            var answer = EngineChannel.CallAsync(EngineChannel.PipeName, "yield", null, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(3), CancellationToken.None)
-                .GetAwaiter().GetResult();
-            return answer?["yielding"]?.GetValue<bool>() == true;
+            await EngineChannel.CallAsync(pipeName, "yield", null, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2), stop);
         }
         catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {
-            return false;
+            // While waiting for the mutex, the tray will try again.
         }
     }
 }

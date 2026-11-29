@@ -268,7 +268,8 @@ public sealed class BoardComputer : BackgroundService
         {
             var acquired = await Settings.Ownership.RunAsync(MutexName,
                 _options.ExitIfPassive ? TimeSpan.FromSeconds(5) : Timeout.InfiniteTimeSpan,
-                Settings.LoadForOwner, RunOwnedAsync, stopping.Token);
+                Settings.LoadForOwner, RunOwnedAsync, stopping.Token,
+                _options.Host == "tray" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct) : null);
             if (!acquired && !stopping.IsCancellationRequested)
             {
                 _logger.LogInformation("Board computer: another engine host is active; exiting");

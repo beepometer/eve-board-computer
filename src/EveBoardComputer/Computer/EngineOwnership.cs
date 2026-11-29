@@ -65,12 +65,15 @@ internal sealed class EngineOwnership
         }
     }
 
-    public async Task<bool> RunAsync(string mutexName, TimeSpan wait, Action prepare, Func<CancellationToken, Task> run, CancellationToken stop)
+    public async Task<bool> RunAsync(string mutexName, TimeSpan wait, Action prepare, Func<CancellationToken, Task> run, CancellationToken stop,
+        Func<CancellationToken, Task>? requestYield = null)
     {
         using var release = new ManualResetEvent(false);
         var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var contended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var ownedStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(stop);
         using var closing = stop.Register(Close);
         var owner = new Thread(() =>
         {
@@ -78,8 +81,16 @@ internal sealed class EngineOwnership
             {
                 using (var mutex = new Mutex(false, mutexName))
                 {
-                    bool held;
-                    try { held = WaitHandle.WaitAny([mutex, stop.WaitHandle], wait) == 0; }
+                    var held = false;
+                    try
+                    {
+                        if (requestYield is not null && !stop.IsCancellationRequested)
+                        {
+                            held = mutex.WaitOne(0);
+                            if (!held) contended.TrySetResult();
+                        }
+                        if (!held) held = WaitHandle.WaitAny([mutex, stop.WaitHandle], wait) == 0;
+                    }
                     catch (AbandonedMutexException) { held = true; }
                     acquired.TrySetResult(held);
                     if (held)
@@ -100,7 +111,15 @@ internal sealed class EngineOwnership
 
         try
         {
-            if (!await acquired.Task) return false;
+            var retries = requestYield is null ? Task.CompletedTask : RetryYieldAsync(contended.Task, requestYield, waiting.Token);
+            bool held;
+            try { held = await acquired.Task; }
+            finally
+            {
+                waiting.Cancel();
+                await retries;
+            }
+            if (!held) return false;
             if (stop.IsCancellationRequested) return true;
             prepare();
             lock (_gate)
@@ -123,5 +142,19 @@ internal sealed class EngineOwnership
                 await exited.Task;
             }
         }
+    }
+
+    private static async Task RetryYieldAsync(Task contended, Func<CancellationToken, Task> requestYield, CancellationToken stop)
+    {
+        try
+        {
+            await contended.WaitAsync(stop);
+            while (!stop.IsCancellationRequested)
+            {
+                await requestYield(stop);
+                await Task.Delay(TimeSpan.FromMilliseconds(500), stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 }

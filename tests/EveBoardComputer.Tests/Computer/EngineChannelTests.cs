@@ -68,6 +68,51 @@ public class EngineChannelTests
     private static string NewPipe() => $"EveBoardComputer-test-{Guid.NewGuid():N}";
 
     [Fact]
+    public async Task TrayRetriesTakeoverWhenTheHeadlessPipeOpensLate()
+    {
+        var pipe = NewPipe();
+        var mutex = $@"Local\{pipe}";
+        var timeout = TimeSpan.FromSeconds(10);
+        var headlessReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        using var headlessStop = new CancellationTokenSource(timeout);
+        using var trayStop = new CancellationTokenSource(timeout);
+        var headless = new EngineOwnership().RunAsync(mutex, timeout, () => { }, async ct =>
+        {
+            headlessReady.SetResult();
+            await openPipe.Task.WaitAsync(ct);
+            await EngineChannel.ServeAsync(pipe, new FakeEngine(),
+                method => method == "yield" ? new JsonObject { ["yielding"] = true } : null, null, ct,
+                method => { if (method == "yield") headlessStop.Cancel(); });
+        }, headlessStop.Token);
+        try
+        {
+            await headlessReady.Task.WaitAsync(timeout);
+            var becameActive = false;
+            var acquired = await new EngineOwnership().RunAsync(mutex, timeout, () => { }, _ =>
+            {
+                becameActive = true;
+                return Task.CompletedTask;
+            }, trayStop.Token, async ct =>
+            {
+                await EngineChannelServer.AskHeadlessEngineToYieldAsync(pipe, ct);
+                if (Interlocked.Increment(ref attempts) == 1) openPipe.SetResult();
+            });
+            Assert.True(acquired);
+            Assert.True(becameActive);
+            Assert.True(attempts >= 2);
+            Assert.True(await headless.WaitAsync(timeout));
+        }
+        finally
+        {
+            headlessStop.Cancel();
+            openPipe.TrySetResult();
+            await headless.WaitAsync(timeout);
+        }
+    }
+
+    [Fact]
     public async Task TakeoverWaitsForAConfigureWriteAndTheOtherEngineWork()
     {
         var pipe = NewPipe();
