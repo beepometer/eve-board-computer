@@ -45,29 +45,50 @@ public sealed class DataSetup
     };
 
     /// <summary>Download address of a voice file at the pinned revision.</summary>
-    internal static string VoiceUrl(string voice, string extension) => $"{VoiceBaseUrl}{Voices[voice].Path}{voice}{extension}";
+    internal static string VoiceUrl(string voice, string extension) => VoiceUrl(voice, extension, Voices[voice]);
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
+    private static string VoiceUrl(string voice, string extension, PiperVoiceFiles pins) => $"{VoiceBaseUrl}{pins.Path}{voice}{extension}";
 
-    /// <summary>
-    /// True when a known voice in <paramref name="folder"/> (piper folder with voices\) has the pinned config
-    /// (a voice from another revision, such as an earlier download from "main", may crash the pinned Piper).
-    /// Hashes the small config only, once per file version.
-    /// </summary>
-    public static bool VoiceCurrent(string folder, string voice)
+    private readonly record struct VoiceFileStamp(long Length, DateTime Written, DateTime Created)
     {
-        if (!Voices.TryGetValue(voice, out var v)) return false;
-        var model = System.IO.Path.Combine(folder, "voices", voice + ".onnx");
+        public static VoiceFileStamp Read(string path)
+        {
+            var file = new FileInfo(path);
+            return new(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,
+        (PiperVoiceFiles Pins, VoiceFileStamp Model, VoiceFileStamp Config, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True when the model and its config both match the pinned release.</summary>
+    public static bool VoiceCurrent(string folder, string voice)
+        => Voices.TryGetValue(voice, out var pins) && VoiceCurrent(folder, voice, pins);
+
+    internal static bool VoiceCurrent(string folder, string voice, PiperVoiceFiles pins)
+    {
+        var model = Path.Combine(folder, "voices", voice + ".onnx");
         var config = model + ".json";
-        if (!File.Exists(model) || !File.Exists(config)) return false;
-        var info = new FileInfo(config);
-        if (VoiceChecks.TryGetValue(config, out var seen) && seen.Length == info.Length && seen.Written == info.LastWriteTimeUtc)
-            return seen.Current;
-        bool current;
-        try { current = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(config))) == v.ConfigSha; }
+        try
+        {
+            var modelStamp = VoiceFileStamp.Read(model);
+            var configStamp = VoiceFileStamp.Read(config);
+            if (VoiceChecks.TryGetValue(config, out var seen)
+                && seen.Pins == pins && seen.Model == modelStamp && seen.Config == configStamp)
+                return seen.Current;
+
+            var current = HasHash(config, pins.ConfigSha) && HasHash(model, pins.ModelSha);
+            if (VoiceFileStamp.Read(model) != modelStamp || VoiceFileStamp.Read(config) != configStamp) return false;
+            VoiceChecks[config] = (pins, modelStamp, configStamp, current);
+            return current;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
-        VoiceChecks[config] = (info.Length, info.LastWriteTimeUtc, current);
-        return current;
+
+        static bool HasHash(string path, string expected)
+        {
+            using var file = File.OpenRead(path);
+            return Convert.ToHexStringLower(SHA256.HashData(file)) == expected;
+        }
     }
 
     private readonly SdeService _sde;
@@ -270,17 +291,18 @@ public sealed class DataSetup
     /// crashes the pinned Piper). Runs without the pilot: only for a voice they already installed.
     /// True when the voice was downloaded again.
     /// </summary>
-    public async Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
+    public Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
+        => Voices.TryGetValue(voice, out var pins) ? RepairVoiceAsync(voice, pins, ct) : Task.FromResult(false);
+
+    internal async Task<bool> RepairVoiceAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
     {
-        if (!Voices.TryGetValue(voice, out var v) || !PiperInstalled
-            || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx")) || VoiceCurrent(_paths.Piper, voice))
-            return false;
+        if (!PiperInstalled || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx"))) return false;
         await _lock.WaitAsync(ct);
         try
         {
-            if (VoiceCurrent(_paths.Piper, voice)) return false;
-            _logger.LogInformation("Piper voice {Voice} is not the pinned version; downloading it again", voice);
-            await DownloadVoiceCoreAsync(voice, v, ct);
+            if (VoiceCurrent(_paths.Piper, voice, pins)) return false;
+            _logger.LogInformation("Piper voice {Voice} failed verification; downloading it again", voice);
+            await DownloadVoiceCoreAsync(voice, pins, ct);
             return true;
         }
         finally
@@ -290,13 +312,12 @@ public sealed class DataSetup
         }
     }
 
-    /// <summary>Model, then config: the config last, so a voice never looks current with a model from elsewhere.</summary>
-    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles v, CancellationToken ct)
+    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
     {
-        if (VoiceCurrent(_paths.Piper, voice)) return;
+        if (VoiceCurrent(_paths.Piper, voice, pins)) return;
         var model = Path.Combine(_paths.Piper, "voices", voice + ".onnx");
-        await DownloadAsync(VoiceUrl(voice, ".onnx"), model, $"voice {voice}", v.ModelSha, ct);
-        await DownloadAsync(VoiceUrl(voice, ".onnx.json"), model + ".json", $"voice {voice} config", v.ConfigSha, ct);
+        await DownloadAsync(VoiceUrl(voice, ".onnx", pins), model, $"voice {voice}", pins.ModelSha, ct);
+        await DownloadAsync(VoiceUrl(voice, ".onnx.json", pins), model + ".json", $"voice {voice} config", pins.ConfigSha, ct);
     }
 
     /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
