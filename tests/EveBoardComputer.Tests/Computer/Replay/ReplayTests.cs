@@ -1,5 +1,6 @@
 using EveBoardComputer.Computer;
 using Xunit.Abstractions;
+using LiveKill = EveBoardComputer.Models.LiveKill;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
 
@@ -133,7 +134,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.tackle", "Warp scrambled by Hostile Pilot (Sabre)."),
             (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
-            (At(21, 7, 31), 1, "intel.report", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
+            (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)
             (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, took 1,166, dealt 275"),
             // Twenty quiet minutes end the session
@@ -177,8 +178,70 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var alerts = replay.Alerts.All;
         Dump(alerts);
         Assert.DoesNotContain(alerts, a => a.RuleId is "killfeed.kill" or "threat.camp" or "threat.gang");
-        Assert.Contains(replay.Killfeed.Threats.Camps(At(21, 10, 0)), c => c.GateId == ReplayEngine.TamaNourvukaikenGate);
+        var camp = Assert.Single(replay.Killfeed.Threats.Camps(At(21, 10, 0)));
+        Assert.Equal((ReplayEngine.TamaNourvukaikenGate, 1, 1), (camp.GateId, camp.Kills, camp.Pods));
+        Assert.Equal(2, replay.Killfeed.KillsSeen); // the third feed entry arrives at 21:12:41
         Assert.Contains(alerts, a => a.RuleId == "intel.report");
+    }
+
+    [Fact]
+    public async Task RepublishingAKillUnderANewSequenceDoesNotCreateACamp()
+    {
+        var config = Config();
+        using var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetOnline(true);
+        await replay.Killfeed.StepAsync(default);
+
+        LiveKill GateKill(long id, DateTime at) => new()
+        {
+            KillmailId = id,
+            Esi = new()
+            {
+                KillmailTime = at, SolarSystemId = ReplayEngine.Tama, Victim = new() { ShipTypeId = 587 },
+                Attackers = [new() { CharacterId = 1, AllianceId = 99, ShipTypeId = 16240 }]
+            },
+            Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }
+        };
+
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Single(replay.Killfeed.Threats.Recent(Start));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "threat.camp");
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Feed.Publish(GateKill(2, Start.AddMinutes(1)));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Equal(2, replay.Killfeed.Threats.Recent(Start).Count);
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.camp");
+    }
+
+    [Fact]
+    public async Task ReplayStopsAtTheReceiptCutoff()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        var delivered = new List<int>();
+        replay.At(cutoff - replay.ReadLag - TimeSpan.FromSeconds(2), () => delivered.Add(1));
+        replay.At(cutoff - replay.ReadLag, () => delivered.Add(2));
+        replay.At(cutoff - replay.ReadLag + TimeSpan.FromMilliseconds(1), () => delivered.Add(3));
+
+        await replay.RunAsync(cutoff);
+
+        Assert.Equal([1, 2], delivered);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
+    }
+
+    [Fact]
+    public async Task ReplayClampsTheFinalIdleAdvance()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        await replay.RunAsync(cutoff);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
     }
 
     [Fact]

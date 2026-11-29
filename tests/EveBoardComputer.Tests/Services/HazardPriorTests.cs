@@ -30,22 +30,33 @@ public sealed class HazardPriorTests : IDisposable
         return doc.RootElement.GetProperty("activity").Clone();
     }
 
+    private static JsonElement Parse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    private static readonly JsonElement Zero = JsonSerializer.SerializeToElement(
+        Enumerable.Range(0, 7).ToDictionary(day => day, _ => new int[24]));
+
     /// <summary>zKillboard as two recorded answers; counts the lookups.</summary>
     private sealed class FixtureSource : IHazardSource
     {
         public List<long> Asked { get; } = [];
         public Exception? Fail { get; set; }
 
-        public Task<JsonElement?> ActivityAsync(long systemId, CancellationToken ct)
+        public JsonElement? Override { get; set; }
+
+        public Task<JsonElement> ActivityAsync(long systemId, CancellationToken ct)
         {
             Asked.Add(systemId);
             if (Fail is { } f) throw f;
-            return Task.FromResult<JsonElement?>(systemId switch
+            return Task.FromResult(Override ?? (systemId switch
             {
                 Busy => Activity("zkill-stats-busy.json"),
                 Quiet => Activity("zkill-stats-quiet.json"),
-                _ => null
-            });
+                _ => Zero
+            }));
         }
     }
 
@@ -88,7 +99,7 @@ public sealed class HazardPriorTests : IDisposable
         Assert.Equal("usually quiet at this hour", quiet.Usually(TuesdayMorning));
         Assert.Equal(-1, quiet.LogitShift(TuesdayMorning));
 
-        var none = HazardProfile.FromActivity(42, null, SaturdayNight);   // no heatmap at all: a quiet system
+        var none = HazardProfile.FromActivity(42, Zero, SaturdayNight);
         Assert.Equal((0, "usually quiet at this hour"), (none.Kills, none.Usually(SaturdayNight)));
     }
 
@@ -125,6 +136,38 @@ public sealed class HazardPriorTests : IDisposable
         Assert.Equal(HazardPriorService.DailyBudget, service.Budget);
     }
 
+    [Theory]
+    [InlineData("{\"0\":[0,0,0]}")]
+    [InlineData("{\"0\":[0,null]}")]
+    [InlineData("{\"0\":{\"1\":null}}")]
+    [InlineData("{\"0\":{\"1\":1e400}}")]
+    [InlineData("{}")]
+    [InlineData("{")]
+    public async Task InvalidHeatmapsPreserveTheLastGoodPriorAndBackOff(string json)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(SaturdayNight.AddDays(8)));
+        var source = new FixtureSource();
+        try { source.Override = Parse(json); }
+        catch (JsonException ex) { source.Fail = ex; }
+        var store = new HazardPriorStore(_folder);
+        store.Put(HazardProfile.FromActivity(Busy, Activity("zkill-stats-busy.json"), SaturdayNight));
+        var service = new HazardPriorService(store, source, time);
+
+        Assert.Equal(0, await service.EnsureAsync([Busy, Quiet], 2, default));
+        Assert.Equal([Busy, Quiet], source.Asked);
+        Assert.Equal(0, store.LogitShift(Quiet, SaturdayNight));
+        Assert.Equal(1, store.LogitShift(Busy, SaturdayNight));
+        Assert.Equal(SaturdayNight, new HazardPriorStore(_folder).Get(Busy)!.FetchedAt);
+
+        source.Fail = null;
+        source.Override = Zero;
+        Assert.Equal(0, await service.EnsureAsync([Busy, Quiet], 2, default));
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(2, await service.EnsureAsync([Busy, Quiet], 2, default));
+        Assert.Equal(0, store.Get(Busy)!.Kills);
+        Assert.Equal(-1, store.LogitShift(Quiet, SaturdayNight));
+    }
+
     [Fact]
     public async Task BusyZkill_StopsTheRound_AndStoresNothing()
     {
@@ -133,6 +176,32 @@ public sealed class HazardPriorTests : IDisposable
         await Assert.ThrowsAsync<ZkillBusyException>(() => service.EnsureAsync([Busy, Quiet], 5, CancellationToken.None));
         Assert.Single(source.Asked);
         Assert.Null(service.Store.Get(Busy));
+    }
+
+    [Fact]
+    public async Task ConcurrentStoresBothPreserveTheirNewProfiles()
+    {
+        using var barrier = new Barrier(2);
+        var a = new HazardPriorStore(_folder);
+        var b = new HazardPriorStore(_folder);
+
+        void Save(HazardPriorStore store, long first)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+                store.Put(HazardProfile.FromActivity(first + i, Zero, SaturdayNight));
+            }
+        }
+
+        await Task.WhenAll(Task.Run(() => Save(a, Busy)), Task.Run(() => Save(b, Quiet)));
+
+        var reopened = new HazardPriorStore(_folder);
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.NotNull(reopened.Get(Busy + i));
+            Assert.NotNull(reopened.Get(Quiet + i));
+        }
     }
 
     [Fact]

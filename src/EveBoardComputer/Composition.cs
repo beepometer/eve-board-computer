@@ -151,7 +151,7 @@ public static class Composition
         services.AddSingleton(_ => new EveClientProbe());
         // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
         services.AddSingleton<ScanMemory>();
-        // How often each intel reporter's reports were confirmed (intel-reporters.json in the data folder, local only)
+        // Intel report observations (intel-reporters.json in the data folder, local only)
         services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
         // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));

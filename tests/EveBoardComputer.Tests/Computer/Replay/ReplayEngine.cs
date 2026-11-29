@@ -151,7 +151,7 @@ internal sealed class ReplayEngine : IDisposable
     /// <summary>Something else at a time (a fit, a jump by ESI…).</summary>
     public void At(DateTime at, Action action) => _script.Add((at, 3, () => { action(); return Task.CompletedTask; }));
 
-    /// <summary>Plays everything in time order, then lets the clock run on to <paramref name="until"/> with the loops' idle rounds.</summary>
+    /// <summary>Plays arrivals in time order up to <paramref name="until"/> with the loops' idle rounds.</summary>
     public async Task RunAsync(DateTime until)
     {
         // The first look at each folder starts at the end of the files, like at app start
@@ -162,13 +162,14 @@ internal sealed class ReplayEngine : IDisposable
         foreach (var (at, _, deliver) in _script.OrderBy(s => s.At).ThenBy(s => s.Order))
         {
             var due = at + ReadLag;
+            if (due > until) break;
             if (due > Time.GetUtcNow().UtcDateTime) Time.SetUtcNow(new DateTimeOffset(due, TimeSpan.Zero));
             await deliver();
             await Trust.StepAsync(CancellationToken.None);
         }
-        while (Time.GetUtcNow().UtcDateTime < until)
+        while (until - Time.GetUtcNow().UtcDateTime is { Ticks: > 0 } remaining)
         {
-            Time.Advance(TimeSpan.FromSeconds(30));
+            Time.Advance(remaining < TimeSpan.FromSeconds(30) ? remaining : TimeSpan.FromSeconds(30));
             await GameLog.StepAsync(true, CancellationToken.None);
             await Trust.StepAsync(CancellationToken.None);
         }

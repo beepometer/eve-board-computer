@@ -1,0 +1,125 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+
+namespace EveBoardComputer.Tests.Services;
+
+public sealed class ZkillLiveTests
+{
+    private static readonly DateTime Now = new(2026, 11, 29, 22, 0, 0, DateTimeKind.Utc);
+
+    private sealed class Handler(FakeTimeProvider time, Func<string, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<(string Path, DateTimeOffset At)> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var file = Path.GetFileNameWithoutExtension(request.RequestUri!.AbsolutePath);
+            Requests.Add((file, time.GetUtcNow()));
+            return Task.FromResult(respond(file));
+        }
+    }
+
+    private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+
+    private static HttpResponseMessage Throttle(RetryConditionHeaderValue retry)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter = retry;
+        return response;
+    }
+
+    [Fact]
+    public async Task FastBacklogAndSequenceRequestsShareTheFeedPacing()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(Now));
+        var handler = new Handler(time, file =>
+        {
+            time.Advance(TimeSpan.FromMilliseconds(40));
+            return Json(file == "sequence" ? """{"sequence":100}""" : """{"killmail_id":1}""");
+        });
+        using var http = new HttpClient(handler);
+        var zkill = new ZkillClient(http, time);
+
+        Assert.Equal(100, await zkill.LiveSequenceAsync(default));
+        for (var sequence = 101; sequence <= 117; sequence++)
+        {
+            var requestCount = handler.Requests.Count;
+            var pending = zkill.LiveKillAsync(sequence, default);
+            time.Advance(TimeSpan.FromMilliseconds(59));
+            Assert.Equal(requestCount, handler.Requests.Count);
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            Assert.NotNull(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        Assert.All(handler.Requests.Zip(handler.Requests.Skip(1)),
+            pair => Assert.True(pair.Second.At - pair.First.At >= TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task CatchUpRetriesThrottledHeadAndEntryWithoutSkippingKills()
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        var time = replay.Time;
+        var heads = 0;
+        var firstEntry = true;
+        var handler = new Handler(time, file =>
+        {
+            if (file == "sequence")
+            {
+                heads++;
+                time.Advance(TimeSpan.FromSeconds(1));
+                return heads switch
+                {
+                    1 => Throttle(new RetryConditionHeaderValue(TimeSpan.FromSeconds(60))),
+                    2 => Json("""{"sequence":100}"""),
+                    _ => Json("""{"sequence":107}""")
+                };
+            }
+            if (file == "101" && firstEntry)
+            {
+                firstEntry = false;
+                return Throttle(new RetryConditionHeaderValue(time.GetUtcNow().AddSeconds(30)));
+            }
+            return Json(JsonSerializer.Serialize(new LiveKill
+            {
+                KillmailId = long.Parse(file),
+                Esi = new() { KillmailTime = Now, SolarSystemId = ReplayEngine.Tama }
+            }));
+        });
+        using var http = new HttpClient(handler);
+        var feed = new ZkillKillFeed(new ZkillClient(http, time));
+        var feature = new KillfeedFeature(feed, replay.Get<SettingsStore>(), replay.Get<AlertBus>(), replay.Pilot,
+            NullLogger<KillfeedFeature>.Instance, time);
+        var seen = new List<long>();
+        feature.KillSeen += kill => seen.Add(kill.KillmailId);
+
+        Assert.Equal(TimeSpan.FromSeconds(60), await feature.StepAsync(default));
+        time.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(TimeSpan.FromSeconds(1), await feature.StepAsync(default));
+        Assert.Single(handler.Requests);
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(TimeSpan.FromSeconds(30), await feature.StepAsync(default));
+        time.Advance(TimeSpan.FromSeconds(29));
+        Assert.Equal(TimeSpan.FromSeconds(1), await feature.StepAsync(default));
+        Assert.Equal(3, handler.Requests.Count);
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
+            time.Advance(TimeSpan.FromMilliseconds(100));
+        }
+        Assert.Equal([101L, 102, 103], seen);
+        Assert.Equal(["sequence", "sequence", "101", "101", "102", "103"], handler.Requests.Select(r => r.Path));
+    }
+}

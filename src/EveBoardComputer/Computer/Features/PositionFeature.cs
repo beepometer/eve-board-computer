@@ -218,13 +218,16 @@ public sealed class PositionFeature : IBoardFeature
 
         // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
         int? pvp = null, gateKills = null;
+        var partial = false;
         try
         {
-            var recent = (await _zkill.RecentKillsAsync(systemId, 3600, stop)).Where(k => k.Zkb?.Npc != true).ToList();
+            var result = await _zkill.RecentKillsAsync(systemId, 3600, stop);
+            var recent = result.Kills.Where(k => k.Zkb?.Npc != true).ToList();
+            partial = result.IsPartial;
             pvp = recent.Count;
             gateKills = recent.Count(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
+        catch (Exception ex) when (!stop.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or System.Text.Json.JsonException or OperationCanceledException)
         {
             _logger.LogDebug(ex, "zKillboard lookup for system report failed");
         }
@@ -233,12 +236,13 @@ public sealed class PositionFeature : IBoardFeature
         int priority;
         if (pvp is { } p)
         {
-            var gates = gateKills > 0 ? $", {gateKills} on stargates" : "";
-            text = $"Entered {sys.Name} ({band} {sec:0.0}). {p} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            var count = partial ? $"at least {p}" : p.ToString();
+            var gates = gateKills > 0 ? $", {(partial ? "at least " : "")}{gateKills} on stargates" : "";
+            text = $"Entered {sys.Name} ({band} {sec:0.0}). {count} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
             priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
-            speech = p == 0
+            speech = p == 0 && !partial
                 ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}. Quiet."
-                : $"{sys.Name}. {band}, {sec:0.0}. {p} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
+                : $"{sys.Name}. {band}, {sec:0.0}. {count} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
         }
         else
         {
@@ -256,6 +260,6 @@ public sealed class PositionFeature : IBoardFeature
             priority = Math.Max(priority, unusual.Contains("times") ? 2 : 1);
         }
         _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
-            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
+            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
     }
 }

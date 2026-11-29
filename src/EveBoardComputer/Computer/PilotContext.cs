@@ -14,6 +14,9 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     public static readonly PilotFix Unknown = new(null, 0, false, new Dictionary<long, int>(), null);
     public int Radius { get; init; } = ComputerConfig.DefaultRadius;
 
+    public sealed record GateLock(long ExitSystem, DateTime Until);
+    public GateLock? ZarzakhLock { get; init; }
+
     /// <summary>The current system's name (null when unknown).</summary>
     public string? SystemName => Sde?.Systems.GetValueOrDefault(SystemId)?.Name;
 }
@@ -29,13 +32,14 @@ public interface IPilotContext
 }
 
 /// <summary>The one writer of the <see cref="PilotFix"/> (copy-on-write: readers never see a half-made change).</summary>
-public sealed class PilotTracker : IPilotContext
+public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
 {
     /// <summary>How far <see cref="JumpsTo"/> looks.</summary>
     public const int WideJumps = 12;
 
     private readonly object _write = new();
     private readonly object _character = new();
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private volatile PilotFix _now = PilotFix.Unknown;
     private readonly List<ChannelWriter<Movement>> _movements = [];
 
@@ -53,17 +57,32 @@ public sealed class PilotTracker : IPilotContext
     // Distances up to 12 jumps from one system, worked out on first use after a jump (replaced whole, never changed)
     private volatile Wide? _wide;
 
-    private sealed record Wide(long System, SdeLite Sde, Dictionary<long, int> Jumps);
+    private sealed record Wide(long System, SdeLite Sde, long? ZarzakhExit, Dictionary<long, int> Jumps);
 
-    public PilotFix Now => _now;
+    public PilotFix Now
+    {
+        get
+        {
+            var fix = _now;
+            if (fix.ZarzakhLock is null || fix.ZarzakhLock.Until > _time.GetUtcNow().UtcDateTime) return fix;
+            lock (_write)
+            {
+                fix = _now;
+                if (fix.ZarzakhLock is { } gate && gate.Until <= _time.GetUtcNow().UtcDateTime)
+                    _now = fix = WithWatch(fix with { ZarzakhLock = null }, fix.SystemId, fix.Radius);
+                return fix;
+            }
+        }
+    }
 
     public int? JumpsTo(long systemId)
     {
-        var fix = _now;
+        var fix = Now;
         if (fix.Sde is not { } sde || fix.SystemId == 0) return null;
         var wide = _wide;
-        if (wide is null || wide.System != fix.SystemId || !ReferenceEquals(wide.Sde, sde))
-            _wide = wide = new Wide(fix.SystemId, sde, Galaxy.Distances(sde, fix.SystemId, WideJumps, false));
+        var exit = fix.ZarzakhLock?.ExitSystem;
+        if (wide is null || wide.System != fix.SystemId || wide.ZarzakhExit != exit || !ReferenceEquals(wide.Sde, sde))
+            _wide = wide = new Wide(fix.SystemId, sde, exit, Galaxy.Distances(sde, fix.SystemId, WideJumps, false, exit));
         return wide.Jumps.TryGetValue(systemId, out var j) ? j : null;
     }
 
@@ -82,7 +101,7 @@ public sealed class PilotTracker : IPilotContext
                 if (ReferenceEquals(fix.Who, who)) return;
                 changed = fix.Who?.CharacterId != who?.CharacterId;
                 if (changed && fix.Who is not null)
-                    fix = WithWatch(fix with { Online = false }, 0, fix.Radius);
+                    fix = WithWatch(fix with { Online = false, ZarzakhLock = null }, 0, fix.Radius);
                 _now = fix with { Who = who };
             }
             if (changed) CharacterChanged?.Invoke();
@@ -112,8 +131,15 @@ public sealed class PilotTracker : IPilotContext
         {
             var old = _now;
             var radius = latestRadius();
-            if (old.SystemId != systemId || old.Radius != radius)
-                _now = WithWatch(old, systemId, radius);
+            var gate = systemId == old.SystemId ? old.ZarzakhLock : null;
+            if (systemId == Galaxy.Zarzakh && fromLog is { } entry && at is { } crossedAt
+                && old.Sde?.Gates.GetValueOrDefault(systemId)?.Contains(entry) == true)
+            {
+                var until = crossedAt.AddHours(6);
+                gate = until > _time.GetUtcNow().UtcDateTime ? new PilotFix.GateLock(entry, until) : null;
+            }
+            if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
+                _now = WithWatch(old with { ZarzakhLock = gate }, systemId, radius);
             // The log records the actual crossing even if the location poll already reached its destination.
             var from = fromLog ?? old.SystemId;
             if (systemId != 0 && from != systemId)
@@ -133,7 +159,9 @@ public sealed class PilotTracker : IPilotContext
     private static PilotFix WithWatch(PilotFix fix, long systemId, int radius)
     {
         radius = Math.Clamp(radius, 0, 30);
-        var near = fix.Sde is { } sde && systemId != 0 ? Galaxy.Distances(sde, systemId, radius, false) : PilotFix.Unknown.Near;
+        var near = fix.Sde is { } sde && systemId != 0
+            ? Galaxy.Distances(sde, systemId, radius, false, fix.ZarzakhLock?.ExitSystem)
+            : PilotFix.Unknown.Near;
         return fix with { SystemId = systemId, Radius = radius, Near = near };
     }
 

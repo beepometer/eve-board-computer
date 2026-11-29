@@ -272,13 +272,11 @@ alarm, ships closing in warp from two pastes, new contacts; phone "Threats near 
   jumps follow again. The next three systems are checked every 2 s: a camp (p ≥ 0.5) on the
   arrival or exit gate → `route.camp_ahead` ("Camp likely on the X gate in Y, two jumps ahead"),
   a recent gate kill there → `route.gate_kill_ahead`.
-- Intel-reporter reliability (`Computer/ReporterReliability.cs`): a report is confirmed by a
-  player kill in its system (−5 to +15 min) or by another reporter; else half a miss. Beta
-  posterior shrunk to the channel mean (4 pseudo-reports), 28-day half-life, kept locally in
-  `intel-reporters.json`. It is the `intel.report` confidence; eve_computer action=intel lists it.
+- Intel-reporter observations (`Computer/ReporterReliability.cs`): `eve_computer action=intel`
+  lists reports, repeats, player kills in the system (−5 to +15 min), and reports with no match
+  or no feed coverage. Counts stay local in `intel-reporters.json`.
 - Rule IDs and confidences for calibration: `threat.camp` (camp probability), `threat.gang` (gang
-  probability), `route.camp_ahead` / `route.gate_kill_ahead` (camp probability of that gate),
-  `intel.report` (reporter reliability before the report).
+  probability), `route.camp_ahead` / `route.gate_kill_ahead` (camp probability of that gate).
 **Phase B (original plan), about 2 days.**
 - Local dossier + diff, d-scan radar with probe alarm and closing speed.
 - Hazard field + gate-camp classifier on route; hunter tracks with arrival time.
