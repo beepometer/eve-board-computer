@@ -260,12 +260,45 @@ pages.fight = async main => {
       f.why ? h("section", { class: "card flat", style: "margin-top:12px" }, h("h2", {}, "Why"), h("p", {}, f.why)) : null,
       f.log_delay_s != null ? h("p", { class: "dim small", style: "margin-top:8px" }, `Combat log arrives about ${f.log_delay_s.toFixed(1)} s after the event.`) : null);
   };
-  main.append(h("h1", {}, "Fight"), view);
+  main.append(h("h1", {}, "Fight"), missionCard(), view);
   draw(state.fight || await api("/api/fight"));
   const on = f => draw(f);
   state.fightListeners.add(on);
   main.dispose = () => state.fightListeners.delete(on);
 };
+
+/** Plan a mission before undocking, and arm its trigger calls for the fight. */
+function missionCard() {
+  const name = h("input", { placeholder: "Mission, e.g. The Blockade" });
+  const level = h("select", {}, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
+  const faction = h("input", { placeholder: "Faction (if several)" });
+  const out = h("div", {});
+  const show = plan => {
+    if (plan.error) return out.replaceChildren(h("p", { class: "bad" }, plan.error));
+    out.replaceChildren(
+      h("p", {}, h("strong", {}, plan.mission), " · ", h("a", { href: plan.source, target: "_blank", rel: "noopener" }, "wiki"),
+        plan.blitz ? h("span", { class: "dim" }, ` · blitz: ${plan.blitz}`) : null),
+      h("p", { class: "dim" }, `Your fit vs this mission: ${fmtNum(plan.your_fit.ehp_vs_this_mission)} EHP, repairs ${plan.your_fit.repairs_ehp_per_s}/s, ${plan.your_fit.dps} DPS. ${plan.most_likely_trouble}`),
+      h("div", { class: "items" }, plan.waves.map(w => h("div", { class: "item" },
+        h("div", { class: "row" }, h("strong", {}, w.wave), h("span", { class: "spacer" }),
+          h("span", { class: w.verdict.startsWith("dangerous") ? "bad" : w.verdict.startsWith("tight") ? "warn" : "good" }, w.verdict.split(":")[0])),
+        h("div", { class: "dim small" }, `incoming ~${w.incoming_dps_paper}/s · tank ${w.tank_lasts_s ?? "∞"}s · clear ${w.clear_s ?? "?"}s`),
+        h("div", { class: "small" }, w.npcs.join(", ")),
+        w.ewar ? h("div", { class: "warn small" }, "EWAR: " + w.ewar.join("; ")) : null,
+        w.kill_order?.length ? h("div", { class: "small" }, "Kill order: " + w.kill_order.join(" → ")) : null))),
+      h("p", { class: "dim small" }, plan.note));
+  };
+  return h("section", { class: "card", style: "margin-bottom:12px" },
+    h("div", { class: "card-head" }, h("h2", {}, "Mission plan"),
+      h("button", { class: "btn small", onclick: async () => { await api("/api/mission", {}); out.replaceChildren(); toast("Mission cleared."); } }, "Clear")),
+    h("form", { class: "row", onsubmit: async e => {
+      e.preventDefault();
+      out.replaceChildren(loading("Reading the mission and simulating your fit…"));
+      try { show(await api("/api/mission", { name: name.value, level: +level.value, faction: faction.value || null })); toast("Mission armed: trigger calls are on."); }
+      catch (er) { handle(er, out); }
+    } }, name, level, faction, h("button", { class: "btn primary" }, "Plan and track")),
+    out);
+}
 
 pages.alerts = async main => {
   const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets"];

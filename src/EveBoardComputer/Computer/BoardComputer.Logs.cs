@@ -306,6 +306,9 @@ public sealed partial class BoardComputer
         lock (_fight) _fight.Anchor(DateTime.UtcNow, shield, armor, hull, source);
     }
 
+    /// <summary>Fly this mission: its waves and triggers feed the fight calls.</summary>
+    public void FightMission(string title, List<FightState.MissionWave>? waves) => _fight.SetMission(title, waves);
+
     public void FightRepairer(bool running)
     {
         lock (_fight) _fight.Repairer(DateTime.UtcNow, running);

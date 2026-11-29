@@ -1,0 +1,71 @@
+using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Tools;
+
+namespace EveBoardComputer.Tests.Tools;
+
+public sealed class MissionToolsTests
+{
+    private const string Wikitext = """
+        {{Missiondetails
+        |Level=2
+        |EWAR= Corpii Collector (Tracking Disruptor). Starbase Stasis Tower (Web)
+        }}
+        '''Blitz: Destroy Stasis Tower, every trigger, then final cruiser.'''
+
+        === Single Pocket ===
+        {{NPCTableHead|Initial Group, Auto-aggro}}
+        {{NPCTableRow|Frigate|4|Corpii Diviner}}
+        {{NPCTableRow|Destroyer|1|Corpior Visionary|trigger= Spawns reinforcement 1}}
+        {{NPCTableRow|Tower|1|Starbase Stasis Tower|ewar= Web}}
+        |}
+
+        {{NPCTableHead|Reinforcement 1, Three Groups}}
+        {{NPCTableSeparator|Group 1}}
+        {{NPCTableRow|Frigate|2|Corpii Collector|ewar= TD}}
+        {{NPCTableRow|Cruiser|1|Corpum Shadow Sage|note= Mission objective}}
+        |}
+        """;
+
+    [Fact]
+    public void WikiTables_BecomeWavesWithTriggersAndEwar()
+    {
+        var plan = MissionTools.Parse("The Blockade (Blood Raiders) (Level 2)", Wikitext);
+        Assert.Equal(2, plan.Waves.Count);
+        Assert.Equal(("Single Pocket", "Initial Group, Auto-aggro"), (plan.Waves[0].Pocket, plan.Waves[0].Title));
+        Assert.Equal(new MissionTools.Row("Frigate", 4, "Corpii Diviner", null, null, null), plan.Waves[0].Rows[0]);
+        Assert.Equal("Spawns reinforcement 1", plan.Waves[0].Rows[1].Trigger);
+        Assert.Equal("TD", plan.Waves[1].Rows[0].Ewar);
+        Assert.Equal("Mission objective", plan.Waves[1].Rows[1].Note);
+        Assert.Equal("Destroy Stasis Tower, every trigger, then final cruiser.", plan.Blitz);
+        Assert.StartsWith("Corpii Collector", plan.Ewar);
+        Assert.Equal("https://wiki.eveuniversity.org/The_Blockade_(Blood_Raiders)_(Level_2)", plan.Url);
+    }
+
+    [Theory]
+    [InlineData("Gist Commander/General/War General", "Gist Commander|Gist General|Gist War General")]
+    [InlineData("Gistatis Tribuni/Praefectus", "Gistatis Tribuni|Gistatis Praefectus")]
+    [InlineData("Angel Webifier/Viper", "Angel Webifier|Angel Viper")]
+    [InlineData("Corpii Diviner", "Corpii Diviner")]
+    public void OneOfSeveral_IsExpandedToTheRealNames(string row, string expected)
+        => Assert.Equal(expected, string.Join("|", MissionTools.Variants(row)));
+
+    [Fact]
+    public void KillingTheTrigger_AnnouncesTheNextWave()
+    {
+        var flat = new[] { new[] { 1.0, 1, 1, 1 }, new[] { 1.0, 1, 1, 1 }, new[] { 1.0, 1, 1, 1 } };
+        var visionary = new NpcInfo(1, "Corpior Visionary", "Destroyer", [5, 5, 0, 0], 10_000, 3000, 300, 60, [200, 200, 200], flat, false, false, false, false, 0);
+        var f = new FightState
+        {
+            Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 30, 0, 5),
+            Npcs = n => n == visionary.Name ? visionary : null
+        };
+        f.SetMission("The Blockade", [new("Initial Group", "Corpior Visionary", "4 Corpii Diviner, 1 Corpior Visionary"), new("Reinforcement 1", null, "2 Corpii Collector, 1 Corpum Shadow Sage")]);
+        var t0 = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        List<FightState.Call> calls = [];
+        for (var i = 0; i < 6; i++)
+            calls.AddRange(f.Feed($"[ {t0.AddSeconds(i):yyyy.MM.dd HH:mm:ss} ] (combat) 120 to Corpior Visionary - Small Focused Pulse Laser II - Hits", t0.AddSeconds(i)));
+        var call = Assert.Single(calls, c => c.Speech.StartsWith("Trigger down"));
+        Assert.Contains("2 Corpii Collector", call.Speech);
+    }
+}

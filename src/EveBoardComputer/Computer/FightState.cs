@@ -20,6 +20,22 @@ public sealed partial class FightState
         double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds,
         double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null);
 
+    /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
+    public sealed record MissionWave(string Title, string? TriggerName, string Summary);
+
+    private List<MissionWave>? _mission;
+    private int _missionWave;
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public void SetMission(string title, List<MissionWave>? waves)
+    {
+        _mission = waves;
+        _missionWave = 0;
+        MissionTitle = waves is null ? null : title;
+    }
+
+    public string? MissionTitle { get; private set; }
+
     /// <summary>NPC stats by name (static data); null when unknown or not loaded.</summary>
     public Func<string, NpcInfo?>? Npcs { get; set; }
 
@@ -122,6 +138,7 @@ public sealed partial class FightState
                 {
                     _kills[who] = _kills.GetValueOrDefault(who) + 1;
                     _streak[who] = 0;
+                    if (TriggerKilled(who) is { } next) calls.Add(next);
                 }
             }
         }
@@ -249,6 +266,23 @@ public sealed partial class FightState
     }
 
     // ---- phase C: what is on you, and what to do about it ----
+
+    /// <summary>The mission's current trigger died: the next wave is coming.</summary>
+    private Call? TriggerKilled(string name)
+    {
+        if (_mission is null) return null;
+        for (var i = _missionWave; i < _mission.Count; i++)
+        {
+            // "a|b|c": the spawn picked one of several names
+            if (_mission[i].TriggerName?.Split('|').Any(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase)) != true) continue;
+            _missionWave = i + 1;
+            if (_missionWave >= _mission.Count) return null;
+            var next = _mission[_missionWave];
+            return new Call(1, $"Trigger down ({name}). Next: {next.Title}: {next.Summary}.",
+                $"Trigger down. Next wave: {next.Summary}.", "The mission plan marks this NPC as the trigger for the next wave.");
+        }
+        return null;
+    }
 
     /// <summary>A wave settles 3 seconds after its first new name: say what it is and what it does.</summary>
     private Call? Wave(DateTime now)
@@ -546,6 +580,7 @@ public sealed partial class FightState
             kills = _kills.Count == 0 ? null : _kills.Select(k => new { name = k.Key, count = k.Value }).ToList(),
             kill_order = KillOrder(now).Take(4).Select(o => new { name = o.Name, reason = o.Reason }).ToList(),
             target = CurrentTarget,
+            mission = MissionTitle is null ? null : new { title = MissionTitle, next_wave = _mission is { } m && _missionWave < m.Count ? m[_missionWave].Title : null },
             capacitor = Cap(now) is { } c ? new { pct = c.Pct, empty_in_s = c.SecondsLeft, neutralized_gj = Math.Round(_neutedGj) } : null,
             log_delay_s = LogDelaySeconds
         };

@@ -254,6 +254,33 @@ public sealed class WebUiServer : BackgroundService
             return Results.Json(_computer.FightSnapshot(), Json);
         });
 
+        app.MapPost("/api/mission", async (HttpContext http) =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
+            string? S(string k) => body.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            if (S("name") is not { Length: > 0 } name)
+            {
+                _computer.FightMission("", null);
+                return Results.Json(new { cleared = true }, Json);
+            }
+            var level = body.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.Number ? lv.GetInt32() : 0;
+            try
+            {
+                var sp = _services;
+                var plan = await Tools.MissionTools.FetchAsync(sp.GetRequiredService<IHttpClientFactory>(), name, level, S("faction"), http.RequestAborted);
+                var analysis = await Tools.MissionTools.AnalyzeAsync(plan, sp.GetRequiredService<Dogma.DogmaService>(), sp.GetRequiredService<Sde.SdeService>(),
+                    sp.GetRequiredService<Services.CharacterDataService>(), null, http.RequestAborted);
+                _computer.FightMission(plan.Title, plan.Waves.Select(w => new FightState.MissionWave(w.Title,
+                    w.Rows.FirstOrDefault(r => r.Trigger is not null) is { } trig ? string.Join("|", Tools.MissionTools.Variants(trig.Name)) : null,
+                    string.Join(", ", w.Rows.Select(r => $"{r.Count} {r.Name}")))).ToList());
+                return Results.Text(JsonSerializer.Serialize(analysis, Tools.ToolRunner.OutputOptions), "application/json");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         app.MapGet("/api/threats", () => Results.Json(_computer.ThreatSnapshot(), Json));
 
         app.MapGet("/api/tools", () => Results.Json(_tools!.Tools.Values.Select(t => new { t.Name, t.Description, t.Action, t.Params }), Json));

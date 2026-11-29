@@ -21,6 +21,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 
 ### Flight assistant (phase C: knowing the fight)
 - Every NPC from CCP's static data (damage per type, range, orbit, speed, hit points and resists, scram/web/neut/jam), cached once per static-data version.
+- Mission planner (eve_mission_plan, and on the phone's Fight screen): waves and NPCs from the EVE University wiki (one-of-several spawns expanded), real NPC stats, your fit: per wave incoming damage, tank time vs clear time, ewar, kill order, trigger, and the most likely trouble. An armed plan announces "Trigger down. Next wave: …" when the trigger dies.
 - Contact and new-wave calls with what the NPCs do; kill counting; kill order (most damage to you per second of killing it, tackle and ewar first), called when you shoot something else; grazing and missing calls; capacitor replayed from your fit and the neuts in the log, with warnings at 45 and 20 seconds. All on the phone's Fight screen.
 
 ### Flight assistant (phase B: threats before contact)
@@ -38,7 +39,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Pairing by QR code or code from the tray window (Phone page): the code is valid 15 minutes and for one device, which gets its own session (HTTP-only cookie, only its hash stored); paired devices are listed and signed out one by one. Never runs in Claude's MCP instance.
 - Hardened: listens only on localhost, the home-network and Tailscale addresses; requests must name this server (no DNS rebinding), changes must be JSON from its own page (no cross-site requests), the page may change only everyday settings (never the voice program, optional modules, push URL, Hue bridge or the web server itself), request size, connection, live-stream and tool-call limits.
 
-### MCP server (118 tools, 9 prompts)
+### MCP server (119 tools, 9 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.
 - Fitting simulator on CCP's dogma data (stacking penalties, tactical modes, overheating, boosters, wormhole and other system effects, Reactive Armor Hardener adaptation, warp-tick align), verified against the game client, Pyfa and refine.
 - Skill plans with Alpha caps and the 5M SP Alpha limit, ship masteries, remap optimizer.

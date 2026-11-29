@@ -260,7 +260,12 @@ Not yet: hour-of-week hazard prior, route checks on autopilot, intel-reporter re
 - Local dossier + diff, d-scan radar with probe alarm and closing speed.
 - Hazard field + gate-camp classifier on route; hunter tracks with arrival time.
 
-**Phase C: knowing the fight, about 3 days.**
+**Phase C: knowing the fight — built 2026-11-29**: NPC catalog from the SDE; contact/new-wave
+calls; kill counting; Smith's-rule kill order with tackle/ewar overrides; grazing/missing calls;
+capacitor replay with logged neuts; mission planner from the wiki's NPC tables with per-wave
+verdicts and trigger tracking ("Trigger down. Next wave"). Not yet: pulse-train enemy counts,
+the resist-layer anchor, inverse range estimation, crystal choice by NPC resists.
+**Phase C (original plan), about 3 days.**
 - Site fingerprint + pre-simulation, undock briefing and pre-mortem.
 - Wave/trigger tracker, Smith's-rule target caller, crystal/mode calls, cap replay.
 
