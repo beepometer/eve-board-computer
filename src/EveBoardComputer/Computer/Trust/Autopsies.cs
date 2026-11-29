@@ -11,7 +11,10 @@ public sealed record AutopsyEvent(DateTime At, string Text);
 /// <param name="Id">The killmail ID.</param>
 /// <param name="PointOfNoReturn">After this, warping out could no longer have finished before the loss (estimate).</param>
 public sealed record Autopsy(string Id, DateTime At, string? Ship, string? System, string? Attackers, List<string> Verdict, string? Counterfactual,
-    DateTime? PointOfNoReturn, List<AutopsyEvent> Timeline, string Note, string? DebriefId = null);
+    DateTime? PointOfNoReturn, List<AutopsyEvent> Timeline, string Note, string? DebriefId = null)
+{
+    public FightEncounter? Encounter { get; init; }
+}
 
 /// <summary>Builds the loss autopsy. Pure.</summary>
 public static class AutopsyBuilder
@@ -45,7 +48,7 @@ public static class AutopsyBuilder
             fight.Count == 0
                 ? "No fight was recorded before the loss (the game log was not followed, or it was one volley): the timeline is from the journal only."
                 : "Times from the game log; the tank and the time getting out takes are the board computer's estimates, not a full simulation.",
-            debriefId);
+            debriefId) { Encounter = loss.Encounter };
     }
 
     private static List<AutopsyEvent> Timeline(Evidence.Kill loss, List<FightSample> fight, List<Alert> calls)

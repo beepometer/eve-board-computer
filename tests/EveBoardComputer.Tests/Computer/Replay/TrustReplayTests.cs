@@ -15,10 +15,11 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
 
     internal static ReplayEngine Evening()
     {
-        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false };
+        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false, Voice = true, Killfeed = true };
         var replay = new ReplayEngine(Start, config);
         replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
         replay.Pilot.SetOnline(true);
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", ["esi-killmails.read_killmails.v1"], DateTimeOffset.UtcNow));
         replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 450, 400, 500, 0, 0, 4.5);
         replay.Killmails("killfeed.json");
         replay.ChatLogFile("chatlog-intel.txt", "Tama_Intel_20261128_204520_90000001.txt");
@@ -51,8 +52,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal(PredictionOutcome.Unresolved, Of("intel.report", 1));
         // The Atron gang is still being watched through the delivery grace.
         Assert.Contains(replay.Trust.Ledger.Pending(), p => p.RuleId == "threat.gang");
-        // ESI was asked (no character logged in: the killfeed alone checks for losses)
-        Assert.Contains("killfeed only", replay.Trust.LossSource);
+        Assert.Equal("Your ESI killmails", replay.Trust.LossSource);
     }
 
     [Fact]
@@ -69,7 +69,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal((1166L, 275L), (d.DamageIn, d.DamageOut));
         // 1,166 into 450 shield and 400 armor: the hull at about 37% (no repairer fitted)
         Assert.Equal("hull about 37%", d.ClosestCall);
-        Assert.Equal(("stayed (tackled)", false), (d.Ending, d.Left));
+        Assert.Equal(("combat ended", false), (d.Ending, d.Left));
         // The calls, and what became of them once the ledger settled them
         Assert.Equal(["fight.player", "fight.leave", "fight.tackle", "fight.tackled_fading"], d.Calls.Select(c => c.Rule));
         Assert.Equal("wrong", d.Calls.Single(c => c.Rule == "fight.leave").Outcome);
@@ -94,10 +94,9 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
     public async Task Evening_WhenTheRifterDies_TheAutopsyExplainsIt()
     {
         using var replay = Evening();
-        // The pilot logs in with ESI after the fight; the loss reaches ESI's killmails a little later
+        // The loss reaches ESI's killmails after the fight.
         replay.At(At(21, 6, 50), () =>
         {
-            replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
             replay.PilotKillmails.Add(new EveBoardComputer.Models.Killmail
             {
                 KillmailId = 131009999, KillmailTime = At(21, 6, 41), SolarSystemId = ReplayEngine.Nourvukaiken,
@@ -127,7 +126,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal((true, "131009999"), (d.Lost, d.AutopsyId));
         Assert.Equal(PredictionOutcome.Right, replay.Trust.Ledger.Outcomes().Single(o => o.Prediction.RuleId == "fight.leave").Outcome);
         Assert.Contains(replay.Alerts.All, x => x.RuleId == "autopsy.loss" && x.Url == "https://zkillboard.com/kill/131009999/");
-        Assert.Contains("your ESI killmails", replay.Trust.LossSource);
+        Assert.Equal("Your ESI killmails", replay.Trust.LossSource);
     }
 
     [Fact]
@@ -145,6 +144,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         await replay.Trust.StepAsync(stop);
         Advance(last);
         replay.GameLog.HandleCombat("[ 2026.11.28 20:58:10 ] (combat) Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!");
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:10 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
         replay.Get<AlertBus>().Raise(2, "combat", "Tank fading.", facts: new AlertFacts("fight.tackled_fading"));
         await replay.Trust.StepAsync(stop);
         Advance(last.AddSeconds(25));
@@ -188,7 +188,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         await replay.RunAsync(until: At(21, 10, 0));
         var json = System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("all"));
         Assert.Contains("\"duration\":\"9 s\"", json);
-        Assert.Contains("\"outcome\":\"pending\"", json); // the loss check runs six minutes after the fight
+        Assert.Contains("\"outcome\":\"pending\"", json);
         Assert.Contains("\"summary\":", json);
     }
 }

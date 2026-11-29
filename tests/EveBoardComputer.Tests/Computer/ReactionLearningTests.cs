@@ -18,17 +18,17 @@ public sealed class ReactionLearningTests
     private static DebriefCall C(int sec, string rule) => new(T0.AddSeconds(sec), rule, "Losing. Plan exit.", "pending", null);
 
     [Fact]
-    public void FromDebrief_TakesTheAlignOutOfAWarp_CountsJumpsWhole()
+    public void FromDebriefUsesOnlyObservedExitsAfterActionableCalls()
     {
-        // Exit 12 s = 7 s align + 3 s reaction + 2 s margin: the hits stopped 12 s after "Losing", so 5 s to react
-        var warp = ReactionLearning.FromDebrief(D("warped out (inferred: the hits stopped while losing)", true, 22, C(10, "fight.losing")), [S(0), S(10)], 3)!;
-        Assert.Equal((5.0, "warped out", "fight.losing"), (warp.Seconds, warp.How, warp.Rule));
-        var jump = ReactionLearning.FromDebrief(D("jumped out", true, 14, C(10, "fight.leave")), [S(0), S(10)], 3)!;
-        Assert.Equal(4.0, jump.Seconds);
-        // Tackled at the call: leaving was not possible, so it says nothing about reactions; stayed: nothing either
-        Assert.Null(ReactionLearning.FromDebrief(D("jumped out", true, 40, C(10, "fight.leave")), [S(0), S(10, tackled: true)], 3));
-        Assert.Null(ReactionLearning.FromDebrief(D("stayed", false, 40, C(10, "fight.leave")), [S(0)], 3));
-        Assert.Null(ReactionLearning.FromDebrief(D("jumped out", true, 200, C(10, "fight.leave")), [S(0)], 3)); // minutes later: not a reaction
+        var inferred = D("warped out (inferred)", true, 22, C(10, "fight.losing"));
+        Assert.Null(ReactionLearning.FromDebrief(inferred, [S(0), S(10)]));
+        var jump = D("jumped out", true, 14, C(10, "fight.leave"));
+        Assert.Equal(4.0, ReactionLearning.FromDebrief(jump, [S(0), S(10)])!.Seconds);
+        Assert.Null(ReactionLearning.FromDebrief(jump with { Lost = true }, [S(0), S(10)]));
+        Assert.Null(ReactionLearning.FromDebrief(jump, [S(0), S(10, tackled: true)]));
+        Assert.Null(ReactionLearning.FromDebrief(jump, [S(15)]));
+        Assert.Null(ReactionLearning.FromDebrief(D("docked", true, 9, C(10, "fight.leave")), [S(0)]));
+        Assert.Null(ReactionLearning.FromDebrief(D("jumped out", true, 200, C(10, "fight.leave")), [S(0)]));
     }
 
     [Fact]
@@ -47,6 +47,10 @@ public sealed class ReactionLearningTests
         Assert.Equal(("reaction:5", "ReactionSeconds", 3.0, 5.0), (p.Id, p.Setting, (double)p.From!, (double)p.To));
         Assert.Contains("about 3 s earlier", p.Why);
         Assert.Null(ReactionLearning.Propose(state, 5));
+        var slow = R(45, 45, 45, 45, 45);
+        Assert.Equal(45, ReactionLearning.Learned(slow.Reactions));
+        Assert.Equal(20.0, Assert.IsType<double>(ReactionLearning.Propose(slow, null)!.To));
+        Assert.Null(ReactionLearning.Propose(slow, 20));
     }
 
     [Fact]

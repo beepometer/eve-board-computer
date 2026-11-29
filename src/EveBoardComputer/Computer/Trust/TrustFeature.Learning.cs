@@ -27,13 +27,6 @@ public sealed partial class TrustFeature
             lock (fight) fight.ReactionSeconds = want;
     }
 
-    partial void ReactionsFrom(Debrief d, Track track)
-    {
-        List<FightSample> samples;
-        lock (track.Samples) samples = track.Samples.ToList();
-        if (ReactionLearning.FromDebrief(d, samples, ReactionSetting) is { } r) Learn(r);
-    }
-
     /// <summary>One more measured reaction (kept in trust-state.json).</summary>
     internal void Learn(ReactionSample r)
     {

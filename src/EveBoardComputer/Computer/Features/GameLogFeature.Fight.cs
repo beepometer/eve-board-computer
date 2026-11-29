@@ -23,7 +23,9 @@ public sealed partial class GameLogFeature
     /// </summary>
     private void OnPlayerSeen(string pilot, string? ship)
     {
-        if (ship is null || _dogma is null || _pilot.Now.Who is not { } who) return;
+        var fix = _pilot.Now;
+        var started = _fight.Started;
+        if (ship is null || _dogma is null || fix.Who is not { } who) return;
         if (!_duelsRunning.TryAdd((pilot, ship), 0)) return; // already being worked out
         _ = Task.Run(async () =>
         {
@@ -41,11 +43,15 @@ public sealed partial class GameLogFeature
                     d = (Now, spoken, text, r);
                     _duels[(pilot, ship)] = d;
                 }
-                if (_fight.Active(Now))
+                var current = _pilot.Now;
+                bool sameFight;
+                lock (_fight) sameFight = _fight.Started == started && _fight.Active(Now);
+                if (sameFight && current.Who?.CharacterId == who.CharacterId && current.SystemId == fix.SystemId)
                     _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
-                        facts: new AlertFacts("fight.duel", d.Result.PWin, _pilot.Now.SystemId is var sys and not 0 ? sys : null, pilot, new
+                        facts: new AlertFacts("fight.duel", d.Result.PWin, fix.SystemId != 0 ? fix.SystemId : null, pilot, new
                         {
-                            ship, win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
+                            ship = d.Result.Ship, opponent_id = d.Result.OpponentId, fight_start = started,
+                            win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
                             bait = d.Result.Bait?.Likely, range_km = d.Result.Fits.MaxBy(c => c.Weight)?.Range?.RangeKm
                         }));
             }

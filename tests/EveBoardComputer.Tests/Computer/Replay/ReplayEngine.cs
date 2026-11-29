@@ -55,6 +55,7 @@ internal sealed class ReplayEngine : IDisposable
         b.Configuration["EveSso:TokenFile"] = Path.Combine(_root, "data", "tokens.json");
         b.Configuration["Sde:Path"] = Path.Combine(_root, "sde");
         b.AddEveCore().AddBoardComputerEngine("computer", exitIfPassive: false);
+        b.Services.RemoveAll<EveBoardComputer.Dogma.DogmaService>();
         b.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Time));
         b.Services.Replace(ServiceDescriptor.Singleton<IKillFeed>(Feed));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
@@ -217,14 +218,17 @@ internal sealed class ScriptedKillmails : IPilotKillmails
 {
     private readonly List<Killmail> _mails = [];
     public int Calls { get; private set; }
+    public int? FailOnCall { get; set; }
     public void Add(Killmail mail) { lock (_mails) _mails.Add(mail); }
 
-    public Task<IReadOnlyList<Killmail>> RecentAsync(EveBoardComputer.Auth.StoredCharacter who, IReadOnlySet<long> known, int max, CancellationToken ct)
+    public Task<PilotKillmailBatch> RecentAsync(EveBoardComputer.Auth.StoredCharacter who, IReadOnlySet<long> known, int max, CancellationToken ct)
     {
         lock (_mails)
         {
             Calls++;
-            return Task.FromResult<IReadOnlyList<Killmail>>(_mails.Where(m => !known.Contains(m.KillmailId)).Take(max).ToList());
+            if (Calls == FailOnCall) throw new HttpRequestException("Simulated ESI outage");
+            var unseen = _mails.Where(m => !known.Contains(m.KillmailId)).OrderByDescending(m => m.KillmailTime).Take(max + 1).ToList();
+            return Task.FromResult(new PilotKillmailBatch(unseen.Take(max).ToList(), true, unseen.Count > max));
         }
     }
 }
@@ -234,6 +238,8 @@ internal sealed class ScriptedKillFeed : IKillFeed
 {
     private const long First = 98_000_000;
     private readonly List<LiveKill> _kills = [];
+
+    public bool BackingOff { get; set; }
 
     public void Publish(LiveKill kill) { lock (_kills) _kills.Add(kill); }
 
@@ -246,6 +252,7 @@ internal sealed class ScriptedKillFeed : IKillFeed
     {
         lock (_kills)
         {
+            if (BackingOff) throw new EveBoardComputer.Services.ZkillBusyException(429, TimeSpan.FromMinutes(1));
             var i = sequence - First - 1;
             return Task.FromResult(i >= 0 && i < _kills.Count ? _kills[(int)i] : null);
         }

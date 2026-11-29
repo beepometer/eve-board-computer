@@ -121,42 +121,60 @@ public sealed class PredictionRulesTests
         Assert.False(unobserved.Scored);
     }
 
+    private static readonly FightEncounter Encounter = new(100, Tama, T0);
+    private const long Opponent = 200;
+
     [Fact]
-    public void Duel_ScoresTheMoreLikelySide()
+    public void DuelRequiresTheSameEncounterAndTheNamedOpponent()
     {
-        var low = PredictionRules.Open(A("fight.duel", 0.3, subject: "Hostile Pilot", payload: new { ship = "Sabre" }))!;
-        var lost = Run(low, Kill(40, Tama, mine: true, ship: "Rifter"))!;
-        Assert.Equal((PredictionOutcome.Right, false), (lost.Outcome, lost.Happened)); // said 30%, lost: right
-        var won = Run(low, Kill(40, Tama, attacker: true, ship: "Sabre"))!;
+        var low = PredictionRules.Open(A("fight.duel", 0.3, Tama, "Hostile Pilot", new { ship = "Sabre", opponent_id = Opponent }))!
+            with { Encounter = Encounter };
+        var win = Kill(40, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter };
+        var sameHull = win with { VictimId = 300 };
+        var wrongSystem = win with { SystemId = Kedama };
+        var laterFight = Kill(60, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter with { Start = T0.AddMinutes(1) } };
+        var wrongCharacter = win with { CharacterId = 101 };
+        var loss = Kill(40, Tama, mine: true) with { CharacterId = 100, AttackerIds = [Opponent], Encounter = Encounter };
+        var unrelatedLoss = loss with { AttackerIds = [300] };
+        Assert.Null(Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss));
+        var won = Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss, win)!;
         Assert.Equal((PredictionOutcome.Wrong, true), (won.Outcome, won.Happened));
-        Assert.Null(Run(low, Kill(40, Tama, attacker: true, ship: "Atron"))); // someone else's hull
-        var apart = Run(low, new Evidence.FightEnded(T0.AddSeconds(50), false, "stayed", true), new Evidence.Clock(T0.AddMinutes(8)))!;
+        var lost = Run(low, unrelatedLoss, loss)!;
+        Assert.Equal((PredictionOutcome.Right, false), (lost.Outcome, lost.Happened));
+        Assert.Null(Run(low, win with { VictimShip = "Atron" }));
+        var apart = Run(low, new Evidence.FightEnded(T0.AddSeconds(50), Encounter, "combat ended", null),
+            new Evidence.FightChecked(T0.AddMinutes(7), Encounter, true))!;
         Assert.Equal(PredictionOutcome.Unresolved, apart.Outcome);
     }
 
     [Fact]
-    public void LoseIfStay_RightOnALoss_WrongWhenTheTankHeld_UntestedWhenHeeded()
+    public void ExitCallChecksOnlyTheOriginalEncounterAndWaitsForCompletedLossChecks()
     {
-        var p = PredictionRules.Open(A("fight.leave"))!;
+        var p = PredictionRules.Open(A("fight.leave", system: Tama))! with { Encounter = Encounter };
         var end = T0.AddSeconds(30);
-        var lost = Run(p, Kill(25, Tama, mine: true), new Evidence.FightEnded(end, false, "stayed", true))!;
+        var ended = new Evidence.FightEnded(end, Encounter, "combat ended", null);
+        var check = new Evidence.FightChecked(end.AddMinutes(6).AddSeconds(15), Encounter, true);
+        var loss = Kill(25, Tama, mine: true) with { CharacterId = 100, Encounter = Encounter };
+        var wrongSystem = loss with { SystemId = Kedama };
+        var wrongCharacter = loss with { CharacterId = 101 };
+        var laterFight = Kill(50, Tama, mine: true) with
+        {
+            CharacterId = 100, Encounter = Encounter with { Start = T0.AddSeconds(45) }
+        };
+        var afterExit = Kill(40, Tama, mine: true) with { CharacterId = 100, Encounter = Encounter };
+        var left = ended with { How = "jumped out", LeftAt = end };
+        Assert.Null(Run(p, wrongSystem, wrongCharacter, laterFight, left, afterExit));
+        var lost = Run(p, wrongSystem, wrongCharacter, laterFight, ended, new Evidence.Clock(end.AddMinutes(6)), loss, check)!;
         Assert.Equal(PredictionOutcome.Right, lost.Outcome);
-        Assert.Contains("25 s after the call", lost.Evidence);
+        Assert.Contains("you lost", lost.Evidence);
 
-        // A loss reported late (ESI) still counts, when it happened during the fight
-        Assert.Equal(PredictionOutcome.Right, Run(p, new Evidence.FightEnded(end, false, "stayed", true), Kill(28, Tama, mine: true))!.Outcome);
-
-        var held = Run(p, new Evidence.FightEnded(end, false, "stayed", true), new Evidence.Clock(end.AddMinutes(3)), new Evidence.Clock(end.AddMinutes(6)))!;
-        Assert.Equal((PredictionOutcome.Wrong, false), (held.Outcome, held.Happened));
-
-        var heeded = Run(p, new Evidence.FightEnded(end, true, "jumped out", true), new Evidence.Clock(end.AddMinutes(6)))!;
+        Assert.Null(Run(p, ended, new Evidence.Clock(end.AddMinutes(6))));
+        Assert.Equal(PredictionOutcome.Wrong, Run(p, ended, check)!.Outcome);
+        var heeded = Run(p, left, check)!;
         Assert.Equal(PredictionOutcome.Untested, heeded.Outcome);
         Assert.Contains("jumped out 30 s after the call", heeded.Evidence);
-
-        // Nothing could have shown a loss: no verdict
-        Assert.Equal(PredictionOutcome.Unresolved, Run(p, new Evidence.FightEnded(end, false, "stayed", false), new Evidence.Clock(end.AddMinutes(6)))!.Outcome);
-        // A pod lost later is not the ship
-        Assert.Null(Run(p, new Evidence.FightEnded(end, false, "stayed", true), Kill(40, Tama, mine: true, pod: true)));
+        Assert.Equal(PredictionOutcome.Unresolved, Run(p, ended, check with { Covered = false })!.Outcome);
+        Assert.Null(Run(p, ended, loss with { Pod = true }));
     }
 
     [Fact]
