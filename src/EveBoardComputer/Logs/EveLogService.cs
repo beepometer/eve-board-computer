@@ -48,6 +48,42 @@ public sealed partial class EveLogService
 
     public bool Exists => Directory.Exists(_root);
 
+    internal enum GameLogState { Waiting, Detected, Unreadable }
+
+    /// <summary>Newest readable game log for this pilot. A quiet or docked client may have no recent lines.</summary>
+    internal (GameLogState State, DateTime? LastWrite) GameLogReadiness(long characterId, string name)
+    {
+        var unreadable = false;
+        try
+        {
+            var dir = new DirectoryInfo(System.IO.Path.Combine(_root, Folder(LogKind.Game)));
+            foreach (var file in dir.EnumerateFiles("*.txt").OrderByDescending(f => f.LastWriteTimeUtc))
+            {
+                var id = GameLogCharacterId(file.Name);
+                if (id is not null && id != characterId) continue;
+                try
+                {
+                    var log = Describe(file, LogKind.Game);
+                    if (log.SizeBytes > 0 && (id == characterId || string.Equals(log.Listener, name, StringComparison.OrdinalIgnoreCase)))
+                        return (GameLogState.Detected, log.LastWriteUtc);
+                }
+                catch (FileNotFoundException) { } // The log was moved during the scan.
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = true; }
+            }
+        }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = true; }
+        return (unreadable ? GameLogState.Unreadable : GameLogState.Waiting, null);
+    }
+
+    /// <summary>The pilot ID in a gamelog named like 20261128_230352_90000001.txt.</summary>
+    internal static long? GameLogCharacterId(string fileName)
+    {
+        var stem = System.IO.Path.GetFileNameWithoutExtension(fileName);
+        var i = stem.LastIndexOf('_');
+        return i > 0 && stem.Count(c => c == '_') >= 2 && long.TryParse(stem[(i + 1)..], out var id) ? id : null;
+    }
+
     /// <summary>Log files of the given kinds, newest first.</summary>
     public List<LogFileInfo> ListFiles(IEnumerable<LogKind> kinds, int limit = 50)
     {

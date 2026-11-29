@@ -68,23 +68,23 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         });
     }
 
-    internal async Task<string> AnalyzeClipboardAsync()
+    internal async Task<string?> AnalyzeClipboardAsync()
     {
         string? text;
         try { text = ReadClipboard(); }
-        catch (ExternalException) { return "Clipboard busy. Try again."; }
+        catch (ExternalException) { return "Clipboard busy"; }
         var kind = text is null ? Kind.None : Classify(text);
         if (text is null || kind is Kind.None or Kind.Fit)
-            return "Copy Local, d-scan or probe results.";
+            return "Copy Local, d-scan or probe results";
         try
         {
             await Task.Run(() => AnalyzeAsync(kind, text));
-            return "Results in Recent alerts.";
+            return null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Debug.WriteLine($"Clipboard intel failed: {ex.Message}");
-            return "Analysis failed. Try again.";
+            return "Analysis failed";
         }
     }
 

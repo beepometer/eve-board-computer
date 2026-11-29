@@ -202,14 +202,15 @@ public sealed class BoardComputer : BackgroundService
 
     internal void MuteSpeechFor(TimeSpan duration) => _voice.MuteFor(duration);
     internal void ResumeSpeech() => _voice.ResumeSpeech();
+    internal DateTime? AlertsMutedUntil => _voice.AlertsMutedUntil;
+    internal void MuteAlertsFor(TimeSpan duration) => _voice.MuteAlertsFor(duration);
+    internal void ResumeAlerts() => _voice.ResumeAlerts();
 
     public string AlertLogPath => _bus.LogPath;
 
     internal Ambient Ambient => _voice.Ambient;
 
-    /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
-    public List<string> WindowsVoiceNames() => Config.Voice ? SpeechService.WindowsVoiceNames() : [];
-
+    /// <summary>Available Windows and Piper voices.</summary>
     public object Voices() => _voice.Voices();
 
     /// <summary>The pilot's current system (0 = unknown).</summary>
@@ -274,9 +275,6 @@ public sealed class BoardComputer : BackgroundService
 
     /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
     internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => GameLogFeature.FightSnapshotStale(builtAt, now);
-
-    /// <summary>"20261128_230352_90000001.txt" → 90000001.</summary>
-    internal static long? CharacterOf(string fileName) => GameLogFeature.CharacterOf(fileName);
 
     /// <summary>For tools: the briefing for the followed (or given) character.</summary>
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken stop) => _briefing.BriefingAsync(characterId, stop);
@@ -344,7 +342,7 @@ public sealed class BoardComputer : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Static data download failed");
-            _setupStatus = "Download failed. Retry in Data";
+            _setupStatus = "Static data unavailable";
         }
 
         // Retried every minute by the position feature when it fails (e.g. after "Update static data" in the tray)

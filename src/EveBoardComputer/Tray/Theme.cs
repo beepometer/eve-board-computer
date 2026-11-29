@@ -22,6 +22,15 @@ internal static class Theme
     public static readonly Font Small = new("Segoe UI", 8.5f);
     public static readonly Font Heading = new("Segoe UI Semibold", 12f);
     public static readonly Font Title = new("Segoe UI Semibold", 16f);
+    public static readonly Font Display = new("Segoe UI Semibold", 22f);
+    private static readonly Color AccentBack = Color.FromArgb(50, 43, 28);
+
+    public static void Emphasize(Button button, bool active)
+    {
+        button.BackColor = active ? AccentBack : Panel;
+        button.ForeColor = active ? Gold : Text;
+        button.FlatAppearance.BorderColor = active ? Gold : Border;
+    }
 
     /// <summary>Apply colors and fonts to a control tree.</summary>
     public static void Apply(Control root)
@@ -33,9 +42,8 @@ internal static class Theme
         {
             case Button b:
                 b.FlatStyle = FlatStyle.Flat;
-                b.FlatAppearance.BorderColor = Border;
+                Emphasize(b, b.BackColor == AccentBack);
                 b.FlatAppearance.MouseOverBackColor = Color.FromArgb(34, 44, 58);
-                b.BackColor = Panel;
                 b.Cursor = Cursors.Hand;
                 b.Paint -= PaintDisabledButton;
                 b.Paint += PaintDisabledButton;
@@ -178,6 +186,18 @@ internal static class Theme
 /// <summary>Dark tray menu matching the window.</summary>
 internal sealed class DarkMenuRenderer() : ToolStripProfessionalRenderer(new DarkMenuColors())
 {
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+    {
+        using var brush = new SolidBrush(Theme.Panel);
+        e.Graphics.FillRectangle(brush, e.AffectedBounds);
+    }
+
+    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+    {
+        using var brush = new SolidBrush(Theme.Panel);
+        e.Graphics.FillRectangle(brush, e.AffectedBounds);
+    }
+
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
         e.TextColor = e.Item.Enabled ? Theme.Text : Theme.Dim;

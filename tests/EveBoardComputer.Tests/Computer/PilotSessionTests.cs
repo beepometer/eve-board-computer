@@ -74,5 +74,5 @@ public sealed class PilotSessionTests
     [InlineData("20261128_230352_90000001.txt", 90000001L)]
     [InlineData("20261128_230322.txt", null)]
     public void GamelogFileName_GivesTheCharacter(string file, long? id)
-        => Assert.Equal(id, BoardComputer.CharacterOf(file));
+        => Assert.Equal(id, EveBoardComputer.Logs.EveLogService.GameLogCharacterId(file));
 }

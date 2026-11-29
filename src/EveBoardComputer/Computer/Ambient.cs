@@ -281,26 +281,6 @@ public sealed class Ambient
             && body.RootElement.EnumerateArray().All(item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("success", out _));
     }
 
-    /// <summary>Pair with a Hue bridge: the pilot presses the bridge's link button first. Returns the app key.</summary>
-    public async Task<string> HuePairAsync(string bridge, CancellationToken ct)
-    {
-        if (!BridgeAddress(bridge)) throw new InvalidOperationException("Type the bridge's IP address (like 192.168.1.20).");
-        using var response = await _http.PostAsJsonAsync($"http://{bridge}/api", new { devicetype = "eve_board_computer#pc" }, ct);
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        var first = doc.RootElement.EnumerateArray().FirstOrDefault();
-        if (first.TryGetProperty("success", out var ok))
-            return ok.GetProperty("username").GetString()!;
-        var error = first.TryGetProperty("error", out var e) ? e.GetProperty("description").GetString() : "unknown answer";
-        throw new InvalidOperationException($"The bridge said: {error}. Press its round link button, then try again within 30 seconds.");
-    }
-
-    /// <summary>Find Hue bridges on this network through Philips' discovery service.</summary>
-    public async Task<List<string>> HueDiscoverAsync(CancellationToken ct)
-    {
-        using var doc = JsonDocument.Parse(await _http.GetStringAsync("https://discovery.meethue.com/", ct));
-        return doc.RootElement.EnumerateArray().Select(b => b.GetProperty("internalipaddress").GetString()!).ToList();
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct LastInputInfo
     {

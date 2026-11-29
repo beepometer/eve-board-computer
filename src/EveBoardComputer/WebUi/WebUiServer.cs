@@ -69,6 +69,10 @@ public sealed class WebUiServer : BackgroundService
 
     public string? Problem { get; private set; }
 
+    internal sealed record Listener(int Port, IReadOnlyList<(string Url, string Kind)> PhoneAddresses);
+    private volatile Listener? _listener;
+    internal Listener? CurrentListener => _listener;
+
     protected override async Task ExecuteAsync(CancellationToken stop)
     {
         try
@@ -106,6 +110,7 @@ public sealed class WebUiServer : BackgroundService
 
     internal async Task StopAppAsync()
     {
+        _listener = null;
         _running = null;
         var app = _app;
         _app = null;
@@ -135,6 +140,7 @@ public sealed class WebUiServer : BackgroundService
         WebApplication? candidate = null;
         try
         {
+            var bindable = Addresses(port).Where(a => Bindable(IPAddress.Parse(new Uri(a.Url).Host), port)).ToArray();
             _tools ??= new ToolInvoker(_services);
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
             builder.Logging.ClearProviders();
@@ -142,9 +148,8 @@ public sealed class WebUiServer : BackgroundService
             {
                 // Only this PC and the home-network / Tailscale addresses: never every interface
                 k.Listen(IPAddress.Loopback, port);
-                foreach (var (url, _) in Addresses(port))
-                    if (IPAddress.Parse(new Uri(url).Host) is var ip && Bindable(ip, port))
-                        k.Listen(ip, port);
+                foreach (var address in bindable.Select(a => new Uri(a.Url).Host).Distinct())
+                    k.Listen(IPAddress.Parse(address), port);
                 k.Limits.MaxRequestBodySize = 64 * 1024;
                 k.Limits.MaxConcurrentConnections = 64;
             });
@@ -154,6 +159,7 @@ public sealed class WebUiServer : BackgroundService
             _app = candidate;
             candidate = null;
             Problem = null;
+            _listener = new Listener(port, bindable);
             _logger.LogInformation("Web control center on port {Port}", port);
             return true;
         }

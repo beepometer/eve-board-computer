@@ -127,7 +127,7 @@ public sealed partial class GameLogFeature : IBoardFeature
             _position.CheckOnlineSoon();
         foreach (var file in read.Lines)
         {
-            var characterId = CharacterOf(file.File.Name);
+            var characterId = EveLogService.GameLogCharacterId(file.File.Name);
             var who = _pilot.Now.Who;
             var followed = who is null || characterId is null || characterId == who.CharacterId;
             // Combat lines first, for the whole batch: a jump or undock in the same batch must
@@ -156,14 +156,6 @@ public sealed partial class GameLogFeature : IBoardFeature
                 _sessions[characterId] = s = new PilotSession();
             return s;
         }
-    }
-
-    /// <summary>"20261128_230352_90000001.txt" → 90000001.</summary>
-    internal static long? CharacterOf(string fileName)
-    {
-        var stem = Path.GetFileNameWithoutExtension(fileName);
-        var i = stem.LastIndexOf('_');
-        return i > 0 && stem.Count(c => c == '_') >= 2 && long.TryParse(stem[(i + 1)..], out var id) ? id : null;
     }
 
     private void HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)

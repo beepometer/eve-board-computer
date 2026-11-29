@@ -1,8 +1,8 @@
 using System.Drawing;
+using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Setup;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -82,27 +82,55 @@ public static class TrayApp
             var s = host.Services;
             var computer = s.GetRequiredService<BoardComputer>();
             computer.UseDemoData();
-            using var window = new MainWindow(computer, s.GetRequiredService<EveSsoService>(), s.GetRequiredService<DataSetup>())
+            using var window = new MainWindow(s)
             {
-                StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false
+                StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None
             };
             window.Show();
-            foreach (var page in MainWindow.PageNames)
-            {
-                window.ShowPage(page);
-                Capture(page.ToLowerInvariant());
-            }
+            Capture("home");
+            window.ShowFirstRunDemo(failed: false);
+            Capture("first-run");
+            window.ShowFirstRunDemo(failed: true);
+            Capture("first-run-retry");
+            window.ShowConnectedDemo();
+            window.ShowRouteDemo();
+            Capture("route");
+            window.ShowInbox();
+            Capture("inbox");
+            window.ShowInbox(history: true);
+            Capture("inbox-history");
+            window.OpenEvent(computer.Recent(1)[0]);
+            Capture("inbox-event");
+            window.ReviewLastFight();
+            Capture("review");
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);
-                Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
+                Capture($"settings-{section.ToLowerInvariant()}");
             }
-            computer.Settings.Freeze(new ComputerConfig { Voice = true });
-            window.ShowSetting("Audio");
-            Capture("settings-audio-enabled");
-            computer.Settings.Freeze(new ComputerConfig { WebUi = true });
-            window.ShowSetting("Phone");
-            Capture("settings-phone-pairing");
+            window.ShowPairingDemo(paired: false);
+            Capture("settings-devices-pairing");
+            window.ShowPairingNetworkDemo();
+            Capture("settings-devices-lan");
+            window.ShowPairingDemo(paired: true);
+            Capture("settings-devices-paired");
+            window.ShowPhoneAlertsSetupDemo();
+            Capture("settings-notifications-setup");
+            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo" });
+            window.ShowPhoneAlertsSetupDemo(editing: false);
+            Capture("settings-notifications-enabled");
+
+            using var menu = CreateMenu();
+            foreach (var muted in new[] { false, true })
+            {
+                BuildMenu(menu, muted, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
+                menu.Show(window, new Point(16, 58));
+                Application.DoEvents();
+                using var bitmap = new Bitmap(menu.Width, menu.Height);
+                menu.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
+                menu.Close();
+            }
             window.Close();
 
             void Capture(string name)
@@ -111,21 +139,9 @@ public static class TrayApp
                 using var bmp = new Bitmap(window.Width, window.Height);
                 window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
                 Theme.DrawComboSelections(window, bmp);
-                bmp.Save(Path.Combine(dir, $"window-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
-
-                // And the whole page when it scrolls (for checking long pages)
-                var extra = window.PageOverflow();
-                if (extra > 0)
-                {
-                    var normal = window.Height;
-                    window.Height = normal + extra;
-                    Application.DoEvents();
-                    using var full = new Bitmap(window.Width, window.Height);
-                    window.DrawToBitmap(full, new Rectangle(Point.Empty, window.Size));
-                    Theme.DrawComboSelections(window, full);
-                    full.Save(Path.Combine(dir, $"window-{name}-full.png"), System.Drawing.Imaging.ImageFormat.Png);
-                    window.Height = normal;
-                }
+                using var full = window.RenderFullPage(bmp);
+                var suffix = full is null ? "" : "-full";
+                (full ?? bmp).Save(Path.Combine(dir, $"window-{name}{suffix}.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
         });
         ui.SetApartmentState(ApartmentState.STA);
@@ -139,19 +155,16 @@ public static class TrayApp
     {
         private readonly BoardComputer _computer;
         private readonly EveSsoService _sso;
-        private readonly DataSetup _setup;
         private readonly NotifyIcon _icon;
-        private readonly ContextMenuStrip _menu = new();
+        private readonly ContextMenuStrip _menu = CreateMenu();
         private readonly SynchronizationContext _ui;
 
         public TrayContext(IServiceProvider services, EventWaitHandle showSignal)
         {
             _computer = services.GetRequiredService<BoardComputer>();
             _sso = services.GetRequiredService<EveSsoService>();
-            _setup = services.GetRequiredService<DataSetup>();
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
-            ToolStripManager.Renderer = new DarkMenuRenderer();
             _menu.Opening += (_, e) => { Build(); e.Cancel = false; };
             _icon = new NotifyIcon
             {
@@ -161,7 +174,11 @@ public static class TrayApp
                 Visible = true
             };
             _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
-            _icon.BalloonTipClicked += (_, _) => ShowWindow();
+            _icon.BalloonTipClicked += (_, _) =>
+            {
+                var window = ShowWindow();
+                if (_balloonEvent is { } alert) window.OpenEvent(alert);
+            };
             _showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => _ui.Post(_ => ShowWindow(), null), null, Timeout.Infinite, executeOnlyOnce: false);
             _clipboard = new ClipboardIntel(services);
             _services = services;
@@ -170,12 +187,11 @@ public static class TrayApp
             _computer.AlertRaised += OnAlert;
             Build();
 
-            // First run (no character yet): open the window on the login page
-            if (_sso.Characters.Count == 0)
-                ShowWindow("Characters");
+            if (_sso.Characters.Count == 0) ShowWindow();
         }
 
         private MainWindow? _window;
+        private Alert? _balloonEvent;
         private readonly RegisteredWaitHandle _showWait;
         private readonly ClipboardIntel _clipboard;
         private readonly IServiceProvider _services;
@@ -199,21 +215,21 @@ public static class TrayApp
             }
         }
 
-        private void ShowWindow(string? page = null)
+        private MainWindow ShowWindow()
         {
             if (_window is null || _window.IsDisposed)
             {
-                _window = new MainWindow(_computer, _sso, _setup, page, _clipboard);
+                _window = new MainWindow(_services, _clipboard);
                 _window.LoginFinished += message => _ui.Post(_ => Balloon("EVE Board Computer", message, ToolTipIcon.Info), null);
                 _window.FormClosed += (_, _) => _window = null;
                 _window.Show();
             }
             else
             {
-                if (page is not null) _window.ShowPage(page);
                 if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
                 _window.Activate();
             }
+            return _window!;
         }
 
         private static Icon LoadIcon()
@@ -224,52 +240,36 @@ public static class TrayApp
 
         private void OnAlert(Alert alert)
         {
-            if (alert.Priority < 2 || !_computer.Config.Notifications) return;
-            _ui.Post(_ => Balloon($"EVE: {alert.Kind}", alert.Text, ToolTipIcon.Warning), null);
+            if (!IsDesktopAlert(alert) || !_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
+            _ui.Post(_ =>
+            {
+                if (_disposed || !_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
+                Balloon(_computer.Summary.Character ?? "EVE Board Computer", alert.Text, ToolTipIcon.Warning, alert);
+            }, null);
         }
 
-        private void Balloon(string title, string text, ToolTipIcon icon)
-            => _icon.ShowBalloonTip(5000, title, text.Length > 250 ? text[..250] + "…" : text, icon);
-
-        // ---- menu ----
-
-        private void Build()
+        private void Balloon(string title, string text, ToolTipIcon icon, Alert? alert = null)
         {
-            foreach (var item in _menu.Items.Cast<ToolStripItem>().ToArray())
-                item.Dispose();
-            _menu.Items.Clear();
-            _menu.Items.Add(Item("Open", () => ShowWindow()));
+            if (_disposed) return;
+            _balloonEvent = alert;
+            _icon.ShowBalloonTip(5000, title, text.Length > 250 ? text[..250] + "…" : text, icon);
+        }
 
-            var recent = new ToolStripMenuItem("Recent alerts");
-            var last = _computer.Recent(10);
-            if (last.Count == 0) recent.DropDownItems.Add(new ToolStripMenuItem("No alerts yet") { Enabled = false });
-            foreach (var alert in Enumerable.Reverse(last))
+        private void Build() => BuildMenu(_menu, _computer.AlertsMutedUntil is not null,
+            () => ShowWindow(),
+            async () => await ShowWindow().AnalyzeClipboardAsync(),
+            () => ShowWindow().ReviewLastFight(),
+            () =>
             {
-                var text = alert.Text.Length > 90 ? alert.Text[..90] + "…" : alert.Text;
-                var item = new ToolStripMenuItem($"{alert.Time.ToLocalTime():HH:mm}  {text}") { ToolTipText = alert.Text };
-                if (MainWindow.AlertActionFor(alert) is { } action)
-                    item.DropDownItems.Add(Item(action.Label, () =>
-                    {
-                        ShowWindow("Status");
-                        _window?.OpenAlert(alert);
-                    }));
-                else item.Enabled = false;
-                recent.DropDownItems.Add(item);
-            }
-            _menu.Items.Add(recent);
-            _menu.Items.Add(Item("Quit", () =>
+                if (_computer.AlertsMutedUntil is null) _computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
+                else _computer.ResumeAlerts();
+            },
+            () => ShowWindow().PairPhone(),
+            () =>
             {
                 _icon.Visible = false;
                 ExitThread();
-            }));
-        }
-
-        private static ToolStripMenuItem Item(string text, Action onClick)
-        {
-            var item = new ToolStripMenuItem(text);
-            item.Click += (_, _) => onClick();
-            return item;
-        }
+            });
 
         protected override void Dispose(bool disposing)
         {
@@ -288,4 +288,32 @@ public static class TrayApp
             base.Dispose(disposing);
         }
     }
+    private static void BuildMenu(ContextMenuStrip menu, bool muted, Action open, Action analyze,
+        Action review, Action mute, Action pair, Action quit)
+    {
+        foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
+        menu.Items.Clear();
+        menu.Items.AddRange([Item("Open", open), Item("Analyze clipboard", analyze), Item("Review last fight", review),
+            Item(muted ? "Resume" : "Mute 30 min", mute), Item("Pair phone", pair), Item("Quit", quit)]);
+
+        static ToolStripMenuItem Item(string text, Action click)
+        {
+            var item = new ToolStripMenuItem(text);
+            item.Click += (_, _) => click();
+            return item;
+        }
+    }
+
+    internal static bool IsDesktopAlert(Alert alert)
+        => alert.Priority >= 2 && (alert.RuleId is "fight.player" or "fight.tackle"
+            || (alert.RuleId == "route.camp_ahead" && alert.Payload is { ValueKind: JsonValueKind.Object } detail
+                && detail.TryGetProperty("jumps", out var jumps) && jumps.ValueKind == JsonValueKind.Number
+                && jumps.TryGetInt32(out var distance) && distance == 1));
+
+    private static ContextMenuStrip CreateMenu() => new()
+    {
+        Renderer = new DarkMenuRenderer(), BackColor = Theme.Panel, ForeColor = Theme.Text,
+        ShowImageMargin = false
+    };
+
 }

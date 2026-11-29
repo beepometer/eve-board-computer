@@ -6,19 +6,19 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
-    [Theory]
-    [InlineData("Default", null, true, true)]
-    [InlineData("Urgent", 2, true, true)]
-    [InlineData("Notable", 1, true, true)]
-    [InlineData("No speech", 2, true, false)]
-    [InlineData("Off", null, false, true)]
-    public void DesktopAlertMode_RoundTripsAndPreservesUrgencyWhenSuppressingSpeech(string mode, int? priority, bool enabled, bool speak)
+    [Fact]
+    public void DesktopInterruptionsUseContactTackleAndTheNextGate()
     {
-        var rule = MainWindow.AlertRuleFor(mode, new EventRule { Priority = 2 });
-        Assert.Equal(mode, MainWindow.AlertModeFor(rule));
-        Assert.Equal(priority, rule?.Priority);
-        Assert.Equal(enabled, rule?.Enabled ?? true);
-        Assert.Equal(speak, rule?.Speak ?? true);
+        var alert = new Alert(DateTime.UtcNow, 2, "combat", "Example");
+        Assert.True(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.player" }));
+        Assert.True(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.tackle" }));
+        Assert.False(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.leave" }));
+        Assert.False(TrayApp.IsDesktopAlert(alert with { RuleId = "contract.find" }));
+
+        var gate = alert with { RuleId = "route.camp_ahead", Payload = JsonSerializer.SerializeToElement(new { jumps = 1 }) };
+        Assert.True(TrayApp.IsDesktopAlert(gate));
+        Assert.False(TrayApp.IsDesktopAlert(gate with { Priority = 1 }));
+        Assert.False(TrayApp.IsDesktopAlert(gate with { Payload = JsonSerializer.SerializeToElement(new { jumps = 2 }) }));
     }
 
     [Fact]

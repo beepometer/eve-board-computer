@@ -20,6 +20,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private readonly Dictionary<string, DateTime> _ambientSent = [];
     private long _lastCombatTicks = DateTime.MinValue.Ticks;
     private long _mutedUntilTicks;
+    private long _alertsMutedUntilTicks;
     private Ambient? _ambient;
 
     private readonly TimeProvider _time;
@@ -45,7 +46,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     public void Enqueue(SpeechArbiter.Item item)
     {
         lock (_audio)
-            if (_settings.Current.Voice && _session is { Stop.IsCancellationRequested: false } session)
+            if (_settings.Current.Voice && !IsMuted && _session is { Stop.IsCancellationRequested: false } session)
                 session.Queue.Writer.TryWrite(item);
     }
 
@@ -54,7 +55,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         lock (_audio)
         {
-            if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Audio.");
+            if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Notifications.");
             if (IsMuted) throw new ToolUserException("Speech is muted.");
             if (_session is not { Stop.IsCancellationRequested: false } session)
                 throw new ToolUserException("Audio is unavailable. Open the active instance or wait for startup.");
@@ -62,19 +63,43 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         }
     }
 
-    internal bool IsMuted => Now.Ticks < Interlocked.Read(ref _mutedUntilTicks);
+    internal bool IsMuted => Now.Ticks < Interlocked.Read(ref _mutedUntilTicks) || AlertsMutedUntil is not null;
+
+    internal DateTime? AlertsMutedUntil
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _alertsMutedUntilTicks);
+            return ticks > Now.Ticks ? new DateTime(ticks, DateTimeKind.Utc) : null;
+        }
+    }
+
+    internal void MuteAlertsFor(TimeSpan duration)
+    {
+        lock (_audio)
+        {
+            Interlocked.Exchange(ref _alertsMutedUntilTicks, (Now + duration).Ticks);
+            ClearPlayback();
+        }
+    }
+
+    internal void ResumeAlerts() => Interlocked.Exchange(ref _alertsMutedUntilTicks, 0);
 
     internal void MuteFor(TimeSpan duration)
     {
         lock (_audio)
         {
             Interlocked.Exchange(ref _mutedUntilTicks, (Now + duration).Ticks);
-            if (_session is { } session)
-            {
-                session.Arbiter.Clear();
-                StopPlayback(session);
-            }
+            ClearPlayback();
         }
+    }
+
+    private void ClearPlayback()
+    {
+        if (_session is not { } session) return;
+        while (session.Queue.Reader.TryRead(out _)) { }
+        session.Arbiter.Clear();
+        StopPlayback(session);
     }
 
     internal void ResumeSpeech() => Interlocked.Exchange(ref _mutedUntilTicks, 0);
@@ -96,6 +121,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
     public Task BeyondSpeakersAsync(string kind, string text, string key)
     {
+        if (AlertsMutedUntil is not null) return Task.CompletedTask;
         lock (_ambientSent)
         {
             if (_ambientSent.TryGetValue(key, out var last) && Now - last < TimeSpan.FromSeconds(30)) return Task.CompletedTask;

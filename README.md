@@ -9,9 +9,22 @@
 ## Quick start
 
 1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases). Unzip it and run `eve-board-computer.exe` on Windows.
-2. Open **Characters**, select **Log in to EVE**, and approve in your browser. The app downloads EVE's static data on first start.
-3. In EVE, enable combat and chat logging for Fight and intel channels. Set your intel channels and watch radius from **Alerts** on the PC.
-4. On the PC, open **Settings → Phone** and select **Enable dashboard**. Scan the QR code from a device on the same network or Tailscale. The tray icon opens the PC window.
+2. Select **Connect EVE** and sign in with CCP in your browser. The static data download runs alongside sign-in.
+3. Start EVE and check **Combat logs** in **Home**. When static data is ready, select **Check route** and enter a destination.
+4. To add a phone, select **Pair phone** from the tray or **Settings → Devices**. Scan the Tailscale or LAN QR code. **Settings → Notifications** has a separate opt-in for away alerts.
+
+## On your PC
+
+**Home** shows the followed pilot, data and combat log readiness, and the top current warning. Open **Check route**, **Inbox**, or **Review last fight** directly.
+
+<p align="center">
+  <img src="docs/images/window-home.png" width="440" alt="Desktop Home with the followed pilot, data readiness, and a gate warning">
+  <img src="docs/images/window-settings-devices-pairing.png" width="440" alt="Devices showing a Tailscale pairing QR code and four-digit PIN">
+</p>
+
+The tray has **Open**, **Analyze clipboard**, **Review last fight**, **Mute 30 min** or **Resume**, **Pair phone**, and **Quit**. Copy Local, d-scan, or probe results from EVE before selecting **Analyze clipboard**. Results go to Inbox.
+
+Windows alerts surface player contact, tackle attempts, and likely camps at the next gate. Mute pauses Windows alerts, speech, and away push while events continue to appear in Inbox. Under **Settings**, add or follow characters, pair or revoke devices, choose delivery, and connect Claude. **Diagnostics** holds raw logs, data updates, and optional intel channels and clipboard monitoring.
 
 ## On your phone or second screen
 
@@ -40,7 +53,7 @@
 
 ## Optional Claude integration
 
-Use Claude Code or Claude Desktop to ask about fits, training, markets, missions, or the route ahead. Open **Settings → Connect Claude** on the PC for the setup command and configuration.
+Use Claude Code or Claude Desktop to ask about fits, training, markets, missions, or the route ahead. Open **Settings → Integrations** to copy the setup command or get the Claude Desktop extension.
 
 Add the server for Claude Code from a terminal.
 
@@ -56,7 +69,7 @@ The tray app hosts the engine. Claude uses a local named pipe restricted to your
 
 ## Optional audio settings
 
-Audio is off by default. To opt in, turn on **Speak alerts** in **Settings → Audio** on the PC. Windows voices are available locally. Installing a Piper voice explicitly downloads the offline engine and model.
+Turn on **Speak urgent alerts** in **Settings → Notifications** to use local Windows speech. Adjust **Volume (%)** and select **Play sample** to hear it.
 
 ## Privacy and data
 
