@@ -114,8 +114,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal("“Warp out now.” came 9 s before the loss.", a.Verdict[1]);
         // Scrammed before the call: leaving was never possible, killing the Sabre was the way out
         Assert.StartsWith("Estimate: At “Warp out now.” you were already tackled by Hostile Pilot", a.Counterfactual);
-        Assert.Contains("committed from 21:06:31", a.Counterfactual);
-        Assert.Equal(At(21, 6, 31), a.PointOfNoReturn);
+        Assert.Null(a.PointOfNoReturn);
         Assert.Contains(a.Timeline, e => e.Text == "Tackled by Hostile Pilot");
         Assert.Contains(a.Timeline, e => e.Text == "Call: Warp out now.");
         Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight

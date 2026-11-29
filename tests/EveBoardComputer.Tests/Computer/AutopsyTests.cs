@@ -37,9 +37,29 @@ public sealed class AutopsyTests
         var samples = Enumerable.Range(0, 60).Select(i => S(i, 1 - i / 60.0, i < 20 ? FightState.Verdict.Holding : FightState.Verdict.Thinning)).ToList();
         var early = AutopsyBuilder.Build(Loss(60), null, samples, [Call(20, "fight.losing", "Losing. Plan exit.")]);
         Assert.StartsWith("Estimate: Leaving at “Losing. Plan exit.” (40 s before the loss; getting out takes about 13 s) would probably have saved the ship.", early.Counterfactual);
-        Assert.Contains("committed from about 19:39:45", early.Counterfactual);
+        Assert.Null(early.PointOfNoReturn);
         var late = AutopsyBuilder.Build(Loss(60), null, samples, [Call(52, "fight.leave", "Warp out now.")]);
         Assert.StartsWith("Estimate: Even “Warp out now.” came too late", late.Counterfactual);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASecondTackleCanBlockAnExitAfterTheFirstClears(bool tackledAgain)
+    {
+        var samples = new List<FightSample>
+        {
+            S(0, 1, FightState.Verdict.Holding, tackled: true),
+            S(10, 0.8, FightState.Verdict.Holding),
+            S(20, 0.6, FightState.Verdict.Thinning)
+        };
+        if (tackledAgain) samples.Add(S(25, 0.5, FightState.Verdict.Tackled, tackled: true));
+        var review = AutopsyBuilder.Build(Loss(40), null, samples, [Call(20, "fight.leave", "Warp out now.")]);
+
+        Assert.Contains(review.Timeline, e => e.At == T0.AddSeconds(10) && e.Text == "Tackle cleared");
+        Assert.Contains(tackledAgain ? "tackled you 5 s later" : "would probably have saved the ship", review.Counterfactual);
+        Assert.Equal(tackledAgain ? 2 : 1, review.Timeline.Count(e => e.Text.StartsWith("Tackled by", StringComparison.Ordinal)));
+        Assert.Null(review.PointOfNoReturn);
     }
 
     [Fact]
