@@ -8,6 +8,11 @@
 - Spoken lines keep the time they were raised; lines that waited too long (urgent 30 s, notable 2 min, `say` 1 min) are dropped instead of spoken late.
 - Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL, Hue key and module approval hashes.
 
+### Data files and caches
+- The push URL, the Hue bridge and key, and optional-module approvals moved out of `computer.json` into `computer-private.json` next to it. Existing settings are moved on the first start (and again if a hand edit puts one back into `computer.json`); nothing to do by hand.
+- After "Update static data" every cache built from it reloads (NPC catalog, epic arcs, wormhole and signature tables, fitting data), in the tray and in Claude's process, without a restart. The danger baseline reloads when refreshed. Contract structure names are looked up again after a few hours.
+- Piper voices download from a pinned revision: the current Jenny and Amy voices crashed the bundled Piper build. An installed voice from the newer revision is downloaded again automatically.
+
 ## 1.0.0 — first release
 
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
