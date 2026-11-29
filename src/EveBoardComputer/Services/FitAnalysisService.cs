@@ -39,8 +39,23 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
     /// <exception cref="ArgumentException">An unreadable fit, environment, booster or mode (the pilot's mistake).</exception>
     public async Task<FitAnalysis> AnalyzeAsync(FitAnalysisRequest request, CancellationToken ct)
     {
-        var dogma = await dogmaService.GetAsync(ct);
-        var sde = await sdeService.GetAsync(ct);
+        SdeLite sde;
+        DogmaData dogma;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            sde = await sdeService.GetCurrentAsync(ct);
+            try
+            {
+                dogma = await dogmaService.GetAsync(sde, ct);
+                break;
+            }
+            catch (Exception ex) when (ex is SdeGenerationChangedException or FileNotFoundException
+                && sdeService.ZipStamp is { } stamp && stamp != sde.Source)
+            {
+                // The requested export was replaced before dogma could open it. Retry with its new core.
+            }
+        }
         var environmentType = request.Environment is null ? (long?)null : FitParser.ResolveEnvironment(request.Environment, sde);
         var boosterTypes = (request.Boosters ?? []).Select(b => sde.ResolveType(b, kind: "booster").Id).ToList();
 

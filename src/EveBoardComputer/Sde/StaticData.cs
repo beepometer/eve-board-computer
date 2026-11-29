@@ -41,6 +41,9 @@ public static class FileStamp
         }
         return string.Join("|", parts);
     }
+
+    internal static string OfOpenFile(FileStream file)
+        => $"{file.Length}:{File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks}";
 }
 
 /// <summary>

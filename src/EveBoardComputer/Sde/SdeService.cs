@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -95,7 +97,10 @@ public sealed class SdeLite
             lock (_toolsGate)
             {
                 if (_tools is null)
+                {
                     Volatile.Write(ref _tools, _loadTools?.Invoke() ?? new SdeToolsPart { Version = Version, Source = Source });
+                    _loadTools = null;
+                }
                 return _tools!;
             }
         }
@@ -160,8 +165,10 @@ public sealed class SdeLite
     }
 }
 
+internal sealed class SdeGenerationChangedException() : IOException("The requested SDE generation is no longer available.") { }
+
 /// <summary>
-/// Loads the SDE subset, building its cache (sde-core.json.gz and sde-tools.json.gz) from sde.zip on
+/// Loads the SDE subset, building its core and generation-specific tools caches from sde.zip on
 /// first use (or when the zip is newer). Only the core file is read up front; the tools file is read
 /// when a caller first touches a tools property. Read-only; never downloads by itself.
 /// </summary>
@@ -175,7 +182,9 @@ public sealed class SdeService
     private readonly SdeOptions _options;
     private readonly ILogger<SdeService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private SdeLite? _data;
+    private volatile SdeLite? _data;
+    private readonly object _publication = new();
+    private int _revision;
 
     public SdeService(SdeOptions options, ILogger<SdeService> logger)
     {
@@ -185,14 +194,15 @@ public sealed class SdeService
 
     public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
 
-    // Two cache files since version 9 (the older single sde-lite.json.gz is left for older app versions sharing the folder)
     private string CorePath => Path.Combine(_options.Folder, "sde-core.json.gz");
-    private string ToolsPath => Path.Combine(_options.Folder, "sde-tools.json.gz");
+
+    // A newer snapshot can replace the core cache while older readers are still using their own tools generation.
+    private string ToolsPath(string source)
+        => Path.Combine(_options.Folder, $"sde-tools-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)))}.json.gz");
 
     /// <summary>How often the zip's stamp is compared (another process may have updated it; lookups are frequent).</summary>
     internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
 
-    private string? _loadedStamp;
     private long _stampCheckedAt = long.MinValue;
 
     /// <summary>Raised when the loaded data is dropped (an update here, or the zip replaced by another process).</summary>
@@ -201,37 +211,30 @@ public sealed class SdeService
     /// <summary>The stamp of sde.zip (size and time), null when it is not there.</summary>
     public string? ZipStamp => FileStamp.Of(ZipPath);
 
-    public async Task<SdeLite> GetAsync(CancellationToken ct = default)
+    public Task<SdeLite> GetAsync(CancellationToken ct = default) => GetAsync(ct, checkSource: false);
+
+    internal Task<SdeLite> GetCurrentAsync(CancellationToken ct) => GetAsync(ct, checkSource: true);
+
+    private async Task<SdeLite> GetAsync(CancellationToken ct, bool checkSource)
     {
-        if (_data is not null && !ZipReplaced())
-            return _data;
+        if (_data is { } cached && ((!checkSource && !StampCheckDue()) || !SourceChanged(cached)))
+            return cached;
         await _lock.WaitAsync(ct);
         try
         {
-            if (_data is not null)
-                return _data;
-            _loadedStamp = ZipStamp;
-            if (!File.Exists(ZipPath) && !File.Exists(CorePath))
-                throw new ArgumentException(
-                    $"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
-
-            var fresh = File.Exists(CorePath) && File.Exists(ToolsPath)
-                        && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(CorePath) >= File.GetLastWriteTimeUtc(ZipPath));
-            var data = fresh ? await Task.Run(() => Load<SdeLite>(CorePath, ct), ct) : null;
-            if (data is not null && data.Version != SdeLite.CurrentVersion)
-                data = null;
-            if (data is null)
+            if (_data is { } current)
             {
-                data = await Task.Run(() => BuildFromZip(ct), ct);
-                await Task.Run(() => Save(data), ct);
+                if (!SourceChanged(current)) return current;
+                _logger.LogInformation("CCP static data was updated; reloading");
+                Invalidate();
             }
-            else
-            {
-                var core = data;
-                core.LoadToolsWith(() => LoadTools(core));
-            }
+            var revision = Volatile.Read(ref _revision);
+            var data = await Task.Run(() => LoadCore(ct), ct);
             data.Index();
-            return _data = data;
+            lock (_publication)
+                if (_revision == revision)
+                    _data = data;
+            return data;
         }
         finally
         {
@@ -239,20 +242,47 @@ public sealed class SdeService
         }
     }
 
-    /// <summary>
-    /// The tools part for a loaded core: from its cache file, or rebuilt from sde.zip when that file is
-    /// missing, unreadable or from another build (then both files are written again).
-    /// </summary>
-    private SdeToolsPart LoadTools(SdeLite core)
+    private bool SourceChanged(SdeLite data) => ZipStamp is { } stamp && stamp != data.Source;
+
+    internal static FileStream OpenArchive(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+    private SdeLite LoadCore(CancellationToken ct)
     {
-        if (Load<SdeToolsPart>(ToolsPath, default) is { } tools && tools.Version == SdeLite.CurrentVersion && tools.Source == core.Source)
+        var source = ZipStamp;
+        var core = File.Exists(CorePath) ? Load<SdeLite>(CorePath, ct) : null;
+        if (core is { Version: SdeLite.CurrentVersion, Source: { } coreSource }
+            && (source is null || source == coreSource) && File.Exists(ToolsPath(coreSource)))
+        {
+            core.LoadToolsWith(() => LoadTools(core, coreSource));
+            return core;
+        }
+
+        if (source is null)
+            throw new ArgumentException($"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
+        _logger.LogInformation("Building SDE cache from {Zip}", ZipPath);
+        var data = BuildFromZip(ZipPath, ct);
+        Save(data, data.Source!);
+        return data;
+    }
+
+    private SdeToolsPart LoadTools(SdeLite core, string source)
+    {
+        var path = ToolsPath(source);
+        if (File.Exists(path) && Load<SdeToolsPart>(path, default) is { Version: SdeLite.CurrentVersion } tools && tools.Source == source)
             return tools;
+
         _logger.LogWarning("SDE tools cache missing or out of step with the core; rebuilding");
-        if (!File.Exists(ZipPath))
-            throw new ArgumentException($"EVE static data not found at {ZipPath}.");
-        var full = BuildFromZip(default);
-        Save(full);
-        return full.Tools;
+        try
+        {
+            var full = BuildFromZip(ZipPath, default, source);
+            Save(full, source);
+            return full.Tools;
+        }
+        catch (Exception ex) when (ex is SdeGenerationChangedException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            Invalidate(core);
+            throw new SdeGenerationChangedException();
+        }
     }
 
     private T? Load<T>(string path, CancellationToken ct) where T : class
@@ -273,12 +303,12 @@ public sealed class SdeService
     }
 
     /// <summary>Write both cache files: the tools part first, so a core file never names a tools part that is not there yet.</summary>
-    private void Save(SdeLite data)
+    private void Save(SdeLite data, string source)
     {
         try
         {
-            Write(ToolsPath, data.Tools);
-            Write(CorePath, data);
+            Write(ToolsPath(source), data.Tools);
+            if (ZipStamp == source) Write(CorePath, data);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -305,10 +335,18 @@ public sealed class SdeService
         }
     }
 
-    internal static SdeLite BuildFromZip(string zipPath, CancellationToken ct)
+    internal static SdeLite BuildFromZip(string zipPath, CancellationToken ct, string? expectedSource = null)
     {
-        var d = new SdeLite { Version = SdeLite.CurrentVersion, Source = FileStamp.Of(zipPath) };
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var archive = OpenArchive(zipPath);
+        var source = FileStamp.OfOpenFile(archive);
+        if (expectedSource is not null && expectedSource != source) throw new SdeGenerationChangedException();
+        return BuildFromArchive(archive, source, ct);
+    }
+
+    private static SdeLite BuildFromArchive(FileStream archive, string source, CancellationToken ct)
+    {
+        var d = new SdeLite { Version = SdeLite.CurrentVersion, Source = source };
+        using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
 
         IEnumerable<JsonElement> Rows(string name)
         {
@@ -527,29 +565,24 @@ public sealed class SdeService
     public SdeLite? Loaded => _data;
 
     /// <summary>Drop the loaded data so the next call reloads (after an SDE update); everything built on it resets too.</summary>
-    public void Invalidate()
+    public void Invalidate() => Invalidate(null);
+
+    private void Invalidate(SdeLite? expected)
     {
-        _data = null;
+        lock (_publication)
+        {
+            if (expected is not null && !ReferenceEquals(_data, expected)) return;
+            _data = null;
+            _revision++;
+        }
         Invalidated?.Invoke();
     }
 
-    /// <summary>True (and the data dropped) when sde.zip changed since it was loaded; looked at every <see cref="StampCheckInterval"/>.</summary>
-    private bool ZipReplaced()
+    private bool StampCheckDue()
     {
         var now = Environment.TickCount64;
         var last = Interlocked.Read(ref _stampCheckedAt);
-        if (now - last < (long)StampCheckInterval.TotalMilliseconds && last != long.MinValue) return false;
-        if (Interlocked.CompareExchange(ref _stampCheckedAt, now, last) != last) return false; // another caller is checking
-        var stamp = ZipStamp;
-        if (stamp is null || stamp == _loadedStamp) return false;
-        _logger.LogInformation("CCP static data was updated; reloading");
-        Invalidate();
-        return true;
-    }
-
-    private SdeLite BuildFromZip(CancellationToken ct)
-    {
-        _logger.LogInformation("Building SDE cache from {Zip}", ZipPath);
-        return BuildFromZip(ZipPath, ct);
+        if (last != long.MinValue && now - last < (long)StampCheckInterval.TotalMilliseconds) return false;
+        return Interlocked.CompareExchange(ref _stampCheckedAt, now, last) == last;
     }
 }
