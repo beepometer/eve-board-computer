@@ -14,7 +14,7 @@ public sealed partial class PilotSession
 {
     public enum Where { Unknown, Docked, InSpace }
 
-    public sealed record Event(string Kind, string Text, Report? Session = null);
+    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null);
 
     /// <summary>One finished (or running) session.</summary>
     public sealed record Report(
@@ -41,6 +41,7 @@ public sealed partial class PilotSession
     private int _bountyTicks, _jumps, _lines;
     private long _taken, _dealt, _ore;
     private readonly Dictionary<string, long> _takenBy = [];
+    private readonly List<LogLine> _combat = []; // for the fight review at the end
 
     public bool InCombat(DateTime now) => now - LastCombat < CombatWindow;
 
@@ -104,6 +105,7 @@ public sealed partial class PilotSession
         {
             case "combat":
                 LastCombat = time;
+                if (_combat.Count < 20_000) _combat.Add(new LogLine(time, "combat", null, text));
                 if (State == Where.Unknown) State = Where.InSpace;
                 if (_start is null) Begin(time);
                 var hit = Hit().Match(text);
@@ -151,6 +153,7 @@ public sealed partial class PilotSession
         _bountyTicks = _jumps = _lines = 0;
         _taken = _dealt = _ore = 0;
         _takenBy.Clear();
+        _combat.Clear();
     }
 
     private List<Event> End(DateTime time)
@@ -161,7 +164,8 @@ public sealed partial class PilotSession
         _start = null;
         // Only worth a report when something happened besides travelling
         var eventful = report.BountyIsk > 0 || report.DamageTaken > 0 || report.DamageDealt > 0 || report.OreUnits > 0;
-        return eventful ? [new Event("session", "Session ended.", report)] : [];
+        var review = _combat.Count > 0 ? FightCoach.Analyze(GamelogAnalyzer.Analyze(_combat)) : null;
+        return eventful ? [new Event("session", "Session ended.", report, review)] : [];
     }
 
     private Report Build(DateTime start, DateTime end) => new(start, end, _startSystem, _bounty, _bountyTicks, _taken, _dealt,

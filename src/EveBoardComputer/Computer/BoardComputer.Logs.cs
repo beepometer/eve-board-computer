@@ -226,7 +226,11 @@ public sealed partial class BoardComputer
                     var usual = _history.UsualIskPerHour(characterId);
                     _history.AddSession(characterId, report);
                     if (followed)
-                        Raise(1, "session", SessionText(report), PilotSession.Speak(report, usual));
+                    {
+                        var coach = e.Review is { } rv ? FightCoach.Spoken(rv) : null;
+                        Raise(1, "session", SessionText(report) + (e.Review is { Advice.Count: > 0 } r2 ? " " + string.Join(" ", r2.Advice) : ""),
+                            PilotSession.Speak(report, usual) + (coach is null ? "" : " " + coach));
+                    }
                     break;
             }
         }

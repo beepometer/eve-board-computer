@@ -101,6 +101,35 @@ public static class LogTools
             });
         });
 
+    [McpServerTool(Name = "eve_fight_review"), Description("Coaching after a fight or a ratting session, from the game log: who damaged you and which damage types that means (NPC factions recognised by ship names), how well your shots landed (glancing/grazing hits = range or tracking trouble, misses = tracking), damage dealt vs taken, and concrete advice including what to check with eve_fit_stats. Default: the last 2 hours.")]
+    public static Task<string> FightReview(
+        EveLogService logs,
+        [Description("Optional: a gamelog file name. Omit for recent sessions.")] string? file = null,
+        [Description("Without file: how many hours back (default 2)")] double hours = 2,
+        [Description("Optional: only sessions of this character name")] string? character = null)
+        => ToolRunner.RunAsync<object>(() =>
+        {
+            EnsureFolder(logs);
+            var lines = GameLines(logs, file, hours, character).Select(l => l.Line).ToList();
+            var s = GamelogAnalyzer.Analyze(lines);
+            if (s.DamageDealt.Hits + s.DamageDealt.Misses + s.DamageTaken.Hits == 0)
+                return Task.FromResult<object?>(new { note = "No combat in the game log for that period." });
+            var r = Computer.FightCoach.Analyze(s);
+            return Task.FromResult<object?>(new
+            {
+                from = s.From,
+                to = s.To,
+                damage_taken = s.DamageTaken.Total,
+                damage_dealt = s.DamageDealt.Total,
+                incoming_by_faction = r.IncomingByFaction.Select(f => new { faction = f.Faction, damage = f.Damage, share_pct = f.Share, deals = Computer.FightCoach.DamageOf(f.Faction) }).ToList(),
+                top_attackers = s.DamageTaken.ByCounterparty,
+                your_hit_quality = s.DamageDealt.HitQuality,
+                weak_hits_pct = r.WeakHitShare,
+                miss_pct = r.MissShare,
+                advice = r.Advice
+            });
+        });
+
     [McpServerTool(Name = "eve_logs_chat"), Description("Read a chat log: Local, Corp, Fleet, private convos or any joined channel. Give a channel name to read its most recent session, or a file name from eve_logs_list. Local chat shows who spoke in system (it does not list everyone present).")]
     public static Task<string> ReadChat(
         EveLogService logs,
@@ -193,9 +222,9 @@ public static class LogTools
 
     // ---- helpers ----
 
-    private sealed record SourcedLine(LogLine Line, string File, string? Listener);
+    internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
 
-    private static IEnumerable<SourcedLine> GameLines(EveLogService logs, string? file, double hours, string? character)
+    internal static IEnumerable<SourcedLine> GameLines(EveLogService logs, string? file, double hours, string? character)
     {
         IEnumerable<LogFileInfo> files;
         DateTime? cutoff = null;
@@ -229,7 +258,7 @@ public static class LogTools
         _ => throw new ArgumentException("kind must be 'all', 'game', 'chat', 'market' or 'fleet'.", nameof(kind))
     };
 
-    private static void EnsureFolder(EveLogService logs)
+    internal static void EnsureFolder(EveLogService logs)
     {
         if (!logs.Exists)
             throw new ArgumentException($"EVE log folder not found at '{logs.Root}'. Set EveLogs__Path to the folder that contains Gamelogs and Chatlogs.");
