@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace EveBoardComputer.Computer;
 
@@ -13,8 +12,9 @@ public sealed class AlertBus
 {
     private readonly SettingsStore _settings;
     private readonly string _folder;
-    private readonly SpeechService _speech;
+    private readonly ISpeechOutput _speech;
     private readonly AlertJournal _journal;
+    private readonly IAlertSink[] _sinks;
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
@@ -23,8 +23,10 @@ public sealed class AlertBus
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public AlertBus(SettingsStore settings, ComputerOptions options, SpeechService speech, AlertJournal journal, TimeProvider? time = null)
+    /// <param name="sinks">Written after the journal, in order (alerts.log in the app).</param>
+    public AlertBus(SettingsStore settings, ComputerOptions options, ISpeechOutput speech, AlertJournal journal, IEnumerable<IAlertSink> sinks, TimeProvider? time = null)
     {
+        _sinks = sinks.ToArray();
         _time = time ?? TimeProvider.System;
         _settings = settings;
         _folder = options.Folder;
@@ -32,7 +34,7 @@ public sealed class AlertBus
         _journal = journal;
     }
 
-    public string LogPath => Path.Combine(_folder, "alerts.log");
+    public string LogPath => Path.Combine(_folder, AlertTextLog.FileName);
 
     /// <summary>The structured journal (events.jsonl) the recent list is read from.</summary>
     public AlertJournal Journal => _journal;
@@ -73,14 +75,8 @@ public sealed class AlertBus
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
             speech is not null && speech != text ? speech : null, spoken);
         _journal.Append(alert);
-        try
-        {
-            Directory.CreateDirectory(_folder);
-            // Control characters (from chat, names, modules) must not forge extra log lines
-            var line = Regex.Replace($"{kind}: {text}{(url is null ? "" : " " + url)}", @"\p{Cc}", " ");
-            File.AppendAllText(LogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {line}{Environment.NewLine}");
-        }
-        catch (IOException) { /* log is best effort */ }
+        foreach (var sink in _sinks)
+            sink.Write(alert);
         if (spoken)
             // "Everything" also speaks info items, at quiet moments like notable ones
             _speech.Enqueue(new SpeechArbiter.Item(speech ?? text, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));

@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Text;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
@@ -9,22 +7,22 @@ namespace EveBoardComputer.Computer;
 /// <summary>Intel channels (local chat logs): a system near the pilot named in a message becomes an alert.</summary>
 public sealed partial class ChatIntelFeature : IBoardFeature
 {
-    private readonly EveLogService _logs;
+    private readonly ILogSources _sources;
+    private ILogSource? _source;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly EveClientProbe _client;
-    private readonly ConcurrentDictionary<string, LogTail> _tails = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly TimeProvider _time;
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public ChatIntelFeature(EveLogService logs, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null)
+    public ChatIntelFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
-        _logs = logs;
+        _sources = sources;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -35,48 +33,28 @@ public sealed partial class ChatIntelFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        using var follower = new LogFollower(Path.Combine(_logs.Root, "Chatlogs"));
-        var added = new List<LogFollower.Tracked>();
-        var dropped = new List<string>();
         while (!stop.IsCancellationRequested)
         {
             var client = _client.Running(Now);
             await Task.Delay(client ? TimeSpan.FromSeconds(1.5) : Cadence.PausedLogPoll, _time, stop);
-            var config = _settings.Current;
             // No client: nobody writes chat logs, so nothing to read (resumes within seconds of a start)
-            if (!client || !config.Enabled || !config.ChatIntel || _pilot.Now.Sde is null)
-                continue;
-            var now = Now;
-            added.Clear(); dropped.Clear();
-            var files = follower.Poll(now, added, dropped);
-            foreach (var path in dropped) _tails.TryRemove(path, out _);
-            foreach (var t in added)
-            {
-                if (_tails.ContainsKey(t.File.FullName)) continue;
-                var info = _logs.Describe(t.File, LogKind.Chat);
-                // Start at the end: only new messages matter (a channel joined just now: from its start)
-                _tails[t.File.FullName] = new LogTail { Offset = t.FromStart ? 0 : t.File.Length, Channel = info.Channel, Listener = info.Listener };
-            }
-            var channels = config.IntelChannels;
-            foreach (var t in files)
-            {
-                if (!_tails.TryGetValue(t.File.FullName, out var tail))
-                    continue;
-                if (tail.Channel is null)
-                {
-                    // Seen the moment it was created, before EVE wrote the header: read it once it has grown
-                    t.File.Refresh();
-                    if (!LogFollower.Grew(t, now)) continue;
-                    var info = _logs.Describe(t.File, LogKind.Chat);
-                    (tail.Channel, tail.Listener) = (info.Channel, info.Listener);
-                }
-                if (tail.Channel is null || !channels.Any(c => tail.Channel.Contains(c, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                foreach (var line in LogTail.ReadNew(t.File, tail, Encoding.Unicode))
-                    HandleIntel(tail.Channel, line);
-                LogFollower.Grew(t, now);
-            }
+            if (client)
+                ReadOnce();
         }
+    }
+
+    /// <summary>One look at the chat logs: new lines in the intel channels become alerts.</summary>
+    internal void ReadOnce()
+    {
+        var config = _settings.Current;
+        if (!config.Enabled || !config.ChatIntel || _pilot.Now.Sde is null)
+            return;
+        var channels = config.IntelChannels;
+        _source ??= _sources.Open(LogKind.Chat);
+        var read = _source.Read(Now, f => f.Channel is { } ch && channels.Any(c => ch.Contains(c, StringComparison.OrdinalIgnoreCase)));
+        foreach (var file in read.Lines)
+            foreach (var line in file.Lines)
+                HandleIntel(file.File.Channel!, line);
     }
 
     /// <summary>One chat line ("[ 2026.11.29 12:00:00 ] Pilot > Tama +5 on gate") from an intel channel.</summary>

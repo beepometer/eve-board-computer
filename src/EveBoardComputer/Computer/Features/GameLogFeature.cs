@@ -1,4 +1,3 @@
-using System.Text;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -13,7 +12,8 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public sealed partial class GameLogFeature : IBoardFeature
 {
-    private readonly EveLogService _logs;
+    private readonly ILogSources _sources;
+    private ILogSource? _source;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
@@ -29,7 +29,6 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly NpcCatalogStore _npcs;
     private readonly ILogger _logger;
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LogTail> _tails = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private int _prepared;
 
@@ -38,12 +37,12 @@ public sealed partial class GameLogFeature : IBoardFeature
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public GameLogFeature(EveLogService logs, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
+    public GameLogFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
         BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
         CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
-        _logs = logs;
+        _sources = sources;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -96,59 +95,52 @@ public sealed partial class GameLogFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         PrepareNpcs(stop);
-        using var follower = new LogFollower(Path.Combine(_logs.Root, "Gamelogs"));
-        var added = new List<LogFollower.Tracked>();
-        var dropped = new List<string>();
         while (!stop.IsCancellationRequested)
         {
             // Four reads a second during a fight (log line → spoken call well under a second), else one;
             // without a client nothing is written: only idle sessions are ended, every few seconds
             var client = _client.Running(Now);
             await Task.Delay(Cadence.LogPoll(_fight.Active(Now), client), _time, stop);
-            if (_settings.Current.Enabled && client)
-                await ReadGamelogs(follower, added, dropped, stop);
-            List<(long, List<PilotSession.Event>)> idle;
-            lock (_sessions)
-                idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
-            foreach (var (id, events) in idle)
-                await HandleSessionEvents(id, events, stop);
-            if (Session is { } current && current.InCombat(Now))
-                _speech.NoteCombat(current.LastCombat);
+            await StepAsync(client, stop);
         }
     }
 
-    private async Task ReadGamelogs(LogFollower follower, List<LogFollower.Tracked> added, List<string> dropped, CancellationToken stop)
+    /// <summary>One round: read the game logs (with a client running), end idle sessions, note combat for the speech.</summary>
+    internal async Task StepAsync(bool clientRunning, CancellationToken stop)
     {
-        var now = Now;
-        added.Clear(); dropped.Clear();
-        var files = follower.Poll(now, added, dropped);
-        foreach (var path in dropped) _tails.TryRemove(path, out _);
-        foreach (var t in added)
+        if (_settings.Current.Enabled && clientRunning)
+            await ReadGamelogs(stop);
+        List<(long, List<PilotSession.Event>)> idle;
+        lock (_sessions)
+            idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
+        foreach (var (id, events) in idle)
+            await HandleSessionEvents(id, events, stop);
+        if (Session is { } current && current.InCombat(Now))
+            _speech.NoteCombat(current.LastCombat);
+    }
+
+    private async Task ReadGamelogs(CancellationToken stop)
+    {
+        _source ??= _sources.Open(LogKind.Game);
+        var read = _source.Read(Now);
+        // A log created since the last look is a login: check ESI's online status now
+        if (read.Opened.Any(o => o.FromStart))
+            _position.CheckOnlineSoon();
+        foreach (var file in read.Lines)
         {
-            if (_tails.ContainsKey(t.File.FullName)) continue;
-            // Start at the end; a log created since the last look (a login) from its start
-            _tails[t.File.FullName] = new LogTail { Offset = t.FromStart ? 0 : t.File.Length };
-            if (t.FromStart) _position.CheckOnlineSoon();
-        }
-        foreach (var t in files)
-        {
-            if (!_tails.TryGetValue(t.File.FullName, out var tail))
-                continue;
-            var file = t.File;
-            var characterId = CharacterOf(file.Name);
+            var characterId = CharacterOf(file.File.Name);
             var who = _pilot.Now.Who;
             var followed = who is null || characterId is null || characterId == who.CharacterId;
             // Combat lines first, for the whole batch: a jump or undock in the same batch must
             // never delay a scram warning behind network calls
             var events = new List<PilotSession.Event>();
-            foreach (var raw in LogTail.ReadNew(file, tail, Encoding.UTF8))
+            foreach (var raw in file.Lines)
             {
                 if (_settings.Current.CombatAlerts && followed)
                     HandleCombat(EveLogService.StripTags(raw));
                 if (characterId is not null)
                     events.AddRange(SessionOf(characterId.Value).Feed(raw));
             }
-            LogFollower.Grew(t, now);
             if (characterId is { } id && events.Count > 0)
                 await HandleSessionEvents(id, events, stop);
         }

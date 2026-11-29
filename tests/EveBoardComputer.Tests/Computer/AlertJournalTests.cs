@@ -22,7 +22,7 @@ public sealed class AlertJournalTests : IDisposable
         if (config is not null) settings.Freeze(config);
         var options = new ComputerOptions { DataPath = _folder };
         journal = new AlertJournal(_folder);
-        return new AlertBus(settings, options, new SpeechService(settings, options, NullLogger<SpeechService>.Instance), journal);
+        return new AlertBus(settings, options, new SpeechService(settings, options, NullLogger<SpeechService>.Instance), journal, [new AlertTextLog(options)]);
     }
 
     [Fact]

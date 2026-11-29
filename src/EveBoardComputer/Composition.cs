@@ -134,10 +134,15 @@ public static class Composition
         services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
             sp.GetRequiredService<ILogger<SettingsStore>>()));
         services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));
+        services.TryAddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
+        services.AddSingleton<IAlertSink, AlertTextLog>();
         services.AddSingleton<AlertBus>();
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
         services.AddSingleton(_ => new EveClientProbe());
+        // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
+        services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
+        services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
         services.AddBoardFeature<SpeechService>();
         services.AddBoardFeature<PositionFeature>();
         services.AddBoardFeature<KillfeedFeature>();

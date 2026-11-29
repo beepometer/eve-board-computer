@@ -7,7 +7,7 @@ namespace EveBoardComputer.Computer;
 /// Everything that leaves the PC as sound or light: the spoken queue (through the
 /// <see cref="SpeechArbiter"/>), ducking EVE while speaking, and urgent alerts to the phone and the lights.
 /// </summary>
-public sealed class SpeechService : IBoardFeature
+public sealed class SpeechService : IBoardFeature, ISpeechOutput
 {
     private readonly SettingsStore _settings;
     private readonly ComputerOptions _options;
