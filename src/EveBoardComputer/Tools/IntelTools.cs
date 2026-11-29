@@ -93,7 +93,7 @@ public static class IntelTools
 
     // ---- d-scan ----
 
-    [McpServerTool(Name = "eve_dscan"), Description("Analyze a d-scan result (select all in the Directional Scanner window, Ctrl+C, paste): counts by ship class, threats (bubbles, tackle, cloaky recons, bombers, capitals, probes, logistics), ships on grid (< 1 AU) vs far, structures and deployables, and an overall read.")]
+    [McpServerTool(Name = "eve_dscan"), Description("Analyze pasted d-scan results. Nearby ships are estimated from distances under 1,000,000 km.")]
     public static Task<string> DScan(
         SdeService sdeService,
         [Description("D-scan copy-paste")] string scan,
@@ -105,7 +105,7 @@ public static class IntelTools
             {
                 read = r.Read,
                 ships = r.Ships,
-                ships_on_grid = r.ShipsOnGrid,
+                nearby_ships = r.NearbyShips,
                 threats = r.Threats.Select(t => new { threat = t.Threat, count = t.Count, types = t.Types }).ToList(),
                 by_class = r.ByClass.Select(g => new { @class = g.Class, count = g.Count, types = g.Types }).ToList(),
                 pilot_named_ships = r.PilotNamedShips,

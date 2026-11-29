@@ -33,6 +33,38 @@ public sealed class IntelServiceTests
         Assert.True(r.Urgent);
     }
 
+    private static SdeLite ScanMap()
+    {
+        var sde = new SdeLite
+        {
+            Groups = { [1] = new("Mobile Warp Disruptor", 22), [2] = new("Interceptor", 6) },
+            Types = { [10] = new("Mobile Large Warp Disruptor I", 1, true, 1), [20] = new("Stiletto", 2, true, 1) }
+        };
+        sde.Index();
+        return sde;
+    }
+
+    [Theory]
+    [InlineData("Mobile Large Warp Disruptor I", DScanVerdict.Bubbles, 0, "warp bubble deployed", "Warp bubble deployed.")]
+    [InlineData("Stiletto", DScanVerdict.Tackle, 1, "fast tackle", "Fast tackle on scan.")]
+    public void BubbleOrTackleAloneIsAnUrgentHazard(string type, DScanVerdict verdict, int ships, string threat, string headline)
+    {
+        var result = DScanAnalyzer.Analyze($"{type}\t{type}\t100 km", ScanMap());
+
+        Assert.Equal((verdict, ships, headline), (result.Verdict, result.Ships, result.Read));
+        Assert.True(result.Urgent);
+        Assert.Equal(threat, Assert.Single(result.Threats).Threat);
+    }
+
+    [Fact]
+    public void NearbyShipsUseTheDocumentedDistanceCutoff()
+    {
+        var result = DScanAnalyzer.Analyze("A\tStiletto\t999,999 km\nB\tStiletto\t1,000,000 km\nC\tStiletto\t1,000,001 km", ScanMap());
+
+        Assert.Equal(3, result.Ships);
+        Assert.Equal(1, result.NearbyShips);
+    }
+
     [Fact]
     public void Pilot_RedListAndStanding_MakeThemDangerous()
     {
