@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
@@ -15,6 +16,9 @@ public sealed class ToolErrorFilterTests
     {
         var toServer = new Pipe();
         var toClient = new Pipe();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var search = new SearchService(esi);
+        var characters = new CharacterService(esi);
         var options = new McpServerOptions
         {
             ToolCollection =
@@ -22,7 +26,11 @@ public sealed class ToolErrorFilterTests
                 McpServerTool.Create(() => ToolRunner.RunAsync<object>(() => throw new NotLoggedInException("Log in first.")),
                     new McpServerToolCreateOptions { Name = "fails" }),
                 McpServerTool.Create(() => ToolRunner.RunAsync<object>(() => Task.FromResult<object?>(new { ok = true })),
-                    new McpServerToolCreateOptions { Name = "works" })
+                    new McpServerToolCreateOptions { Name = "works" }),
+                McpServerTool.Create((string ids) => SearchTools.ResolveIdsToNames(search, ids),
+                    new McpServerToolCreateOptions { Name = "eve_resolve_ids_to_names" }),
+                McpServerTool.Create((string characterIds) => CharacterTools.GetCharacterAffiliations(characters, characterIds),
+                    new McpServerToolCreateOptions { Name = "eve_get_character_affiliations" })
             ]
         };
         options.Filters.Request.CallToolFilters.Add(ToolErrorFilter.MarkErrors);
@@ -44,6 +52,17 @@ public sealed class ToolErrorFilterTests
         Assert.NotEqual(true, worked.IsError);
         Assert.Contains("\"ok\":true", Assert.IsType<TextContentBlock>(worked.Content.Single()).Text);
 
+        foreach (var (name, parameter) in new[] { ("eve_resolve_ids_to_names", "ids"), ("eve_get_character_affiliations", "characterIds") })
+        {
+            var bad = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = "34,nope" }, cancellationToken: stop.Token);
+            Assert.True(bad.IsError);
+            Assert.Contains("'nope'", Assert.IsType<TextContentBlock>(bad.Content.Single()).Text);
+
+            var oversized = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = string.Join(',', Enumerable.Range(1, 1001)) }, cancellationToken: stop.Token);
+            Assert.True(oversized.IsError);
+            Assert.Contains("at most 1000", Assert.IsType<TextContentBlock>(oversized.Content.Single()).Text);
+        }
+        Assert.Empty(handler.Requests);
         await stop.CancelAsync();
         try { await running; } catch (OperationCanceledException) { }
     }
