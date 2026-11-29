@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 
@@ -28,16 +29,18 @@ public sealed class RouteFeature : IBoardFeature
     private readonly HazardPriorFeature? _hazardFeature;
     private readonly HazardPriorStore? _hazard;
     private readonly TimeProvider _time;
-    private long _lastSystem;
+    private readonly ChannelReader<PilotTracker.Movement> _moves;
+    private readonly object _routeGate = new();
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public RouteFeature(SettingsStore settings, AlertBus alerts, IPilotContext pilot, KillfeedFeature killfeed,
+    public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null)
     {
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
+        _moves = pilot.ObserveMoves().Reader;
         _killfeed = killfeed;
         _hazardFeature = hazardFeature;
         _hazard = hazard;
@@ -55,13 +58,21 @@ public sealed class RouteFeature : IBoardFeature
     /// <summary>Remember (or forget) the route; returns what is known now.</summary>
     public object Apply(RouteRequest request)
     {
+        lock (_routeGate)
+        {
+            FollowMoves(Now, _settings.Current.Enabled);
+            return ApplyRoute(request);
+        }
+    }
+
+    private object ApplyRoute(RouteRequest request)
+    {
         if (request.Clear) Watch.Clear();
         else if (request.DestinationSystemId != 0)
         {
             var fix = _pilot.Now;
             if (fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId))
                 throw new ArgumentException($"Unknown solar system {request.DestinationSystemId}.");
-            _lastSystem = fix.SystemId;
             Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, request.Systems, Plan, Now);
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
@@ -107,14 +118,10 @@ public sealed class RouteFeature : IBoardFeature
     {
         var config = _settings.Current;
         var fix = _pilot.Now;
-        if (!config.Enabled || fix.Sde is not { } sde) return;
         var now = Now;
-        if (fix.SystemId != 0 && fix.SystemId != _lastSystem)
-        {
-            _lastSystem = fix.SystemId;
-            if (Watch.Moved(fix.SystemId, Plan, now) is not RouteWatch.Change.None)
-                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
-        }
+        lock (_routeGate)
+            FollowMoves(now, config.Enabled && fix.Sde is not null);
+        if (!config.Enabled || fix.Sde is not { } sde) return;
         if (Watch.Current is not { Following: true } || !config.Killfeed) return;
         var legs = Watch.Ahead(3);
         if (legs.Count == 0) return;
@@ -159,6 +166,13 @@ public sealed class RouteFeature : IBoardFeature
                         new { gate_id = last.GateId, jumps = leg.Jumps, side = Side(last.GateId.Value), kills = onGate.Count, minutes_ago = minutes, route = Watch.Current?.Source }));
             }
         }
+    }
+
+    private void FollowMoves(DateTime now, bool enabled)
+    {
+        while (_moves.TryRead(out var move))
+            if (enabled && Watch.Moved(move.To, Plan, move.At ?? now) is not RouteWatch.Change.None)
+                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
     }
 
     /// <summary>Whether a gate is one this check watches (on the path within the next three jumps, while following).</summary>

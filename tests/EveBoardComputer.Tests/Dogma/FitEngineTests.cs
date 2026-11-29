@@ -36,6 +36,74 @@ public class FitEngineTests
         return dogma.TypeAttributes[sde.TypeByName[type]][attr];
     }
 
+    [Theory]
+    [InlineData(7, 0, 0, 2)]
+    [InlineData(7, 2, 0, 4)]
+    [InlineData(12, 5, 2, 9)]
+    [InlineData(3, 5, 5, 3)]
+    public void TargetLimitRespectsHullAndPilot(int hull, int targeting, int advanced, int expected)
+    {
+        var dogma = new DogmaData { TypeAttributes = { [1] = new() { [192] = hull } } };
+        var engine = new FitEngine(dogma, new SdeLite(), 1);
+        engine.AddSkill(3429, targeting);
+        engine.AddSkill(3430, advanced);
+        engine.Wire();
+
+        Assert.Equal(expected, FitStats.Compute(engine).Targeting.MaxTargets);
+    }
+
+    [SdeFact]
+    public void VexorChoosesHighestDpsLegalDroneFlight()
+    {
+        var engine = Engine("[Vexor, mixed]\nOgre II x3\nHammerhead II x2\nHobgoblin II x1", allFive: true);
+        var drones = engine.Drones;
+        double Dps(DogmaItem d) => new[] { 114, 116, 117, 118 }.Sum(a => engine.Get(d, a))
+            * engine.Get(d, 64) / (engine.Get(d, 51) / 1000);
+        var best =
+            from ogres in Enumerable.Range(0, drones[0].Quantity + 1)
+            from hammerheads in Enumerable.Range(0, drones[1].Quantity + 1)
+            from hobgoblins in Enumerable.Range(0, drones[2].Quantity + 1)
+            where ogres + hammerheads + hobgoblins <= engine.Get(engine.Character, 352)
+                && ogres * engine.Get(drones[0], 1272) + hammerheads * engine.Get(drones[1], 1272)
+                + hobgoblins * engine.Get(drones[2], 1272) <= engine.Get(engine.Ship, 1271)
+            select ogres * Dps(drones[0]) + hammerheads * Dps(drones[1]) + hobgoblins * Dps(drones[2]);
+
+        var damage = FitStats.Compute(engine).Damage;
+        Assert.Equal(Math.Round(best.Max(), 1), damage.DroneDps);
+        Assert.Equal(new[] { "Ogre II x2", "Hammerhead II x2", "Hobgoblin II x1" }, damage.DronesLaunched);
+    }
+
+    [SdeFact]
+    public void OfflineExpandedCargoholdKeepsDrawbacksWithoutCargoBonus()
+    {
+        var absent = Engine("[Iteron Mark V, absent]", allFive: false);
+        var offline = Engine("[Iteron Mark V, offline]\nExpanded Cargohold II /offline", allFive: false);
+        var online = Engine("[Iteron Mark V, online]\nExpanded Cargohold II", allFive: false);
+        Assert.Equal(ModuleState.Offline, Assert.Single(offline.Modules).State);
+
+        var baseSpeed = FitStats.Compute(absent).Navigation.MaxVelocity;
+        var offlineSpeed = FitStats.Compute(offline).Navigation.MaxVelocity;
+        Assert.True(offlineSpeed < baseSpeed);
+        Assert.Equal(FitStats.Compute(online).Navigation.MaxVelocity, offlineSpeed);
+        Assert.Equal(online.Get(online.Ship, 9), offline.Get(offline.Ship, 9));
+        Assert.Equal(absent.Get(absent.Ship, 38), offline.Get(offline.Ship, 38));
+        Assert.True(online.Get(online.Ship, 38) > offline.Get(offline.Ship, 38));
+    }
+
+    [SdeFact]
+    public void PasteLoadedArmorRepairReportsBurstAndReloadAdjustedSustainedRates()
+    {
+        var empty = FitStats.Compute(Engine("[Rifter, unloaded]\nSmall Ancillary Armor Repairer", allFive: false)).Tank;
+        var loaded = FitStats.Compute(Engine("[Rifter, loaded]\nSmall Ancillary Armor Repairer, Nanite Repair Paste", allFive: false)).Tank;
+
+        Assert.Null(empty.ArmorBurstRepHpPerSecond);
+        Assert.Equal(8.7, empty.ArmorRepHpPerSecond);
+        Assert.Equal(26.0, loaded.ArmorBurstRepHpPerSecond);
+        // Eight cycles repairing 156 HP every six seconds, followed by a 60-second reload.
+        Assert.Equal(Math.Round(156.0 * 8 / (6 * 8 + 60), 1), loaded.ArmorRepHpPerSecond);
+        Assert.True(loaded.BurstRepEhpPerSecond > loaded.ActiveRepEhpPerSecond);
+    }
+
     [SdeFact]
     public void SkillBonuses_MatchPublishedValues()
     {
@@ -48,6 +116,36 @@ public class FitEngineTests
         Assert.Equal(BaseOf("Rifter", 482) * 1.25, five.Get(five.Ship, 482), 3);       // Capacitor Management V
         Assert.Equal(BaseOf("Rifter", 55) * 0.75, five.Get(five.Ship, 55), 3);         // Capacitor Systems Operation V
         Assert.Equal(BaseOf("Rifter", 37) * 1.25, five.Get(five.Ship, 37), 3);         // Navigation V
+    }
+
+    [Fact]
+    public void RepeatedDamageModifiersDiminishWithoutSde()
+    {
+        const long gunId = 2, gyroId = 3;
+        const int damageMultiplier = 64, effectId = 4;
+        var dogma = new DogmaData
+        {
+            Attributes = { [damageMultiplier] = new("damageMultiplier", 1, Stackable: false, HighIsGood: true) },
+            TypeAttributes =
+            {
+                [gunId] = new() { [damageMultiplier] = 2.5 },
+                [gyroId] = new() { [damageMultiplier] = 1.1 }
+            },
+            TypeEffects = { [gyroId] = [effectId] },
+            Effects =
+            {
+                [effectId] = new("projectileDamage", 0,
+                    [new("LocationGroupModifier", "shipID", damageMultiplier, damageMultiplier, 4, 55, null)])
+            }
+        };
+        var sde = new SdeLite { Types = { [gunId] = new("Autocannon", 55, true, 5) } };
+        var engine = new FitEngine(dogma, sde, 1);
+        var gun = engine.AddModule(gunId, "HiSlot0", ModuleState.Active, null);
+        for (var i = 0; i < 3; i++)
+            engine.AddModule(gyroId, $"LoSlot{i}", ModuleState.Online, null);
+        engine.Wire();
+
+        Assert.Equal(2.5 * 1.1 * 1.08691 * 1.05706, engine.Get(gun, damageMultiplier), 4);
     }
 
     [SdeFact]

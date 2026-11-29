@@ -290,10 +290,10 @@ public sealed class NpcCatalogStore : IStaticDataCache
 
     public NpcCatalogStore(SdeService sde) : this(() => sde.ZipPath) => sde.Invalidated += Reset;
 
-    internal NpcCatalogStore(Func<string> zipPath)
+    internal NpcCatalogStore(Func<string> zipPath, Func<NpcCatalog?>? load = null)
     {
         _zipPath = zipPath;
-        _cache = new StampedCache<NpcCatalog>(() => FileStamp.Of(_zipPath()), () => NpcCatalog.Load(CachePath, _zipPath()));
+        _cache = new StampedCache<NpcCatalog>(() => FileStamp.Of(_zipPath()), load ?? (() => NpcCatalog.Load(CachePath, _zipPath())));
     }
 
     /// <summary>The registered instance (for code without DI); until one is registered, one for <see cref="DataPaths.Current"/>.</summary>

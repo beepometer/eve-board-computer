@@ -30,6 +30,7 @@ public sealed class PositionFeature : IBoardFeature
     private volatile bool _onlineCheckNow;
     private DateTime _systemFromLogAt;
     private DateTime _sdeTried;
+    private PilotFix? _pendingReport;
     private (long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
 
@@ -78,14 +79,17 @@ public sealed class PositionFeature : IBoardFeature
     }
 
     /// <summary>The game log saw a jump or an undock into this system (the ESI poll confirms later).</summary>
-    /// <returns>Whether that was a change (and whether it was the first known system).</returns>
-    public (bool Changed, bool First) MovedByLog(long systemId)
+    internal void MovedByLog(long systemId, long? from, DateTime at, bool undocked)
     {
-        var fix = _pilot.Now;
-        if (systemId == fix.SystemId) return (false, false);
+        var old = _pilot.Now.SystemId;
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, _settings.Current.Radius);
-        return (true, fix.SystemId == 0);
+        _pilot.MoveTo(systemId, _settings.Current.Radius, at, from);
+        if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
+        {
+            // The position loop reports the latest system independently of combat and travel log processing.
+            if (Interlocked.Exchange(ref _pendingReport, _pilot.Now) is null)
+                _wake.Release();
+        }
     }
 
     /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>
@@ -174,14 +178,23 @@ public sealed class PositionFeature : IBoardFeature
                     lastOnlineCheck = Now;
                 }
             }
+            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && config.Enabled)
+            {
+                try { await ReportSystem(report, stop); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "System report failed");
+                }
+            }
             await Cadence.WaitOrWake(_wake, Cadence.PositionPause(_pilot.Now.Online, failures), stop, _time);
         }
     }
 
     /// <summary>"Entered Amamake (low-sec 0.4). 14 player kills in the last hour…"</summary>
-    public async Task ReportSystem(CancellationToken stop)
+    public Task ReportSystem(CancellationToken stop) => ReportSystem(_pilot.Now, stop);
+
+    private async Task ReportSystem(PilotFix fix, CancellationToken stop)
     {
-        var fix = _pilot.Now;
         var systemId = fix.SystemId;
         if (!_settings.Current.SystemReports || fix.Sde is not { } sde || !sde.Systems.TryGetValue(systemId, out var sys))
             return;

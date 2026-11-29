@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
 
@@ -34,6 +35,19 @@ public sealed class PilotTracker : IPilotContext
 
     private readonly object _write = new();
     private volatile PilotFix _now = PilotFix.Unknown;
+    private readonly List<ChannelWriter<Movement>> _movements = [];
+
+    internal sealed record Movement(long From, long To, DateTime? At);
+
+    internal (long System, ChannelReader<Movement> Reader) ObserveMoves()
+    {
+        lock (_write)
+        {
+            var channel = Channel.CreateUnbounded<Movement>(new UnboundedChannelOptions { SingleReader = true });
+            _movements.Add(channel.Writer);
+            return (_now.SystemId, channel.Reader);
+        }
+    }
     // Distances up to 12 jumps from one system, worked out on first use after a jump (replaced whole, never changed)
     private volatile Wide? _wide;
 
@@ -58,8 +72,22 @@ public sealed class PilotTracker : IPilotContext
     public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online });
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
-    public void MoveTo(long systemId, int radius)
-        => Change(f => f.Sde is { } sde ? f with { SystemId = systemId, Near = Galaxy.Distances(sde, systemId, Math.Clamp(radius, 0, 30), false) } : f with { SystemId = systemId });
+    public void MoveTo(long systemId, int radius, DateTime? at = null, long? fromLog = null)
+    {
+        lock (_write)
+        {
+            var old = _now;
+            if (old.SystemId != systemId)
+                _now = old.Sde is { } sde
+                    ? old with { SystemId = systemId, Near = Galaxy.Distances(sde, systemId, Math.Clamp(radius, 0, 30), false) }
+                    : old with { SystemId = systemId };
+            // The log records the actual crossing even if the location poll already reached its destination.
+            var from = fromLog ?? old.SystemId;
+            if (systemId != 0 && from != systemId)
+                foreach (var movement in _movements)
+                    movement.TryWrite(new Movement(from, systemId, at));
+        }
+    }
 
     /// <summary>The alert radius changed: the same system, a new set of near systems.</summary>
     public void Resize(int radius)

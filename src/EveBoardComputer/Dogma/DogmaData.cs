@@ -22,9 +22,10 @@ public sealed record DogmaAttribute(string Name, double Default, bool Stackable,
 /// </summary>
 public sealed class DogmaData
 {
-    public const int CurrentVersion = 5; // 4: system-wide effects (group 920), booster side-effect flag; 5: attribute caps
+    public const int CurrentVersion = 6; // 6: stamp the source archive
 
     public int Version { get; set; }
+    public string? Source { get; set; }
     public Dictionary<long, Dictionary<int, double>> TypeAttributes { get; set; } = [];
     public Dictionary<long, List<int>> TypeEffects { get; set; } = [];
     public Dictionary<int, DogmaEffect> Effects { get; set; } = [];
@@ -36,8 +37,11 @@ public sealed class DogmaData
 
     internal static DogmaData Build(string zipPath, SdeLite sde, CancellationToken ct)
     {
-        var d = new DogmaData { Version = CurrentVersion };
-        using var zip = ZipFile.OpenRead(zipPath);
+        using var archive = SdeService.OpenArchive(zipPath);
+        var source = FileStamp.OfOpenFile(archive);
+        if (source != sde.Source) throw new SdeGenerationChangedException();
+        var d = new DogmaData { Version = CurrentVersion, Source = source };
+        using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
 
         IEnumerable<JsonElement> Rows(string name)
         {
@@ -122,7 +126,7 @@ public sealed class DogmaService
     private readonly SdeService _sde;
     private readonly ILogger<DogmaService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private DogmaData? _data;
+    private volatile DogmaData? _data;
 
     public DogmaService(SdeService sde, ILogger<DogmaService> logger)
     {
@@ -133,42 +137,62 @@ public sealed class DogmaService
 
     private string CachePath => Path.Combine(Path.GetDirectoryName(_sde.ZipPath)!, "sde-dogma.json.gz");
 
-    public async Task<DogmaData> GetAsync(CancellationToken ct)
+    internal async Task<DogmaData> GetAsync(SdeLite sde, CancellationToken ct)
     {
-        if (_data is not null) return _data;
+        if (_data is { } cached && cached.Source == sde.Source) return cached;
         await _lock.WaitAsync(ct);
         try
         {
-            if (_data is not null) return _data;
-            var sde = await _sde.GetAsync(ct);
-            if (File.Exists(CachePath) && (!File.Exists(_sde.ZipPath) || File.GetLastWriteTimeUtc(CachePath) >= File.GetLastWriteTimeUtc(_sde.ZipPath)))
+            if (_data is { } loadedData && loadedData.Source == sde.Source) return loadedData;
+            if (File.Exists(CachePath))
             {
                 try
                 {
-                    await using var f = File.OpenRead(CachePath);
+                    await using var f = new FileStream(CachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                     await using var gz = new GZipStream(f, CompressionMode.Decompress);
                     var loaded = await JsonSerializer.DeserializeAsync<DogmaData>(gz, cancellationToken: ct);
-                    if (loaded?.Version == DogmaData.CurrentVersion)
+                    if (loaded is { Version: DogmaData.CurrentVersion } && loaded.Source == sde.Source)
                         return _data = ClientEffects.Patch(loaded);
                 }
-                catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
+                catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
                 {
                     _logger.LogWarning(ex, "Dogma cache unreadable; rebuilding");
                 }
             }
             if (!File.Exists(_sde.ZipPath))
                 throw new ArgumentException($"Fitting stats need the SDE zip at {_sde.ZipPath}.");
+            _logger.LogInformation("Building dogma cache from {Zip}", _sde.ZipPath);
             var built = await Task.Run(() => DogmaData.Build(_sde.ZipPath, sde, ct), ct);
-            var tmp = CachePath + ".tmp";
-            await using (var f = File.Create(tmp))
-            await using (var gz = new GZipStream(f, CompressionLevel.Optimal))
-                await JsonSerializer.SerializeAsync(gz, built, cancellationToken: ct);
-            File.Move(tmp, CachePath, overwrite: true);
+            await TryWriteCacheAsync(built, ct);
             return _data = ClientEffects.Patch(built);
         }
         finally
         {
             _lock.Release();
+        }
+    }
+
+    private async Task TryWriteCacheAsync(DogmaData data, CancellationToken ct)
+    {
+        var cache = CachePath;
+        var tmp = $"{cache}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var gz = new GZipStream(file, CompressionLevel.Optimal))
+                await JsonSerializer.SerializeAsync(gz, data, cancellationToken: ct);
+            ct.ThrowIfCancellationRequested();
+            if (_sde.ZipStamp == data.Source)
+                File.Move(tmp, cache, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Dogma cache not written");
+        }
+        finally
+        {
+            try { File.Delete(tmp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

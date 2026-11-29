@@ -45,6 +45,67 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task BatchedJumpsReachRouteAndTrustInLogOrder()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(ReplayEngine.Kedama));
+        route.Apply(new RouteRequest(ReplayEngine.Sujarento, AddWaypoint: true));
+        var trust = replay.Trust;
+        trust.Ledger.Open(new Prediction("first", Start, "route.camp_ahead", "camp", 0.75, "likely",
+            ReplayEngine.Tama, null, Start.AddMinutes(10), "", GateTo: ReplayEngine.Kedama));
+        trust.Ledger.Open(new Prediction("second", Start, "route.camp_ahead", "camp", 0.75, "likely",
+            ReplayEngine.Kedama, null, Start.AddMinutes(10), "", GateTo: ReplayEngine.Okkamon));
+
+        var gamelog = Path.Combine(replay.GameLogs, "20261128_205800_90000001.txt");
+        File.WriteAllText(gamelog, "Listener: Demo Pilot\r\n");
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+        var first = Start.AddSeconds(3);
+        var second = Start.AddSeconds(8);
+        File.AppendAllLines(gamelog,
+        [
+            $"[ {first:yyyy.MM.dd HH:mm:ss} ] (None) Jumping from Tama to Kedama",
+            $"[ {second:yyyy.MM.dd HH:mm:ss} ] (None) Jumping from Kedama to Okkamon",
+        ]);
+        replay.Time.Advance(TimeSpan.FromSeconds(12));
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+        route.Step();
+        await trust.StepAsync(CancellationToken.None);
+
+        var state = Assert.IsType<RouteWatch.State>(route.Watch.Current);
+        Assert.Equal(ReplayEngine.Okkamon, state.Here);
+        Assert.Equal(ReplayEngine.Sujarento, Assert.Single(state.Destinations));
+        Assert.Equal(second, state.LastMove);
+        Assert.Equal(first, trust.Ledger.Pending().Single(p => p.Id == "first").PassedAt);
+        Assert.Equal(second, trust.Ledger.Pending().Single(p => p.Id == "second").PassedAt);
+    }
+
+    [Fact]
+    public void UrgentOnlySpeech_DeliversPlanExitDuringCombatBeforeWarp()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true, SpeakPriority = 2 });
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 0, 0, 5);
+        var arbiter = new SpeechArbiter();
+        var spoken = new List<string>();
+        var queued = 0;
+        for (var s = 0; s <= 9; s++)
+        {
+            var at = Start.AddSeconds(s);
+            replay.Time.SetUtcNow(new DateTimeOffset(at));
+            replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {(s < 8 ? 40 : 500)} from Raider - Hits");
+            foreach (var item in replay.Speech.All.Skip(queued))
+            {
+                arbiter.Add(item, -1);
+                queued++;
+            }
+            spoken.AddRange(arbiter.Take(at.AddMilliseconds(100), inCombat: true).Select(item => item.Text));
+        }
+
+        Assert.Equal(new[] { "Losing. Plan exit.", "Warp out now." }, spoken);
+    }
+
+    [Fact]
     public async Task EveningNearTama_RaisesTheExpectedAlerts()
     {
         using var replay = Evening(Config());

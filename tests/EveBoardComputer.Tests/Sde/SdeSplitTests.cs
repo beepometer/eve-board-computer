@@ -76,7 +76,7 @@ public sealed class SdeSplitTests
         var folder = Path.GetDirectoryName(TestData.SdeZip)!;
         await new SdeService(new SdeOptions { Path = folder }, NullLogger<SdeService>.Instance).GetAsync(); // builds the cache if needed
         Assert.True(File.Exists(Path.Combine(folder, "sde-core.json.gz")));
-        Assert.True(File.Exists(Path.Combine(folder, "sde-tools.json.gz")));
+        Assert.NotEmpty(Directory.EnumerateFiles(folder, "sde-tools-*.json.gz"));
 
         var sde = await new SdeService(new SdeOptions { Path = folder }, NullLogger<SdeService>.Instance).GetAsync();
         Assert.Equal(SdeLite.CurrentVersion, sde.Version);

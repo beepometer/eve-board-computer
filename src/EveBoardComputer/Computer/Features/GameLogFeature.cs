@@ -99,20 +99,21 @@ public sealed partial class GameLogFeature : IBoardFeature
     }
 
     /// <summary>One round: read the game logs (with a client running), end idle sessions, note combat for the speech.</summary>
-    internal async Task StepAsync(bool clientRunning, CancellationToken stop)
+    internal Task StepAsync(bool clientRunning, CancellationToken stop)
     {
         if (_settings.Current.Enabled && clientRunning)
-            await ReadGamelogs(stop);
+            ReadGamelogs(stop);
         List<(long, List<PilotSession.Event>)> idle;
         lock (_sessions)
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
         foreach (var (id, events) in idle)
-            await HandleSessionEvents(id, events, stop);
+            HandleSessionEvents(id, events, stop);
         if (Session is { } current && current.InCombat(Now))
             _speech.NoteCombat(current.LastCombat);
+        return Task.CompletedTask;
     }
 
-    private async Task ReadGamelogs(CancellationToken stop)
+    private void ReadGamelogs(CancellationToken stop)
     {
         _source ??= _sources.Open(LogKind.Game);
         var read = _source.Read(Now);
@@ -135,7 +136,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                     events.AddRange(SessionOf(characterId.Value).Feed(raw));
             }
             if (characterId is { } id && events.Count > 0)
-                await HandleSessionEvents(id, events, stop);
+                HandleSessionEvents(id, events, stop);
         }
         // Advice held back by the throttle (kill order, capacitor) is due now even without a new line
         if (_settings.Current.CombatAlerts)
@@ -160,12 +161,12 @@ public sealed partial class GameLogFeature : IBoardFeature
         return i > 0 && stem.Count(c => c == '_') >= 2 && long.TryParse(stem[(i + 1)..], out var id) ? id : null;
     }
 
-    private async Task HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
+    private void HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
     {
         var who = _pilot.Now.Who;
         var followed = who is null || who.CharacterId == characterId;
         foreach (var e in events)
-            try { await HandleSessionEvent(characterId, e, followed, stop); }
+            try { HandleSessionEvent(characterId, e, followed, stop); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
                 // ESI or zKillboard having a bad moment must not stop the log loop (it would drop lines)
@@ -173,17 +174,15 @@ public sealed partial class GameLogFeature : IBoardFeature
             }
     }
 
-    private async Task HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
+    private void HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
     {
         switch (e.Kind)
         {
-            case "jumped" or "undocked" when followed && _pilot.Now.Sde is { } sde:
-                // Instant system change from the log (the ESI location poll confirms later)
-                if (SessionOf(characterId).System is { } name && sde.SystemByName.TryGetValue(name, out var systemId)
-                    && _position.MovedByLog(systemId) is { Changed: true } moved)
+            case "jumped" or "undocked" when followed && e.Move is { } move && _pilot.Now.Sde is { } sde:
+                if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {
-                    if (!moved.First || e.Kind == "undocked")
-                        await _position.ReportSystem(stop);
+                    var from = move.From is { } name && sde.SystemByName.TryGetValue(name, out var source) ? source : (long?)null;
+                    _position.MovedByLog(systemId, from, move.At, undocked: e.Kind == "undocked");
                 }
                 if (e.Kind == "undocked")
                 {
