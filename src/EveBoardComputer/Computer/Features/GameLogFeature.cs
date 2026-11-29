@@ -81,9 +81,15 @@ public sealed partial class GameLogFeature : IBoardFeature
     private void PrepareNpcs(CancellationToken stop)
     {
         if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
-        lock (_fight) _fight.Npcs = _npcs.Find;
+        lock (_fight) _fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
         // The catalog itself loads in the background on the first combat line (HandleCombat), so start-up does not pay for it
     }
+
+    private bool ScheduleCatalog(Action load) => _settings.TryStartEngineWork(_ =>
+    {
+        load();
+        return Task.CompletedTask;
+    }, _logger);
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -188,7 +194,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 if (e.Kind == "undocked")
                 {
                     _briefing.Undocked(characterId);
-                    _ = RefreshShipProfileAsync(stop, force: true); // the ship may have been refitted while docked
+                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true), _logger);
                 }
                 break;
             case "arrived" when followed:

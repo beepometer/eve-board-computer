@@ -1,0 +1,127 @@
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>Holds the cross-process mutex until all admitted engine work has finished.</summary>
+internal sealed class EngineOwnership
+{
+    private readonly object _gate = new();
+    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _accepting;
+    private bool _closed;
+    private int _running;
+    private CancellationToken _stop;
+
+    public bool Active
+    {
+        get { lock (_gate) return _accepting && !_stop.IsCancellationRequested; }
+    }
+
+    public IDisposable? TryEnter()
+    {
+        lock (_gate)
+        {
+            if (!_accepting || _stop.IsCancellationRequested) return null;
+            _running++;
+            return new Lease(this);
+        }
+    }
+
+    public bool TryStart(Func<CancellationToken, Task> work, ILogger logger, bool withoutOwnership = false)
+    {
+        var lease = TryEnter();
+        if (lease is null && !withoutOwnership) return false;
+        var stop = lease is null ? CancellationToken.None : _stop;
+        _ = Task.Run(async () =>
+        {
+            using (lease)
+            {
+                try { await work(stop); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                catch (Exception ex) { logger.LogWarning(ex, "Background engine work failed"); }
+            }
+        });
+        return true;
+    }
+
+    private sealed class Lease(EngineOwnership owner) : IDisposable
+    {
+        public void Dispose() => owner.Leave();
+    }
+
+    private void Leave()
+    {
+        lock (_gate)
+            if (--_running == 0 && _closed) _drained.TrySetResult();
+    }
+
+    private void Close()
+    {
+        lock (_gate)
+        {
+            _accepting = false;
+            _closed = true;
+            if (_running == 0) _drained.TrySetResult();
+        }
+    }
+
+    public async Task<bool> RunAsync(string mutexName, TimeSpan wait, Action prepare, Func<CancellationToken, Task> run, CancellationToken stop)
+    {
+        using var release = new ManualResetEvent(false);
+        var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var ownedStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var closing = stop.Register(Close);
+        var owner = new Thread(() =>
+        {
+            try
+            {
+                using (var mutex = new Mutex(false, mutexName))
+                {
+                    bool held;
+                    try { held = WaitHandle.WaitAny([mutex, stop.WaitHandle], wait) == 0; }
+                    catch (AbandonedMutexException) { held = true; }
+                    acquired.TrySetResult(held);
+                    if (held)
+                    {
+                        try { release.WaitOne(); }
+                        finally { mutex.ReleaseMutex(); }
+                    }
+                }
+                exited.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                if (acquired.TrySetException(ex)) exited.TrySetResult();
+                else exited.TrySetException(ex);
+            }
+        }) { IsBackground = true, Name = "board-computer-mutex" };
+        owner.Start();
+
+        try
+        {
+            if (!await acquired.Task) return false;
+            if (stop.IsCancellationRequested) return true;
+            prepare();
+            lock (_gate)
+            {
+                if (_closed) return true;
+                _stop = ownedStop.Token;
+                _accepting = true;
+            }
+            await run(ownedStop.Token);
+            return true;
+        }
+        finally
+        {
+            Close();
+            try { ownedStop.Cancel(); }
+            finally
+            {
+                await _drained.Task;
+                release.Set();
+                await exited.Task;
+            }
+        }
+    }
+}

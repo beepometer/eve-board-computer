@@ -395,24 +395,30 @@ public static class TrayApp
 
         // ---- small helpers ----
 
-        private static ToolStripMenuItem Item(string text, Action onClick)
+        private void RunMenuAction(Action action)
+        {
+            try { action(); }
+            catch (EngineInactiveException ex) { Balloon("EVE Board Computer", ex.Message, ToolTipIcon.Warning); }
+        }
+
+        private ToolStripMenuItem Item(string text, Action onClick)
         {
             var item = new ToolStripMenuItem(text);
-            item.Click += (_, _) => onClick();
+            item.Click += (_, _) => RunMenuAction(onClick);
             return item;
         }
 
-        private static ToolStripMenuItem Check(string text, bool on, Action<bool> set)
+        private ToolStripMenuItem Check(string text, bool on, Action<bool> set)
         {
             var item = new ToolStripMenuItem(text) { Checked = on, CheckOnClick = true };
-            item.CheckedChanged += (_, _) => set(item.Checked);
+            item.CheckedChanged += (_, _) => RunMenuAction(() => set(item.Checked));
             return item;
         }
 
-        private static ToolStripMenuItem Radio(string text, bool on, Action select)
+        private ToolStripMenuItem Radio(string text, bool on, Action select)
         {
             var item = new ToolStripMenuItem(text) { Checked = on };
-            item.Click += (_, _) => select();
+            item.Click += (_, _) => RunMenuAction(select);
             return item;
         }
 

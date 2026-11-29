@@ -55,42 +55,45 @@ public static class EngineChannel
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
     public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
     {
-        var gate = new SemaphoreSlim(8); // not disposed: handlers may still release it after the loop ends (it holds no wait handle)
-        while (!stop.IsCancellationRequested)
+        const int maxHandlers = 8;
+        var handlers = new List<Task>(maxHandlers);
+        try
         {
-            var server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, UserOnlySecurity());
-            try
+            while (!stop.IsCancellationRequested)
             {
-                await server.WaitForConnectionAsync(stop);
-            }
-            catch
-            {
-                await server.DisposeAsync();
-                if (stop.IsCancellationRequested) return;
-                throw;
-            }
-            // Handle it on its own task and listen again at once: a caller arriving meanwhile finds a pipe
-            // (the gate limits how many requests run, not how many callers can connect)
-            _ = Task.Run(async () =>
-            {
-                var entered = false;
-                try
+                if (handlers.Count == maxHandlers)
+                    await Task.WhenAny(handlers).WaitAsync(stop);
+                handlers.RemoveAll(task => task.IsCompletedSuccessfully);
+                stop.ThrowIfCancellationRequested();
+                var server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, UserOnlySecurity());
+                try { await server.WaitForConnectionAsync(stop); }
+                catch
                 {
-                    await gate.WaitAsync(stop);
-                    entered = true;
-                    await HandleAsync(server, view, extra, logger, stop);
-                }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested)
-                {
-                }
-                finally
-                {
-                    if (entered) gate.Release();
                     await server.DisposeAsync();
+                    throw;
                 }
-            }, CancellationToken.None);
+                // A synchronous command can block its own handler while other connections are served.
+                handlers.Add(Task.Run(() => RunHandlerAsync(server, view, extra, logger, stop)));
+            }
         }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { await Task.WhenAll(handlers); }
+    }
+
+    private static async Task RunHandlerAsync(Stream server, IBoardComputerView view, Func<string, JsonNode?>? extra,
+        ILogger? logger, CancellationToken stop)
+    {
+        try
+        {
+            await using (server)
+            {
+                stop.ThrowIfCancellationRequested();
+                await HandleAsync(server, view, extra, logger, stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) { logger?.LogWarning(ex, "Engine channel handler failed"); }
     }
 
     private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
@@ -104,6 +107,7 @@ public static class EngineChannel
             var request = JsonNode.Parse(line ?? "") as JsonObject ?? throw new ArgumentException("request must be a JSON object");
             var method = request["m"]?.GetValue<string>() ?? throw new ArgumentException("no method");
             var p = request["p"] as JsonObject ?? [];
+            cts.Token.ThrowIfCancellationRequested();
             var result = extra?.Invoke(method) ?? await DispatchAsync(view, method, p, cts.Token);
             response = new JsonObject { ["ok"] = true, ["r"] = result };
         }
@@ -368,10 +372,10 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerView view, ComputerOptions options,
     IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stop)
+    protected override Task ExecuteAsync(CancellationToken stop) => computer.RunChannelAsync(ServeAsync, stop);
+
+    private async Task ServeAsync(CancellationToken stop)
     {
-        try { await computer.WhenActive.WaitAsync(stop); }
-        catch (OperationCanceledException) { return; }
         logger.LogInformation("Engine channel open ({Host})", options.Host);
         while (!stop.IsCancellationRequested)
         {
@@ -397,7 +401,8 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
                 // The tray always wins: a headless engine steps aside when the tray starts
                 if (options.Host == "tray") return new JsonObject { ["yielding"] = false };
                 logger.LogInformation("The tray is starting: handing the engine over");
-                _ = Task.Run(async () => { await Task.Delay(200); lifetime.StopApplication(); });
+                // Stop on another thread: host shutdown waits for this handler to finish.
+                _ = Task.Run(lifetime.StopApplication);
                 return new JsonObject { ["yielding"] = true };
             default:
                 return null;

@@ -12,6 +12,7 @@ public class EngineChannelTests
     {
         public readonly SettingsStore Settings = new(null);
         public readonly List<(string Text, int Priority, DateTime At)> Said = [];
+        public Func<JsonObject, ComputerConfig>? Configure { get; init; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
         public Task<List<Alert>> RecentAsync(int count, CancellationToken ct)
@@ -30,7 +31,7 @@ public class EngineChannelTests
         }
         public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(Settings.Current));
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
-            => Task.FromResult(SettingsStore.Redacted(Settings.Apply(patch, SettingsScope.Claude, strict: true)));
+            => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
         public Task FightRepairerAsync(bool running, CancellationToken ct) => Task.CompletedTask;
         public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct) => Task.CompletedTask;
@@ -65,6 +66,107 @@ public class EngineChannelTests
     }
 
     private static string NewPipe() => $"EveBoardComputer-test-{Guid.NewGuid():N}";
+
+    [Fact]
+    public async Task TakeoverWaitsForAConfigureWriteAndTheOtherEngineWork()
+    {
+        var pipe = NewPipe();
+        var mutex = $@"Local\{pipe}";
+        var directory = Directory.CreateTempSubdirectory("evebc-handoff-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "computer.json");
+            using var oldSettings = new SettingsStore(path, watch: false, engineOwned: true);
+            using var newSettings = new SettingsStore(path, watch: false, engineOwned: true);
+            using var stop = new CancellationTokenSource();
+            using var finishWrite = new ManualResetEventSlim();
+            var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishFeature = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pipeDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var engine = new FakeEngine
+            {
+                Configure = _ => oldSettings.Update(c =>
+                {
+                    writing.TrySetResult();
+                    Assert.True(finishWrite.Wait(TimeSpan.FromSeconds(10)));
+                    c.Radius = 9;
+                })
+            };
+            async Task Serve(CancellationToken ct)
+            {
+                await EngineChannel.ServeAsync(pipe, engine, null, null, ct);
+                pipeDrained.SetResult();
+            }
+            var owner = oldSettings.Ownership.RunAsync(mutex, Timeout.InfiniteTimeSpan, oldSettings.LoadForOwner, ct =>
+            {
+                Assert.True(oldSettings.TryStartEngineWork(_ => finishFeature.Task, NullLogger.Instance));
+                return Serve(ct);
+            }, stop.Token);
+            var limit = TimeSpan.FromSeconds(10);
+            var configure = EngineChannel.CallAsync(pipe, "configure", new JsonObject { ["patch"] = new JsonObject() }, limit, limit, default);
+            try
+            {
+                await writing.Task.WaitAsync(limit);
+                stop.Cancel();
+                Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
+                    _ => Task.CompletedTask, default));
+
+                finishWrite.Set();
+                await pipeDrained.Task.WaitAsync(limit);
+                Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
+                    _ => Task.CompletedTask, default));
+                finishFeature.SetResult();
+                Assert.True(await owner.WaitAsync(limit));
+                Assert.True(await newSettings.Ownership.RunAsync(mutex, limit, newSettings.LoadForOwner, _ =>
+                {
+                    newSettings.Update(c => c.Killfeed = false);
+                    return Task.CompletedTask;
+                }, default));
+                using var saved = new SettingsStore(path, watch: false);
+                Assert.Equal(9, saved.Current.Radius);
+                Assert.False(saved.Current.Killfeed);
+            }
+            finally
+            {
+                stop.Cancel();
+                finishWrite.Set();
+                finishFeature.TrySetResult();
+                await owner.WaitAsync(limit);
+                try { await configure; }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PassiveEngineCannotWriteItsStaleSettingsSnapshot()
+    {
+        var directory = Directory.CreateTempSubdirectory("evebc-passive-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "computer.json");
+            using var headless = new SettingsStore(path, watch: false, engineOwned: true);
+            using var tray = new SettingsStore(path, watch: false, engineOwned: true);
+            Assert.True(await headless.Ownership.RunAsync($@"Local\{NewPipe()}", Timeout.InfiniteTimeSpan, headless.LoadForOwner, _ =>
+            {
+                headless.Update(c => c.Radius = 10);
+                Assert.NotEqual(10, tray.Current.Radius);
+                bool entered = false;
+                Assert.Throws<EngineInactiveException>(() => tray.Update(c =>
+                {
+                    entered = true;
+                    c.Killfeed = !c.Killfeed;
+                }));
+                Assert.False(entered);
+                using var saved = new SettingsStore(path, watch: false);
+                Assert.Equal(10, saved.Current.Radius);
+                Assert.Equal(headless.Current.Killfeed, saved.Current.Killfeed);
+                return Task.CompletedTask;
+            }, default));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 
     private static async Task<(FakeEngine Engine, RemoteBoardComputer Client, CancellationTokenSource Stop, Task Server)> Start()
     {
