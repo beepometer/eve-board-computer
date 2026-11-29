@@ -1,0 +1,177 @@
+using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Tests.Computer.Replay;
+
+namespace EveBoardComputer.Tests.Computer;
+
+/// <summary>
+/// Route checks on autopilot: the route set through our tools, followed jump by jump (with the
+/// client's safer/shorter preference inferred from a jump off the plan), and the spoken warning
+/// before jumping into a camp.
+/// </summary>
+public sealed class RouteWatchTests
+{
+    // Alpha - Bravo - Charlie - Delta through high-sec, or Alpha - Lima (low-sec) - Delta
+    private const long Alpha = 1, Bravo = 2, Charlie = 3, Delta = 4, Lima = 5, Echo = 6;
+    private const long CharlieToBravo = 50_000_032, CharlieToDelta = 50_000_034, DeltaToCharlie = 50_000_043;
+    private static readonly DateTime T0 = new(2026, 11, 29, 19, 0, 0, DateTimeKind.Utc);
+
+    private static SdeLite Map()
+    {
+        var sde = new SdeLite
+        {
+            Systems =
+            {
+                [Alpha] = new("Alpha", 0.9, 1, 1), [Bravo] = new("Bravo", 0.8, 1, 1), [Charlie] = new("Charlie", 0.7, 1, 1),
+                [Delta] = new("Delta", 0.6, 1, 1), [Lima] = new("Lima", 0.3, 1, 1), [Echo] = new("Echo", 0.9, 1, 1),
+            },
+            Gates =
+            {
+                [Alpha] = [Bravo, Lima, Echo], [Bravo] = [Alpha, Charlie], [Charlie] = [Bravo, Delta],
+                [Delta] = [Charlie, Lima], [Lima] = [Alpha, Delta], [Echo] = [Alpha],
+            },
+            GateDestinations = { [CharlieToBravo] = Bravo, [CharlieToDelta] = Delta, [DeltaToCharlie] = Charlie },
+            Types = { [587] = new("Rifter", 25, true, 27289), [16240] = new("Catalyst", 420, true, 55000) },
+            Groups = { [25] = new("Frigate", 6), [420] = new("Destroyer", 6) }
+        };
+        sde.Index();
+        return sde;
+    }
+
+    private static readonly SdeLite Sde = Map();
+    private static List<long>? Plan(long a, long b, bool secure) => Galaxy.Route(Sde, a, b, secure);
+
+    [Fact]
+    public void Galaxy_Route_ShortestOrSafer()
+    {
+        Assert.Equal([Alpha, Lima, Delta], Galaxy.Route(Sde, Alpha, Delta));
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], Galaxy.Route(Sde, Alpha, Delta, secure: true));
+        Assert.Null(Galaxy.Route(Sde, Alpha, 999));
+    }
+
+    [Fact]
+    public void AJumpOffThePlan_TheOtherPreference_IsInferred()
+    {
+        var w = new RouteWatch();
+        w.Set(Alpha, Delta, false, false, null, Plan, T0);
+        Assert.Equal([Alpha, Lima, Delta], w.Current!.Systems);       // planned shortest
+
+        // The client flies the safer route: Bravo is where the secure plan from Alpha goes
+        Assert.Equal(RouteWatch.Change.Replanned, w.Moved(Bravo, Plan, T0.AddMinutes(1)));
+        var s = w.Current!;
+        Assert.Equal((true, "inferred", true), (s.Secure, s.Source, s.Following));
+        Assert.Equal([Bravo, Charlie, Delta], s.Systems);
+        Assert.Equal([new RouteWatch.Leg(1, Bravo, Charlie, Delta), new RouteWatch.Leg(2, Charlie, Delta, null)], w.Ahead(3));
+
+        Assert.Equal(RouteWatch.Change.OnRoute, w.Moved(Charlie, Plan, T0.AddMinutes(2)));
+        Assert.Equal(1, w.Current!.JumpsLeft);
+        Assert.Equal(RouteWatch.Change.Arrived, w.Moved(Delta, Plan, T0.AddMinutes(3)));
+        Assert.Null(w.Current);
+    }
+
+    [Fact]
+    public void FlyingElsewhere_StopsTheWarnings_ThenDropsTheRoute()
+    {
+        var w = new RouteWatch();
+        w.Set(Alpha, Delta, false, false, [Alpha, Bravo, Charlie, Delta], Plan, T0);
+        Assert.Equal("set", w.Current!.Source);
+        Assert.Equal(RouteWatch.Change.Replanned, w.Moved(Echo, Plan, T0.AddMinutes(1)));   // neither plan goes there
+        Assert.False(w.Current!.Following);
+        Assert.Equal(RouteWatch.Change.OnRoute, w.Moved(Alpha, Plan, T0.AddMinutes(2)));  // on the new plan from Echo: following again
+        Assert.True(w.Current!.Following);
+
+        // Three unexplained jumps in a row: the pilot is going somewhere else
+        Assert.Equal(RouteWatch.Change.Replanned, w.Moved(Echo, Plan, T0.AddMinutes(3)));
+        w.Set(Alpha, Delta, false, false, [Alpha, Bravo, Charlie, Delta], Plan, T0.AddMinutes(4));
+        Assert.Equal(RouteWatch.Change.Replanned, w.Moved(Lima, Plan, T0.AddMinutes(5)));
+        Assert.Equal(RouteWatch.Change.Replanned, w.Moved(Alpha, Plan, T0.AddMinutes(6)));
+        Assert.Equal(RouteWatch.Change.Left, w.Moved(Echo, Plan, T0.AddMinutes(7)));
+        Assert.Null(w.Current);
+
+        // And a route nobody flew for hours is forgotten
+        w.Set(Alpha, Delta, false, false, null, Plan, T0);
+        Assert.Equal(RouteWatch.Change.Left, w.Moved(Lima, Plan, T0 + RouteWatch.Idle + TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public void Waypoints_AreFlownInOrder()
+    {
+        var w = new RouteWatch();
+        w.Set(Alpha, Delta, false, false, null, Plan, T0);
+        w.Set(Alpha, Charlie, addWaypoint: true, first: true, null, Plan, T0);
+        Assert.Equal([Charlie, Delta], w.Current!.Destinations);
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], w.Current.Systems);
+        w.Moved(Bravo, Plan, T0.AddMinutes(1));
+        Assert.Equal(RouteWatch.Change.Waypoint, w.Moved(Charlie, Plan, T0.AddMinutes(2)));
+        Assert.Equal([Delta], w.Current!.Destinations);
+    }
+
+    private static ThreatField.Kill GateKill(DateTime at, long system, long gate, bool pod = false) =>
+        new(at, system, gate, pod ? ThreatField.CapsuleGroup : 25, pod ? "Capsule" : "Rifter", pod,
+            [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]);
+
+    [Fact]
+    public async Task OnAutopilot_ACampOnTheGatesAhead_IsSpokenBeforeTheJump()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        replay.Pilot.SetOnline(true);
+        var route = replay.Get<RouteFeature>();
+        var view = replay.Get<IBoardComputerView>();
+
+        // eve_set_destination tells the engine (here with the safer system list, as the client would fly it)
+        await view.RouteAsync(new RouteRequest(Delta, Systems: [Alpha, Bravo, Charlie, Delta]), default);
+
+        // The same three Catalysts kill on Charlie's gate to Bravo, where the pilot will arrive
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-9), Charlie, CharlieToBravo));
+        threats.Add(GateKill(T0.AddMinutes(-9).AddSeconds(20), Charlie, CharlieToBravo, pod: true));
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
+        // One kill on Delta's gate to Charlie
+        threats.Add(GateKill(T0.AddMinutes(-5), Delta, DeltaToCharlie));
+        Assert.True(route.Covers(Charlie, CharlieToBravo));             // the plain camp alert leaves it to the route check
+        Assert.False(route.Covers(Charlie, 50_000_999));
+
+        route.Step();
+        route.Step();                                                  // the cooldown holds the repeat back
+        var camp = Assert.Single(replay.Alerts.All, a => a.RuleId == "route.camp_ahead");
+        Assert.Equal("Camp likely on the Bravo gate in Charlie, two jumps ahead.", camp.Speech);
+        Assert.StartsWith("Camp likely on the Bravo gate in Charlie, two jumps ahead on your route", camp.Text);
+        Assert.Equal((2, Charlie, "the Bravo gate"), (camp.Priority, camp.SystemId!.Value, camp.Subject));
+        Assert.True(camp.Confidence >= 0.7);
+        Assert.Equal("arrival", camp.Payload!.Value.GetProperty("side").GetString());
+        var kill = Assert.Single(replay.Alerts.All, a => a.RuleId == "route.gate_kill_ahead");
+        Assert.StartsWith("Gate kill on the Charlie gate in Delta, three jumps ahead on your route: Rifter 5 minutes ago", kill.Text);
+        Assert.Contains(replay.Speech.All, s => s.Text == "Camp likely on the Bravo gate in Charlie, two jumps ahead.");
+
+        // One jump on: the last warning before the jump into it
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Pilot.MoveTo(Bravo, 5);
+        route.Step();
+        Assert.Contains(replay.Alerts.All, a => a is { RuleId: "route.camp_ahead", Speech: "Camp likely on the Bravo gate in Charlie, one jump ahead." });
+
+        // Off the route and not explained by either preference: no warnings until the jumps follow again
+        replay.Pilot.MoveTo(Alpha, 5);
+        route.Step();
+        var count = replay.Alerts.All.Count;
+        replay.Pilot.MoveTo(Echo, 5);
+        route.Step();
+        Assert.False(route.Watch.Current?.Following ?? false);
+        Assert.Equal(count, replay.Alerts.All.Count);
+    }
+
+    [Fact]
+    public async Task NoRouteSet_NothingIsChecked()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        replay.Killfeed.Threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToBravo));
+        route.Step();
+        Assert.Empty(replay.Alerts.All);
+        var status = System.Text.Json.JsonSerializer.Serialize(await replay.Get<IBoardComputerView>().RouteAsync(null, default));
+        Assert.Contains("ESI does not expose the in-game autopilot route", status);
+    }
+}

@@ -28,6 +28,8 @@ public interface IBoardComputerView
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightRepairerAsync(bool running, CancellationToken ct);
     Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct);
+    /// <summary>The route the board computer watches ahead (null request: just read it); see <see cref="RouteFeature"/>.</summary>
+    Task<object> RouteAsync(RouteRequest? request, CancellationToken ct);
 }
 
 /// <summary>The followed pilot's live state (from the game log; nulls before any log line).</summary>
@@ -36,8 +38,14 @@ public sealed record PilotNow(
     DateTime? LastLogLine, PilotSession.Report? Session);
 
 /// <summary>The engine host's own view: straight calls into the running engine.</summary>
-public sealed class LocalBoardComputerView(BoardComputer computer) : IBoardComputerView
+public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature? route = null) : IBoardComputerView
 {
+    public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
+    {
+        if (route is null) throw new InvalidOperationException("This board computer has no route watch.");
+        return Task.FromResult(request is null ? route.Status() : route.Apply(request));
+    }
+
     public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult(computer.Status());
 
     public Task<List<Alert>> RecentAsync(int count, CancellationToken ct) => Task.FromResult(computer.Recent(Math.Clamp(count, 1, 300)));

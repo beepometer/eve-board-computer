@@ -86,13 +86,14 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), Description("Set the in-game autopilot destination (or add a waypoint) to a solar system, NPC station or structure, by name or ID. The character must be logged in to the game. Route preference (safest/shortest) is whatever the client's autopilot setting is.")]
+    [McpServerTool(Name = "eve_set_destination"), Description("Set the in-game autopilot destination (or add a waypoint) to a solar system, NPC station or structure, by name or ID. The character must be logged in to the game. Route preference (safest/shortest) is whatever the client's autopilot setting is. The board computer remembers the route and, while the pilot's jumps follow it, warns of camps and gate kills on the next gates (ESI does not show routes set in the client itself).")]
     public static Task<string> SetDestination(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
         [Description("Add as a waypoint instead of replacing the route (default false)")] bool addWaypoint = false,
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
+        Computer.IBoardComputerView? computer = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -105,8 +106,26 @@ public static class ActionTools
             await Write(me, sso, who, HttpMethod.Post,
                 $"/ui/autopilot/waypoint?destination_id={hit.Id}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(clear ? "true" : "false")}",
                 null, "esi-ui.write_waypoint.v1", ct);
-            return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name };
+            return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name,
+                route_watch = await WatchRoute(computer, sde, hit, addWaypoint, first, ct) };
         });
+
+    /// <summary>Tell the board computer the route, so it checks the gates ahead (best effort: the destination is set either way).</summary>
+    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit, bool addWaypoint, bool first, CancellationToken ct)
+    {
+        if (computer is null || sde is null) return null;
+        long? system = sde.Systems.ContainsKey(hit.Id) ? hit.Id : sde.StationSystem.TryGetValue(hit.Id, out var s) ? s : null;
+        if (system is null)
+            return new { watching = false, note = "Route checks need a solar system or an NPC station; a structure's system is not known here." };
+        try
+        {
+            return await computer.RouteAsync(new Computer.RouteRequest(system.Value, addWaypoint, first), ct);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TimeoutException or IOException)
+        {
+            return new { watching = false, note = $"The board computer did not take the route: {ex.Message}" };
+        }
+    }
 
     [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
     public static Task<string> OpenWindow(

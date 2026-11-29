@@ -44,6 +44,9 @@ public sealed class KillfeedFeature : IBoardFeature
 
     public ThreatField Threats => _threats;
 
+    /// <summary>System and gate → the route check announces camps there (with the jumps ahead); this feature then does not.</summary>
+    public Func<long, long, bool>? RouteCovers { get; set; }
+
     /// <summary>Kills read from the feed since start.</summary>
     public int KillsSeen => Volatile.Read(ref _killsSeen);
 
@@ -196,7 +199,8 @@ public sealed class KillfeedFeature : IBoardFeature
         if (!speak) return;
 
         // A camp in or next to the pilot's system
-        if (gate is { } g && jumps <= 2 && _threats.Camps(now).FirstOrDefault(c => c.GateId == g) is { Probability: >= 0.7 } camp)
+        if (gate is { } g && jumps <= 2 && RouteCovers?.Invoke(esi.SolarSystemId, g) != true
+            && _threats.Camps(now).FirstOrDefault(c => c.GateId == g) is { Probability: >= 0.7 } camp)
         {
             var where = $"on {GateName(g)} in {system}";
             _alerts.Raise(jumps == 0 ? 2 : 1, "intel",

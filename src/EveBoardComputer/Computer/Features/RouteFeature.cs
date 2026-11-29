@@ -1,0 +1,170 @@
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>What to do with the remembered route (from eve_set_destination, also on the phone page).</summary>
+/// <param name="DestinationSystemId">The destination's solar system (a station's or structure's system).</param>
+/// <param name="Systems">The planned systems, origin first, when the caller has them; else the engine plans over the stargate map.</param>
+/// <param name="Clear">Forget the route.</param>
+public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null, bool Clear = false);
+
+/// <summary>
+/// Route checks on autopilot (flight assistant phase B): while the pilot's jumps follow the route
+/// set through our tools (<see cref="RouteWatch"/>), the next three systems are checked against the
+/// threat field every two seconds: a probable camp on the gate the pilot will arrive at or leave by
+/// ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or a recent kill on one of those
+/// gates. ESI does not expose the in-game autopilot route: a route set in the client itself is not
+/// known here. The systems ahead are also what the hazard prior looks up next.
+/// </summary>
+public sealed class RouteFeature : IBoardFeature
+{
+    public const string Limit = "ESI does not expose the in-game autopilot route: only a destination set through EVE Board Computer (eve_set_destination or the phone page) is known, planned over the stargate map and re-planned from the pilot's jumps (the client's safer/shorter preference is inferred).";
+
+    private readonly SettingsStore _settings;
+    private readonly AlertBus _alerts;
+    private readonly IPilotContext _pilot;
+    private readonly KillfeedFeature _killfeed;
+    private readonly HazardPriorFeature? _hazardFeature;
+    private readonly HazardPriorStore? _hazard;
+    private readonly TimeProvider _time;
+    private long _lastSystem;
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public RouteFeature(SettingsStore settings, AlertBus alerts, IPilotContext pilot, KillfeedFeature killfeed,
+        HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null)
+    {
+        _settings = settings;
+        _alerts = alerts;
+        _pilot = pilot;
+        _killfeed = killfeed;
+        _hazardFeature = hazardFeature;
+        _hazard = hazard;
+        _time = time ?? TimeProvider.System;
+        // A camp this route check will announce is not announced a second time as a plain camp
+        killfeed.RouteCovers = Covers;
+    }
+
+    public string Name => "route";
+
+    public RouteWatch Watch { get; } = new();
+
+    private List<long>? Plan(long from, long to, bool secure) => _pilot.Now.Sde is { } sde ? Galaxy.Route(sde, from, to, secure) : null;
+
+    /// <summary>Remember (or forget) the route; returns what is known now.</summary>
+    public object Apply(RouteRequest request)
+    {
+        if (request.Clear) Watch.Clear();
+        else if (request.DestinationSystemId != 0)
+        {
+            var fix = _pilot.Now;
+            if (fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId))
+                throw new ArgumentException($"Unknown solar system {request.DestinationSystemId}.");
+            _lastSystem = fix.SystemId;
+            Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, request.Systems, Plan, Now);
+            _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+        }
+        return Status();
+    }
+
+    /// <summary>The remembered route for the tools and the phone.</summary>
+    public object Status()
+    {
+        var now = Now;
+        var sde = _pilot.Now.Sde;
+        string Sys(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
+        if (Watch.Current is not { } s)
+            return new { route = (object?)null, note = Limit };
+        return new
+        {
+            route = new
+            {
+                destination = Sys(s.Destinations[^1]),
+                waypoints = s.Destinations.Count > 1 ? s.Destinations.SkipLast(1).Select(Sys).ToList() : null,
+                jumps_left = s.Systems.Count == 0 ? (int?)null : s.JumpsLeft,
+                following = s.Following,
+                planned = s.Source,
+                preference = s.Secure ? "safer" : "shorter",
+                set_at = s.SetAt,
+                ahead = Watch.Ahead(5).Select(l => new { jumps = l.Jumps, system = Sys(l.System), usually = _hazard?.Get(l.System)?.Usually(now) }).ToList()
+            },
+            note = Limit
+        };
+    }
+
+    public async Task RunAsync(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), _time, stop);
+            Step();
+        }
+    }
+
+    /// <summary>One look: follow a jump, then check the gates ahead.</summary>
+    internal void Step()
+    {
+        var config = _settings.Current;
+        var fix = _pilot.Now;
+        if (!config.Enabled || fix.Sde is not { } sde) return;
+        var now = Now;
+        if (fix.SystemId != 0 && fix.SystemId != _lastSystem)
+        {
+            _lastSystem = fix.SystemId;
+            if (Watch.Moved(fix.SystemId, Plan, now) is not RouteWatch.Change.None)
+                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+        }
+        if (Watch.Current is not { Following: true } || !config.Killfeed) return;
+        var legs = Watch.Ahead(3);
+        if (legs.Count == 0) return;
+
+        var threats = _killfeed.Threats;
+        var camps = threats.Camps(now);
+        var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
+        foreach (var leg in legs)
+        {
+            bool OnPath(long gate) => sde.GateDestinations.TryGetValue(gate, out var to) && (to == leg.Prev || to == leg.Next);
+            string Side(long gate) => sde.GateDestinations.GetValueOrDefault(gate) == leg.Prev ? "arrival" : "exit";
+            var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
+            var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
+            // Warned once when first seen ahead, and again just before the jump into it
+            var stage = leg.Jumps == 1 ? "next" : "ahead";
+
+            if (camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && OnPath(c.GateId)).MaxBy(c => c.Probability) is { } camp)
+            {
+                var gate = _killfeed.GateName(camp.GateId);
+                _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
+                    $"Camp likely on {gate} in {system}, {ahead} ahead on your route ({camp.Probability:P0}, your {Side(camp.GateId)} gate): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
+                    $"Camp likely on {gate} in {system}, {ahead} ahead.",
+                    key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
+                    facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
+                        new { gate_id = camp.GateId, jumps = leg.Jumps, side = Side(camp.GateId), kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
+                            smartbombs = camp.Smartbombs, route = Watch.Current?.Source }));
+                continue;
+            }
+
+            var onGate = kills.Where(k => k.SystemId == leg.System && !k.Pod && k.GateId is { } g && OnPath(g)).ToList();
+            if (onGate.Count > 0)
+            {
+                var last = onGate[^1];
+                var gate = _killfeed.GateName(last.GateId!.Value);
+                var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
+                var p = camps.FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
+                _alerts.Raise(1, "intel",
+                    $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {Side(last.GateId.Value)} gate).",
+                    $"Gate kill on {gate} in {system}, {ahead} ahead.",
+                    key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
+                    facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
+                        new { gate_id = last.GateId, jumps = leg.Jumps, side = Side(last.GateId.Value), kills = onGate.Count, minutes_ago = minutes, route = Watch.Current?.Source }));
+            }
+        }
+    }
+
+    /// <summary>Whether a gate is one this check watches (on the path within the next three jumps, while following).</summary>
+    internal bool Covers(long systemId, long gateId)
+    {
+        if (Watch.Current is not { Following: true } || _pilot.Now.Sde is not { } sde || !sde.GateDestinations.TryGetValue(gateId, out var to)) return false;
+        return Watch.Ahead(3).Any(l => l.System == systemId && (to == l.Prev || to == l.Next));
+    }
+}

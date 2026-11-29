@@ -155,6 +155,7 @@ public static class Composition
         services.AddBoardFeature<PositionFeature>();
         services.AddBoardFeature<KillfeedFeature>();
         services.AddBoardFeature<HazardPriorFeature>();
+        services.AddBoardFeature<RouteFeature>();
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
         services.AddBoardFeature<WatchersFeature>();
@@ -163,7 +164,7 @@ public static class Composition
         services.AddBoardFeature<ModuleHostFeature>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
-        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>()));
+        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>()));
         services.AddHostedService<EngineChannelServer>();
         return builder;
     }

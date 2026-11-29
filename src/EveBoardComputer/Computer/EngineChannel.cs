@@ -149,6 +149,8 @@ public static class EngineChannel
             case "fight_mission":
                 await view.FightMissionAsync(Get<string>("title") ?? "", Get<List<FightState.MissionWave>>("waves"), ct);
                 return true;
+            case "route":
+                return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct));
             default:
                 throw new ArgumentException($"unknown method '{method}' (the engine host may be an older version)");
         }
@@ -330,6 +332,10 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     public Task FightRepairerAsync(bool running, CancellationToken ct) => CallAsync("fight_repairer", new JsonObject { ["on"] = running }, ct);
     public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
         => CallAsync("fight_mission", new JsonObject { ["title"] = title, ["waves"] = JsonSerializer.SerializeToNode(waves, EngineChannel.Wire) }, ct);
+
+    public async Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
+        => (await CallAsync("route", new JsonObject { ["request"] = JsonSerializer.SerializeToNode(request, EngineChannel.Wire) }, ct))?.Deserialize<JsonElement>()
+           ?? (object)new { };
 }
 
 /// <summary>
