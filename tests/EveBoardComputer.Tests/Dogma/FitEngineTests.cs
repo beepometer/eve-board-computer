@@ -37,6 +37,23 @@ public class FitEngineTests
     }
 
     [SdeFact]
+    public void OfflineExpandedCargoholdKeepsDrawbacksWithoutCargoBonus()
+    {
+        var absent = Engine("[Iteron Mark V, absent]", allFive: false);
+        var offline = Engine("[Iteron Mark V, offline]\nExpanded Cargohold II /offline", allFive: false);
+        var online = Engine("[Iteron Mark V, online]\nExpanded Cargohold II", allFive: false);
+        Assert.Equal(ModuleState.Offline, Assert.Single(offline.Modules).State);
+
+        var baseSpeed = FitStats.Compute(absent).Navigation.MaxVelocity;
+        var offlineSpeed = FitStats.Compute(offline).Navigation.MaxVelocity;
+        Assert.True(offlineSpeed < baseSpeed);
+        Assert.Equal(FitStats.Compute(online).Navigation.MaxVelocity, offlineSpeed);
+        Assert.Equal(online.Get(online.Ship, 9), offline.Get(offline.Ship, 9));
+        Assert.Equal(absent.Get(absent.Ship, 38), offline.Get(offline.Ship, 38));
+        Assert.True(online.Get(online.Ship, 38) > offline.Get(offline.Ship, 38));
+    }
+
+    [SdeFact]
     public void PasteLoadedArmorRepairReportsBurstAndReloadAdjustedSustainedRates()
     {
         var empty = FitStats.Compute(Engine("[Rifter, unloaded]\nSmall Ancillary Armor Repairer", allFive: false)).Tank;

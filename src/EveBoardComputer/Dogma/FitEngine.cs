@@ -4,7 +4,7 @@ namespace EveBoardComputer.Dogma;
 
 public enum ItemKind { Character, Ship, Module, Charge, Drone, Skill, Implant, Mode, Booster, SystemEffect }
 
-/// <summary>Module state: offline modules do nothing; online gives passive/online effects; active also applies active effects.</summary>
+/// <summary>Module state: fitted drawbacks persist offline. Online modules also apply passive bonuses, and active modules apply activation effects.</summary>
 public enum ModuleState { Offline = 0, Online = 1, Active = 2, Overload = 3 }
 
 public sealed class DogmaItem
@@ -42,6 +42,8 @@ public sealed class FitEngine
     private static readonly int[] RequiredSkillAttributes = [182, 183, 184, 1285, 1289, 1290];
     private const int SkillLevelAttribute = 280;
     private const int ResistanceShiftAmount = 1849;
+    private const int ExpandedCargoholdGroup = 765;
+    private const int Velocity = 37, VelocityMultiplier = 306, HullHp = 9, HullHpMultiplier = 150;
 
     private readonly DogmaData _dogma;
     private readonly SdeLite _sde;
@@ -253,6 +255,12 @@ public sealed class FitEngine
         _ => false // target, area, overload, dungeon, system: not applied to own fit
     };
 
+    // Cargo expanders keep their ship velocity and structure drawbacks while fitted.
+    private static bool PersistsWhileFitted(DogmaItem source, DogmaModifier mod)
+        => source is { Kind: ItemKind.Module, GroupId: ExpandedCargoholdGroup }
+            && mod.Domain == "shipID"
+            && (mod.Modified, mod.Modifying) is (Velocity, VelocityMultiplier) or (HullHp, HullHpMultiplier);
+
     /// <summary>Resolve every modifier to its target items. Call after adding all items.</summary>
     public void Wire()
     {
@@ -264,10 +272,12 @@ public sealed class FitEngine
                 continue;
             foreach (var effectId in _dogma.TypeEffects.GetValueOrDefault(source.TypeId) ?? [])
             {
-                if (!_dogma.Effects.TryGetValue(effectId, out var effect) || !EffectApplies(source, effect))
-                    continue;
+                if (!_dogma.Effects.TryGetValue(effectId, out var effect)) continue;
+                var applies = EffectApplies(source, effect);
                 foreach (var mod in effect.Modifiers)
                 {
+                    if (!applies && !(source.State == ModuleState.Offline && PersistsWhileFitted(source, mod)))
+                        continue;
                     // The skill's own level is set directly; skip the level bookkeeping effect
                     if (source.Kind == ItemKind.Skill && mod.Modified == SkillLevelAttribute)
                         continue;
