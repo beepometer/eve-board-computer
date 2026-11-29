@@ -116,7 +116,7 @@ public sealed class SettingsStore : IDisposable
     [
         "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline",
         "Radius", "IntelChannels", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
-        "ReactionSeconds", "_events"
+        "_events"
     ];
 
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>

@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+### Visual workflows
+- Now leads with urgent alerts and actionable briefing items. Alerts holds the filterable history, and Contracts holds the watch editor.
+- Fight leads with tackle, the live verdict and the tank estimate. It restores the tracked mission and next wave on reload and keeps the planner collapsed in combat. Mission links prefill the form. Track and Clear are separate actions.
+- Opening a contract shows ESI errors inline and confirms when EVE acknowledges the request.
+- Removed the web Trust and Tools pages and remote audio controls. Audio is optional on the PC.
+
 ### Threats ahead
-- Camps on your route: set a destination with `eve_set_destination` (or the phone page) and, while your jumps follow the route, the board computer checks the next three gates and warns before you jump into a camp ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or of a recent kill on one of them. CCP's API does not show a route set in the game itself, so only routes set through EVE Board Computer are watched; it works out from your jumps whether the client flies the shorter or the safer route. `eve_computer action=route` shows what it is watching.
+- Camps on your route: set a destination with `eve_set_destination` and, while your jumps follow the route, the board computer checks the next three gates and warns before you jump into a camp ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or of a recent kill on one of them. CCP's API does not show a route set in the game itself, so only routes set through EVE Board Computer are watched; it works out from your jumps whether the client flies the shorter or the safer route. `eve_computer action=route` shows what it is watching.
 - Usually busy at this hour: zKillboard's kill heatmap per system (by weekday and hour) becomes a weekly-cached profile for the systems you frequent or route through. Camps in usually busy systems count as likelier, and `eve_route_danger` says which systems on the route are usually busy (or quiet) at this hour. At most one lookup per system a week and 40 a day; never a crawl. Kept in `hazard-prior.json` in the data folder.
 - Intel reporters: the board computer learns how often each intel-channel reporter's reports were confirmed (a kill in that system soon after, or another reporter) and gives intel alerts that confidence; reports from someone seldom right interrupt less. `eve_computer action=intel` lists them. The names stay on this PC (`intel-reporters.json`).
 

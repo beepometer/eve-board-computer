@@ -45,7 +45,7 @@ async function api(path, body) {
   return data;
 }
 /** Run a board-computer tool; the answer is JSON or plain text. */
-const tool = (name, args = {}, confirm = false) => api("/api/tool/" + name, { args, confirm });
+const tool = (name, args = {}) => api("/api/tool/" + name, { args });
 
 // ---------- generic rendering of tool answers ----------
 function render(v, depth = 0) {
@@ -136,8 +136,8 @@ function alertEl(a, fresh) {
 }
 function setStatus(s) {
   state.status = s;
-  $("#who").textContent = s.Character ? `${s.Character} · ${s.System || "?"}` : "No character";
-  $("#dot").className = "dot " + (s.Online ? "on" : "off");
+  $("#who").textContent = !s ? "Disconnected" : s.Character ? `${s.Character} · ${s.System || "?"}` : "No character";
+  $("#dot").className = !s ? "dot" : s.Online ? "dot on" : "dot off";
   state.statusListeners.forEach(fn => fn(s));
 }
 let events;
@@ -159,10 +159,7 @@ function connectEvents() {
     if (starting && f.active && (location.hash || "#now") === "#now") location.hash = "#fight";
   });
   events.addEventListener("config", () => { state.config = null; });
-  events.onerror = () => {
-    $("#dot").className = "dot";
-    state.statusListeners.forEach(fn => fn(null));
-  };
+  events.onerror = () => setStatus(null);
 }
 async function refreshStatus() { setStatus(await api("/api/status")); }
 
@@ -183,7 +180,7 @@ pages.now = main => {
     else if (!s.Enabled) items.push(h("p", { class: "warn" }, "Alerts paused. ", h("a", { href: "#settings" }, "Settings")));
     if (s && !s.Character) items.push(h("p", {}, "Log in from Characters on the PC."));
     notices.hidden = !items.length;
-    notices.replaceChildren(h("h2", {}, "Board computer"), items);
+    notices.replaceChildren(h("h2", {}, "Board computer"), ...items);
   };
   drawStatus(state.status);
   state.statusListeners.add(drawStatus);
@@ -283,7 +280,7 @@ pages.fight = async main => {
   const rationale = h("div", {});
   const details = h("details", { hidden: true }, h("summary", {}, "Combat details"), rationale);
   const errors = h("div", { "aria-live": "polite" });
-  let wasActive, liveVersion = 0, snapshotRequest = 0;
+  let wasActive, liveVersion = 0, snapshotRequest = 0, settingTank = false;
   const update = f => {
     if (current !== main) return;
     state.fight = f;
@@ -291,22 +288,25 @@ pages.fight = async main => {
     else if (wasActive == null) planner.open = true;
     wasActive = f.active;
 
-    const [label, cls] = VERDICT[f.verdict] || VERDICT.idle;
+    const [label, cls] = VERDICT[f.active ? f.verdict : "idle"] || VERDICT.idle;
     // A leave or tackle warning takes precedence over the PvP colour.
-    const player = (f.attackers || []).some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
+    const player = f.active && f.attackers?.some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
+    const exit = f.verdict === "tackled" ? " · Warp blocked" : f.exit_s == null ? "" : ` · Exit ~${f.exit_s}s`;
     verdict.replaceChildren(h("section", { class: `card verdict ${player ? "v-player" : cls}` },
       h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
-      h("div", { class: "vsub" }, f.ship || "Ship unknown",
-        f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · Tank gone" : ` · Tank ~${f.time_to_hull_s}s · Exit ~${f.exit_s}s`),
-      f.tackle?.length ? h("div", { class: "chips tackle" }, f.tackle.map(t =>
+      f.active ? h("div", { class: "vsub" }, f.ship || "Ship unknown",
+        f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · Tank gone" : ` · Tank ~${f.time_to_hull_s}s`,
+        exit) : null,
+      f.active && f.tackle?.length ? h("div", { class: "chips tackle" }, f.tackle.map(t =>
         h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") },
           `${t.Kind.toUpperCase()} · ${t.Source}`))) : null));
 
+    tankCard.hidden = !f.active;
     tank.replaceChildren(
       h("div", { class: "card-head" }, h("h2", {}, "Tank estimate"),
         f.hp ? h("span", { class: "dim small" }, f.hp.source, f.hp.since_s == null ? "" : ` · ${f.hp.since_s}s ago`) : null),
-      f.hp ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)]
-        : h("p", { class: "dim" }, "Ship fit unavailable"),
+      ...(f.hp ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)]
+        : [h("p", { class: "dim" }, "Ship fit unavailable")]),
       h("div", { class: "chips" },
         h("span", { class: "chip bad" }, `In ${f.incoming_dps} DPS`),
         h("span", { class: "chip good" }, `Repairs ${f.repairs_per_s == null ? "—" : f.repairs_per_s + "/s"}`),
@@ -317,11 +317,12 @@ pages.fight = async main => {
     repOff.setAttribute("aria-pressed", f.repairer === "off");
 
     mission.hidden = !f.mission;
-    mission.replaceChildren(f.mission ? h("h2", {}, "Tracked mission") : "", f.mission?.title || "",
+    mission.replaceChildren(f.mission ? h("h2", {}, "Tracked mission") : "",
+      f.mission ? h("div", {}, f.mission.title) : "",
       f.mission?.next_wave ? h("div", { class: "dim" }, `Next wave · ${f.mission.next_wave}`) : "");
 
-    attackers.hidden = !f.active && !f.attackers?.length;
-    attackers.replaceChildren(h("h2", {}, "Attackers"),
+    attackers.hidden = !f.active;
+    attackers.replaceChildren(...[h("h2", {}, "Attackers"),
       f.attackers?.length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
         h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Label || a.Name),
         a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
@@ -331,8 +332,9 @@ pages.fight = async main => {
       f.hit_quality ? h("p", { class: "dim" }, `Shots · ${f.hit_quality.weak_pct}% weak · ${f.hit_quality.miss_pct}% missed`) : null,
       f.kill_order?.length ? h("div", {}, h("div", { class: "section-title" }, "Kill order"),
         h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
-      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null);
-    details.hidden = !f.why && f.log_delay_s == null;
+      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null
+    ].filter(Boolean));
+    details.hidden = !f.active || (!f.why && f.log_delay_s == null);
     rationale.replaceChildren(...[
       f.why ? h("p", {}, f.why) : null,
       f.log_delay_s != null ? h("p", { class: "dim small" }, `Estimated combat log delay · ${f.log_delay_s.toFixed(1)} s`) : null
@@ -344,21 +346,24 @@ pages.fight = async main => {
     if (request === snapshotRequest && version === liveVersion) update(f);
   };
   const setTank = async (path, args) => {
+    if (settingTank) return;
+    settingTank = true;
     errors.replaceChildren();
     try {
       const f = await api(path, args);
       ++snapshotRequest;
       update(f);
     } catch (e) { if (current === main) handle(e, errors); }
+    finally { settingTank = false; }
   };
   const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
     h("button", { class: "btn", "aria-label": `Set armor to ${p}%`, onclick: () => setTank("/api/fight/anchor", { layer: "armor", pct: p }) }, `${p}%`)));
   const repOn = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: true }) }, "Repairer on");
   const repOff = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: false }) }, "Repairer off");
   const controls = h("details", {}, h("summary", {}, "Set armor or repairer"), pad, h("div", { class: "row fight-repair" }, repOn, repOff), errors);
+  const tankCard = h("section", { class: "card fight-tank", hidden: true }, tank, controls);
   const planner = missionCard(hashArgs(), refresh);
-  main.append(h("h1", {}, "Fight"), h("div", { class: "grid" }, verdict,
-    h("section", { class: "card fight-tank" }, tank, controls), mission, attackers, details, planner));
+  main.append(h("h1", {}, "Fight"), h("div", { class: "grid" }, verdict, tankCard, mission, attackers, details, planner));
   const on = f => { ++liveVersion; update(f); };
   state.fightListeners.add(on);
   main.dispose = () => state.fightListeners.delete(on);
@@ -533,7 +538,7 @@ function showDeals(out, data) {
   if (!data.results.length) return out.replaceChildren(head, h("div", { class: "empty" }, "No matching contracts"));
   out.replaceChildren(head, ...data.results.map(d => {
     const good = d.discount_pct != null && d.discount_pct >= 0;
-    const [open, result] = confirmButton("Open in EVE", () => tool("eve_open_window", { window: "contract", target: String(d.contract_id) }, true));
+    const [open, result] = confirmButton("Open in EVE", () => api("/api/contracts/" + d.contract_id + "/open", { confirm: true }));
     return h("section", { class: "card deal" },
       h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "value " + (good ? "good" : "bad") }, d.verdict), h("span", { class: "spacer" }), open),
       result,
@@ -614,50 +619,19 @@ pages.settings = async main => {
         web.problem ? h("p", { class: "bad" }, web.problem) : null)));
 };
 
-pages.tools = async main => {
-  const list = await api("/api/tools");
-  const search = h("input", { placeholder: "Search tools" });
-  const names = h("div", { class: "tool-list" });
-  const panel = h("section", { class: "card" }, h("div", { class: "empty" }, "Pick a tool."));
-  const fill = () => {
-    const q = search.value.toLowerCase();
-    names.replaceChildren(...list.filter(t => !q || t.Name.includes(q) || t.Description.toLowerCase().includes(q))
-      .map(t => h("button", { class: "btn small", onclick: () => openTool(t) }, t.Name.replace(/^eve_/, ""), t.Action ? " ⚑" : "")));
-  };
-  const openTool = t => {
-    const inputs = {};
-    const out = h("div", { style: "margin-top:12px" });
-    const form = h("form", { class: "grid two", onsubmit: async e => {
-      e.preventDefault();
-      const args = {};
-      for (const [k, el] of Object.entries(inputs)) if (el.type === "checkbox" ? el.dataset.touched : el.value !== "") args[k] = el.type === "checkbox" ? el.checked : el.value;
-      out.replaceChildren(loading());
-      try { out.replaceChildren(render(await tool(t.Name, args, t.Action))); } catch (er) { handle(er, out); }
-    } }, t.Params.map(p => {
-      const el = p.Type === "boolean"
-        ? h("input", { type: "checkbox", checked: p.Default === true, onchange: e => { e.target.dataset.touched = "1"; } })
-        : p.Description && p.Description.length > 90 && p.Type === "string" ? h("textarea", { placeholder: p.Default ?? "" }) : h("input", { placeholder: p.Default != null ? String(p.Default) : "", required: p.Required });
-      inputs[p.Name] = el;
-      return h("label", { class: "field" }, `${human(p.Name)}${p.Required ? " *" : ""}`, el, p.Description ? h("small", { class: "dim" }, p.Description) : null);
-    }), h("div", { class: "row" }, h("button", { class: "btn primary" }, t.Action ? "Run (changes something in game)" : "Run")));
-    panel.replaceChildren(h("h2", {}, t.Name), h("p", { class: "dim" }, t.Description), form, out);
-  };
-  search.addEventListener("input", fill);
-  fill();
-  main.append(h("h1", {}, "Tools"), h("p", { class: "dim" }, "Everything Claude can use, run directly. ⚑ = changes something in game (asks to confirm)."),
-    h("div", { class: "grid two" }, h("section", { class: "card" }, search, h("div", { style: "margin-top:8px" }, names)), panel));
-};
-
 // ---------- pairing and routing ----------
 function showPair() {
   current?.dispose?.();
   current = null;
   events?.close();
+  state.config = null;
+  state.fight = null;
+  sessionStorage.clear();
   $("#nav").style.display = "none";
   const main = $("#main");
   main.replaceChildren($("#pair-tpl").content.cloneNode(true));
   const pairWith = async code => {
-    try { await api("/api/pair", { code }); location.hash = "#now"; $("#nav").style.display = ""; start(); }
+    try { await api("/api/pair", { code }); $("#nav").style.display = ""; start(); }
     catch (e) { $("#pair-msg").textContent = e instanceof Unauthorized ? "Invalid or expired pairing code." : e.message; }
   };
   $("#pair-form").addEventListener("submit", e => { e.preventDefault(); pairWith($("#pair-code").value); });
@@ -686,7 +660,7 @@ async function start() {
     try { await api("/api/pair", { code: m[1] }); } catch { /* falls through to the pairing screen */ }
   }
   try { await refreshStatus(); }
-  catch (e) { if (e instanceof Unauthorized) return showPair(); }
+  catch (e) { if (e instanceof Unauthorized) return showPair(); setStatus(null); }
   if (!new URLSearchParams(location.search).has("nolive")) connectEvents(); // ?nolive: snapshots without the live stream
   if (!started) window.addEventListener("hashchange", route);
   started = true;

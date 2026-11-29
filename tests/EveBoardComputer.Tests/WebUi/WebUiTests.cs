@@ -26,13 +26,16 @@ public sealed class WebUiTests
     ];
 
     [Fact]
-    public void Tools_SendingThingsInThePilotsNameAreNeverOffered()
+    public void Tools_OnlyDedicatedWorkflowsAreOffered()
     {
         var tools = ToolInvoker.Discover(t => Services.Contains(t) || t.Namespace?.StartsWith("EveBoardComputer") == true && t.IsClass && !t.IsAbstract && t != typeof(string));
-        Assert.Contains(tools, t => t.Name == "eve_contract_deals");
-        Assert.DoesNotContain(tools, t => t.Name is "eve_send_mail" or "eve_set_contact" or "eve_fleet" or "eve_auth_logout" or "eve_computer");
-        Assert.True(tools.Single(t => t.Name == "eve_set_destination").Action);
-        Assert.False(tools.Single(t => t.Name == "eve_price_check").Action);
+        Assert.Equal(new[]
+        {
+            "eve_briefing", "eve_contract_deals", "eve_dscan", "eve_history", "eve_hot_systems", "eve_intel_pilots",
+            "eve_me_industry", "eve_me_orders", "eve_me_overview", "eve_me_planets", "eve_me_ships", "eve_me_skills",
+            "eve_me_wallet", "eve_open_window", "eve_opportunities", "eve_route_danger"
+        }, tools.Select(t => t.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("eve_open_window", Assert.Single(tools.Where(t => t.Action)).Name);
     }
 
     [Theory]
@@ -54,7 +57,7 @@ public sealed class WebUiTests
         WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
             {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "urgent", "instructor": "notable", "combat": "silent"},
              "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
-             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "piper", "Voice": true, "Nope": 1}
+             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "piper", "Voice": true, "ReactionSeconds": 6, "Nope": 1}
             """)!.AsObject());
         Assert.Equal(30, c.Radius);                       // clamped
         Assert.Equal(["a", "b"], c.IntelChannels);
@@ -68,7 +71,8 @@ public sealed class WebUiTests
         Assert.Equal("secret", c.HueKey);
         Assert.Equal("windows", c.VoiceEngine);
         Assert.False(c.Voice);
-        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
+        Assert.Null(c.ReactionSeconds);
+        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "default"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }
 

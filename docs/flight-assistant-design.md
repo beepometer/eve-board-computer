@@ -6,7 +6,16 @@ the earlier board-computer design. Where they disagreed, the options are listed 
 Numbers are starting values to tune on real fights, not game constants. Items marked
 **(verify)** must be checked against real logs or the SDE before anything is built on them.
 
-## 1. Principles everyone converged on
+## Current visual workflow
+
+**Now** shows urgent alerts and items that need attention. **Fight** shows the live verdict, tackle
+and estimated tank from the combat log and fit. The tracked mission and next wave stay visible
+during combat while the full planner is collapsed. A mission link fills the form. Use **Track
+mission** to start tracking and **Clear tracking** to stop. **Intel** shows nearby camps and
+gangs and can check a route on demand. The remaining sections describe the design and planned
+experiments.
+
+## 1. Design principles
 
 1. **The log is a sensor, the fitting engine is the model.** The combat log records exactly
    what happened to you and who did it; static data says exactly what each NPC can do; the
@@ -15,11 +24,10 @@ Numbers are starting values to tune on real fights, not game constants. Items ma
 2. **Most deaths are decided before the fight.** Undocking into a roam, jumping into a camp,
    sitting in a site while probes are out, taking a duel against a hull built to beat you. So
    the assistant is first a **threat forecaster**, second a fight coach.
-3. **Attention is the scarcest resource; trust is what makes a word worth saying.** Speak only
-   what changes the next 10 seconds. Say facts flat, guesses with a fixed hedge word. Admit
-   blindness out loud.
-4. **Advice, never action.** Every key is pressed by the pilot. Voice commands and phone buttons
-   update the app's model only.
+3. **Lead with live intel and the combat verdict.** Put urgent warnings where the pilot can see
+   them at a glance. Label estimates and keep the evidence available.
+4. **The pilot controls the game.** The companion reads game logs and data from CCP's API.
+   In-game actions through ESI require a direct pilot request.
 
 ## 2. Five phases of a flight
 
@@ -157,18 +165,15 @@ Numbers are starting values to tune on real fights, not game constants. Items ma
 - **Learning proposes, never silently applies**: your reaction time feeds the leave call; your
   applied-vs-paper DPS per faction corrects kill times; advice you ignored three times with a
   good outcome is offered for removal in the debrief ("Stop the range calls? [Yes] [Keep]").
-- **Trust page**: every prediction is scored afterwards. "When I said 'likely', I was right 84%
-  of the time (61 calls)." If that slips under 75%, the app demotes its own wording one step
-  and says so.
 
 ## 3. Interaction design
 
 | Channel | Used for | Never for |
 |---|---|---|
-| Voice | action within 10 s; answers to questions | lists, more than one number, repeats |
+| Optional audio | urgent warnings and brief responses | lists, repeated state |
 | Earcons | recurring states (new wave, wave clear, estimate stale) | first occurrence of anything |
-| Phone | state, bands, lists, reasons, history | anything that must be noticed now |
-| Phone vibration | scram and player contact (backup to voice) | routine events |
+| Phone | alerts, live verdict, estimate bands, evidence and history | automated client input |
+| Phone vibration | urgent alerts where supported | routine events |
 | TV / game window | nothing | everything (no overlays) |
 
 - **Attention budget**: a bucket of speech-seconds per minute (combat 6 s, travel 12 s, warp
@@ -186,12 +191,8 @@ Numbers are starting values to tune on real fights, not game constants. Items ma
 - **Latency targets**: log line parsed ≤ 250 ms; urgent audio ≤ 700 ms (pre-rendered clips);
   voice answer starts ≤ 1.2 s; phone updated ≤ 500 ms; Local paste of 30 names → spoken
   verdict ≤ 4 s. Claude is for planning and debriefs, never in-fight answers.
-- **Personas**: Silent running (urgent only), Wingman (default), Instructor (adds the "why";
-  retires itself rule by rule once you follow a rule five times).
-- **Phone modes switch automatically**: Fight (state colour for peripheral vision: teal
-  holding, amber thinning, red leave, violet player; armor band, in/out DPS, tackle list,
-  [ARMOR?] [QUIET] [MARK]), Travel (route strip with risk per jump, next system, camp verdict,
-  [PASTE LOCAL] [ALT ROUTE]), Docked (debrief, questions, pre-mortem).
+- **Fight opens from Now when combat starts.** Verdict, tackle and tank come first. Tank
+  controls and combat rationale are expandable. Mission tracking stays visible when armed.
 - **Optional sonification**: a quiet tone under the game audio whose pitch follows the margin.
 
 ## 4. What it should learn, and never do
@@ -264,9 +265,9 @@ alarm, ships closing in warp from two pastes, new contacts; phone "Threats near 
   per system and 40 lookups a day; cached in `hazard-prior.json`. It shifts camp scores by up to
   ±1 log-odds (neutral at 0.3 kills/hour), gives gangs a probability, and lets eve_route_danger
   say "usually busy at this hour".
-- Route checks on autopilot (`Computer/RouteWatch.cs`, `Computer/Features/RouteFeature.cs`): ESI
-  does not expose the in-game route, so only a destination set through eve_set_destination (or
-  the phone) is known. Planned over the stargate map; a jump off the plan is explained by the
+- Route checks (`Computer/RouteWatch.cs`, `Computer/Features/RouteFeature.cs`): the engine
+  remembers destinations set with `eve_set_destination`. Destinations set directly in EVE are
+  outside the route watch. Planned over the stargate map; a jump off the plan is explained by the
   other route preference when it fits (inferred), else re-planned with warnings paused until the
   jumps follow again. The next three systems are checked every 2 s: a camp (p ≥ 0.5) on the
   arrival or exit gate → `route.camp_ahead` ("Camp likely on the X gate in Y, two jumps ahead"),
@@ -317,6 +318,5 @@ weapon and biggest hit.
 **Phase D (original plan), about 2 days.**
 - Fit priors from losses, duel verdict and race calls, bait detector.
 
-**Phase E: trust and learning, about 2 days.**
-- Prediction ledger, Trust page, debrief, loss autopsy with counterfactuals, proposed
-  thresholds, Instructor mode.
+**Phase E: evaluation**
+- Score forecasts by forecast band and preserve the evidence and estimate qualifiers in fight reviews.

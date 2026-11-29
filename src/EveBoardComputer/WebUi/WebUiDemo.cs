@@ -39,7 +39,7 @@ internal static class WebUiDemo
     [
         new("web-now", "now"),
         new("web-fight", "fight"),
-        new("web-mission", "fight?mission=The%20Blockade&level=4"),
+        new("web-alerts", "alerts"),
         new("web-intel", "intel"),
         new("web-contracts", "contracts?want="),
     ];
@@ -56,20 +56,39 @@ internal static class WebUiDemo
     {
         IResult Demo(string key) => Results.Text(demo[key]!.ToJsonString(), "application/json");
         var json = WebUiEndpoints.Json;
+        var tracking = true;
+        IResult Fight()
+        {
+            var snapshot = demo["fight"]!.DeepClone();
+            if (!Volatile.Read(ref tracking)) snapshot["mission"] = null;
+            return Results.Json(snapshot, json);
+        }
 
         app.MapGet("/api/status", () => Results.Json(WebUiEndpoints.StatusForPage(computer), json));
         app.MapGet("/api/alerts", (int? count) => Results.Json(computer.Recent(Math.Clamp(count ?? 100, 1, 500)), json));
         app.MapGet("/api/config", () => Demo("config"));
         app.MapPost("/api/config", () => Demo("config"));
-        app.MapGet("/api/fight", () => Demo("fight"));
-        app.MapPost("/api/fight/anchor", () => Demo("fight"));
-        app.MapPost("/api/fight/repairer", () => Demo("fight"));
+        app.MapGet("/api/fight", Fight);
+        app.MapPost("/api/fight/anchor", Fight);
+        app.MapPost("/api/fight/repairer", Fight);
         app.MapGet("/api/threats", () => Demo("threats"));
-        app.MapPost("/api/mission", (WebUiEndpoints.MissionRequest request) => string.IsNullOrWhiteSpace(request.Name)
-            ? Results.BadRequest(new { error = "Enter a mission name." })
-            : Demo("mission"));
-        app.MapPost("/api/mission/clear", () => Results.NoContent());
-        app.MapGet("/api/tools", () => Results.Json(Array.Empty<object>(), json));
+        app.MapPost("/api/mission", (WebUiEndpoints.MissionRequest request) =>
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+                return Results.BadRequest(new { error = "Enter a mission name." });
+            if (!request.Name.Trim().Equals("The Blockade", StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = "Sample mission: The Blockade." });
+            Volatile.Write(ref tracking, true);
+            return Demo("mission");
+        });
+        app.MapPost("/api/mission/clear", () =>
+        {
+            Volatile.Write(ref tracking, false);
+            return Results.NoContent();
+        });
+        app.MapPost("/api/contracts/{id:long}/open", (long id, WebUiEndpoints.OpenContractRequest request) => request.Confirm && id > 0
+            ? Results.Json(new { opened = "contract", id }, json)
+            : Results.BadRequest(new { error = "Confirm the action first." }));
         app.MapPost("/api/tool/{name}", (string name) => demo["tools"]?[name] is { } answer
             ? Results.Text(answer.ToJsonString(), "application/json")
             : Results.BadRequest(new { error = $"{name} is not part of the demo." }));

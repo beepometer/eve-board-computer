@@ -191,13 +191,15 @@ public sealed class WebUiServer : BackgroundService
                 var ticking = Task.Run(async () =>
                 {
                     var n = 0;
-                    var wasFighting = false;
+                    bool? wasFighting = null;
                     while (await tick.WaitForNextTickAsync(ct))
                     {
-                        // Send one final snapshot when combat ends, then stop the fight updates.
+                        // Send an initial snapshot and a final one when combat ends.
                         var fighting = _computer.Fight.Active(DateTime.UtcNow);
-                        if (fighting || wasFighting)
+                        if (fighting)
                             queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n"); // one snapshot a second for all streams
+                        else if (wasFighting != false)
+                            queue.Writer.TryWrite("event: fight\ndata: " + JsonSerializer.Serialize(_computer.FightSnapshot(), Json) + "\n\n");
                         wasFighting = fighting;
                         if (n++ % 10 == 0)
                             queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");

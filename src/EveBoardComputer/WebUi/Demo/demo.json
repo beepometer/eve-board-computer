@@ -27,7 +27,7 @@
   },
   "fight": {
     "active": true,
-    "verdict": "thinning",
+    "verdict": "tackled",
     "why": "Armor falls about 160 a second after repairs. At this rate armor is gone in about 46 s and your exit takes about 31 s. Kill the Pithi Arrogators to remove tackle.",
     "ship": "Myrmidon",
     "incoming_dps": 412,

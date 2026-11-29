@@ -36,7 +36,6 @@ h1 { font-size: 1.35rem; } h2 { font-size: 1.05rem; color: var(--accent2); } h3 
 .nav a .i { font-size: 1.25rem; line-height: 1; }
 .nav a.active { color: var(--accent); }
 .nav a.active .i { text-shadow: 0 0 12px rgba(240, 166, 58, .6); }
-.wide-only { display: none !important; }
 main { overflow-x: clip; padding: 14px 14px calc(var(--nav-h) + var(--safe-b) + 18px); max-width: 1180px; margin: 0 auto; }
 
 @media (min-width: 860px) {
@@ -44,7 +43,6 @@ main { overflow-x: clip; padding: 14px 14px calc(var(--nav-h) + var(--safe-b) + 
   .nav a { flex: none; flex-direction: row; justify-content: flex-start; gap: 12px; padding: 10px 12px; border-radius: 8px; font-size: .92rem; }
   .nav a:hover { background: var(--panel); color: var(--text); }
   .nav a.active { background: var(--panel2); }
-  .wide-only { display: flex !important; }
   main { margin-left: 190px; padding: 20px 26px 40px; }
 }
 
@@ -131,8 +129,6 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; scrollbar-width: thin; scrollbar-color: #243140 transparent; }
 .tabs .btn { flex: none; }
 .tabs .btn.active { border-color: var(--accent); color: var(--accent); }
-.tool-list { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
-.tool-list button { text-align: left; }
 .empty { color: var(--dim); padding: 14px 0; text-align: center; }
 .briefing { margin: 0; padding-left: 20px; }
 .briefing li + li { margin-top: 4px; }

@@ -100,6 +100,10 @@ public sealed class ActionToolsTests : IDisposable
             pilot._handler.QueueResponse(HttpStatusCode.NoContent);
         var tools = new ToolInvoker(services);
         using var args = JsonDocument.Parse("""{"window":"contract","target":"12345"}""");
+        var unconfirmed = await WebUiEndpoints.RunWebToolAsync(tools, "eve_open_window", args.RootElement, false, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(unconfirmed).StatusCode);
+        Assert.Empty(pilot._handler.Requests);
+
         var result = await WebUiEndpoints.RunWebToolAsync(tools, "eve_open_window", args.RootElement, true, CancellationToken.None);
         var status = Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode;
         if (hasScope)
