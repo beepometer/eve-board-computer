@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -87,6 +88,30 @@ public sealed class ActionToolsTests : IDisposable
         systems = new[] { new { id = 30000142, name = "Jita" } },
         corporations = new[] { new { id = 383768304, name = "Jita" } }
     };
+
+    [Fact]
+    public async Task Orders_DisclosesCoverageAndKeepsKnownUndercuts()
+    {
+        _handler.QueueJsonResponse(Enumerable.Range(1, 26).Select(id => new
+            { type_id = id, order_id = id, price = 10, location_id = 60003760, region_id = 10000002 }));
+        _handler.QueueJsonResponse(new[] { new { order_id = 100, price = 9, location_id = 60003760 } }, pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        for (var i = 3; i <= 25; i++) _handler.QueueJsonResponse(Array.Empty<object>());
+        _handler.QueueJsonResponse(Array.Empty<object>()); // names
+
+        using var result = JsonDocument.Parse(await MeTools.Orders(_me));
+        var rows = result.RootElement.GetProperty("orders");
+        Assert.Equal("partial", rows[0].GetProperty("coverage").GetString());
+        Assert.Equal("undercut", rows[0].GetProperty("status").GetString());
+        Assert.Equal("partial", rows[1].GetProperty("coverage").GetString());
+        Assert.Equal("unknown", rows[1].GetProperty("status").GetString());
+        Assert.Equal("unchecked", rows[25].GetProperty("coverage").GetString());
+        Assert.Equal("unknown", rows[25].GetProperty("status").GetString());
+    }
 
     [Theory]
     [InlineData("motd", null)]

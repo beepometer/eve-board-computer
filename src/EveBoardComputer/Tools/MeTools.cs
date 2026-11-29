@@ -408,9 +408,16 @@ public static class MeTools
         {
             var who = me.ResolveCharacter(character);
             var orders = await me.GetAsync<List<CharOrder>>(who, "orders", ct) ?? [];
-            var books = new Dictionary<(long, long), List<Models.MarketOrder>>();
+            var books = new Dictionary<(long, long), (List<Models.MarketOrder> Orders, string Coverage)>();
             foreach (var key in orders.Select(o => (o.RegionId, o.TypeId)).Distinct().Take(25))
-                books[key] = (await me.Market.GetAllOrdersForTypeAsync(key.RegionId, key.TypeId, 3, ct)).Orders;
+            {
+                try
+                {
+                    var (book, pages, partial) = await me.Market.GetAllOrdersForTypeAsync(key.RegionId, key.TypeId, 3, ct, keepPartial: true);
+                    books[key] = (book, pages == 0 ? "unavailable" : partial ? "partial" : "complete");
+                }
+                catch (EsiApiException) { books[key] = ([], "unavailable"); }
+            }
             var names = await me.GetLocationNamesAsync(who, orders.Select(o => o.TypeId).Concat(orders.Select(o => o.LocationId)), ct);
 
             return new
@@ -423,9 +430,11 @@ public static class MeTools
                 {
                     var isBuy = o.IsBuyOrder == true;
                     double? best = null;
+                    var coverage = "unchecked";
                     if (books.TryGetValue((o.RegionId, o.TypeId), out var book))
                     {
-                        var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
+                        coverage = book.Coverage;
+                        var rivals = book.Orders.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
                         if (rivals.Count > 0)
                             best = isBuy ? rivals.Max(r => r.Price) : rivals.Min(r => r.Price);
                     }
@@ -437,7 +446,9 @@ public static class MeTools
                         price = o.Price,
                         remaining = $"{o.VolumeRemain}/{o.VolumeTotal}",
                         location = names.GetValueOrDefault(o.LocationId, o.LocationId.ToString()),
-                        status = best is null ? "only order here" : beaten ? (isBuy ? "outbid" : "undercut") : "best price",
+                        coverage,
+                        status = beaten ? (isBuy ? "outbid" : "undercut")
+                            : coverage != "complete" ? "unknown" : best is null ? "only order here" : "best price",
                         best_rival_price = best,
                         expires = o.Issued.AddDays(o.Duration)
                     };
