@@ -56,6 +56,43 @@ public sealed class FightStateTests
     }
 
     [Fact]
+    public void TankRemainsUnknownUntilFitArrives_AndKeepsEarlierDamage()
+    {
+        var f = new FightState();
+        Assert.DoesNotContain(Feed(f, 0, "30 from Corpii Herald - Hits"), c => c.Rule is "fight.leave" or "fight.losing");
+        Assert.Equal(FightState.Verdict.Unknown, f.Current);
+        Assert.Null(f.TimeToHull(T0));
+        Assert.Contains("Tank unknown", f.Spoken(T0));
+        f.Ship = New().Ship! with { Shield = 0, Armor = 0, Hull = 0 };
+        Assert.Null(f.TimeToHull(T0));
+        f.Repairer(T0.AddSeconds(1), true);
+        Assert.Null(f.TimeToHull(T0.AddSeconds(1)));
+        Assert.Contains(Feed(f, 2, "Warp scramble attempt from Corpii Herald to you!"), c => c.Rule == "fight.tackle");
+        Assert.Equal(FightState.Verdict.Tackled, f.Current);
+
+        f.Ship = New().Ship;
+
+        var hp = f.Estimate(T0.AddSeconds(2));
+        Assert.Equal(470, hp.ShieldLow);
+        Assert.Equal(1000, hp.ArmorHigh);
+        Assert.Equal("assumed full at fight start", hp.Source);
+        Assert.DoesNotContain(Feed(f, 3, "30 from Corpii Herald - Hits"), c => c.Rule == "fight.tackled_fading");
+        Assert.Equal(440, f.Estimate(T0.AddSeconds(3)).ShieldLow);
+    }
+
+    [Fact]
+    public void LateFitKeepsRepairUncertaintyBeforePilotTurnedRepOff()
+    {
+        var f = new FightState();
+        Feed(f, 0, "650 from Raider - Hits");
+        f.Repairer(T0.AddSeconds(4), false);
+        f.Ship = New().Ship;
+
+        var hp = f.Estimate(T0.AddSeconds(5));
+        Assert.Equal((850d, 910d, 970d), (hp.ArmorLow, hp.ArmorMid, hp.ArmorHigh));
+    }
+
+    [Fact]
     public void Damage_DrainsShieldThenArmor_BandWidensWithPossibleReps()
     {
         var f = New();
