@@ -282,6 +282,16 @@ public sealed class FightEstimatorTests
         Assert.Single(calls, c => c.Speech.StartsWith("Thermal hole."));
     }
 
+    [Theory]
+    [InlineData("Starbase Stasis Tower", "Sansha Stasis Tower", true)]
+    [InlineData("Stasis Tower", "Blood Stasis Tower", true)]
+    [InlineData("Heavy Missile Launcher Battery", "Angel Heavy Missile Battery", true)]
+    [InlineData("Corpior Visionary", "corpior visionary", true)]
+    [InlineData("Tower", "Sansha Stasis Tower", false)]
+    [InlineData("Corpii Herald", "Elder Corpii Herald", false)]
+    public void Triggers_MatchTheWikisShortStructureNames(string trigger, string name, bool expected)
+        => Assert.Equal(expected, FightState.TriggerIs(trigger, name));
+
     // ---- with CCP's static data ----
 
     private static readonly Lazy<NpcCatalog?> Catalog = new(() => File.Exists(TestData.SdeZip) ? NpcCatalog.Build(TestData.SdeZip) : null);

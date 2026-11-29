@@ -320,7 +320,7 @@ public sealed partial class FightState
         for (var i = _missionWave; i < _mission.Count; i++)
         {
             // "a|b|c": the spawn picked one of several names
-            if (_mission[i].TriggerName?.Split('|').Any(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase)) != true) continue;
+            if (_mission[i].TriggerName?.Split('|').Any(t => TriggerIs(t, name)) != true) continue;
             _missionWave = i + 1;
             if (_missionWave >= _mission.Count) return null;
             var next = _mission[_missionWave];
@@ -328,6 +328,20 @@ public sealed partial class FightState
                 $"Trigger down. Next wave: {next.Summary}.", "The mission plan marks this NPC as the trigger for the next wave.");
         }
         return null;
+    }
+
+    /// <summary>
+    /// Whether a log name is the plan's trigger: the same name, or the wiki's faction-less short name of a
+    /// structure ("Starbase Stasis Tower", "Stasis Tower") for the in-game "Sansha Stasis Tower".
+    /// </summary>
+    internal static bool TriggerIs(string trigger, string name)
+    {
+        if (string.Equals(trigger, name, StringComparison.OrdinalIgnoreCase)) return true;
+        var bare = Regex.Replace(trigger.Trim(), @"^(Starbase|Mission|Deadspace)\s+", "", RegexOptions.IgnoreCase);
+        bare = Regex.Replace(bare, @"\bLauncher\s+Battery$", "Battery", RegexOptions.IgnoreCase);
+        // Only structures and sentries: "Corpii Herald" must not match "Elder Corpii Herald"
+        return bare.Contains(' ') && Regex.IsMatch(bare, @"\b(Tower|Battery|Sentry|Sentry Gun|Bunker|Outpost)$", RegexOptions.IgnoreCase)
+               && name.EndsWith(" " + bare, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>A wave settles 3 seconds after its first new name: say what it is and what it does.</summary>
