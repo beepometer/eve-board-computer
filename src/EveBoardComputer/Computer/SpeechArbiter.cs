@@ -21,7 +21,7 @@ public sealed class SpeechArbiter
     /// <summary>Urgent lines of one event arrive together (one combat-log pass): a short window keeps them fast.</summary>
     public static readonly TimeSpan UrgentBurstWindow = TimeSpan.FromMilliseconds(60);
     public static readonly TimeSpan QuietAfterUrgent = TimeSpan.FromSeconds(6);
-    /// <summary>A "say" line (Claude, the phone, tests) that could not be spoken within this is dropped.</summary>
+    /// <summary>A "say" line (Claude or tests) that could not be spoken within this is dropped.</summary>
     public static readonly TimeSpan SayLife = TimeSpan.FromMinutes(1);
 
     /// <summary>

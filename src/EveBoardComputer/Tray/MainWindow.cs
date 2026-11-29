@@ -904,18 +904,7 @@ internal sealed class MainWindow : Form
     internal static (string Label, string Target, bool Dashboard)? AlertActionFor(Alert alert)
     {
         if (alert.RuleId is "contract.first" or "contract.find")
-        {
-            var fragment = "contracts";
-            if (!string.IsNullOrWhiteSpace(alert.Subject))
-            {
-                fragment += $"?want={Uri.EscapeDataString(alert.Subject)}";
-                if (alert.Payload is { ValueKind: JsonValueKind.Object } payload
-                    && payload.TryGetProperty("jumps", out var jumps) && jumps.ValueKind == JsonValueKind.Number
-                    && jumps.TryGetInt32(out var distance) && distance is > 10 and <= 30)
-                    fragment += $"&jumps={distance}";
-            }
-            return ("Open Contracts", fragment, true);
-        }
+            return ("Open Inbox", "inbox", true);
 
         if (alert.Kind == "kill" && Uri.TryCreate(alert.Url, UriKind.Absolute, out var kill)
             && kill.Scheme == Uri.UriSchemeHttps && kill.Host == "zkillboard.com")
@@ -935,7 +924,7 @@ internal sealed class MainWindow : Form
         if (!_computer.Config.WebUi || !_computer.Summary.Active)
         {
             ShowSetting("Phone");
-            Toast(_computer.Summary.Active ? "Enable the dashboard to open Contracts." : "Open Contracts from the active instance.");
+            Toast(_computer.Summary.Active ? "Phone dashboard disabled" : "Host inactive");
             return;
         }
         LaunchDashboard(DashboardAddress(_computer.Config.WebUiPort, action.Target));

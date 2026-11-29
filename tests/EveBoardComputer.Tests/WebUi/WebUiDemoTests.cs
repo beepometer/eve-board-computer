@@ -5,61 +5,44 @@ using Microsoft.AspNetCore.Routing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
-/// <summary>The sample data behind the README's phone screenshots (--render-web, #34).</summary>
 public sealed class WebUiDemoTests
 {
     private static readonly JsonNode Demo = WebUiDemo.LoadDemo();
 
     [Fact]
-    public void Demo_AnswersWhatThePhotographedPagesRead()
+    public void Demo_AnswersTheThreeTabs()
     {
-        // Fight screen, threats, mission plan and contract deals: the fields app.js draws
-        Assert.Equal("tackled", (string?)Demo["fight"]!["verdict"]);
-        Assert.NotEmpty(Demo["fight"]!["attackers"]!.AsArray());
-        Assert.NotNull(Demo["fight"]!["hp"]!["armor"]!["mid"]);
-        Assert.NotNull(Demo["fight"]!["mission"]!["title"]);
-        Assert.NotNull(Demo["fight"]!["mission"]!["next_wave"]);
-        Assert.NotEmpty(Demo["threats"]!["camps"]!.AsArray());
-        Assert.NotEmpty(Demo["threats"]!["gangs"]!.AsArray());
-        Assert.NotEmpty(Demo["mission"]!["waves"]!.AsArray());
-        Assert.NotNull(Demo["mission"]!["your_fit"]!["ehp_vs_this_mission"]);
-        Assert.NotEmpty(Demo["tools"]!["eve_contract_deals"]!["results"]!.AsArray());
-        Assert.NotNull(Demo["tools"]!["eve_briefing"]);
-        Assert.NotNull(Demo["config"]!["ContractWatch"]);
+        Assert.Equal("Demo Pilot", (string?)Demo["status"]!["Character"]);
+        Assert.Equal("scram", (string?)Demo["status"]!["Cue"]!["Kind"]);
+        Assert.NotEmpty(Demo["intel"]!["Route"]!["Reports"]!.AsArray());
+        Assert.NotEmpty(Demo["intel"]!["Scans"]!.AsArray());
+        Assert.NotEmpty(Demo["inbox"]!["Deadlines"]!["Items"]!.AsArray());
+        Assert.NotEmpty(Demo["inbox"]!["Matches"]!["Items"]!.AsArray());
+        Assert.NotNull(Demo["inbox"]!["Fight"]);
     }
 
     [Fact]
-    public void Demo_HasNoRealPilot()
+    public void Shots_CoverTheTabsAndPairing()
     {
-        // Sample data only: the one pilot is the demo pilot of BoardComputer.UseDemoData
-        Assert.Equal("Demo Pilot", (string?)Demo["tools"]!["eve_briefing"]!["character"]);
-        foreach (var a in Demo["fight"]!["attackers"]!.AsArray())
-            Assert.False((bool)a!["Player"]!);
-    }
-
-    [Fact]
-    public void Shots_CoverTheDefaultPagesSettingsAndPairing()
-    {
-        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts", "web-settings", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-now", "web-intel", "web-inbox", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.Equal("web-pair", Assert.Single(WebUiDemo.Shots, s => s.Pairing).Name);
-        Assert.All(WebUiDemo.Shots, s => Assert.DoesNotContain(' ', s.Hash));
-        Assert.True(WebUiDemo.Width < 500, "a phone-sized frame (headless Chrome's own windows are wider)");
+        Assert.True(WebUiDemo.Width < 500);
     }
 
     [Fact]
-    public async Task DemoRoutes_MatchTheDedicatedWorkflows()
+    public async Task DemoAndLiveUseTheSameReadEndpoints()
     {
-        await using var app = WebApplication.CreateSlimBuilder().Build();
-        WebUiDemo.Map(app, null!, Demo);
-        var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
-            .OfType<RouteEndpoint>().Select(endpoint => endpoint.RoutePattern.RawText).ToHashSet();
+        await using var demo = WebApplication.CreateSlimBuilder().Build();
+        await using var live = WebApplication.CreateSlimBuilder().Build();
+        WebUiDemo.Map(demo, null!, Demo);
+        live.MapPhoneEndpoints(null!);
 
-        Assert.Contains("/api/mission", routes);
-        Assert.Contains("/api/mission/clear", routes);
-        Assert.Contains("/api/contracts/{id:long}/open", routes);
-        Assert.DoesNotContain("/api/tools", routes);
-        Assert.DoesNotContain("/api/trust", routes);
-        Assert.DoesNotContain("/api/say", routes);
-        Assert.DoesNotContain("/api/mute", routes);
+        string[] paths = ["/api/history", "/api/inbox", "/api/intel", "/api/status"];
+        Assert.Equal(paths, ApiRoutes(live));
+        Assert.Equal(paths, ApiRoutes(demo).Where(r => r != "/api/events"));
+
+        static IEnumerable<string?> ApiRoutes(WebApplication app) => ((IEndpointRouteBuilder)app).DataSources
+            .SelectMany(source => source.Endpoints).OfType<RouteEndpoint>().Select(endpoint => endpoint.RoutePattern.RawText)
+            .Where(path => path?.StartsWith("/api/", StringComparison.Ordinal) == true).Order();
     }
 }

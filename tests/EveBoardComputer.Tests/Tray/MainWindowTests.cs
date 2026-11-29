@@ -1,4 +1,3 @@
-using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tray;
 
@@ -21,16 +20,14 @@ public sealed class MainWindowTests
         Assert.Equal(speak, rule?.Speak ?? true);
     }
 
-    [Fact]
-    public void ContractLinksUseTheRuleAndTypedSubjectAndRange()
+    [Theory]
+    [InlineData("contract.first")]
+    [InlineData("contract.find")]
+    public void ContractWatchOpensInbox(string rule)
     {
-        var payload = JsonSerializer.SerializeToElement(new { contract_id = 123, jumps = 15 });
-        var contract = new Alert(DateTime.UtcNow, 1, "market", "Unrelated text", RuleId: "contract.find", Subject: "Republic Fleet & Co", Payload: payload);
-
-        Assert.Equal(("Open Contracts", "contracts?want=Republic%20Fleet%20%26%20Co&jumps=15", true), MainWindow.AlertActionFor(contract)!.Value);
-        Assert.Equal(("Open Contracts", "contracts?want=Confessor%2C%20Hecate", true),
-            MainWindow.AlertActionFor(contract with { RuleId = "contract.first", Subject = "Confessor, Hecate", Payload = null })!.Value);
-        Assert.Null(MainWindow.AlertActionFor(contract with { RuleId = "market.undercut", Text = "Contract: Confessor" }));
+        var contract = new Alert(DateTime.UtcNow, 1, "market", "Contract watch", RuleId: rule);
+        Assert.Equal(("Open Inbox", "inbox", true), MainWindow.AlertActionFor(contract)!.Value);
+        Assert.Null(MainWindow.AlertActionFor(contract with { RuleId = "market.undercut" }));
     }
 
     [Fact]

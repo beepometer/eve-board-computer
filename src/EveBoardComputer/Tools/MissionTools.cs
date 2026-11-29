@@ -127,7 +127,7 @@ public static partial class MissionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            // Also arms the board computer's flight assistant, as the phone page does
+            // Also arms the board computer's flight assistant, when available
             var result = await missions.ArmAsync(name, level, faction, character, ct);
             var node = JsonSerializer.SerializeToNode(result.Analysis, ToolRunner.OutputOptions)!.AsObject();
             node["flight_assistant"] = result.Armed switch

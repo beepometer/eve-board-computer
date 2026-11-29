@@ -111,18 +111,6 @@ public class SettingsStoreTests
     }
 
     [Fact]
-    public void Apply_WebScope_SkipsWhatThePageMayNotChange()
-    {
-        using var store = new SettingsStore(null);
-
-        store.Apply(new JsonObject { ["Radius"] = 3, ["PushUrl"] = "https://evil.example/x", ["Character"] = "Someone" }, SettingsScope.Web, strict: false);
-
-        Assert.Equal(3, store.Current.Radius);
-        Assert.Null(store.Current.PushUrl);
-        Assert.Null(store.Current.Character);
-    }
-
-    [Fact]
     public void Redacted_HidesSecretsAndApprovalHashes()
     {
         var c = new ComputerConfig { PushUrl = "https://ntfy.sh/topic", HueKey = "abc", ApprovedModules = { ["reader"] = "DEADBEEF" } };

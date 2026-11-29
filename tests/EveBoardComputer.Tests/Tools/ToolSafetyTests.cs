@@ -1,5 +1,4 @@
 using EveBoardComputer.Tools;
-using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using ModelContextProtocol.Server;
@@ -43,19 +42,6 @@ public sealed class ToolSafetyTests
         Assert.Equal(ToolSafety.Blocked, ToolSafetyAttribute.Of(mail));
         Assert.True(ToolSafetyAttribute.For(mail)!.Destructive);
         Assert.False(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer"])!.Destructive);
-    }
-
-    [Fact]
-    public void WebPage_FollowsTheAttribute()
-    {
-        // Services: the app's own classes and the HTTP factory (as the web server's container has them)
-        var tools = ToolInvoker.Discover(t => t == typeof(IHttpClientFactory) || t.Namespace?.StartsWith("EveBoardComputer") == true && t is { IsClass: true } or { IsInterface: true })
-            .ToDictionary(t => t.Name);
-        foreach (var blocked in With(ToolSafety.Blocked))
-            Assert.DoesNotContain(blocked, tools.Keys);
-        foreach (var (name, tool) in tools)
-            Assert.Equal(ToolSafetyAttribute.Of(tool.Method) == ToolSafety.InGameAction, tool.Action);
-        Assert.Equal("eve_open_window", Assert.Single(tools.Values, t => t.Action).Name);
     }
 
     [Fact]

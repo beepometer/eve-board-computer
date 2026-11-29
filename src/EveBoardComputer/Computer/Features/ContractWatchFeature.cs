@@ -26,6 +26,25 @@ public sealed class ContractWatchFeature : IBoardFeature
     private readonly HashSet<long> _seen = [];
     private bool _primed;
     private DateTime _checkedAt = DateTime.MinValue;
+    private sealed record MatchCheck(long PilotId, ComputerConfig Config, DateTime At, bool Complete, List<ContractFinder.Deal> Deals);
+    private volatile MatchCheck? _matches;
+
+    internal object? PhoneMatches(long? pilotId)
+    {
+        var config = _settings.Current;
+        if (string.IsNullOrWhiteSpace(config.ContractWatch)) return null;
+        var match = _matches is { } m && m.PilotId == pilotId && m.Config.ContractWatch == config.ContractWatch
+            && m.Config.ContractJumps == config.ContractJumps && m.Config.ContractMinDiscount == config.ContractMinDiscount
+            && m.Config.ContractMaxPrice == config.ContractMaxPrice ? m : null;
+        return new
+        {
+            Want = config.ContractWatch, Checked = match?.At, Partial = match?.Complete == false,
+            Items = match?.Deals.Where(d => d.Contract.DateExpired > Now).Select(d => new
+            {
+                Name = MatchName(d), d.Location, d.Appraisal.Price, d.Appraisal.DiscountPct, Expires = d.Contract.DateExpired
+            }).ToList()
+        };
+    }
 
     private readonly TimeProvider _time;
 
@@ -82,6 +101,7 @@ public sealed class ContractWatchFeature : IBoardFeature
             var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
                     && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
                 .ToList();
+            _matches = new MatchCheck(who.CharacterId, config, Now, r.Complete, good);
             PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed);
             _primed = true;
         }
@@ -91,10 +111,8 @@ public sealed class ContractWatchFeature : IBoardFeature
         }
     }
 
-    internal sealed record ContractWatchSummary(int Count)
-    {
-        public string Page => "contracts";
-    }
+    private static string MatchName(ContractFinder.Deal deal)
+        => deal.Appraisal.Included.MaxBy(l => (l.UnitValue ?? 0) * l.Quantity)!.Name;
 
     internal static void PublishMatches(AlertBus alerts, Sde.SdeLite sde, string watch,
         IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck)
@@ -105,14 +123,14 @@ public sealed class ContractWatchFeature : IBoardFeature
             if (fresh.Count > 0 && alerts.Raise(1, "market",
                 $"{fresh.Count} matching {(fresh.Count == 1 ? "contract" : "contracts")} for {watch}.",
                 $"{fresh.Count} {(fresh.Count == 1 ? "contract matches" : "contracts match")} your watch list.",
-                facts: new AlertFacts("contract.first", Subject: watch, Payload: new ContractWatchSummary(fresh.Count))) is not null)
+                facts: new AlertFacts("contract.first", Subject: watch, Payload: new { Count = fresh.Count })) is not null)
                 seen.UnionWith(fresh.Select(d => d.ContractId));
             return;
         }
 
         foreach (var d in fresh.Take(3))
         {
-            var what = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).First().Name;
+            var what = MatchName(d);
             var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
             var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
             if (alerts.Raise(1, "market",

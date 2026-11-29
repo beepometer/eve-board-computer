@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -147,31 +146,6 @@ public sealed partial class GameLogFeature
     {
         lock (_fight) return _fight.Snapshot(Now);
     }
-
-    private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
-    private readonly object _sharedFightLock = new();
-    private (DateTime At, bool Active, string? Json) _sharedFight;
-
-    /// <summary>
-    /// The fight snapshot as JSON, built at most about once a second and shared by every live web
-    /// stream (each phone or browser tab used to build and serialize its own).
-    /// </summary>
-    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle)
-    {
-        lock (_sharedFightLock)
-        lock (_fight)
-        {
-            var now = Now;
-            var active = _fight.Active(now);
-            if (!active && !includeIdle) return (false, null);
-            if (_sharedFight.Json is null || _sharedFight.Active != active || FightSnapshotStale(_sharedFight.At, now))
-                _sharedFight = (now, active, JsonSerializer.Serialize(_fight.Snapshot(now), SnapshotJson));
-            return (active, _sharedFight.Json);
-        }
-    }
-
-    /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
-    internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => now - builtAt >= TimeSpan.FromMilliseconds(900) || now < builtAt;
 
     private DateTime _profileAt = DateTime.MinValue;
 

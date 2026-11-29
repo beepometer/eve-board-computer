@@ -112,12 +112,4 @@ public sealed class FightThrottleTests
         f.Ship = f.Ship! with { CapUsagePerSecond = 2 };
         Assert.Equal(Reference(f.Ship, 30, 0), f.Cap(T0.AddSeconds(30))!.Value);
     }
-
-    [Fact]
-    public void SharedSnapshot_IsRebuiltAboutOnceASecond()
-    {
-        Assert.False(BoardComputer.FightSnapshotStale(T0, T0.AddMilliseconds(500)));
-        Assert.True(BoardComputer.FightSnapshotStale(T0, T0.AddMilliseconds(900)));
-        Assert.True(BoardComputer.FightSnapshotStale(T0, T0.AddSeconds(-1))); // clock went back
-    }
 }

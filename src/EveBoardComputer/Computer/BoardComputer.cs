@@ -80,6 +80,7 @@ public sealed class BoardComputer : BackgroundService
         {
             Feature<RouteFeature>()?.Watch.Clear();
             _gamelog.FightMission("", null);
+            _gamelog.Fight.ClearLiveCue(Now);
         };
         // Urgent alerts also go to the phone and the lights, but only from the active instance
         _bus.Urgent += (alert, key) =>
@@ -101,7 +102,7 @@ public sealed class BoardComputer : BackgroundService
         ConfigChanged?.Invoke();
     }
 
-    /// <summary>Raised after settings changed (from the tray, the phone, Claude or a hand edit of the file).</summary>
+    /// <summary>Raised after settings changed (from the tray, Claude or a hand edit of the file).</summary>
     public event Action? ConfigChanged;
 
     /// <summary>Raised for every alert (the tray shows urgent ones as Windows notifications).</summary>
@@ -236,6 +237,8 @@ public sealed class BoardComputer : BackgroundService
     public PilotSession.Snapshot? Session => _gamelog.Session;
 
     internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action) => _pilot.ForCharacter(characterId, action);
+    internal PilotFix FollowedPilot => _pilot.Now;
+    internal DateTime UtcNow => Now;
 
     internal PilotNow PilotState(long? characterId) => ForCharacter(characterId, fix =>
     {
@@ -269,11 +272,6 @@ public sealed class BoardComputer : BackgroundService
 
     public object FightSnapshot() => _gamelog.FightSnapshot();
 
-    /// <summary>The fight snapshot as JSON, built at most about once a second and shared by every live web stream.</summary>
-    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle) => _gamelog.SharedFightSnapshot(includeIdle);
-
-    /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
-    internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => GameLogFeature.FightSnapshotStale(builtAt, now);
 
     /// <summary>"20261128_230352_90000001.txt" → 90000001.</summary>
     internal static long? CharacterOf(string fileName) => GameLogFeature.CharacterOf(fileName);

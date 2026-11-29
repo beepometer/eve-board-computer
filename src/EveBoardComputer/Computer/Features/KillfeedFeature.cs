@@ -26,6 +26,17 @@ public sealed class KillfeedFeature : IBoardFeature
     internal sealed record FeedCoverage(DateTime From, DateTime Through);
     private volatile FeedCoverage? _coverage;
     internal FeedCoverage? Coverage => _coverage;
+    private volatile FeedCoverage? _lastCoverage;
+
+    internal object PhoneCoverage()
+    {
+        var config = _settings.Current;
+        var coverage = _coverage;
+        var state = !config.Enabled || !config.Killfeed ? "off"
+            : _pilot.Now.Near.Count == 0 ? "unavailable"
+            : coverage is not null && Now - coverage.Through <= TimeSpan.FromSeconds(45) ? "live" : "gap";
+        return new { State = state, From = coverage?.From, Through = _lastCoverage?.Through };
+    }
 
     private readonly TimeProvider _time;
 
@@ -128,7 +139,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 _misses++;
                 var now = Now;
                 var from = _coverage is { } coverage && now - coverage.Through <= TimeSpan.FromSeconds(45) ? coverage.From : now;
-                _coverage = new FeedCoverage(from, now);
+                _lastCoverage = _coverage = new FeedCoverage(from, now);
                 return TimeSpan.FromSeconds(online ? 6 : 30);
             }
             _misses = 0;
@@ -171,7 +182,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 system = Sys(c.SystemId), gate = GateName(c.GateId), jumps = _pilot.JumpsTo(c.SystemId), probability = c.Probability,
                 verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
                 kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
-                minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), why = c.Reasons
+                minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), last_seen = c.LastKill, why = c.Reasons
             }).ToList();
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
             .Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
@@ -181,7 +192,7 @@ public sealed class KillfeedFeature : IBoardFeature
             {
                 pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps, probability = x.g.Probability,
                 closing = x.ap.Value.Closing, earliest_arrival_min = Math.Round(x.ap.Value.Earliest.TotalMinutes, 1),
-                trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes)
+                trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes), last_seen = x.g.LastSeen
             }).Take(10).ToList();
         return new { kills_tracked = _threats.Count, camps, gangs };
     }

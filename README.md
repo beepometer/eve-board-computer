@@ -2,7 +2,7 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center"><b>Live intel and combat alerts for EVE Online.</b> See nearby threats, track tackle and your estimated tank, and check what needs attention from a phone or second screen.</p>
+<p align="center"><b>Live intel and combat alerts for EVE Online.</b> Check watched gates, see fresh combat cues, and catch pilot deadlines from a phone or second screen.</p>
 
 <p align="center"><i>Fan-made, unofficial. Not affiliated with or endorsed by CCP Games.</i></p>
 
@@ -10,33 +10,27 @@
 
 1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases). Unzip it and run `eve-board-computer.exe` on Windows.
 2. Open **Characters**, select **Log in to EVE**, and approve in your browser. The app downloads EVE's static data on first start.
-3. In EVE, enable combat and chat logging for Fight and intel channels. Set your intel channels and watch radius from **Alerts** on the PC.
+3. In EVE, enable combat and chat logging. Set your intel channels and watch radius from **Alerts** on the PC.
 4. On the PC, open **Settings → Phone** and select **Enable dashboard**. Scan the QR code from a device on the same network or Tailscale. The tray icon opens the PC window.
 
 ## On your phone or second screen
 
 | View | What you can do |
 |---|---|
-| **Now** | See urgent alerts, orders that need attention, and contract watch notices. |
-| **Fight** | See the live verdict, tackle and estimated tank. Set armor or repairer state under **Tank estimate**. Open **Mission planner** and select **Track mission** to arm the wave tracker. Mission links fill in the form. |
-| **Alerts** | Browse and filter alert history by type and priority. |
-| **Intel** | Check nearby camps and gangs, analyse Local or d-scan, or check a route. |
-| **Contracts** | Search for deals, review what is included and how it was valued, and save a watch. Select **Open in EVE**, then **Confirm** while logged into the game. |
-| **Pilot** | Check your skills, wallet, orders, industry, planets, ships, opportunities and history. |
-| **Settings** | Change monitoring, alert priorities and delivery. Pairing, optional audio and data downloads are managed on the PC. |
+| **Now** | Follow your pilot and system, check combat-log coverage, and see the latest tackle attempt or player contact alongside the armed mission trigger or watched gate. |
+| **Intel** | Check the watched route, nearby camps and gangs, and timestamped Local and d-scan results analyzed on the PC. Tap a report for gate side and evidence, or expand **Killfeed** for coverage. |
+| **Inbox** | Check your followed pilot's deadlines, contract watch matches, last significant fight, and event history. |
 
 <p align="center">
-  <img src="docs/images/web-now.png" width="200" alt="Now with urgent alerts, attention items and contract watch notices">
-  <img src="docs/images/web-fight.png" width="200" alt="Fight with verdict, tackle, tank estimate and tracked mission">
-  <img src="docs/images/web-alerts.png" width="200" alt="Alert history and filters">
-  <img src="docs/images/web-intel.png" width="200" alt="Intel with nearby camps and an approaching gang">
-  <img src="docs/images/web-contracts.png" width="200" alt="Contract search, watch and valuation">
+  <img src="docs/images/web-now.png" width="200" alt="Now showing the pilot, a fresh scram attempt, and the next watched gate">
+  <img src="docs/images/web-intel.png" width="200" alt="Intel showing a watched route, nearby threats, and PC scans">
+  <img src="docs/images/web-inbox.png" width="200" alt="Inbox showing pilot deadlines, contract matches, and the last fight">
 </p>
 <p align="center"><i>Phone pages with sample data.</i></p>
 
 ### Routes
 
-**Intel → Route check** assesses a route on demand. Live gate warnings follow a route whose destination was set through EVE Board Computer's Claude integration. The app checks the next three systems while your jumps follow that route. Routes set directly in EVE are outside the route watch. Nearby kill and intel alerts continue to display separately.
+Set your destination through EVE Board Computer's Claude integration to start the live route watch. **Intel** shows the next three systems and their gate reports while your jumps follow the route.
 
 ## Optional Claude integration
 

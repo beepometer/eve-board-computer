@@ -46,6 +46,8 @@ public sealed partial class FightState
 
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
+    internal sealed record CombatCue(string Kind, string Source, string? Ship, DateTime At, DateTime Expires);
+    internal sealed record MissionTrigger(string Mission, string Trigger);
     public sealed record Call(int Priority, string Text, string Speech, string Why)
     {
         /// <summary>Which rule made the call ("fight.tackle", "fight.kill_order", "fight.range"…), for the event journal.</summary>
@@ -60,6 +62,7 @@ public sealed partial class FightState
     private const int Window = 10;                       // seconds for damage rates
     private static readonly TimeSpan FightGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan TackleHold = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan ContactHold = TimeSpan.FromSeconds(30);
     private static readonly HashSet<string> WeakHits = new(StringComparer.OrdinalIgnoreCase) { "Glances Off", "Grazes", "Barely Scratches", "Lightly Hits" };
 
     private readonly List<(DateTime Time, long Amount, string Who)> _in = [];
@@ -68,6 +71,27 @@ public sealed partial class FightState
     private readonly Dictionary<string, Attacker> _attackers = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Kind, string Source), DateTime> _tackle = [];
     private readonly List<double> _lagSeconds = [];
+    private CombatCue? _playerContact;
+    private DateTime _cueSince;
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal void ClearLiveCue(DateTime since) => _cueSince = since;
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal (CombatCue? Cue, MissionTrigger? Mission) Live(DateTime now)
+    {
+        var tackle = TacklesOn(now).Where(t => t.Kind is "scram" or "point" && Current(t.LastSeen))
+            .OrderByDescending(t => t.Kind == "scram").ThenByDescending(t => t.LastSeen).FirstOrDefault();
+        var cue = tackle is { } t
+            ? new CombatCue(t.Kind, t.Source, _attackers.GetValueOrDefault(t.Source)?.Ship, t.LastSeen, t.LastSeen + TackleHold)
+            : _playerContact is { } p && Current(p.At) && now < p.Expires ? p : null;
+        var mission = MissionTitle is { } title && _mission is { } waves && _missionWave < waves.Count
+            && !string.IsNullOrWhiteSpace(waves[_missionWave].TriggerName)
+            ? new MissionTrigger(title, waves[_missionWave].TriggerName!) : null;
+        return (cue, mission);
+
+        bool Current(DateTime at) => at >= _cueSince && at <= now;
+    }
 
     // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
     private DateTime? _anchorTime;
@@ -300,6 +324,7 @@ public sealed partial class FightState
     private void StartFight(DateTime time)
     {
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
+        _playerContact = null;
         Started = time;
         _verdict = _pending = Verdict.Idle;
         _tackledLosingSaid = false;
@@ -344,6 +369,8 @@ public sealed partial class FightState
             Damage = a.Damage + amount, LastHit = time, Ship = a.Ship ?? ship,
             Hits = a.Hits + (counts && !miss ? 1 : 0), Misses = a.Misses + (miss ? 1 : 0)
         };
+        if (player && counts && (_playerContact is null || time >= _playerContact.At))
+            _playerContact = new CombatCue("contact", who, ship, time, time + ContactHold);
         if (isNew && player)
             PlayerSeen?.Invoke(who, ship);
         if (isNew && player)
@@ -784,7 +811,7 @@ public sealed partial class FightState
         return $"{(verdict is null ? "" : verdict + ". ")}{armor}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
     }
 
-    /// <summary>For the phone: everything the fight screen shows.</summary>
+    /// <summary>Fight evidence and model estimates for tools and review.</summary>
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
     public object Snapshot(DateTime now)
     {

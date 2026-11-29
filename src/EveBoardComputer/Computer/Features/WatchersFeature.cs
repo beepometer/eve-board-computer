@@ -33,6 +33,24 @@ public sealed class WatchersFeature : IBoardFeature
 
     private readonly TimeProvider _time;
 
+    internal sealed record Deadline(string Kind, DateTime? At, int? Count = null);
+    internal sealed record DeadlineCheck(long PilotId, DateTime At, IReadOnlyList<Deadline> Items, bool Partial = false);
+    private volatile DeadlineCheck? _deadlines;
+    private volatile DeadlineCheck? _extractors;
+
+    internal object PhoneDeadlines(long? pilotId)
+    {
+        var deadlines = _deadlines is { } d && d.PilotId == pilotId ? d : null;
+        var extractors = _extractors is { } e && e.PilotId == pilotId ? e : null;
+        return new
+        {
+            Checked = deadlines?.At, Partial = deadlines?.Partial == true,
+            Items = (deadlines?.Items ?? []).Concat(extractors?.Items ?? [])
+                .Where(x => x.Kind != "extractor" || x.At > Now)
+                .OrderBy(x => x.At ?? DateTime.MinValue).ToList()
+        };
+    }
+
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
@@ -139,7 +157,8 @@ public sealed class WatchersFeature : IBoardFeature
         string Name(long id) => sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
 
         // Skill queue
-        var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop) ?? [];
+        var queueRead = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop);
+        var queue = queueRead ?? [];
         var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
         if (Now - _queueWarned > TimeSpan.FromHours(12))
         {
@@ -157,12 +176,27 @@ public sealed class WatchersFeature : IBoardFeature
         }
 
         // Industry jobs finished
-        var jobs = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop) ?? [];
+        var jobsRead = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop);
+        var jobs = jobsRead ?? [];
         foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= Now))
             if (_seenJobs.Add(j.JobId) && !first)
                 _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
                     facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
+
+        var deadlines = new List<Deadline>();
+        if (queueRead is not null)
+        {
+            if (queue.Count == 0) deadlines.Add(new("queue_empty", null));
+            else if (end is null) deadlines.Add(new("training_paused", null));
+            else if (end <= Now.AddHours(24)) deadlines.Add(new("training", end));
+        }
+        var activeJobs = jobs.Where(j => j.Status == "active").ToList();
+        var ready = activeJobs.Count(j => j.EndDate <= now);
+        if (ready > 0) deadlines.Add(new("jobs_ready", null, ready));
+        if (activeJobs.Where(j => j.EndDate > now).MinBy(j => j.EndDate) is { } next)
+            deadlines.Add(new("job_due", next.EndDate));
+        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || jobsRead is null);
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
         List<NotificationRow> notes = [];
@@ -207,15 +241,20 @@ public sealed class WatchersFeature : IBoardFeature
         if (Cadence.JobDue(_planetsAt, now, Cadence.PlanetsEvery))
         {
             _planetsAt = now;
+            var extractors = new List<Deadline>();
             foreach (var p in await _me.GetAsync<List<PlanetRow>>(who, "planets", stop) ?? [])
             {
                 var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
                 foreach (var pin in detail?.Pins ?? [])
                     if (pin.ExpiryTime is { } exp && exp > Now && exp < Now.AddHours(2))
+                    {
+                        extractors.Add(new("extractor", exp));
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
                             key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
                             facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
+                    }
             }
+            _extractors = new DeadlineCheck(who.CharacterId, now, extractors);
         }
     }
 

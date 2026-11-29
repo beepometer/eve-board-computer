@@ -1,651 +1,323 @@
 "use strict";
-// EVE Board Computer: web control center. No framework, no build step; everything is built with
-// DOM calls (never innerHTML with data), so nothing from ESI or chat can inject markup.
 
-// ---------- helpers ----------
-const $ = (sel, root = document) => root.querySelector(sel);
-function h(tag, attrs, ...kids) {
+const $ = (selector, root = document) => root.querySelector(selector);
+
+function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "value") el.value = v;
-    else if (k === "checked") el.checked = !!v;
-    else el.setAttribute(k, v === true ? "" : v);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value != null && value !== false) el.setAttribute(key, value === true ? "" : value);
   }
-  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  for (const child of children.flat(Infinity))
+    if (child != null && child !== false) el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   return el;
 }
-const human = k => String(k).replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase());
-const fmtNum = n => Math.abs(n) >= 1e4 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
-function ago(t) {
-  const s = (Date.now() - new Date(t).getTime()) / 1000;
-  return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : new Date(t).toLocaleDateString();
-}
-function toast(text, bad) {
-  const t = h("div", { class: "toast" + (bad ? " bad" : "") }, text);
-  $("#toasts").append(t);
-  setTimeout(() => t.remove(), bad ? 6000 : 3500);
-}
-const loading = (text = "Loading…") => h("div", { class: "loading" }, h("span", { class: "spin" }), text);
-/** Arguments after the page in the address, for links and bookmarks: #contracts?want=Confessor, #fight?mission=The%20Blockade&level=4. */
-const hashArgs = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
-// ---------- API ----------
+const row = (title, meta, detail) => h("div", { class: "item" },
+  h("div", { class: "row" }, h("strong", {}, title), meta), detail);
+const muted = text => h("p", { class: "dim" }, text);
+const badge = (text, tone) => h("span", { class: `badge ${tone || ""}` }, text);
+const section = (title, ...children) => h("section", { class: "card" }, h("h2", {}, title), children);
+const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+const clock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
+const isk = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const titleCase = text => text ? text[0].toUpperCase() + text.slice(1) : "";
+
+function time(at, includeDate = false) {
+  if (!at) return null;
+  const value = new Date(at);
+  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "") + clock.format(value) + " UTC");
+}
+
+function age(at, now = Date.now()) {
+  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  return `${Math.floor(seconds / 3600)}h ago`;
+}
+
+function details(key, label, ...children) {
+  return h("details", { "data-key": key }, h("summary", {}, label), h("div", { class: "expanded" }, children));
+}
+
 class Unauthorized extends Error {}
 async function api(path, body) {
-  const res = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  const response = await fetch(path, body === undefined ? { cache: "no-store" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
   });
-  if (res.status === 401) throw new Unauthorized();
-  const type = res.headers.get("content-type") || "";
-  const data = type.includes("json") ? await res.json() : await res.text();
-  if (!res.ok) throw new Error(data && data.error ? data.error : typeof data === "string" ? data : res.statusText);
-  return data;
-}
-/** Run a board-computer tool; the answer is JSON or plain text. */
-const tool = (name, args = {}) => api("/api/tool/" + name, { args });
-
-// ---------- generic rendering of tool answers ----------
-function render(v, depth = 0) {
-  if (v == null) return h("span", { class: "dim" }, "—");
-  if (typeof v === "string") {
-    if (/^https?:\/\//.test(v)) return h("a", { href: v, target: "_blank", rel: "noopener" }, v.replace(/^https?:\/\//, "").slice(0, 60));
-    return v.includes("\n") ? h("pre", { class: "text" }, v) : h("span", {}, v);
-  }
-  if (typeof v === "number") return h("span", { class: "num" }, fmtNum(v));
-  if (typeof v === "boolean") return h("span", { class: v ? "good" : "dim" }, v ? "yes" : "no");
-  if (Array.isArray(v)) {
-    if (v.length === 0) return h("span", { class: "dim" }, "none");
-    if (v.every(x => x == null || typeof x !== "object")) return h("div", { class: "chips" }, v.map(x => h("span", { class: "chip" }, x == null ? "—" : typeof x === "number" ? fmtNum(x) : String(x))));
-    const flat = v.every(x => x && typeof x === "object" && !Array.isArray(x) && Object.values(x).every(y => y == null || typeof y !== "object"));
-    const keys = flat ? [...new Set(v.flatMap(Object.keys))] : [];
-    if (flat && keys.length <= 7 && window.innerWidth > 640) {
-      return h("div", { class: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, keys.map(k => h("th", {}, human(k))))),
-        h("tbody", {}, v.map(row => h("tr", {}, keys.map(k => h("td", {}, render(row[k], depth + 1))))))));
-    }
-    return h("div", { class: "items" }, v.slice(0, 200).map(x => h("div", { class: "item" }, render(x, depth + 1))));
-  }
-  const entries = Object.entries(v).filter(([, x]) => x != null);
-  return h("div", { class: "kv" }, entries.map(([k, x]) => {
-    const nested = x && typeof x === "object" && (Array.isArray(x) ? x.some(y => y && typeof y === "object") || x.length > 12 : Object.keys(x).length > 0);
-    if (nested && depth >= 1) return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, h("details", {}, h("summary", {}, Array.isArray(x) ? `${x.length} items` : "Details"), render(x, depth + 1)))];
-    return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, render(x, depth + 1))];
-  }));
-}
-/** A card that runs a tool and renders the answer. */
-function toolCard(title, name, args, opts = {}) {
-  const body = h("div", {}, loading());
-  const run = async () => {
-    body.replaceChildren(loading());
-    try {
-      const data = await tool(name, args);
-      body.replaceChildren(opts.view ? opts.view(data) : render(data));
-      if (opts.cacheKey) sessionStorage.setItem(opts.cacheKey, JSON.stringify({ t: Date.now(), data }));
-    } catch (e) { handle(e, body); }
-  };
-  const cached = opts.cacheKey && JSON.parse(sessionStorage.getItem(opts.cacheKey) || "null");
-  if (cached && Date.now() - cached.t < (opts.maxAge || 300000)) body.replaceChildren(opts.view ? opts.view(cached.data) : render(cached.data));
-  else run();
-  return h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, title), h("button", { class: "btn small", onclick: run }, "Refresh")), body);
-}
-function handle(e, into) {
-  if (e instanceof Unauthorized) return showPair();
-  const msg = h("p", { class: "bad" }, e.message || String(e));
-  if (into) into.replaceChildren(msg); else toast(e.message || String(e), true);
-}
-/** A button that asks for a second tap before an in-game action. */
-function confirmButton(label, action) {
-  let armed = null;
-  const b = h("button", { class: "btn small" }, label);
-  const result = h("div", { "aria-live": "polite" });
-  b.addEventListener("click", async () => {
-    if (!armed) {
-      result.replaceChildren();
-      b.textContent = "Confirm";
-      b.classList.add("primary");
-      armed = setTimeout(() => { armed = null; b.textContent = label; b.classList.remove("primary"); }, 4000);
-      return;
-    }
-    clearTimeout(armed); armed = null;
-    b.disabled = true; b.textContent = "Sending…";
-    try {
-      const reply = await action();
-      if (reply?.opened !== "contract") throw new Error("EVE did not acknowledge the request.");
-      result.replaceChildren(h("span", { class: "good" }, "EVE accepted the request."));
-    } catch (e) { handle(e, result); }
-    b.disabled = false; b.textContent = label; b.classList.remove("primary");
-  });
-  return [b, result];
+  if (response.status === 401) throw new Unauthorized();
+  if (!response.ok) throw new Error("Request failed");
+  if (response.status !== 204) return response.json();
 }
 
-// ---------- live state ----------
-const state = { status: null, statusListeners: new Set(), config: null, listeners: new Set(), fight: null, fightListeners: new Set() };
-function alertEl(a, fresh) {
-  const contracts = a.RuleId?.startsWith("contract.");
-  const orders = a.Kind === "market" && !contracts;
-  return h("div", { class: `alert p${a.Priority}${fresh ? " fresh" : ""}` },
-    h("div", { class: "meta" }, h("span", {}, contracts ? "Contract watch" : human(a.Kind)), h("span", {}, ago(a.Time)),
-      a.Priority >= 2 ? h("span", { class: "bad" }, "Urgent") : null),
-    h("div", { class: "text" }, a.Text, " ",
-      contracts ? h("a", { href: "#contracts" }, "Contracts") :
-      orders ? h("a", { href: "#pilot?tab=orders" }, "Orders") :
-      a.Url ? h("a", { href: a.Url, target: "_blank", rel: "noopener" }, a.Kind === "kill" ? "Open kill" : "Details") : null));
-}
-function setStatus(s) {
-  state.status = s;
-  $("#who").textContent = !s ? "Disconnected" : s.Character ? `${s.Character} · ${s.System || "?"}` : "No character";
-  $("#dot").className = !s ? "dot" : s.Online ? "dot on" : "dot off";
-  state.statusListeners.forEach(fn => fn(s));
-}
+const views = { now: drawNow, intel: drawIntel, inbox: drawInbox };
+let activeView;
+let status;
+let statusReceived;
 let events;
+let pairing = false;
+let previousPanel;
+
+function setConnection(label, tone) {
+  const connection = $("#connection");
+  connection.hidden = false;
+  connection.className = `connection ${tone || ""}`;
+  const name = $("#connection-label");
+  if (name.textContent !== label) name.textContent = label;
+}
+
+function acceptStatus(next) {
+  const contextChanged = status?.Character !== next.Character || status?.System !== next.System
+    || status?.Enabled !== next.Enabled;
+  status = next;
+  statusReceived = performance.now();
+  setConnection(next.Active ? "Connected" : "Host inactive", next.Active ? "good" : "warn");
+  if (activeView === "now") updateNow();
+  else if (contextChanged && activeView !== undefined) refreshPanel();
+}
+
+function disconnect() {
+  status = null;
+  setConnection("Disconnected", "bad");
+  if (activeView === "now") updateNow();
+}
+
 function connectEvents() {
   events?.close();
   events = new EventSource("/api/events");
-  events.addEventListener("alert", ev => {
-    const a = JSON.parse(ev.data);
-    if (a.Priority >= 2) { toast(a.Text, true); navigator.vibrate?.([120, 60, 120]); }
-    state.listeners.forEach(f => f(a));
+  events.addEventListener("status", event => acceptStatus(JSON.parse(event.data)));
+  events.addEventListener("alert", event => {
+    const alert = JSON.parse(event.data);
+    if (activeView === "inbox" && (alert.Kind === "debrief" || alert.RuleId?.startsWith("contract."))) refreshPanel();
   });
-  events.addEventListener("status", ev => setStatus(JSON.parse(ev.data)));
-  events.addEventListener("fight", ev => {
-    const f = JSON.parse(ev.data);
-    const starting = !state.fight || !state.fight.active;
-    state.fight = f;
-    state.fightListeners.forEach(fn => fn(f));
-    // A fight starting pulls the Now to Fight
-    if (starting && f.active && (location.hash || "#now") === "#now") location.hash = "#fight";
-  });
-  events.addEventListener("config", () => { state.config = null; });
-  events.onerror = () => setStatus(null);
-}
-async function refreshStatus() { setStatus(await api("/api/status")); }
-
-// ---------- pages ----------
-const pages = {};
-
-pages.now = main => {
-  const alerts = liveAlerts(300, [
-    { title: "Urgent alerts", limit: 3, filter: a => a.Priority >= 2, history: true },
-    { title: "Contract watch", limit: 2, filter: a => a.RuleId?.startsWith("contract."), hideEmpty: true }
-  ]);
-  const [urgent, watch] = alerts.cards;
-  const notices = h("section", { class: "card", hidden: true });
-  const drawStatus = s => {
-    const items = [];
-    if (s?.Setup) items.push(h("p", { class: "warn" }, s.Setup));
-    if (!s?.Active) items.push(h("p", { class: "warn" }, "Start EVE Board Computer on the PC."));
-    else if (!s.Enabled) items.push(h("p", { class: "warn" }, "Alerts paused. ", h("a", { href: "#settings" }, "Settings")));
-    if (s && !s.Character) items.push(h("p", {}, "Log in from Characters on the PC."));
-    notices.hidden = !items.length;
-    notices.replaceChildren(h("h2", {}, "Board computer"), ...items);
-  };
-  drawStatus(state.status);
-  state.statusListeners.add(drawStatus);
-  main.dispose = () => { alerts.dispose(); state.statusListeners.delete(drawStatus); };
-  main.append(h("h1", {}, "Now"), h("div", { class: "grid" }, urgent, notices,
-    toolCard("Needs attention", "eve_briefing", {}, { cacheKey: "attention", view: briefingView }),
-    watch));
-};
-
-function briefingView(d) {
-  const items = [];
-  const unavailable = d.unavailable || [];
-  const training = d.training;
-  const link = (name, href) => h("a", { href }, name);
-  if (d.market?.undercut_or_outbid) items.push([`${d.market.undercut_or_outbid} ${d.market.undercut_or_outbid === 1 ? "order" : "orders"} undercut or outbid · `, link("Orders", "#pilot?tab=orders")]);
-  if (training && !unavailable.some(s => s.startsWith("queue:"))) {
-    if (!training.queue_length) items.push(["Skill queue empty · ", link("Skills", "#pilot?tab=skills")]);
-    else if (training.paused) items.push([`${d.clone === "Alpha" ? "Training stalled · Omega required" : "Training paused"} · `, link("Skills", "#pilot?tab=skills")]);
-    else if (training.queue_ends && new Date(training.queue_ends) - Date.now() < 86400000)
-      items.push([`Queue ends ${new Date(training.queue_ends).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC · `, link("Skills", "#pilot?tab=skills")]);
-  }
-  if (training?.unallocated_sp) items.push([`${fmtNum(training.unallocated_sp)} unallocated SP · `, link("Skills", "#pilot?tab=skills")]);
-  if (d.industry?.ready) items.push([`${d.industry.ready} jobs ready · `, link("Industry", "#pilot?tab=industry")]);
-  if (d.contracts?.assigned_to_you) items.push(`${d.contracts.assigned_to_you} contracts waiting in EVE`);
-  if (d.important_notifications?.length) items.push([`${d.important_notifications.length} important notifications · `, link("Alerts", "#alerts?kind=notification")]);
-  return h("div", {},
-    items.length ? h("ul", { class: "briefing" }, items.map(item => h("li", {}, item)))
-      : h("div", { class: "empty" }, unavailable.length ? "Briefing incomplete" : "Nothing pending"),
-    unavailable.length ? h("details", {}, h("summary", {}, "Unavailable"), h("ul", {}, unavailable.map(s => h("li", { class: "warn" }, s)))) : null);
-}
-
-function liveAlerts(count, views) {
-  let items = [], disposed = false, loaded = false;
-  const error = h("div", {});
-  const cards = views.map(({ title, limit, filter, history, hideEmpty }) => {
-    const list = h("div", { class: "alerts" }, loading());
-    const card = h("section", { class: "card", hidden: hideEmpty }, title ? h("div", { class: "card-head" }, h("h2", {}, title),
-      history ? h("a", { href: "#alerts", class: "btn small" }, "History") : null) : null, list);
-    return {
-      card,
-      draw(fresh) {
-        const shown = items.filter(filter).slice(-limit).reverse();
-        list.replaceChildren(...(shown.length ? shown.map(a => alertEl(a, a === fresh))
-          : [loaded ? h("div", { class: "empty" }, "No alerts yet") : loading()]));
-        card.hidden = !!hideEmpty && !shown.length;
-      }
-    };
-  });
-  cards[0].card.append(error);
-  const fill = fresh => cards.forEach(view => view.draw(fresh));
-  const on = a => {
-    items.push(a);
-    if (items.length > count) items.shift();
-    fill(a);
-  };
-  state.listeners.add(on);
-  api("/api/alerts?count=" + count).then(history => {
-    if (disposed) return;
-    const received = new Set(items.map(a => JSON.stringify(a)));
-    items = history.filter(a => !received.has(JSON.stringify(a))).concat(items).slice(-count);
-    loaded = true;
-    fill();
-  }).catch(e => {
-    if (disposed) return;
-    loaded = true;
-    fill();
-    handle(e, error);
-  });
-  return {
-    cards: cards.map(view => view.card),
-    refreshFilter: () => fill(),
-    dispose: () => { disposed = true; state.listeners.delete(on); }
-  };
-}
-
-// ---------- fight ----------
-const VERDICT = {
-  idle: ["QUIET", "v-idle"], unknown: ["TANK UNKNOWN", "v-idle"], holding: ["HOLDING", "v-hold"], thinning: ["LOSING · PLAN EXIT", "v-thin"],
-  leave: ["WARP OUT NOW", "v-leave"], tackled: ["TACKLED", "v-tackle"]
-};
-function band(label, b) {
-  if (!b || b.mid == null) return h("div", { class: "layer" }, h("span", { class: "lname" }, label), h("span", { class: "dim" }, "unknown"));
-  const low = b.low ?? 0, high = b.high ?? low, mid = b.mid ?? low;
-  return h("div", { class: "layer" },
-    h("span", { class: "lname" }, label),
-    h("div", { class: "bar" },
-      h("div", { class: "fill-band", style: `left:${low}%;width:${Math.max(1, high - low)}%` }),
-      h("div", { class: "fill", style: `width:${low}%` }),
-      h("div", { class: "mid", style: `left:${mid}%` })),
-    h("span", { class: "num pct" }, high - low >= 10 ? `${low}–${high}%` : `${mid}%`));
-}
-pages.fight = async main => {
-  const verdict = h("div", {}, loading());
-  const tank = h("div", {});
-  const mission = h("section", { class: "card", hidden: true });
-  const attackers = h("section", { class: "card", hidden: true });
-  const rationale = h("div", {});
-  const details = h("details", { hidden: true }, h("summary", {}, "Combat details"), rationale);
-  const errors = h("div", { "aria-live": "polite" });
-  let wasActive, liveVersion = 0, snapshotRequest = 0, settingTank = false;
-  const update = f => {
-    if (current !== main) return;
-    state.fight = f;
-    if (f.active && !wasActive) planner.open = false;
-    else if (wasActive == null) planner.open = true;
-    wasActive = f.active;
-
-    const [label, cls] = VERDICT[f.active ? f.verdict : "idle"] || VERDICT.idle;
-    // A leave or tackle warning takes precedence over the PvP colour.
-    const player = f.active && f.attackers?.some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
-    const exit = f.verdict === "tackled" ? " · Warp blocked" : f.exit_s == null ? "" : ` · Exit ~${f.exit_s}s`;
-    verdict.replaceChildren(h("section", { class: `card verdict ${player ? "v-player" : cls}` },
-      h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
-      f.active ? h("div", { class: "vsub" }, f.ship || "Ship unknown",
-        f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · Tank gone" : ` · Tank ~${f.time_to_hull_s}s`,
-        exit) : null,
-      f.active && f.tackle?.length ? h("div", { class: "chips tackle" }, f.tackle.map(t =>
-        h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") },
-          `${t.Kind.toUpperCase()} · ${t.Source}`))) : null));
-
-    tankCard.hidden = !f.active;
-    const hasBaseline = f.hp?.since_s != null;
-    tank.replaceChildren(
-      h("div", { class: "card-head" }, h("h2", {}, "Estimated tank"),
-        hasBaseline ? h("span", { class: "dim small" }, f.hp.source, ` · ${f.hp.since_s}s ago`) : null),
-      ...(hasBaseline ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)]
-        : [h("p", { class: "dim" }, "Waiting for current fit")]),
-      h("div", { class: "chips" },
-        h("span", { class: "chip bad" }, `In ${f.incoming_dps} DPS`),
-        h("span", { class: "chip good" }, `Repairs ${f.repairs_per_s == null ? "—" : f.repairs_per_s + "/s"}`),
-        h("span", { class: "chip" }, `Out ${f.outgoing_dps} DPS`),
-        f.capacitor ? h("span", { class: "chip " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
-          `${f.capacitor.empty_in_s == null ? `Capacitor ${f.capacitor.pct}%` : `Capacitor empty in ${f.capacitor.empty_in_s}s · ${f.capacitor.pct}%`}`) : null));
-    repairer.value = f.repairer === "on" || f.repairer === "off" ? f.repairer : "unknown";
-
-    mission.hidden = !f.mission;
-    mission.replaceChildren(f.mission ? h("h2", {}, "Tracked mission") : "",
-      f.mission ? h("div", {}, f.mission.title) : "",
-      f.mission?.next_wave ? h("div", { class: "dim" }, `Next wave · ${f.mission.next_wave}`) : "");
-
-    attackers.hidden = !f.active;
-    attackers.replaceChildren(...[h("h2", {}, "Attackers"),
-      f.attackers?.length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
-        h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Label || a.Name),
-        a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
-        a.Name === f.target ? h("span", { class: "chip good" }, "Target") : null,
-        h("span", { class: "spacer" }),
-        h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "No attackers logged"),
-      f.hit_quality ? h("p", { class: "dim" }, `Shots · ${f.hit_quality.weak_pct}% weak · ${f.hit_quality.miss_pct}% missed`) : null,
-      f.kill_order?.length ? h("div", {}, h("div", { class: "section-title" }, "Kill order"),
-        h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
-    ].filter(Boolean));
-    details.hidden = !f.active || (!f.why && f.log_delay_s == null && !f.kills?.length);
-    rationale.replaceChildren(...[
-      f.why ? h("p", {}, f.why) : null,
-      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null,
-      f.log_delay_s != null ? h("p", { class: "dim small" }, `Estimated combat log delay · ${f.log_delay_s.toFixed(1)} s`) : null
-    ].filter(Boolean));
-  };
-  const refresh = async () => {
-    const request = ++snapshotRequest, version = liveVersion;
-    const f = await api("/api/fight");
-    if (request === snapshotRequest && version === liveVersion) update(f);
-  };
-  const setTank = async (path, args) => {
-    if (settingTank) return;
-    settingTank = repairer.disabled = true;
-    errors.replaceChildren();
+  events.onerror = async () => {
+    const stream = events;
+    disconnect();
     try {
-      const f = await api(path, args);
-      ++snapshotRequest;
-      update(f);
-    } catch (e) { if (current === main) handle(e, errors); }
-    finally { settingTank = repairer.disabled = false; }
+      const snapshot = await api("/api/status");
+      if (events === stream && events.readyState !== EventSource.OPEN) acceptStatus(snapshot);
+    } catch (error) {
+      if (events === stream && error instanceof Unauthorized) showPair();
+    }
   };
-  const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
-    h("button", { class: "btn", "aria-label": `Set armor to ${p}%`, onclick: () => setTank("/api/fight/anchor", { layer: "armor", pct: p }) }, `${p}%`)));
-  const repairer = h("select", { onchange: async () => {
-    await setTank("/api/fight/repairer", { on: repairer.value === "on" });
-    const reported = state.fight?.repairer;
-    repairer.value = reported === "on" || reported === "off" ? reported : "unknown";
-  } }, h("option", { value: "unknown", disabled: true }, "Unknown"), h("option", { value: "on" }, "On"), h("option", { value: "off" }, "Off"));
-  const controls = h("details", {}, h("summary", {}, "Set armor or repairer"),
-    h("div", { class: "section-title" }, "Set armor %"), pad, h("label", { class: "field" }, "Repairer", repairer), errors);
-  const tankCard = h("section", { class: "card fight-tank", hidden: true }, tank, controls);
-  const planner = missionCard(hashArgs(), refresh);
-  main.append(h("h1", {}, "Fight"), h("div", { class: "grid" }, verdict, tankCard, mission, attackers, details, planner));
-  const on = f => { ++liveVersion; update(f); };
-  state.fightListeners.add(on);
-  main.dispose = () => state.fightListeners.delete(on);
-  // A previous visit may have left an old fight in memory, particularly with the stream disconnected.
-  try { await refresh(); }
-  catch (e) { if (current === main && !liveVersion) handle(e, verdict); }
-};
-
-/** A mission link fills the form. Tracking changes only on submit or Clear. */
-function missionCard(args, refresh) {
-  const name = h("input", { placeholder: "Mission", "aria-label": "Mission name", required: true });
-  const level = h("select", { "aria-label": "Mission level" }, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
-  const faction = h("input", { placeholder: "Faction (optional)", "aria-label": "Faction" });
-  const out = h("div", {});
-  const show = plan => {
-    if (plan.error) return out.replaceChildren(h("p", { class: "bad" }, plan.error));
-    out.replaceChildren(
-      h("p", {}, h("strong", {}, plan.mission), " · ", h("a", { href: plan.source, target: "_blank", rel: "noopener" }, "EVE University"),
-        plan.blitz ? h("span", { class: "dim" }, ` · blitz: ${plan.blitz}`) : null),
-      h("p", { class: "dim" }, `Fit estimate · ${fmtNum(plan.your_fit.ehp_vs_this_mission)} EHP · ${plan.your_fit.repairs_ehp_per_s} repairs/s · ${plan.your_fit.dps} DPS`),
-      h("p", { class: "warn" }, plan.most_likely_trouble),
-      h("div", { class: "items" }, plan.waves.map(w => h("div", { class: "item" },
-        h("div", { class: "row" }, h("strong", {}, [w.pocket, w.wave].filter(Boolean).join(" · ")), h("span", { class: "spacer" }),
-          h("span", { class: w.verdict.startsWith("dangerous") ? "bad" : w.verdict.startsWith("tight") ? "warn" : "good" }, w.verdict)),
-        h("div", { class: "dim small" }, `In ~${w.incoming_dps_paper} DPS · Tank ${w.tank_lasts_s == null ? "holds" : `~${w.tank_lasts_s}s`} · Clear ${w.clear_s == null ? "unknown" : `~${w.clear_s}s`}`),
-        h("div", { class: "small" }, w.npcs.join(", ")),
-        w.trigger ? h("div", { class: "warn small" }, `Trigger · ${w.trigger}`) : null,
-        w.ewar?.length ? h("div", { class: "warn small" }, "EWAR: " + w.ewar.join("; ")) : null,
-        w.kill_order?.length ? h("div", { class: "small" }, "Kill order: " + w.kill_order.join(" → ")) : null))),
-      h("p", { class: "dim small" }, plan.note));
-  };
-  const plan = async () => {
-    const mission = name.value.trim();
-    if (!mission) return handle(new Error("Enter a mission name."), errors);
-    out.replaceChildren(loading("Simulating mission…"));
-    await changeTracking(async () => show(await api("/api/mission", { name: mission, level: +level.value, faction: faction.value.trim() || null })));
-  };
-  const changeTracking = async action => {
-    track.disabled = clear.disabled = true;
-    errors.replaceChildren();
-    try { await action(); await refresh(); }
-    catch (e) { out.querySelector(".loading")?.remove(); handle(e, errors); }
-    finally { track.disabled = clear.disabled = false; }
-  };
-  if (args?.get("mission")) {
-    name.value = args.get("mission");
-    if (["1", "2", "3", "4", "5"].includes(args.get("level"))) level.value = args.get("level");
-    faction.value = args.get("faction") || "";
-  }
-  const errors = h("div", { "aria-live": "polite" });
-  const track = h("button", { class: "btn primary" }, "Track mission");
-  const clear = h("button", { class: "btn small", type: "button", onclick: () => changeTracking(async () => {
-    await api("/api/mission/clear", {});
-    out.replaceChildren();
-    toast("Tracking cleared.");
-  }) }, "Clear tracking");
-  return h("details", { class: "card mission-planner" }, h("summary", {}, "Mission planner"),
-    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(); } }, name, level, faction, track, clear),
-    errors, out);
 }
 
-pages.alerts = async main => {
-  const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets", "session", "briefing", "debrief", "status"];
-  const requested = hashArgs().get("kind");
-  let kind = kinds.includes(requested) ? requested : "all", minP = 0;
-  const box = liveAlerts(300, [{ limit: 300,
-    filter: a => (kind === "all" || a.Kind === kind) && a.Priority >= minP }]);
-  const type = h("select", { "aria-label": "Alert type", onchange: () => { kind = type.value; box.refreshFilter(); } },
-    kinds.map(k => h("option", { value: k, selected: k === kind }, k === "all" ? "All alert types" : human(k))));
-  const pr = h("select", { "aria-label": "Priority", onchange: () => { minP = +pr.value; box.refreshFilter(); } }, h("option", { value: 0 }, "All priorities"), h("option", { value: 1 }, "Notable and urgent"), h("option", { value: 2 }, "Urgent only"));
-  main.append(h("h1", {}, "Alerts"), h("div", { class: "row", style: "margin-bottom:10px" }, type, pr), ...box.cards);
-  main.dispose = box.dispose;
-};
+const cueTitles = { scram: "Scram attempt", point: "Warp disruption attempt", contact: "Player contact" };
+const combatLabels = { paused: "Monitoring paused", off: "Combat logs off", unavailable: "No combat log", monitoring: "Combat logs" };
 
-pages.intel = async main => {
-  const paste = h("textarea", { placeholder: "Local names, one per line, or d-scan", "aria-label": "Local or d-scan" });
-  const out = h("div", {});
-  const run = async () => {
-    const text = paste.value.trim();
-    if (!text) return;
-    const dscan = text.split("\n").some(l => l.includes("\t") && /\b(km|AU|m)\b|-$/.test(l));
-    out.replaceChildren(loading());
-    try { out.replaceChildren(render(dscan ? await tool("eve_dscan", { scan: text }) : await tool("eve_intel_pilots", { pilots: text }))); }
-    catch (e) { handle(e, out); }
-  };
-  const from = h("input", { placeholder: "From system", "aria-label": "From system", required: true }), to = h("input", { placeholder: "To system", "aria-label": "To system", required: true });
-  const route = h("div", {});
-  // Live threats first: on a phone they are what matters at a glance; the paste and route tools below
-  main.append(h("h1", {}, "Intel"),
-    threatsCard(),
-    h("div", { class: "grid two", style: "margin-top:12px" },
-      h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Local or d-scan"),
-        h("button", { class: "btn small", onclick: async () => { try { paste.value = await navigator.clipboard.readText(); } catch { toast("Paste into the field.", true); } } }, "Paste"),
-        h("button", { class: "btn small primary", onclick: run }, "Analyze")), paste, out),
-      h("section", { class: "card" }, h("h2", {}, "Route check"),
-        h("form", { class: "row", onsubmit: async e => {
-          e.preventDefault(); route.replaceChildren(loading("Checking the route…"));
-          try { route.replaceChildren(render(await tool("eve_route_danger", { origin: from.value, destination: to.value }))); } catch (er) { handle(er, route); }
-        } }, from, to, h("button", { class: "btn primary" }, "Check")), route)),
-    h("div", { style: "margin-top:12px" }, toolCard("Nearby activity", "eve_hot_systems", {}, { cacheKey: "hot", maxAge: 120000 })));
-};
-
-/** Camps and roaming gangs near you, from the live killfeed (refreshes every 30 s). */
-function threatsCard() {
-  const body = h("div", {}, loading());
-  const draw = t => {
-    const items = [];
-    for (const c of t.camps) items.push(h("div", { class: "item" },
-      h("div", { class: "row" }, h("strong", { class: c.verdict === "avoid" ? "bad" : "warn" }, c.verdict === "avoid" ? "CAMP" : "POSSIBLE CAMP"),
-        h("span", {}, `${c.gate} in ${c.system}`), h("span", { class: "spacer" }), h("span", { class: "dim" }, `${c.jumps} jumps · ${c.minutes_ago} min ago`)),
-      h("div", { class: "dim" }, `${c.kills} kills${c.pods ? `, ${c.pods} pods` : ""}, ${c.pilots} pilots${c.ships.length ? " · " + c.ships.join(", ") : ""} · Camp estimate ${Math.round(c.probability * 100)}%`),
-      c.why ? h("details", {}, h("summary", {}, "Evidence"), c.why) : null));
-    for (const g of t.gangs) items.push(h("div", { class: "item" },
-      h("div", { class: "row" }, h("strong", { class: g.closing ? "bad" : "warn" }, g.closing ? "CLOSING" : "GANG"),
-        h("span", {}, `${g.pilots} pilots · ${g.ships.join(", ") || "ships unknown"}`), h("span", { class: "spacer" }),
-        h("span", { class: "dim" }, `${g.jumps} jumps · ETA ${g.earliest_arrival_min < 1 ? "<1" : Math.ceil(g.earliest_arrival_min)} min`)),
-      h("div", { class: "dim small" }, `Trail: ${g.trail.join(" → ")} · last kill ${g.minutes_ago} min ago`)));
-    body.replaceChildren(...(items.length ? items : [h("div", { class: "empty" }, "No camps or gangs detected nearby")]));
-  };
-  const refresh = () => api("/api/threats").then(draw).catch(e => handle(e, body));
-  refresh();
-  const timer = setInterval(() => { if (!document.body.contains(body)) clearInterval(timer); else refresh(); }, 30000);
-  return h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Nearby threats"), h("button", { class: "btn small", onclick: refresh }, "Refresh")), body);
+function drawNow() {
+  const pilot = h("section", { class: "card pilot", id: "pilot" });
+  const cue = h("section", { class: "card cue", id: "cue", hidden: true });
+  const watch = h("section", { class: "card", id: "watch", hidden: true });
+  return [pilot, cue, watch];
 }
 
-pages.contracts = async main => {
-  const cfg = await getConfig();
-  const watch = h("input", { value: cfg.ContractWatch || "", placeholder: "Confessor, Imperial Navy Heat Sink" });
-  const disc = h("input", { type: "number", min: 0, max: 90, value: cfg.ContractMinDiscount });
-  const watchJumps = h("input", { type: "number", min: 0, max: 30, value: cfg.ContractJumps });
-  const maxPrice = h("input", { type: "number", min: 0, value: cfg.ContractMaxPrice });
-  const saveMsg = h("div", { "aria-live": "polite" });
-  const schedule = h("div", { class: "dim small" });
-  const updateSchedule = jumps => { schedule.textContent = `Every 30 min · within ${jumps} jumps · Jita and Amarr`; };
-  updateSchedule(cfg.ContractJumps);
-  const want = h("input", { placeholder: "Item (optional)", "aria-label": "Ship or item" });
-  const jumps = h("input", { type: "number", min: 0, max: 30, value: 10 });
-  const out = h("div", { class: "items" });
-  const search = async () => {
-    out.replaceChildren(loading("Scanning contracts…"));
-    try { showDeals(out, await tool("eve_contract_deals", { want: want.value, jumps: jumps.value })); } catch (e) { handle(e, out); }
-  };
-  main.append(h("h1", {}, "Contracts"),
-    h("div", { class: "grid two" },
-      h("section", { class: "card" },
-        h("form", { class: "row", onsubmit: e => { e.preventDefault(); search(); } },
-          want, h("label", { class: "field", style: "max-width:110px" }, "Jumps", jumps), h("button", { class: "btn primary" }, "Search"))),
-      h("section", { class: "card" }, h("h2", {}, "Watch list"),
-        h("form", { class: "row", onsubmit: async e => {
-          e.preventDefault();
-          try {
-            const saved = await saveConfig({ ContractWatch: watch.value.trim() || null, ContractMinDiscount: +disc.value,
-              ContractJumps: +watchJumps.value, ContractMaxPrice: maxPrice.value ? +maxPrice.value : null });
-            updateSchedule(saved.ContractJumps);
-            saveMsg.replaceChildren(h("span", { class: "good" }, "Watch saved."));
-          } catch (err) { handle(err, saveMsg); }
-        } }, h("label", { class: "field", style: "width:100%" }, "Ships and items (comma-separated)", watch),
-          h("label", { class: "field" }, "Minimum discount (%)", disc),
-          h("label", { class: "field" }, "Jumps", watchJumps),
-          h("label", { class: "field" }, "Or max price (ISK)", maxPrice),
-          h("button", { class: "btn" }, "Save watch")), schedule, saveMsg)),
-    h("div", { style: "margin-top:12px" }, out));
-  // #contracts?want=Confessor&jumps=5 searches at once (want= alone: the best deals)
-  const args = hashArgs();
-  if (args.has("want")) {
-    want.value = args.get("want");
-    if (args.get("jumps")) jumps.value = args.get("jumps");
-    search();
+function updateNow() {
+  const pilot = $("#pilot");
+  if (!pilot) return;
+  const current = status;
+  const key = JSON.stringify([current?.Character, current?.System, current?.Online, current?.Combat]);
+  if (pilot.dataset.key !== key) {
+    pilot.dataset.key = key;
+    pilot.replaceChildren(
+      h("div", { class: "row" }, h("h2", {}, current?.Character || (current ? "No pilot" : "PC offline")),
+        current?.Character ? badge(current.Online ? "In EVE" : "Pilot offline", current.Online ? "good" : "") : null),
+      current?.System ? h("p", { class: "location" }, h("span", { "aria-hidden": "true" }, "◎"), current.System) : null,
+      current?.Combat ? h("div", { class: `coverage ${current.Combat === "monitoring" ? "good" : "warn"}` }, combatLabels[current.Combat]) : null);
   }
-};
-function showDeals(out, data) {
-  if (typeof data === "string") return out.replaceChildren(h("p", { class: "bad" }, data));
-  const head = h("details", {}, h("summary", {}, "Coverage and valuation"),
-    h("p", {}, [data.from, data.coverage].filter(Boolean).join(" · ")),
-    data.prices ? h("p", {}, data.prices) : null,
-    data.notes?.map(note => h("p", { class: "warn" }, note)));
-  if (!data.results.length) return out.replaceChildren(head, h("div", { class: "empty" }, "No matching contracts"));
-  out.replaceChildren(head, ...data.results.map(d => {
-    const good = d.discount_pct != null && d.discount_pct >= 0;
-    const value = d.discount_pct == null ? "Parts value unavailable"
-      : `${Math.abs(d.discount_pct).toFixed(0)}% ${good ? "below" : "above"} parts value`;
-    const [open, result] = confirmButton("Open in EVE", () => api("/api/contracts/" + d.contract_id + "/open", { confirm: true }));
-    return h("section", { class: "card deal" },
-      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "value " + (good ? "good" : "bad") }, value), h("span", { class: "spacer" }), open),
-      result,
-      h("div", { class: "dim" }, `${d.where}${d.jumps != null ? ` · ${d.jumps} jumps` : ""} · ${d.security} sec · parts ${d.parts_value}`),
-      d.title ? h("div", {}, `“${d.title}”`) : null,
-      h("ul", {}, d.contains.map(c => h("li", {}, c)), d.more_lines ? h("li", { class: "dim" }, `+${d.more_lines} more`) : null),
-      d.instant_resale ? h("div", { class: "good" }, "Resale: " + d.instant_resale) : null,
-      d.warnings ? h("ul", { class: "warns" }, d.warnings.map(w => h("li", {}, w))) : null,
-      h("div", { class: "dim small" }, `Expires ${d.expires}`),
-      h("details", {}, h("summary", {}, "Details"), `Contract ${d.contract_id}`));
+
+  const ts = current ? Date.parse(current.At) + performance.now() - statusReceived : 0;
+  const item = current?.Cue;
+  const fresh = item && ts < Date.parse(item.Expires);
+  const cue = $("#cue");
+  cue.hidden = !fresh;
+  if (fresh) {
+    const key = JSON.stringify(item);
+    if (cue.dataset.key !== key) {
+      cue.dataset.key = key;
+      cue.classList.toggle("contact", item.Kind === "contact");
+      cue.replaceChildren(h("div", { class: "row" }, h("h2", {}, cueTitles[item.Kind]), h("time", { datetime: item.At, class: "time" })),
+        h("strong", { class: "cue-source" }, item.Source), item.Ship ? muted(item.Ship) : null);
+    }
+    $("time", cue).textContent = age(item.At, ts);
+  }
+
+  const watch = $("#watch");
+  const watchKey = JSON.stringify([current?.Mission, current?.Gate]);
+  if (watch.dataset.key === watchKey) return;
+  watch.dataset.key = watchKey;
+  watch.hidden = !current?.Mission && !current?.Gate;
+  if (current?.Mission) {
+    watch.replaceChildren(h("h2", {}, "Mission trigger"),
+      row(current.Mission.Trigger.replaceAll("|", " / "), null, muted(current.Mission.Mission)));
+  } else if (current?.Gate) {
+    watch.replaceChildren(h("a", { class: "watch-link row", href: "#intel" },
+      h("div", {}, h("h2", {}, "Next watched gate"), h("strong", {}, `${current.Gate} gate`)),
+      h("span", { "aria-hidden": "true" }, "›")));
+  }
+}
+
+const routeLabels = { watching: "Watching", off_route: "Off route", paused: "Paused", pending: "Awaiting position" };
+const threatLabels = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill" };
+
+function evidence(at, ...parts) {
+  return h("div", { class: "evidence" }, parts.filter(Boolean).map(part => h("p", {}, part)), time(at, true));
+}
+
+function routeSection(route, coverage) {
+  if (!route) return section("Watched route", muted("No route armed"));
+  const reports = route.Reports.map(r => {
+    const label = h("span", { class: "row" }, h("span", {}, r.Gate, h("small", {}, r.System, " · ", age(r.At))),
+      badge(threatLabels[r.Kind], r.Kind === "likely_camp" ? "bad" : "warn"));
+    return details(`route-${r.System}-${r.Gate}`, label, evidence(r.At,
+      `${titleCase(r.Side)} side · ${plural(r.Jumps, "jump")}`,
+      [plural(r.Kills, "kill"), plural(r.Pods, "pod"), plural(r.Pilots, "attacker")].join(" · "), titleCase(r.Evidence)));
+  });
+  return section("Watched route",
+    row(route.Destination, badge(routeLabels[route.State], route.State === "watching" ? "good" : "warn"),
+      route.JumpsLeft !== null ? muted(plural(route.JumpsLeft, "jump") + " left") : null),
+    route.State === "watching" && route.Ahead.length ? h("ol", { class: "route" }, route.Ahead.map(system => h("li", {}, system))) : null,
+    reports.length ? reports : route.State === "watching" && coverage?.State === "live" ? muted("No recent gate reports") : null);
+}
+
+function threatsSection(nearby, coverage) {
+  const camps = (nearby?.camps || []).slice(0, 5).map(c => details(`camp-${c.system}-${c.gate}`,
+    h("span", { class: "row" }, h("span", {}, c.system, h("small", {}, c.gate, " · ", age(c.last_seen))),
+      badge(c.probability >= 0.7 ? "Likely camp" : "Possible camp", c.probability >= 0.7 ? "bad" : "warn")),
+    evidence(c.last_seen, `${plural(c.jumps, "jump")} · ${plural(c.kills, "kill")} · ${plural(c.pods, "pod")}`,
+      c.ships.join(", "), titleCase(c.why))));
+  const gangs = (nearby?.gangs || []).slice(0, 5).map((g, i) => details(`gang-${g.last_system}-${i}`,
+    h("span", { class: "row" }, h("span", {}, g.last_system, h("small", {}, `${g.pilots} pilots · ${plural(g.jumps, "jump")} · ${age(g.last_seen)}`)),
+      badge(g.closing ? "Closing gang" : "Roaming gang", g.closing ? "warn" : "")),
+    evidence(g.last_seen, g.closing ? `Earliest arrival · ${g.earliest_arrival_min} min` : null,
+      g.ships.join(", "), g.trail.join(" → "))));
+  const labels = { live: "Live", off: "Off", unavailable: "Unavailable", gap: "Feed gap" };
+  return section("Nearby threats",
+    !camps.length && !gangs.length && coverage?.State === "live" ? muted("No recent threats") : null,
+    camps, gangs,
+    details("feed", h("span", { class: "row" }, h("span", {}, "Killfeed"), badge(labels[coverage?.State] || "Unavailable",
+      coverage?.State === "live" ? "good" : "warn")),
+    h("div", { class: "evidence" },
+      coverage?.From ? h("div", { class: "row" }, "Coverage since", time(coverage.From, true)) : null,
+      coverage?.Through ? h("div", { class: "row" }, "Last checked", time(coverage.Through, true)) : muted("No successful check"))));
+}
+
+function scanSection(scans) {
+  return section("PC scans", !scans.length ? muted("No scans") : scans.map(scan => {
+    const summary = row(scan.Kind, time(scan.At, true), muted([
+      scan.System, plural(scan.Count, scan.Kind === "Local" ? "pilot" : "ship"),
+      scan.Arrived == null ? null : `+${scan.Arrived} / −${scan.Left}`
+    ].filter(Boolean).join(" · ")));
+    return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
+      scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
   }));
 }
 
-pages.pilot = async main => {
-  const tabs = [
-    ["Overview", "eve_me_overview"], ["Skills", "eve_me_skills"], ["Wallet", "eve_me_wallet"], ["Orders", "eve_me_orders"],
-    ["Industry", "eve_me_industry"], ["Planets", "eve_me_planets"], ["Ships", "eve_me_ships"], ["Opportunities", "eve_opportunities"], ["History", "eve_history"]
+function drawIntel(data) {
+  return [routeSection(data.Route, data.Coverage), threatsSection(data.Nearby, data.Coverage), scanSection(data.Scans)];
+}
+
+const deadlineLabels = {
+  training: "Training ends", queue_empty: "Skill queue empty", training_paused: "Training paused",
+  job_due: "Industry job completes", extractor: "Extractor expires"
+};
+
+function drawInbox(data) {
+  const deadlines = data.Deadlines;
+  const match = data.Matches;
+  const fight = data.Fight;
+  const matches = (match?.Items || []).map(m => row(m.Name, badge(`${isk.format(m.Price)} ISK`, "good"),
+    h("div", { class: "meta" }, m.Location, ` · ${Math.round(m.DiscountPct)}% below parts`, h("br"), "Expires ", time(m.Expires, true))));
+  const history = details("history", "History", h("div", { id: "history" }));
+  history.addEventListener("toggle", () => {
+    if (history.open) loadHistory($("#history", history));
+  });
+  return [
+    section("Deadlines", h("div", { class: "row identity" }, h("strong", {}, data.Character || "No pilot"),
+      deadlines?.Checked ? time(deadlines.Checked) : null),
+    data.Character && !data.Watching ? muted("Watchers paused") : null,
+    data.Character && data.Watching && !deadlines?.Checked ? muted("Awaiting check") : null,
+    deadlines?.Partial ? badge("Partial check", "warn") : null,
+    deadlines?.Items.map(item => row(
+      item.Kind === "jobs_ready" ? `${plural(item.Count, "job")} ready` : deadlineLabels[item.Kind], time(item.At, true))),
+    data.Character && data.Watching && deadlines?.Checked && !deadlines.Partial && !deadlines.Items.length ? muted("No upcoming deadlines") : null),
+    section("Watch matches",
+      !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, match.Want),
+        match.Partial ? badge("Partial scan", "warn") : time(match.Checked)),
+      match && !match.Checked ? muted("Awaiting scan") : null,
+      match?.Checked && !matches.length ? muted("No matches") : null,
+      matches.slice(0, 3), matches.length > 3 ? details("matches", "More matches", matches.slice(3)) : null),
+    section("Last fight", fight ? row(fight.Ship || "Unknown ship", time(fight.End, true),
+      h("div", {}, h("p", { class: "meta" }, [fight.System, fight.Lost ? "Ship lost" : titleCase(fight.Ending)].filter(Boolean).join(" · ")),
+        fight.ClosestCall ? h("p", {}, fight.ClosestCall) : null, fight.Change ? h("p", {}, fight.Change) : null)) : muted("No recorded fight")),
+    h("section", { class: "card history" }, history)
   ];
-  const holder = h("div", {});
-  const bar = h("div", { class: "tabs" });
-  const open = i => {
-    [...bar.children].forEach((b, j) => b.classList.toggle("active", i === j));
-    holder.replaceChildren(toolCard(tabs[i][0], tabs[i][1], {}, { cacheKey: "pilot-" + tabs[i][1] }));
-  };
-  tabs.forEach(([label], i) => bar.append(h("button", { class: "btn small", onclick: () => open(i) }, label)));
-  main.append(h("h1", {}, "Pilot"), bar, holder);
-  const tab = hashArgs().get("tab");
-  open(Math.max(0, tabs.findIndex(([label]) => label.toLowerCase() === tab)));
-};
-
-// ---------- settings ----------
-async function getConfig() { return state.config ??= await api("/api/config"); }
-async function saveConfig(patch) { state.config = await api("/api/config", patch); return state.config; }
-function sw(cfg, key, label) {
-  const input = h("input", { type: "checkbox", checked: cfg[key], onchange: async () => {
-    try { input.checked = (await saveConfig({ [key]: input.checked }))[key]; }
-    catch (e) { input.checked = (state.config || cfg)[key]; handle(e); }
-  } });
-  return h("label", { class: "switch" }, h("span", {}, label), h("span", { class: "toggle" }, input, h("span", {})));
 }
-function field(cfg, key, label, opts = {}) {
-  const input = h("input", { type: opts.type || "text", value: Array.isArray(cfg[key]) ? cfg[key].join(", ") : cfg[key] ?? "",
-    min: opts.min, max: opts.max });
-  input.addEventListener("change", async () => {
-    let v = input.value;
-    if (opts.list) v = v.split(",").map(x => x.trim()).filter(Boolean);
-    else if (opts.type === "number") v = v === "" ? null : +v;
-    try {
-      const saved = (await saveConfig({ [key]: v }))[key];
-      input.value = Array.isArray(saved) ? saved.join(", ") : saved ?? "";
-    } catch (e) { handle(e); }
-  });
-  return h("label", { class: "field" }, label, input);
-}
-pages.settings = async main => {
-  const c = await getConfig();
-  const web = c._web || {};
-  const ev = h("div", { class: "settings-fields" }, (web.events || []).map(e => {
-    const s = h("select", { onchange: async () => {
-      try {
-        const saved = await saveConfig({ _events: { [e.kind]: s.value } });
-        e.mode = s.value = saved._web.events.find(item => item.kind === e.kind).mode;
-      } catch (err) { s.value = e.mode; handle(err); }
-    } },
-    (web.modes || []).map(m => h("option", { value: m, selected: m === e.mode }, human(m))));
-    return h("label", { class: "field" }, e.label, s);
-  }));
-  main.append(h("h1", {}, "Settings"),
-    h("div", { class: "grid two" },
-      h("section", { class: "card" }, h("h2", {}, "Monitoring"),
-        sw(c, "Enabled", "Enable monitoring"), sw(c, "Killfeed", "Nearby kills"), sw(c, "ChatIntel", "Intel channels"),
-        sw(c, "CombatAlerts", "Tackle and ewar"), sw(c, "SystemReports", "Jump reports"),
-        sw(c, "Watchers", "Character watch"), sw(c, "DangerBaseline", "Historical danger baseline"),
-        h("div", { class: "grid two settings-fields" },
-          field(c, "Radius", "Kill and intel range (jumps)", { type: "number", min: 0, max: 30 }),
-          field(c, "IntelChannels", "Channel name contains (comma-separated)", { list: true }))),
-      h("section", { class: "card" }, h("h2", {}, "Alert types"), ev),
-      h("section", { class: "card" }, h("h2", {}, "Delivery"),
-        sw(c, "Notifications", "Urgent Windows notifications"),
-        h("div", { class: "kv settings-fields" }, h("div", { class: "k" }, "Push alerts"), h("div", { class: "v" }, web.push || "Off")),
-        field(c, "PushIdleMinutes", "Idle minutes before push (0 = always)", { type: "number", min: 0, max: 120 }),
-        web.problem ? h("p", { class: "bad" }, web.problem) : null)));
-};
 
-// ---------- pairing and routing ----------
+async function loadHistory(into) {
+  if (into.childNodes.length) return;
+  into.append(muted("Loading…"));
+  try {
+    const events = await api("/api/history");
+    into.replaceChildren(...(events.length ? events.reverse().map(event => {
+      const kill = event.Kind === "kill" && event.Url?.startsWith("https://zkillboard.com/");
+      return row(event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind),
+        time(event.Time, true), h("div", {}, h("p", {}, event.Text),
+          kill ? h("a", { href: event.Url, target: "_blank", rel: "noopener" }, "Open kill") : null));
+    }) : [muted("No events")]));
+  } catch (error) {
+    if (error instanceof Unauthorized) showPair();
+    else into.replaceChildren(muted("History unavailable"), retry(() => {
+      into.replaceChildren();
+      loadHistory(into);
+    }));
+  }
+}
+
+function retry(action) {
+  const button = h("button", { class: "btn" }, "Retry");
+  button.addEventListener("click", action);
+  return button;
+}
+
+let refreshId = 0;
+async function refreshPanel() {
+  const page = activeView;
+  if (page !== "intel" && page !== "inbox") return;
+  const panel = $("#panel");
+  const request = ++refreshId;
+  try {
+    const data = await api(`/api/${page}`);
+    if (request !== refreshId || !panel.isConnected) return;
+    const serialized = JSON.stringify(data);
+    if (serialized === previousPanel) return;
+    const content = views[page](data);
+    const open = new Set([...panel.querySelectorAll("details[open]")].map(d => d.dataset.key));
+    const focus = document.activeElement?.closest("details")?.dataset.key;
+    const history = $("#history", panel);
+    panel.replaceChildren(...content);
+    previousPanel = serialized;
+    for (const d of panel.querySelectorAll("details")) {
+      if (open.has(d.dataset.key)) d.open = true;
+      if (d.dataset.key === focus) $("summary", d).focus({ preventScroll: true });
+    }
+    const replacement = $("#history", panel);
+    if (replacement && history) replacement.replaceWith(history);
+  } catch (error) {
+    if (request !== refreshId || !panel.isConnected) return;
+    if (error instanceof Unauthorized) showPair();
+    else if (!previousPanel) panel.replaceChildren(muted("Unavailable"), retry(refreshPanel));
+  }
+}
+
 function showPair() {
-  current?.dispose?.();
-  current = null;
   events?.close();
-  state.config = null;
-  state.fight = null;
-  sessionStorage.clear();
-  $("#nav").style.display = "none";
-  $("#pill").style.display = "none";
-  const main = $("#main");
-  main.replaceChildren($("#pair-tpl").content.cloneNode(true));
+  events = undefined;
+  status = undefined;
+  activeView = undefined;
+  pairing = true;
+  $("#nav").hidden = $("#connection").hidden = true;
+  $("#main").replaceChildren($("#pair-tpl").content.cloneNode(true));
   const form = $("#pair-form");
   const input = $("#pair-pin");
   const button = $("button", form);
@@ -654,8 +326,8 @@ function showPair() {
     input.value = input.value.replace(/[^0-9]/g, "");
     if (input.value.length === 4) form.requestSubmit();
   });
-  form.addEventListener("submit", async e => {
-    e.preventDefault();
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
     if (button.disabled) return;
     button.disabled = input.readOnly = true;
     message.textContent = "";
@@ -663,43 +335,60 @@ function showPair() {
       await api("/api/pair", { pin: input.value });
       await start();
     } catch (error) {
-      message.textContent = error instanceof Unauthorized ? "Invalid or expired PIN." : error.message;
+      message.textContent = error instanceof Unauthorized ? "Invalid or expired PIN" : "Pairing unavailable";
       input.value = "";
+      input.focus();
     } finally {
       button.disabled = input.readOnly = false;
     }
   });
 }
 
-let current = null;
-async function route() {
-  const name = (location.hash || "#now").slice(1).split("?")[0];
-  const page = Object.hasOwn(pages, name) ? name : "now";
-  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === page));
-  current?.dispose?.();
-  const main = h("div", {});
-  current = main;
-  $("#main").replaceChildren(main);
+function route() {
+  if (pairing) return;
+  const name = location.hash.slice(1);
+  const last = localStorage.getItem("evebc-tab");
+  const page = Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
+  if (page === activeView) return;
+  activeView = page;
+  localStorage.setItem("evebc-tab", page);
+  previousPanel = null;
+  for (const a of document.querySelectorAll("#nav a")) {
+    if (a.dataset.page === page) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  $("#main").replaceChildren(h("h1", {}, titleCase(page)),
+    page === "now" ? h("div", { class: "stack" }, drawNow()) : h("div", { class: "stack", id: "panel" }, muted("Loading…")));
   window.scrollTo(0, 0);
-  try { await pages[page](main); } catch (e) { handle(e, main); }
+  if (page === "now") updateNow();
+  else refreshPanel();
 }
 
-let started = false;
 async function start() {
-  // Remove the PIN from the address before trying the pairing link.
   const link = location.hash.match(/^#pair=([0-9]{4})$/);
   if (link) {
-    history.replaceState(null, "", location.pathname + location.search + "#now");
-    try { await api("/api/pair", { pin: link[1] }); } catch { /* falls through to the pairing screen */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    try { await api("/api/pair", { pin: link[1] }); } catch { /* status selects pairing if a session was not established */ }
   }
-  try { await refreshStatus(); }
-  catch (e) { if (e instanceof Unauthorized) return showPair(); setStatus(null); }
-  $("#nav").style.display = "";
-  $("#pill").style.display = "";
-  if (!new URLSearchParams(location.search).has("nolive")) connectEvents(); // ?nolive: snapshots without the live stream
-  if (!started) window.addEventListener("hashchange", route);
-  started = true;
+  try {
+    acceptStatus(await api("/api/status"));
+  } catch (error) {
+    if (error instanceof Unauthorized) return showPair();
+    disconnect();
+  }
+  pairing = false;
+  $("#nav").hidden = false;
+  if (!new URLSearchParams(location.search).has("nolive")) connectEvents();
   route();
 }
 
+window.addEventListener("hashchange", route);
+setInterval(() => { if (activeView === "now") updateNow(); }, 1000);
+setInterval(() => { if (!document.hidden) refreshPanel(); }, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    if (activeView === "now") updateNow();
+    else refreshPanel();
+  }
+});
 start();
