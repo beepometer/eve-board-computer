@@ -36,6 +36,8 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly ContractService? _contracts;
     private readonly Dogma.DogmaService? _dogma;
     private readonly IHttpClientFactory? _httpFactory;
+    private readonly NpcCatalogStore _npcs;
+    private readonly DangerBaselineStore _dangerBaseline;
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
@@ -63,8 +65,11 @@ public sealed partial class BoardComputer : BackgroundService
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
         SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null,
-        IHostApplicationLifetime? lifetime = null)
+        IHostApplicationLifetime? lifetime = null, NpcCatalogStore? npcs = null, DangerBaselineStore? dangerBaseline = null)
     {
+        // Shared with the tools (one NPC catalog for the fight assistant and the mission planner)
+        _npcs = npcs ?? NpcCatalogStore.Shared;
+        _dangerBaseline = dangerBaseline ?? DangerBaselineStore.Shared;
         _dogma = dogma;
         _tables = tables;
         _contracts = contracts;
@@ -309,14 +314,14 @@ public sealed partial class BoardComputer : BackgroundService
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
 
-        // NPC stats for the fight assistant (built once per static-data version, then a quick load)
+        // NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update)
+        lock (_fight) _fight.Npcs = _npcs.Find;
         _ = Task.Run(() =>
         {
             try
             {
-                var catalog = NpcCatalog.Load(Path.Combine(DataPaths.Sde, "npc-catalog.json.gz"), _sdeService.ZipPath);
-                lock (_fight) _fight.Npcs = catalog.Find;
-                _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
+                if (_npcs.Catalog is { } catalog)
+                    _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or NullReferenceException)
             {
@@ -336,6 +341,17 @@ public sealed partial class BoardComputer : BackgroundService
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
                 {
                     _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
+                }
+            }, stop);
+
+        // A Piper voice downloaded from another revision crashes the pinned Piper: fetch the pinned one (background)
+        if (_config.VoiceEngine == "piper" && _config.PiperPath is null)
+            _ = Task.Run(async () =>
+            {
+                try { await _setup.RepairVoiceAsync(_config.PiperVoice, stop); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+                {
+                    _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
                 }
             }, stop);
 
@@ -637,7 +653,7 @@ public sealed partial class BoardComputer : BackgroundService
             speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}.";
         }
         // Against this system's usual level for this hour (CCP's monthly kill dump)
-        if (DangerBaseline.Load() is { } baseline && esi is not null
+        if (_dangerBaseline.Current is { } baseline && esi is not null
             && baseline.Compare(_systemId, esi.ShipKills, DateTime.UtcNow.Hour) is { } unusual)
         {
             text += $" That is {unusual} ({baseline.Month} baseline).";

@@ -27,24 +27,39 @@ public sealed class SettingsStore : IDisposable
     private static readonly JsonSerializerOptions FileJson = new() { WriteIndented = true };
     private static readonly JsonSerializerOptions PatchJson = new() { PropertyNamingPolicy = null };
 
+    /// <summary>Next to computer.json: the settings that are secrets or grant trust (<see cref="PrivateKeys"/>).</summary>
+    public const string PrivateFileName = "computer-private.json";
+
+    /// <summary>
+    /// Settings kept out of computer.json (which is shared in bug reports and hand-edited): the push URL and
+    /// the Hue bridge and key are secrets, module approvals decide what code runs. Same names in both files.
+    /// </summary>
+    public static readonly string[] PrivateKeys = ["PushUrl", "HueBridge", "HueKey", "ApprovedModules"];
+
     private readonly string? _path;
+    private readonly string? _privatePath;
     private readonly ILogger? _logger;
     private readonly object _write = new();
     private volatile ComputerConfig _current;
     private FileSystemWatcher? _watcher;
     private Timer? _reloadDebounce;
     private string? _lastWritten;
+    private string? _lastWrittenPrivate;
     private bool _frozen;
 
-    /// <param name="path">computer.json; null keeps the settings in memory only (tests, demo).</param>
+    /// <param name="path">computer.json (<see cref="PrivateFileName"/> lives next to it); null keeps the settings in memory only (tests, demo).</param>
     public SettingsStore(string? path, ILogger? logger = null, bool watch = true)
     {
         _path = path;
+        _privatePath = path is null ? null : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, PrivateFileName);
         _logger = logger;
         _current = Load();
         if (watch && path is not null)
             Watch();
     }
+
+    /// <summary>The file holding <see cref="PrivateKeys"/>, or null for an in-memory store.</summary>
+    public string? PrivatePath => _privatePath;
 
     /// <summary>The current settings. A snapshot: never change it, use <see cref="Update"/>.</summary>
     public ComputerConfig Current => _current;
@@ -225,63 +240,149 @@ public sealed class SettingsStore : IDisposable
 
     // ---- the file (engine host only) ----
 
+    /// <summary>What <see cref="PrivateFileName"/> holds (the same names as in <see cref="ComputerConfig"/>).</summary>
+    private sealed class PrivateSettings
+    {
+        public string? PushUrl { get; set; }
+        public string? HueBridge { get; set; }
+        public string? HueKey { get; set; }
+        public Dictionary<string, string>? ApprovedModules { get; set; }
+    }
+
+    private static string? ReadText(string? path) => path is not null && File.Exists(path) ? File.ReadAllText(path) : null;
+
     private ComputerConfig Load()
     {
-        var c = new ComputerConfig();
+        string? main = null, secret = null;
         try
         {
-            if (_path is not null && File.Exists(_path))
-                c = JsonSerializer.Deserialize<ComputerConfig>(File.ReadAllText(_path)) ?? c;
+            main = ReadText(_path);
+            secret = ReadText(_privatePath);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger?.LogWarning(ex, "Board computer config unreadable; using defaults");
         }
+        var c = Parse(main, secret, out var migrate, out _);
         Normalize(c);
+        if (migrate && !_frozen)
+        {
+            // One-time move (also for a hand edit that put them back): computer.json keeps no secrets
+            Save(c);
+            _logger?.LogInformation("Moved the push URL, Hue bridge and key and module approvals from computer.json to {File}", PrivateFileName);
+        }
+        return c;
+    }
+
+    /// <summary>
+    /// Both files into one settings object (not normalized). A private key with a value in computer.json (files
+    /// from before the split, or a hand edit) wins over the private file and is moved: <paramref name="migrate"/>
+    /// says computer.json still names private keys and both files should be written again.
+    /// <paramref name="broken"/>: computer.json is not readable JSON (defaults used, the private file still applied).
+    /// </summary>
+    private ComputerConfig Parse(string? main, string? secret, out bool migrate, out bool broken)
+    {
+        migrate = false;
+        broken = false;
+        ComputerConfig c;
+        JsonObject? mainNode = null;
+        try
+        {
+            if (main is not null)
+                mainNode = JsonNode.Parse(main) as JsonObject;
+            c = mainNode?.Deserialize<ComputerConfig>() ?? new ComputerConfig();
+        }
+        catch (JsonException ex)
+        {
+            _logger?.LogWarning(ex, "Board computer config unreadable; using defaults");
+            broken = true;
+            mainNode = null;
+            c = new ComputerConfig();
+        }
+        PrivateSettings? p = null;
+        try
+        {
+            if (secret is not null)
+                p = JsonSerializer.Deserialize<PrivateSettings>(secret);
+        }
+        catch (JsonException ex)
+        {
+            _logger?.LogWarning(ex, "{File} unreadable; push, Hue and module approvals are off until it is fixed", PrivateFileName);
+        }
+
+        var inMain = PrivateKeys.Where(k => mainNode?.ContainsKey(k) == true).ToHashSet();
+        migrate = inMain.Count > 0;
+        bool FromMain(string key) => inMain.Contains(key) && mainNode![key] switch
+        {
+            null => false,
+            JsonValue v when v.TryGetValue<string>(out var s) => !string.IsNullOrWhiteSpace(s),
+            JsonObject o => o.Count > 0,
+            _ => true
+        };
+        if (!FromMain("PushUrl")) c.PushUrl = p?.PushUrl;
+        if (!FromMain("HueBridge")) c.HueBridge = p?.HueBridge;
+        if (!FromMain("HueKey")) c.HueKey = p?.HueKey;
+        if (!FromMain("ApprovedModules")) c.ApprovedModules = p?.ApprovedModules ?? [];
         return c;
     }
 
     private void Save(ComputerConfig c)
     {
-        if (_path is null || _frozen) return;
-        var json = JsonSerializer.Serialize(c, FileJson);
-        _lastWritten = json;
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        // Write-then-rename so a reader never sees half a file
-        var tmp = $"{_path}.{Environment.ProcessId}.tmp";
+        if (_path is null || _privatePath is null || _frozen) return;
+        var main = JsonSerializer.SerializeToNode(c, FileJson)!.AsObject();
+        foreach (var key in PrivateKeys)
+            main.Remove(key);
+        var json = main.ToJsonString(FileJson);
+        var secret = JsonSerializer.Serialize(new PrivateSettings
+        {
+            PushUrl = c.PushUrl, HueBridge = c.HueBridge, HueKey = c.HueKey, ApprovedModules = c.ApprovedModules
+        }, FileJson);
+        // The private file first: a crash in between leaves the values in both, never in neither
+        if (WriteFile(_privatePath, secret)) _lastWrittenPrivate = secret;
+        if (WriteFile(_path, json)) _lastWritten = json;
+    }
+
+    /// <summary>Write-then-rename so a reader never sees half a file; false when it could not be written.</summary>
+    private bool WriteFile(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                File.WriteAllText(tmp, json);
-                File.Move(tmp, _path, overwrite: true);
-                return;
+                File.WriteAllText(tmp, text);
+                File.Move(tmp, path, overwrite: true);
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 if (attempt >= 3)
                 {
                     // Keep the setting in memory; the next change saves again
-                    _logger?.LogWarning(ex, "Settings not saved");
-                    return;
+                    _logger?.LogWarning(ex, "Settings not saved to {File}", Path.GetFileName(path));
+                    try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                    return false;
                 }
                 Thread.Sleep(100 * attempt);
             }
         }
     }
 
-    /// <summary>Hand edits of computer.json apply without a restart.</summary>
+    /// <summary>Hand edits of computer.json (and the private file) apply without a restart.</summary>
     private void Watch()
     {
         try
         {
             var dir = Path.GetDirectoryName(_path)!;
             Directory.CreateDirectory(dir);
-            _watcher = new FileSystemWatcher(dir, Path.GetFileName(_path!))
+            _watcher = new FileSystemWatcher(dir)
             {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-                EnableRaisingEvents = true
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
             };
+            _watcher.Filters.Add(Path.GetFileName(_path!));
+            _watcher.Filters.Add(PrivateFileName);
+            _watcher.EnableRaisingEvents = true;
             void OnChange(object? _, FileSystemEventArgs __) =>
                 (_reloadDebounce ??= new Timer(_ => Reload())).Change(300, Timeout.Infinite);
             _watcher.Changed += OnChange;
@@ -297,18 +398,24 @@ public sealed class SettingsStore : IDisposable
     internal void Reload()
     {
         if (_path is null) return;
-        string text;
-        try { text = File.ReadAllText(_path); }
+        string? text, secret;
+        try
+        {
+            text = ReadText(_path);
+            secret = ReadText(_privatePath);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
+        if (text is null) return; // deleted or mid-rename: keep what we have
         lock (_write)
         {
-            if (_frozen || text == _lastWritten) return; // our own write
-            ComputerConfig next;
-            try { next = JsonSerializer.Deserialize<ComputerConfig>(text) ?? _current; }
-            catch (JsonException) { return; }
+            if (_frozen || text == _lastWritten && secret == _lastWrittenPrivate) return; // our own write
+            var next = Parse(text, secret, out var migrate, out var broken);
+            if (broken) return;
             Normalize(next);
             _lastWritten = text;
+            _lastWrittenPrivate = secret;
             _current = next;
+            if (migrate) Save(next); // a hand edit put a private key into computer.json: move it
         }
         Changed?.Invoke();
     }

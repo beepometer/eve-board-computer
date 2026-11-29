@@ -176,6 +176,9 @@ public sealed class VoiceOutput : IDisposable
             problem = $"Unknown Piper voice {config.PiperVoice}";
         else if (!File.Exists(exe) || !File.Exists(model))
             problem = $"Piper not found at {exe} / {model}";
+        // A voice from another revision crashes the pinned Piper: skip it until it is downloaded again
+        else if (config.PiperPath is null && !Setup.DataSetup.VoiceCurrent(folder, config.PiperVoice))
+            problem = $"Piper voice {config.PiperVoice} is not the pinned version (it is downloaded again)";
         else if (_piper is { Broken: true } p && p.Matches(exe, model, spec.LengthScale))
             problem = $"Piper cannot speak with {config.PiperVoice}";
         if (problem != _piperProblem)

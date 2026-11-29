@@ -152,3 +152,62 @@ public sealed class NpcCatalog
         return catalog;
     }
 }
+
+/// <summary>
+/// The one NPC catalog of the process, shared by the fight assistant and the mission planner: built from
+/// sde.zip (cached next to it), rebuilt when the zip is replaced or the static data is updated.
+/// </summary>
+public sealed class NpcCatalogStore : IStaticDataCache
+{
+    private static NpcCatalogStore? _shared;
+    private readonly Func<string> _zipPath;
+    private readonly StampedCache<NpcCatalog> _cache;
+
+    public NpcCatalogStore(SdeService sde) : this(() => sde.ZipPath) => sde.Invalidated += Reset;
+
+    internal NpcCatalogStore(Func<string> zipPath)
+    {
+        _zipPath = zipPath;
+        _cache = new StampedCache<NpcCatalog>(() => FileStamp.Of(_zipPath()), () => NpcCatalog.Load(CachePath, _zipPath()));
+    }
+
+    /// <summary>The registered instance (for code without DI); until one is registered, one for <see cref="DataPaths.Current"/>.</summary>
+    public static NpcCatalogStore Shared
+    {
+        get => _shared ??= new NpcCatalogStore(() => Path.Combine(DataPaths.Sde, "sde.zip"));
+        internal set => _shared = value;
+    }
+
+    public string CachePath => Path.Combine(Path.GetDirectoryName(_zipPath())!, "npc-catalog.json.gz");
+    public StaticDataKind Kind => StaticDataKind.Sde;
+
+    /// <summary>The catalog (built on first use: seconds), or null while the static data is not installed.</summary>
+    public NpcCatalog? Catalog => _cache.Get();
+
+    private int _warming;
+
+    /// <summary>
+    /// Never blocks (for lookups during a fight): the catalog when it is loaded and current; otherwise null
+    /// while it loads in the background (after an update or on first use).
+    /// </summary>
+    public NpcCatalog? Ready
+    {
+        get
+        {
+            if (_cache.Peek() is { } c) return c;
+            if (Interlocked.Exchange(ref _warming, 1) == 0)
+                _ = Task.Run(() =>
+                {
+                    try { _ = Catalog; }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or NullReferenceException or UnauthorizedAccessException) { }
+                    finally { Volatile.Write(ref _warming, 0); }
+                });
+            return null;
+        }
+    }
+
+    /// <summary>Look up one NPC by name without waiting (see <see cref="Ready"/>).</summary>
+    public NpcInfo? Find(string name) => Ready?.Find(name);
+
+    public void Reset() => _cache.Reset();
+}

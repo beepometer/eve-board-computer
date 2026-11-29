@@ -84,13 +84,13 @@ public static class WorldTools
 
     [McpServerTool(Name = "eve_epic_arcs"), Description("Epic mission arcs from CCP's static data: name, faction, number of missions, the starting agent (level, corporation, system) and jumps from the character, restart interval. Epic arcs are long story chains with good rewards and standing gains.")]
     public static Task<string> EpicArcs(
-        SdeService sdeService, CharacterDataService me, SearchService search,
+        SdeService sdeService, EpicArcStore epicArcs, CharacterDataService me, SearchService search,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            var arcs = await ReadArcs(sdeService, ct);
+            var arcs = await epicArcs.GetAsync(ct);
             Dictionary<long, int>? dist = null;
             try
             {
@@ -121,34 +121,6 @@ public static class WorldTools
                 };
             }).OrderBy(a => a.jumps ?? int.MaxValue).ToList();
         });
-
-    private sealed record Arc(string Name, long? FactionId, int Missions, long? FirstAgentId, long? RestartSeconds);
-
-    private static List<Arc>? _arcs;
-
-    private static async Task<List<Arc>> ReadArcs(SdeService sdeService, CancellationToken ct)
-    {
-        if (_arcs is not null) return _arcs;
-        await sdeService.GetAsync(ct);
-        using var zip = System.IO.Compression.ZipFile.OpenRead(sdeService.ZipPath);
-        var entry = zip.GetEntry("epicArcs.jsonl") ?? throw new ArgumentException("epicArcs.jsonl missing from the SDE.");
-        using var reader = new StreamReader(entry.Open());
-        var list = new List<Arc>();
-        while (await reader.ReadLineAsync(ct) is { } line)
-        {
-            if (line.Length == 0) continue;
-            using var doc = JsonDocument.Parse(line);
-            var r = doc.RootElement;
-            var missions = r.TryGetProperty("missions", out var m) ? m.EnumerateArray().ToList() : [];
-            list.Add(new Arc(
-                r.TryGetProperty("name", out var n) && n.TryGetProperty("en", out var en) ? en.GetString() ?? "" : "",
-                r.TryGetProperty("factionID", out var f) ? f.GetInt64() : null,
-                missions.Count,
-                missions.Count > 0 && missions[0].TryGetProperty("agentID", out var a) ? a.GetInt64() : null,
-                r.TryGetProperty("arcRestartInterval", out var ri) ? ri.GetInt64() : null));
-        }
-        return _arcs = list;
-    }
 
     // ---- hauling ----
 
