@@ -18,7 +18,7 @@ public static partial class IntelTools
 {
     // ---- pilot threat assessment ----
 
-    [McpServerTool(Name = "eve_intel_pilots"), Description("Threat assessment of pilots: paste the Local member list (select all in Local, Ctrl+C) or a list of names. For each pilot: corp/alliance, your standing toward them, zKillboard 7-day kills, danger and gang ratios, solo kills, ships they fly recently, time zone — with a threat rating, plus a summary by alliance. Max 40 pilots get zKill detail.")]
+    [McpServerTool(Name = "eve_intel_pilots"), Description("Threat assessment of pilots: paste the Local member list (select all in Local, Ctrl+C) or a list of names. For each pilot: corp/alliance, your standing toward them, zKillboard 7-day kills, danger and gang ratios, solo kills, ships they fly recently, time zone — with a threat rating, plus a summary by alliance. Max 40 pilots get zKill detail; the first 15 also get EVE-KILL's behaviour profile (cyno deaths, bait, awoxing, FC, capital pilot).")]
     public static Task<string> Pilots(
         SearchService search,
         CharacterService chars,
@@ -27,6 +27,7 @@ public static partial class IntelTools
         SdeService sdeService,
         Esi.EsiClient esi,
         Computer.BoardComputer computer,
+        IHttpClientFactory httpFactory,
         [Description("Pilot names, one per line (Local copy-paste) or comma-separated")] string pilots,
         [Description("Optional: your character (for contacts/standings)")] string? character = null,
         CancellationToken ct = default)
@@ -88,6 +89,8 @@ public static partial class IntelTools
                     detailed++;
                 }
                 catch (HttpRequestException) { /* zKill unavailable for this pilot */ }
+                if (detailed <= 15)
+                    await EveKillIntelAsync(httpFactory, r, ct);
                 try
                 {
                     // Public character sheet and corp history: age (cyno alts), sec status (flashy), corp hopping
@@ -142,6 +145,34 @@ public static partial class IntelTools
             };
         });
 
+    /// <summary>
+    /// EVE-KILL (open source, eve-kill.com) derives behaviour from killmails that zKill's stats don't
+    /// state outright. Best effort: a slow or missing answer just leaves these flags out.
+    /// </summary>
+    private static async Task EveKillIntelAsync(IHttpClientFactory httpFactory, PilotRow r, CancellationToken ct)
+    {
+        try
+        {
+            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(6));
+            using var doc = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync($"https://eve-kill.com/api/characters/{r.Id}/intel", cts.Token));
+            var e = doc.RootElement;
+            int Int(string n) => e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetInt32() : 0;
+            bool Bool(string n) => e.TryGetProperty(n, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (Int("cyno_deaths") > 0) { r.Behaviour.Add($"cyno deaths ({Int("cyno_deaths")}): likely hot-drop alt"); r.BehaviourScore += 1.5; }
+            if (e.TryGetProperty("bait", out var bait) && bait.GetString() is { } b && b != "None") { r.Behaviour.Add($"bait ({b.ToLowerInvariant()})"); r.BehaviourScore += 1; }
+            if (Int("awox_kills") > 0) { r.Behaviour.Add($"awoxer ({Int("awox_kills")} kills on own side)"); r.BehaviourScore += 1; }
+            if (Bool("capital_pilot")) r.Behaviour.Add("capital pilot");
+            if (e.TryGetProperty("fc", out var fc) && fc.TryGetProperty("likelihood", out var fl) && fl.GetString() is "High" or "Medium")
+                r.Behaviour.Add($"fleet commander ({fl.GetString()!.ToLowerInvariant()} likelihood)");
+            if (e.TryGetProperty("dominant_style", out var style) && style.GetString() is { } st && st != "Solo" && st.Length > 0)
+                r.Behaviour.Add($"mostly flies {st.ToLowerInvariant()}");
+            await Task.Delay(120, ct); // gentle with a community service
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException) { }
+    }
+
     private sealed class PilotRow(long id, string name, long? corp, long? alliance, double standing, bool friendly)
     {
         public long Id { get; } = id;
@@ -165,6 +196,9 @@ public static partial class IntelTools
         public int? CorpsLast90d { get; set; }
         public int? CorpsTotal { get; set; }
         public List<string> RecentGroups { get; } = [];
+        /// <summary>EVE-KILL's behaviour profile (second source): cyno deaths, bait, awox, FC, capitals.</summary>
+        public List<string> Behaviour { get; } = [];
+        public double BehaviourScore { get; set; }
 
         /// <summary>Flags that explain the score.</summary>
         public List<string> Flags
@@ -180,6 +214,7 @@ public static partial class IntelTools
                 if (RecentGroups.Any(g => g is "Force Recon Ship" or "Black Ops" or "Covert Ops" or "Stealth Bomber")) f.Add("flies cloaky/cyno-capable ships");
                 if (RecentGroups.Any(g => g is "Interdictor" or "Heavy Interdiction Cruiser" or "Interceptor")) f.Add("flies tackle/bubbles");
                 if (RecentGroups.Any(g => g is "Dreadnought" or "Carrier" or "Force Auxiliary" or "Supercarrier" or "Titan")) f.Add("capital pilot");
+                f.AddRange(Behaviour.Where(b => !f.Contains(b)));
                 return f;
             }
         }
@@ -200,6 +235,7 @@ public static partial class IntelTools
                 if (RecentGroups.Any(g => g is "Interdictor" or "Heavy Interdiction Cruiser" or "Interceptor")) s += 0.5;
                 if (AgeDays < 30) s += 1;
                 if (CorpsLast90d >= 4) s += 0.5;
+                s += BehaviourScore;
                 return (int)Math.Clamp(Math.Round(s), 1, 10);
             }
         }

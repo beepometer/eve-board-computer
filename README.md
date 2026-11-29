@@ -19,17 +19,26 @@
 - 📡 **Intel channels**: reads your intel chat as it is written, spots system names, tells you how many jumps away (*"Intel. Tama, two jumps out."*)
 - ⚠️ **Tackle warnings** from your combat log (*"Warning. Warp scramble attempt from …"*)
 - 🌌 **Jump reports**: security and real player-kill activity of every system you enter
+- 🧭 **Knows what you're doing** from the game log: undock, jumps (instant system reports), autopilot arrival, combat
+- 📊 **Session reports**: bounty ISK/hour against your usual, damage taken by faction, and one coaching line ("38% of your hits were glancing")
+- 🎙️ **Undock briefing**: training, wallet since yesterday, and the best-paying solo work right now
+- 🔥 **"Hotter than usual"**: live kills compared with each system's normal level for the hour (CCP's monthly kill data)
 - ⏰ **Watchers**: skill queue running out, industry jobs done, wars and attacks, undercut market orders, planetary extractors expiring
+- 📋 **Clipboard intel** (opt-in): copy Local or a d-scan in EVE and hear who's dangerous
+- 🗣️ **Voice commands** (opt-in): press a hotkey, say "status", "danger", "session", "what should I do"
+- 💡 **Beyond the speakers**: EVE's sound dips while the computer speaks; urgent alerts to your phone when you're away; Hue lights flash
 - 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
 
-**With Claude** (Claude Code or Claude Desktop, via MCP) you get 108 tools and 7 ready-made prompts, including:
+**With Claude** (Claude Code or Claude Desktop, via MCP) you get 116 tools, 9 ready-made prompts and live resources, including:
 
 - **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes — checked against the game client
 - **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
 - **Your character**: overview, ships and fits (EFT), assets with values, wallet and trading P&L, orders (undercut check), industry, PI, killmails, notifications
 - **Intel**: threat score for a pasted Local list (zKillboard history, alts, red list), d-scan analysis, route danger, hottest systems, faction warfare status
-- **Money**: price checks and appraisals by name, hub comparison, hauling planner, LP store ISK/LP, ore and reprocessing values, build cost and profit
-- **Travel**: multi-stop routes, Thera/Turnur shortcuts (EVE-Scout), wormhole classes and statics
+- **Money**: price checks and appraisals by name, price trends (is now a good time to buy or sell?), hub comparison, hauling planner, LP store ISK/LP, ore and reprocessing values, build cost and profit, blueprint library, order fill rates
+- **Travel**: multi-stop routes, danger now vs normal and quiet hours per system, Thera/Turnur shortcuts (EVE-Scout), wormhole classes, effects and statics, cosmic signature lookup
+- **Where the money is**: CCP's Military Campaign objectives and the Freelance Jobs board, ranked for what your ship can do (your own empire first)
+- **Fight review**: who hit you, which damage types that means, how your shots landed, and what to change
 - **Missions**: usable agents nearby by standing, mission intel, epic arcs
 - **In-game actions** through CCP's API: set autopilot destination, open market/info windows, save fits, send mail, set contacts, fleet invites
 - **Knowledge**: EVE news and patch notes, static-data changes per patch, EVE University wiki
@@ -53,7 +62,7 @@ The window's **Claude** page has both of these ready to copy. For Claude Code:
 claude mcp add eve-board-computer -s user -- "C:\path\to\eve-board-computer.exe"
 ```
 
-For **Claude Desktop**, add to `claude_desktop_config.json`:
+For **Claude Desktop**, the easiest way is to download `eve-board-computer.mcpb` from Releases and double-click it. Or add to `claude_desktop_config.json`:
 
 ```json
 {
@@ -63,7 +72,7 @@ For **Claude Desktop**, add to `claude_desktop_config.json`:
 }
 ```
 
-Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*, *"plan my skills to fly a Paladin"*, *"who's in Local?"* (paste the list), or pick a prompt (`sitrep`, `undock_check`, `plan_for_ship`, `check_fit`, `pilot_check`, `money_plan`, `weekly_review`). See [docs/strategist-prompt.md](docs/strategist-prompt.md) for a system prompt that makes Claude use the tools well.
+Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*, *"plan my skills to fly a Paladin"*, *"who's in Local?"* (paste the list), or pick a prompt (`sitrep`, `undock_check`, `where_to_earn`, `post_fight`, `plan_for_ship`, `check_fit`, `pilot_check`, `money_plan`, `weekly_review`). See [docs/strategist-prompt.md](docs/strategist-prompt.md) for a system prompt that makes Claude use the tools well.
 
 The tray app and Claude share one board computer: whichever starts first speaks, the other stays quiet and takes over if the first one exits.
 
@@ -74,8 +83,9 @@ Click the tray icon to open the board computer window; right-click it for quick 
 | Page | What it does |
 |---|---|
 | Status | Who is followed and where, what is being watched, recent alerts (double-click a kill to open it on zKillboard) |
-| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, range in jumps, your red list |
-| Voice | Speak alerts, chimes, what to speak (urgent / notable / everything), volume, speed, Windows or natural voice |
+| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, clipboard intel, range in jumps, your red list |
+| Delivery | Per alert type: normal, urgent (interrupts), notable, briefing only, silent, off; EVE sound ducking; phone push; Hue lights |
+| Voice | Speak alerts, chimes, what to speak (urgent / notable / everything), volume, speed, voice commands and hotkey, Windows or natural voice |
 | Characters | Log in / out, which character to follow |
 | Claude | The setup command for Claude Code and the config for Claude Desktop, ready to copy |
 | Data | Update EVE static data, open the data folder, start with Windows |
@@ -90,7 +100,8 @@ Click the tray icon to open the board computer window; right-click it for quick 
 - Everything runs **on your PC**. Data lives in `%LOCALAPPDATA%\EVE Board Computer`.
 - EVE logins use CCP's SSO with PKCE; refresh tokens are encrypted with **Windows DPAPI** (only your Windows account can read them).
 - Read permissions are requested for your character; the action permissions are used only when you (or Claude, at your request) take an action.
-- Outgoing connections: CCP (ESI, SSO, static data), zKillboard, EVE-Scout, Fuzzwork market aggregates, EVE University wiki, and the optional voice downloads. No telemetry.
+- Outgoing connections: CCP (ESI, SSO, static data, monthly economic report), zKillboard, EVE-KILL, EVE-Scout, Fuzzwork, Mokaam, EVE Tycoon, WormholeSystems data on GitHub, EVE University wiki, and the optional voice downloads; your own ntfy/Discord/Hue only if you set them up. No telemetry.
+- Clipboard intel and voice commands are off until you turn them on; neither ever sends anything to the game.
 - Your game logs (`Documents\EVE\logs`) are read locally and never uploaded.
 
 ## Building from source

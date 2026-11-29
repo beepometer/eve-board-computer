@@ -13,9 +13,20 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **Wormhole statics table** (`system_static.csv`) — from [Pathfinder](https://github.com/exodus4d/pathfinder), MIT, Copyright (c) 2017 Mark Friedrich. Its license is saved next to the file (`PATHFINDER-LICENSE.txt`).
 - **Wormhole systems, wormhole types, effects and signature sites** — from [WormholeSystems](https://github.com/wormholesystems/wormholesystems), MIT, Copyright (c) 2026 WormholeSystems. Its license is saved next to the files (`WORMHOLESYSTEMS-LICENSE.txt`).
 - **Killmails and pilot statistics** — [zKillboard](https://zkillboard.com).
+- **Pilot behaviour profiles** (cyno deaths, bait, awoxing) — [EVE-KILL](https://eve-kill.com), open source.
+- **Price history and live prices** — [Mokaam](https://www.mokaam.dk) and [EVE Tycoon](https://evetycoon.com).
+- **Monthly kill baseline** — CCP's Monthly Economic Report data (kill dump), downloaded monthly and reduced to per-system hourly counts.
 - **Thera / Turnur connections** — [EVE-Scout](https://www.eve-scout.com).
 - **Market aggregates** — [Fuzzwork](https://market.fuzzwork.co.uk).
 - **Wiki text** — [EVE University wiki](https://wiki.eveuniversity.org), CC BY-SA 4.0.
+
+## Libraries
+
+- **NAudio.Wasapi** — MIT, Mark Heath and contributors (per-app volume for ducking EVE's sound).
+
+## Optional services the pilot configures
+
+- Phone push through the pilot's own **ntfy** topic or **Discord** webhook; **Philips Hue** lights through the local bridge API. Nothing is sent unless the pilot enters these.
 
 ## Optional natural voice (user-initiated download)
 

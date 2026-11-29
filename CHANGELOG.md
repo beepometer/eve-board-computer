@@ -22,6 +22,15 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - In-game actions: autopilot, market/info windows, save fittings, mail, contacts, fleet, calendar.
 - Knowledge: CCP news, SDE change lists, EVE University wiki.
 
+### Watch officer (added before 1.0)
+- Speech arbiter: urgent lines interrupt, notable ones wait for quiet and never during combat, info goes to briefings, stale lines expire; per-alert-type modes.
+- Live pilot state from the game log (undock, jumps, autopilot, combat), session reports with ISK/hour against your usual and a coaching line, undock briefing.
+- Military Campaigns and Freelance Jobs board (eve_opportunities), fight review (eve_fight_review), danger vs normal (eve_danger, monthly CCP kill baseline), price trends (eve_price_trend), signature lookup (eve_signature), blueprint library and order history.
+- Opt-in clipboard intel and voice commands; EVE sound ducking; phone push when away; Hue lights.
+- Wormhole data from WormholeSystems (class, effect strength, statics, signature strength); EVE-KILL behaviour flags in pilot checks.
+- MCP resources (eve://pilot/now, eve://alerts/recent), prompts where_to_earn and post_fight, Claude Desktop .mcpb bundle.
+- Follows ESI's 2026 changes: renamed fields, static /universe routes served from the local static data, compatibility date 2026-11-19, PLEX in the global market, rate-limit budgets, route health, changelog watch.
+
 ### Fixes to the original ESI layer
 - Route moved to `POST /route` (the GET form returns 404 under current compatibility dates).
 - Sovereignty moved to `/sovereignty/systems` (map and structures endpoints are gone).
