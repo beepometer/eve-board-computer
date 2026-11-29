@@ -643,13 +643,32 @@ function showPair() {
   state.fight = null;
   sessionStorage.clear();
   $("#nav").style.display = "none";
+  $("#pill").style.display = "none";
   const main = $("#main");
   main.replaceChildren($("#pair-tpl").content.cloneNode(true));
-  const pairWith = async code => {
-    try { await api("/api/pair", { code }); $("#nav").style.display = ""; start(); }
-    catch (e) { $("#pair-msg").textContent = e instanceof Unauthorized ? "Invalid or expired code. Get a new one on your PC." : e.message; }
-  };
-  $("#pair-form").addEventListener("submit", e => { e.preventDefault(); pairWith($("#pair-code").value); });
+  const form = $("#pair-form");
+  const input = $("#pair-pin");
+  const button = $("button", form);
+  const message = $("#pair-msg");
+  input.addEventListener("input", () => {
+    input.value = input.value.replace(/[^0-9]/g, "");
+    if (input.value.length === 4) form.requestSubmit();
+  });
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (button.disabled) return;
+    button.disabled = input.readOnly = true;
+    message.textContent = "";
+    try {
+      await api("/api/pair", { pin: input.value });
+      await start();
+    } catch (error) {
+      message.textContent = error instanceof Unauthorized ? "Invalid or expired PIN." : error.message;
+      input.value = "";
+    } finally {
+      button.disabled = input.readOnly = false;
+    }
+  });
 }
 
 let current = null;
@@ -667,15 +686,16 @@ async function route() {
 
 let started = false;
 async function start() {
-  // A QR code from the tray carries the pairing code in the address (#pair=…): use it once, then forget it
-  const m = location.hash.match(/pair=([\w-]+)/);
-  if (m) {
-    const rest = location.hash.replace(/[#&]?pair=[\w-]+/, "").replace(/^#?&?/, "");
-    history.replaceState(null, "", location.pathname + location.search + "#" + (rest || "now"));
-    try { await api("/api/pair", { code: m[1] }); } catch { /* falls through to the pairing screen */ }
+  // Remove the PIN from the address before trying the pairing link.
+  const link = location.hash.match(/^#pair=([0-9]{4})$/);
+  if (link) {
+    history.replaceState(null, "", location.pathname + location.search + "#now");
+    try { await api("/api/pair", { pin: link[1] }); } catch { /* falls through to the pairing screen */ }
   }
   try { await refreshStatus(); }
   catch (e) { if (e instanceof Unauthorized) return showPair(); setStatus(null); }
+  $("#nav").style.display = "";
+  $("#pill").style.display = "";
   if (!new URLSearchParams(location.search).has("nolive")) connectEvents(); // ?nolive: snapshots without the live stream
   if (!started) window.addEventListener("hashchange", route);
   started = true;

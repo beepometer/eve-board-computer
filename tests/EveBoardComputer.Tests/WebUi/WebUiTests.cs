@@ -5,6 +5,7 @@ using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -133,37 +134,72 @@ public sealed class WebUiTests
 public sealed class DataPathsCollection;
 
 [Collection("DataPaths")]
-public sealed class WebUiAccessTests
+public sealed class WebUiAccessTests : IDisposable
 {
-    [Fact]
-    public void PairingCode_WorksOnce_AndGivesADeviceSession()
+    private readonly DataPathOptions _previous = DataPaths.Current;
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "evebc-test-" + Guid.NewGuid().ToString("N"));
+
+    public WebUiAccessTests()
     {
-        var before = DataPaths.Root;
-        DataPaths.Root = Path.Combine(Path.GetTempPath(), "evebc-test-" + Guid.NewGuid().ToString("N"));
-        try
+        DataPaths.Root = _folder;
+        WebUiAccess.SignOutAll();
+    }
+
+    public void Dispose()
+    {
+        WebUiAccess.SignOutAll();
+        DataPaths.Current = _previous;
+        Directory.Delete(_folder, true);
+    }
+
+    [Fact]
+    public async Task PairingPin_HasFourDigits_AndGivesOnlyOneDeviceASession()
+    {
+        var pin = WebUiAccess.NewPin();
+        Assert.Matches("^[0-9]{4}$", pin);
+
+        var sessions = await Task.WhenAll(Task.Run(() => WebUiAccess.Pair(pin, "Android · Chrome")),
+            Task.Run(() => WebUiAccess.Pair(pin, "iPhone · Safari")));
+        var session = Assert.Single(sessions.OfType<string>());
+        Assert.NotEqual(pin, session);
+        Assert.Null(WebUiAccess.Pair(pin, "another device"));
+        Assert.True(WebUiAccess.Valid(session));
+        Assert.False(WebUiAccess.Valid("guess"));
+        var stored = Assert.Single(WebUiAccess.Sessions());
+        Assert.DoesNotContain(session, File.ReadAllText(WebUiAccess.SessionsPath)); // only hashes on disk
+        WebUiAccess.SignOut(stored.Hash);
+        Assert.False(WebUiAccess.Valid(session));
+    }
+
+    [Fact]
+    public void PairingPin_ExpiresAfterFifteenMinutes()
+    {
+        var clock = new FakeTimeProvider();
+        var pin = WebUiAccess.NewPin(clock);
+        clock.Advance(TimeSpan.FromMinutes(15) - TimeSpan.FromSeconds(1));
+        Assert.NotNull(WebUiAccess.Pair(pin, "on time"));
+
+        pin = WebUiAccess.NewPin(clock);
+        clock.Advance(TimeSpan.FromMinutes(15));
+        Assert.Null(WebUiAccess.Pair(pin, "late"));
+    }
+
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public async Task PairingPin_BurnsOnTheFifthWrongGuessEvenWhenAttemptsOverlap(int attempts, bool usable)
+    {
+        var pin = WebUiAccess.NewPin();
+        var wrong = pin == "0000" ? "0001" : "0000";
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var guesses = Enumerable.Range(0, attempts).Select(_ => Task.Run(async () =>
         {
-            WebUiAccess.SignOutAll();
-            var code = WebUiAccess.NewCode();
-            Assert.Null(WebUiAccess.Pair("wrong-code-1234", "test"));
-            var session = WebUiAccess.Pair(code, "Android · Chrome");
-            Assert.NotNull(session);
-            Assert.NotEqual(code, session);                  // the cookie never carries the pairing code
-            Assert.Null(WebUiAccess.Pair(code, "second device"));   // one device per code
-            Assert.True(WebUiAccess.Valid(session));
-            Assert.False(WebUiAccess.Valid("guess"));
-            var stored = Assert.Single(WebUiAccess.Sessions());
-            Assert.DoesNotContain(session!, File.ReadAllText(WebUiAccess.SessionsPath)); // only hashes on disk
-            WebUiAccess.SignOut(stored.Hash);
-            Assert.False(WebUiAccess.Valid(session));
-            // An old code expires
-            var old = WebUiAccess.NewCode();
-            File.SetLastWriteTimeUtc(WebUiAccess.CodePath, DateTime.UtcNow - WebUiAccess.CodeLifetime - TimeSpan.FromMinutes(1));
-            Assert.Null(WebUiAccess.Pair(old, "late"));
-        }
-        finally
-        {
-            WebUiAccess.SignOutAll();
-            DataPaths.Root = before;
-        }
+            await start.Task;
+            return WebUiAccess.Pair(wrong, "guess");
+        })).ToArray();
+
+        start.SetResult();
+        Assert.All(await Task.WhenAll(guesses), guess => Assert.Null(guess));
+        Assert.Equal(usable, WebUiAccess.Pair(pin, "phone") is not null);
     }
 }

@@ -16,8 +16,7 @@ namespace EveBoardComputer.WebUi;
 /// <summary>
 /// The web control center: a dashboard for phones and other screens on the pilot's own network.
 /// Runs in the active board computer (tray or --computer), never in Claude's MCP instance. Every
-/// API call needs the pairing token (a cookie after opening the pairing link once); the token is
-/// random, kept in the data folder, and can be renewed from the tray.
+/// API call needs a device session, obtained by pairing with the PIN from the tray.
 /// </summary>
 public sealed class WebUiServer : BackgroundService
 {
@@ -177,7 +176,7 @@ public sealed class WebUiServer : BackgroundService
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app, int port)
     {
-        // Security headers; everything under /api needs the token
+        // Security headers and device session checks
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapConfigEndpoints(_computer, () => Problem);

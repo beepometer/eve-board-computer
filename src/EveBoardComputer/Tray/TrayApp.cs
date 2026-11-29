@@ -100,6 +100,9 @@ public static class TrayApp
             computer.Settings.Freeze(new ComputerConfig { Voice = true });
             window.ShowSetting("Audio");
             Capture("settings-audio-enabled");
+            computer.Settings.Freeze(new ComputerConfig { WebUi = true });
+            window.ShowSetting("Phone");
+            Capture("settings-phone-pairing");
             window.Close();
 
             void Capture(string name)

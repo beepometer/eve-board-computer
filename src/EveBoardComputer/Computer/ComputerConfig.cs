@@ -101,7 +101,7 @@ public sealed class ComputerConfig
     /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded). Saved in computer-private.json.</summary>
     public Dictionary<string, string> ApprovedModules { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; needs the pairing code).</summary>
+    /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; devices pair with a PIN).</summary>
     public bool WebUi { get; set; }
     public int WebUiPort { get; set; } = 8790;
 

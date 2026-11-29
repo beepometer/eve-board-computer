@@ -43,7 +43,7 @@ internal static partial class WebUiEndpoints
         return null;
     }
 
-    /// <summary>Security headers, the host/origin guard, and the pairing token for everything under /api (except pairing itself).</summary>
+    /// <summary>Security headers, the host/origin guard, and session checks for everything under /api except pairing.</summary>
     internal static WebApplication UseWebUiGuard(this WebApplication app, Func<IEnumerable<string>> hosts)
     {
         app.Use(async (http, next) =>
@@ -76,19 +76,19 @@ internal static partial class WebUiEndpoints
         return app;
     }
 
-    /// <summary>POST /api/pair: trade the pairing code for this device's own session cookie.</summary>
+    /// <summary>POST /api/pair: trade the PIN for this device's own session cookie.</summary>
     internal static WebApplication MapPairingEndpoints(this WebApplication app, ILogger logger)
     {
         app.MapPost("/api/pair", async (HttpContext http) =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var code = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
-            if (WebUiAccess.Pair(code, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent)) is not { } session)
+            var pin = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("pin", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
+            if (WebUiAccess.Pair(pin, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent)) is not { } session)
             {
                 await Task.Delay(1500); // slow guessing down
                 return Results.Unauthorized();
             }
-            // The cookie holds this device's own session, never the pairing code
+            // The cookie holds this device's own session
             http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(180), IsEssential = true });
             logger.LogInformation("Web control center: a device paired ({Device})", WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent));
             return Results.Ok(new { ok = true });
