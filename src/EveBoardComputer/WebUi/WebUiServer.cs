@@ -41,8 +41,23 @@ public sealed class WebUiServer : BackgroundService
     private readonly SemaphoreSlim _toolGate = new(3);
     private int _streams;
 
-    /// <summary>Addresses the page is reachable at (local network first, then Tailscale).</summary>
+    private static (int Port, List<(string, string)> List)? _addresses;
+
+    static WebUiServer()
+    {
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) => _addresses = null;
+    }
+
+    /// <summary>Addresses the page is reachable at (local network first, then Tailscale); cached until the network changes.</summary>
     public static List<(string Url, string Kind)> Addresses(int port)
+    {
+        if (_addresses is { } a && a.Port == port) return a.List;
+        var fresh = ScanAddresses(port);
+        _addresses = (port, fresh);
+        return fresh;
+    }
+
+    private static List<(string Url, string Kind)> ScanAddresses(int port)
     {
         var list = new List<(string, string)>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))

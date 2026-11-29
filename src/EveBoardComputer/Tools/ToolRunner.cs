@@ -53,6 +53,22 @@ internal static class ToolRunner
         {
             return $"Invalid parameter: {ex.Message}";
         }
+        catch (Tools.ZkillBusyException ex)
+        {
+            return $"zKillboard is busy right now ({ex.Status}); try again in a minute.";
+        }
+        catch (HttpRequestException ex)
+        {
+            return $"A web service did not answer: {(ex.StatusCode is { } code ? $"{(int)code} " : "")}{ex.Message}";
+        }
+        catch (TaskCanceledException)
+        {
+            return "A web service took too long to answer; try again.";
+        }
+        catch (JsonException ex)
+        {
+            return $"A web service sent something unreadable: {ex.Message}";
+        }
         catch (EveBoardComputer.Auth.SsoException ex)
         {
             return $"EVE login problem: {ex.Message}";

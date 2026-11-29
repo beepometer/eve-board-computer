@@ -84,11 +84,22 @@ public static partial class MissionTools
     [GeneratedRegex(@"^={2,4}\s*(.+?)\s*={2,4}$")]
     private static partial Regex Heading();
 
-    private static readonly Lazy<NpcCatalog?> Catalog = new(() =>
+    private static NpcCatalog? _catalog;
+    private static readonly object CatalogGate = new();
+
+    /// <summary>The NPC catalog, loaded on first use (retried later if the static data was not there yet).</summary>
+    private static NpcCatalog? Catalog
     {
-        var zip = Path.Combine(DataPaths.Sde, "sde.zip");
-        return File.Exists(zip) ? NpcCatalog.Load(Path.Combine(DataPaths.Sde, "npc-catalog.json.gz"), zip) : null;
-    });
+        get
+        {
+            lock (CatalogGate)
+            {
+                if (_catalog is not null) return _catalog;
+                var zip = Path.Combine(DataPaths.Sde, "sde.zip");
+                return _catalog = File.Exists(zip) ? NpcCatalog.Load(Path.Combine(DataPaths.Sde, "npc-catalog.json.gz"), zip) : null;
+            }
+        }
+    }
 
     [McpServerTool(Name = "eve_mission_plan"), Description("Plan a mission before undocking: its waves and NPCs from the EVE University wiki mission page, each NPC's real stats from CCP's static data (damage per type, range, orbit, ewar, hit points), against your current fit: per wave the incoming damage vs your repairs, how long your tank lasts vs how long the wave takes to clear (all aggressive at once, paper numbers), ewar, a kill order and the trigger. Ends with the most likely way it goes wrong. Give the mission name with level (and faction for missions with several).")]
     public static Task<string> PlanMission(
@@ -128,7 +139,7 @@ public static partial class MissionTools
 
     internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, string? character, CancellationToken ct)
     {
-        var catalog = Catalog.Value ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
+        var catalog = Catalog ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
         var who = me.ResolveCharacter(character);
         // The mission's overall damage mix, to fit your tank numbers against it
         var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog).FirstOrDefault())).Where(x => x.info is not null).ToList();

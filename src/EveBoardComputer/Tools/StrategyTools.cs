@@ -474,6 +474,7 @@ public sealed class ZkillClient
             response.EnsureSuccessStatusCode();
             var stats = await JsonSerializer.DeserializeAsync<JsonElement>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             _statsCache[characterId] = (DateTimeOffset.UtcNow, stats);
+            Prune(_statsCache, TimeSpan.FromMinutes(30));
             return stats;
         }
         finally
@@ -483,6 +484,16 @@ public sealed class ZkillClient
     }
 
     /// <summary>R2Z2 live feed: the newest sequence number.</summary>
+    /// <summary>Drop entries older than <paramref name="age"/>, and keep at most 200 (newest first).</summary>
+    private static void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan age) where TKey : notnull
+    {
+        foreach (var old in cache.Where(kv => kv.Value.At < DateTimeOffset.UtcNow - age).Select(kv => kv.Key).ToList())
+            cache.Remove(old);
+        if (cache.Count > 200)
+            foreach (var extra in cache.OrderBy(kv => kv.Value.At).Take(cache.Count - 200).Select(kv => kv.Key).ToList())
+                cache.Remove(extra);
+    }
+
     public async Task<long> LiveSequenceAsync(CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(await _http.GetStringAsync("https://r2z2.zkillboard.com/ephemeral/sequence.json", ct));
@@ -520,6 +531,7 @@ public sealed class ZkillClient
             response.EnsureSuccessStatusCode();
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
             _cache[url] = (DateTimeOffset.UtcNow, kills);
+            Prune(_cache, TimeSpan.FromMinutes(30));
             return kills;
         }
         finally
@@ -546,6 +558,7 @@ public sealed class ZkillClient
             response.EnsureSuccessStatusCode();
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
             _cache[url] = (DateTimeOffset.UtcNow, kills);
+            Prune(_cache, TimeSpan.FromMinutes(30));
             return kills;
         }
         finally

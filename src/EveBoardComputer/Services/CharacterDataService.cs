@@ -92,6 +92,14 @@ public sealed class CharacterDataService
     public async Task<Dictionary<long, TypeMeta>> GetTypeMetaAsync(IEnumerable<long> typeIds, CancellationToken ct)
     {
         var ids = typeIds.Distinct().ToList();
+        // Name, group, category and volume are all in the in-memory static data: no file reads
+        if (await _universe.LiteAsync(ct) is { } lite)
+            return ids.Where(lite.Types.ContainsKey).ToDictionary(id => id, id =>
+            {
+                var t = lite.Types[id];
+                var g = lite.Groups.GetValueOrDefault(t.GroupId);
+                return new TypeMeta(id, t.Name, t.GroupId, g?.Name, g?.CategoryId ?? -1, t.Volume);
+            });
         using var gate = new SemaphoreSlim(8);
         var types = await Task.WhenAll(ids.Select(async id =>
         {

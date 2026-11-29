@@ -184,6 +184,9 @@ public sealed class UniverseService
 
     // ---- items ----
 
+    /// <summary>The in-memory static data, when this service has it.</summary>
+    public async Task<SdeLite?> LiteAsync(CancellationToken ct) => _sde is null ? null : await _sde.GetAsync(ct);
+
     public Task<EveType?> GetTypeAsync(long typeId, CancellationToken ct = default)
     {
         if (Tables.Find("types", typeId) is not { } t)

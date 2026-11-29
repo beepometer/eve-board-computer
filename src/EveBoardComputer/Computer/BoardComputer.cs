@@ -531,6 +531,7 @@ public sealed partial class BoardComputer : BackgroundService
     private async Task PositionLoop(CancellationToken stop)
     {
         var lastOnlineCheck = DateTime.MinValue;
+        var failures = 0;
         while (!stop.IsCancellationRequested)
         {
             if (_config.Enabled && _sde is not null && PickCharacter() is { } who)
@@ -540,6 +541,7 @@ public sealed partial class BoardComputer : BackgroundService
                 {
                     if (DateTime.UtcNow - lastOnlineCheck > TimeSpan.FromSeconds(60))
                     {
+                        failures = 0;
                         var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
                         if (online && !_online)
                             Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.");
@@ -570,12 +572,17 @@ public sealed partial class BoardComputer : BackgroundService
                         }
                     }
                 }
-                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException)
+                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Position poll failed");
+                    // ESI having a bad minute: wait longer each time (up to 5 minutes), not every 10 seconds
+                    failures++;
+                    lastOnlineCheck = DateTime.UtcNow;
                 }
             }
-            await Task.Delay(TimeSpan.FromSeconds(_online ? 10 : 30), stop);
+            var pause = TimeSpan.FromSeconds(_online ? 10 : 30);
+            if (failures > 0) pause = TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * Math.Pow(2, Math.Min(failures, 5))));
+            await Task.Delay(pause, stop);
         }
     }
 
