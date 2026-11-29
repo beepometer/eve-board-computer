@@ -264,7 +264,7 @@ Not yet: hour-of-week hazard prior, route checks on autopilot, intel-reporter re
 - Site fingerprint + pre-simulation, undock briefing and pre-mortem.
 - Wave/trigger tracker, Smith's-rule target caller, crystal/mode calls, cap replay.
 
-**Phase D: duels — first part built 2026-11-29** (, eve_duel): fit priors from
+**Phase D: duels — first part built 2026-11-29** (`Tools/DuelTools.cs`, eve_duel): fit priors from
 the pilot's own losses of the hull (else recent hull losses), engine both ways with each side's
 damage mix and repairs, tackle/neut/speed; spoken after "Player." in a fight. Not yet: Monte
 Carlo spread, bait detector, refining the fit from their observed volley.
