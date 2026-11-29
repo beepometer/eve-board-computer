@@ -47,8 +47,6 @@ public static class TrayApp
             return 0;
         }
 
-        // The tray hosts the engine: a headless one (started on demand by Claude) hands over and exits
-        EngineChannelServer.AskHeadlessEngineToYield();
         host.StartAsync().GetAwaiter().GetResult();
         var ui = new Thread(() =>
         {

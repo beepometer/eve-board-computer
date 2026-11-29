@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
@@ -15,6 +16,7 @@ public sealed class AlertBus
     private readonly ISpeechOutput _speech;
     private readonly AlertJournal _journal;
     private readonly IAlertSink[] _sinks;
+    private readonly ILogger<AlertBus>? _logger;
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
@@ -24,9 +26,11 @@ public sealed class AlertBus
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     /// <param name="sinks">Written after the journal, in order (alerts.log in the app).</param>
-    public AlertBus(SettingsStore settings, ComputerOptions options, ISpeechOutput speech, AlertJournal journal, IEnumerable<IAlertSink> sinks, TimeProvider? time = null)
+    public AlertBus(SettingsStore settings, ComputerOptions options, ISpeechOutput speech, AlertJournal journal,
+        IEnumerable<IAlertSink> sinks, TimeProvider? time = null, ILogger<AlertBus>? logger = null)
     {
         _sinks = sinks.ToArray();
+        _logger = logger;
         _time = time ?? TimeProvider.System;
         _settings = settings;
         _folder = options.Folder;
@@ -77,21 +81,31 @@ public sealed class AlertBus
         }
         var spoken = config.Voice && speak && priority >= config.SpeakPriority;
         var said = speech ?? text;
-        if (Wording is { } wording) said = wording(facts?.RuleId ?? kind, said);
+        if (Wording is { } wording)
+            Deliver("wording", kind, () => said = wording(facts?.RuleId ?? kind, said));
         var alert = new Alert(Now, priority, kind, text, url,
             facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
             said != text ? said : null, spoken);
-        _journal.Append(alert);
+        Deliver("journal", kind, () => _journal.Append(alert));
         foreach (var sink in _sinks)
-            sink.Write(alert);
+            Deliver(sink.GetType().Name, kind, () => sink.Write(alert));
         if (spoken)
             // "Everything" also speaks info items, at quiet moments like notable ones
-            _speech.Enqueue(new SpeechArbiter.Item(said, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
-        Raised?.Invoke(alert);
-        if (priority >= 2)
-            Urgent?.Invoke(alert, key ?? kind);
+            Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(said, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time)));
+        if (Raised is { } raised)
+            foreach (Action<Alert> listener in raised.GetInvocationList())
+                Deliver(listener.Method.Name, kind, () => listener(alert));
+        if (priority >= 2 && Urgent is { } urgent)
+            foreach (Action<Alert, string> listener in urgent.GetInvocationList())
+                Deliver(listener.Method.Name, kind, () => listener(alert, key ?? kind));
         return alert;
+    }
+
+    private void Deliver(string sink, string kind, Action write)
+    {
+        try { write(); }
+        catch (Exception ex) { _logger?.LogWarning(ex, "Alert {Kind} delivery to {Sink} failed", kind, sink); }
     }
 
     public List<Alert> Recent(int count, DateTime? since = null) => _journal.Recent(count, since);

@@ -83,7 +83,7 @@ public sealed class PositionFeature : IBoardFeature
     {
         var old = _pilot.Now.SystemId;
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, _settings.Current.Radius, at, from);
+        _pilot.MoveTo(systemId, () => _settings.Current.Radius, at, from);
         if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
         {
             // The position loop reports the latest system independently of combat and travel log processing.
@@ -126,9 +126,16 @@ public sealed class PositionFeature : IBoardFeature
                 }
             }
             var config = _settings.Current;
-            if (config.Enabled && _pilot.Now.Sde is not null && PickCharacter() is { } who)
+            var pollPosition = config.Enabled && _pilot.Now.Sde is not null;
+            var who = pollPosition ? PickCharacter() : _pilot.Now.Who;
+            if (_pilot.Now.Who?.CharacterId != who?.CharacterId)
             {
-                _pilot.SetWho(who);
+                lastOnlineCheck = DateTime.MinValue;
+                _systemFromLogAt = DateTime.MinValue;
+            }
+            _pilot.SetWho(who);
+            if (pollPosition && who is not null)
+            {
                 var checkedOnline = false;
                 try
                 {
@@ -156,7 +163,7 @@ public sealed class PositionFeature : IBoardFeature
                         if (loc is not null && loc.SolarSystemId != fix.SystemId && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
                             var first = fix.SystemId == 0;
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                             if (!first)
                                 await ReportSystem(stop);
                         }
@@ -167,7 +174,7 @@ public sealed class PositionFeature : IBoardFeature
                         // around their undock system is ready before they log in (tracked silently)
                         var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
                         if (loc is not null && loc.SolarSystemId != 0)
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                     }
                 }
                 catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)

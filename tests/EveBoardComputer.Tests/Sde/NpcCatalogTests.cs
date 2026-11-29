@@ -20,20 +20,25 @@ public sealed class NpcCatalogTests
             finishBuild.Task.GetAwaiter().GetResult();
             return catalog;
         });
-        var fight = new FightState { Npcs = store.Find };
+        NpcCatalog? Ready() => store.Ready(load =>
+        {
+            _ = Task.Run(load);
+            return true;
+        });
+        var fight = new FightState { Npcs = name => Ready()?.Find(name) };
         var time = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
 
-        Assert.Null(store.Ready);
+        Assert.Null(Ready());
         try
         {
             await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Task.Run(() => fight.Feed($"[ {time:yyyy.MM.dd HH:mm:ss} ] (combat) 30 from Raider - Hits", time))
                 .WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Null(store.Ready);
+            Assert.Null(Ready());
         }
         finally { finishBuild.TrySetResult(); }
         Assert.Same(catalog, await Task.Run(() => store.Catalog).WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Same(catalog, store.Ready);
+        Assert.Same(catalog, Ready());
     }
 
     [SdeFact]

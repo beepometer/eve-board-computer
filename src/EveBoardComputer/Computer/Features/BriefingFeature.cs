@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
@@ -23,7 +24,16 @@ public sealed class BriefingFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly Channel<long> _undocks = Channel.CreateBounded<long>(new BoundedChannelOptions(4) { FullMode = BoundedChannelFullMode.DropOldest });
     private DateTime _lastBriefing = DateTime.MinValue;
-    private (DateTime At, OpportunityService.Opportunity? Best) _bestOpportunity = (DateTime.MinValue, null);
+    private readonly record struct OpportunityKey(long? CharacterId);
+
+    private sealed class CachedOpportunity
+    {
+        public readonly SemaphoreSlim Gate = new(1);
+        public DateTime FreshUntil;
+        public OpportunityService.Opportunity? Best;
+    }
+
+    private readonly ConcurrentDictionary<OpportunityKey, CachedOpportunity> _opportunities = new();
 
     private readonly TimeProvider _time;
 
@@ -100,14 +110,25 @@ public sealed class BriefingFeature : IBoardFeature
         }
 
         // Work: the best-paying campaign objective or freelance job for a solo pilot (cached 30 min)
-        if (_tables is not null)
-        {
-            if (Now - _bestOpportunity.At > TimeSpan.FromMinutes(30))
-                _bestOpportunity = (Now, await OpportunityService.BestForSoloAsync(_me.Client, _me, _tables, characterId, stop));
-            if (_bestOpportunity.Best is { } best && best.MaxIsk >= 1_000_000)
-                lines.Add($"Best paying solo work: {best.Summary}.");
-        }
+        if (_tables is { } tables && await BestOpportunityAsync(tables, who?.CharacterId, stop) is { MaxIsk: >= 1_000_000 } best)
+            lines.Add($"Best paying solo work: {best.Summary}.");
         return lines;
+    }
+
+    private async Task<OpportunityService.Opportunity?> BestOpportunityAsync(SdeTables tables, long? characterId, CancellationToken stop)
+    {
+        var cached = _opportunities.GetOrAdd(new OpportunityKey(characterId), static _ => new CachedOpportunity());
+        await cached.Gate.WaitAsync(stop);
+        try
+        {
+            if (Now >= cached.FreshUntil)
+            {
+                cached.Best = await OpportunityService.BestForSoloAsync(_me.Client, tables, characterId, stop);
+                cached.FreshUntil = Now.AddMinutes(30);
+            }
+            return cached.Best;
+        }
+        finally { cached.Gate.Release(); }
     }
 
     /// <summary>For tools: the briefing for the followed (or given) character.</summary>

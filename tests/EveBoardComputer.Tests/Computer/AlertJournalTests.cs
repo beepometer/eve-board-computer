@@ -46,6 +46,42 @@ public sealed class AlertJournalTests : IDisposable
         Assert.True(root.GetProperty("spoken").GetBoolean());
     }
 
+    private sealed class RecordingSpeech : ISpeechOutput
+    {
+        public List<SpeechArbiter.Item> Items { get; } = [];
+
+        public void Enqueue(SpeechArbiter.Item item) => Items.Add(item);
+    }
+
+    [Fact]
+    public void UrgentAlert_ReachesEveryWorkingDestinationWhenTheLogAndListenersThrow()
+    {
+        var options = new ComputerOptions { DataPath = _folder };
+        Directory.CreateDirectory(Path.Combine(_folder, AlertTextLog.FileName));
+        using var settings = new SettingsStore(null);
+        settings.Update(c => c.Voice = true);
+        var journal = new AlertJournal(_folder);
+        var speech = new RecordingSpeech();
+        var bus = new AlertBus(settings, options, speech, journal, [new AlertTextLog(options)]);
+        var live = new List<Alert>();
+        var push = new List<(Alert, string)>();
+        var lights = new List<(Alert, string)>();
+        bus.Raised += _ => throw new InvalidOperationException();
+        bus.Raised += live.Add;
+        bus.Urgent += (_, _) => throw new InvalidOperationException();
+        bus.Urgent += (alert, key) => push.Add((alert, key));
+        bus.Urgent += (alert, key) => lights.Add((alert, key));
+
+        var raised = bus.Raise(2, "kill", "Gate camp", key: "gate");
+
+        Assert.NotNull(raised);
+        Assert.Single(File.ReadAllLines(journal.Path!));
+        Assert.Equal(raised, Assert.Single(live));
+        Assert.Equal((raised, "gate"), Assert.Single(push));
+        Assert.Equal((raised, "gate"), Assert.Single(lights));
+        Assert.Equal("Gate camp", Assert.Single(speech.Items).Text);
+    }
+
     [Fact]
     public void Raise_WithoutFacts_UsesTheKindAsRule_AndSameTextIsNoSpeech()
     {

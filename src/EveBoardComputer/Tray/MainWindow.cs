@@ -134,10 +134,24 @@ internal sealed class MainWindow : Form
     }
 
     /// <summary>Change settings from this window without rebuilding it.</summary>
-    private void Set(Action<ComputerConfig> change)
+    private bool Set(Action<ComputerConfig> change)
     {
         _selfChange = true;
-        try { _computer.Configure(change); }
+        try
+        {
+            _computer.Configure(change);
+            return true;
+        }
+        catch (EngineInactiveException ex)
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                ShowPage(_page);
+                Toast(ex.Message);
+            });
+            return false;
+        }
         finally { _selfChange = false; }
     }
 
@@ -344,8 +358,8 @@ internal sealed class MainWindow : Form
         var channels = new TextBox { Text = string.Join(", ", c.IntelChannels), Width = 300, Margin = new Padding(0, 4, 8, 4), PlaceholderText = "Channel name or keyword" };
         page.Controls.Add(Row(channels, Action("Save channels", () =>
         {
-            Set(x => x.IntelChannels = channels.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList());
-            Toast("Saved.");
+            var names = channels.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (Set(x => x.IntelChannels = names.ToList())) Toast("Saved.");
         })));
         page.Controls.Add(Toggle("Tackle warnings", c.CombatAlerts, v => Set(x => x.CombatAlerts = v)));
         page.Controls.Add(Toggle("Jump reports", c.SystemReports, v => Set(x => x.SystemReports = v)));
@@ -362,8 +376,8 @@ internal sealed class MainWindow : Form
         var red = new TextBox { Text = string.Join(", ", c.RedList), Width = 380, Margin = new Padding(0, 4, 8, 4), PlaceholderText = "Pilots, corporations or alliances" };
         page.Controls.Add(Row(red, Action("Save", () =>
         {
-            Set(x => x.RedList = red.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList());
-            Toast("Saved.");
+            var names = red.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (Set(x => x.RedList = names.ToList())) Toast("Saved.");
         })));
 
         page.Controls.Add(H("Delivery"));
@@ -483,11 +497,9 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Field("Piper voice"), piper, Action("Download Piper", () =>
         {
             var name = downloads[piper.SelectedIndex];
-            if (Download($"Piper · {Pretty(name)}", ct => _setup.InstallPiperAsync(name, ct)))
-            {
-                Set(x => { x.VoiceEngine = "piper"; x.PiperVoice = name; });
+            if (Download($"Piper · {Pretty(name)}", ct => _setup.InstallPiperAsync(name, ct))
+                && Set(x => { x.VoiceEngine = "piper"; x.PiperVoice = name; }))
                 ShowSetting("Audio");
-            }
         })));
 
         page.Controls.Add(H("Voice commands"));
@@ -500,8 +512,7 @@ internal sealed class MainWindow : Form
                 Toast("Enter a hotkey like Ctrl+Alt+Space.");
                 return;
             }
-            Set(x => x.VoiceCommandHotkey = hotkey.Text.Trim());
-            Toast("Saved.");
+            if (Set(x => x.VoiceCommandHotkey = hotkey.Text.Trim())) Toast("Saved.");
         })));
 
         page.Controls.Add(H("No speech"));
@@ -575,8 +586,7 @@ internal sealed class MainWindow : Form
                     Toast("Enter an HTTPS push URL.");
                     return;
                 }
-                Set(x => x.PushUrl = url.Length == 0 ? null : url);
-                Toast("Saved.");
+                if (Set(x => x.PushUrl = url.Length == 0 ? null : url)) Toast("Saved.");
             }),
             Action("Test push", async () =>
             {
@@ -689,8 +699,7 @@ internal sealed class MainWindow : Form
                 {
                     var key = await _computer.Ambient.HuePairAsync(host, CancellationToken.None);
                     if (IsDisposed) return;
-                    Set(x => { x.HueBridge = host; x.HueKey = key; });
-                    ShowSetting("Hue");
+                    if (Set(x => { x.HueBridge = host; x.HueKey = key; })) ShowSetting("Hue");
                 }
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or JsonException)
                 {
@@ -705,8 +714,7 @@ internal sealed class MainWindow : Form
             }).Also(b => b.Enabled = paired),
             Action("Unpair", () =>
             {
-                Set(x => { x.HueBridge = null; x.HueKey = null; });
-                ShowSetting("Hue");
+                if (Set(x => { x.HueBridge = null; x.HueKey = null; })) ShowSetting("Hue");
             }).Also(b => b.Enabled = paired),
             Theme.Label(paired ? "Paired" : "Not paired").Also(l => l.Margin = new Padding(0, 10, 0, 0))));
         return page;
@@ -745,8 +753,16 @@ internal sealed class MainWindow : Form
             var state = running ? "Running" : approved ? "Approved" : "Needs approval";
             page.Controls.Add(Row(Theme.Label($"{f.Name} · {state} · SHA-256 {f.Sha256[..12]}…").Also(l => l.Margin = new Padding(0, 9, 8, 0)),
                 approved
-                    ? Action("Revoke", () => { Set(x => x.ApprovedModules.Remove(f.Name)); ShowSetting("Optional modules"); })
-                    : Action("Approve", () => { Set(x => x.ApprovedModules[f.Name] = f.Sha256); ShowSetting("Optional modules"); Toast("Approved. Restart to load."); })));
+                    ? Action("Revoke", () =>
+                    {
+                        if (Set(x => x.ApprovedModules.Remove(f.Name))) ShowSetting("Optional modules");
+                    })
+                    : Action("Approve", () =>
+                    {
+                        if (!Set(x => x.ApprovedModules[f.Name] = f.Sha256)) return;
+                        ShowSetting("Optional modules");
+                        Toast("Approved. Restart to load.");
+                    })));
         }
         return page;
     }

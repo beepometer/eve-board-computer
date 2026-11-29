@@ -10,6 +10,12 @@ public sealed class EsiApiException : Exception
     /// <summary>HTTP status code returned by ESI, or 0 for network-level failures.</summary>
     public int StatusCode { get; }
 
-    public EsiApiException(int statusCode, string message) : base(message)
-        => StatusCode = statusCode;
+    /// <summary>Earliest retry time for a rate-limited request.</summary>
+    public DateTimeOffset? RetryAfter { get; }
+
+    public EsiApiException(int statusCode, string message, DateTimeOffset? retryAfter = null) : base(message)
+    {
+        StatusCode = statusCode;
+        RetryAfter = retryAfter;
+    }
 }

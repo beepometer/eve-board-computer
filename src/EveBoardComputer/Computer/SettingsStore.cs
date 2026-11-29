@@ -40,20 +40,24 @@ public sealed class SettingsStore : IDisposable
     private readonly string? _privatePath;
     private readonly ILogger? _logger;
     private readonly object _write = new();
+    private readonly bool _engineOwned;
     private volatile ComputerConfig _current;
     private FileSystemWatcher? _watcher;
     private Timer? _reloadDebounce;
     private string? _lastWritten;
     private string? _lastWrittenPrivate;
-    private bool _frozen;
+    private volatile bool _frozen;
+
+    internal EngineOwnership Ownership { get; } = new();
 
     /// <param name="path">computer.json (<see cref="PrivateFileName"/> lives next to it); null keeps the settings in memory only (tests, demo).</param>
-    public SettingsStore(string? path, ILogger? logger = null, bool watch = true)
+    public SettingsStore(string? path, ILogger? logger = null, bool watch = true, bool engineOwned = false)
     {
         _path = path;
         _privatePath = path is null ? null : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, PrivateFileName);
         _logger = logger;
-        _current = Load();
+        _engineOwned = engineOwned;
+        _current = Load(saveMigration: !engineOwned);
         if (watch && path is not null)
             Watch();
     }
@@ -70,6 +74,7 @@ public sealed class SettingsStore : IDisposable
     /// <summary>Change settings: <paramref name="change"/> runs on a copy, which replaces the current settings when it succeeds.</summary>
     public ComputerConfig Update(Action<ComputerConfig> change)
     {
+        using var owner = _engineOwned && !_frozen ? Ownership.TryEnter() ?? throw new EngineInactiveException() : null;
         ComputerConfig next;
         lock (_write)
         {
@@ -82,6 +87,18 @@ public sealed class SettingsStore : IDisposable
         Changed?.Invoke();
         return next;
     }
+
+    internal void LoadForOwner()
+    {
+        lock (_write)
+        {
+            if (_frozen) return;
+            _current = Load(saveMigration: true);
+        }
+    }
+
+    internal bool TryStartEngineWork(Func<CancellationToken, Task> work, ILogger logger)
+        => Ownership.TryStart(work, logger, withoutOwnership: !_engineOwned || _frozen);
 
     /// <summary>
     /// Apply a patch of computer.json property names (plus "_events": {kind: mode}, "_redlistAdd" and
@@ -255,7 +272,7 @@ public sealed class SettingsStore : IDisposable
 
     private static string? ReadText(string? path) => path is not null && File.Exists(path) ? File.ReadAllText(path) : null;
 
-    private ComputerConfig Load()
+    private ComputerConfig Load(bool saveMigration)
     {
         string? main = null, secret = null;
         try
@@ -269,7 +286,7 @@ public sealed class SettingsStore : IDisposable
         }
         var c = Parse(main, secret, out var migrate, out _);
         Normalize(c);
-        if (migrate && !_frozen)
+        if (migrate && saveMigration)
         {
             // One-time move (also for a hand edit that put them back): computer.json keeps no secrets
             Save(c);
@@ -402,16 +419,17 @@ public sealed class SettingsStore : IDisposable
     internal void Reload()
     {
         if (_path is null) return;
-        string? text, secret;
-        try
-        {
-            text = ReadText(_path);
-            secret = ReadText(_privatePath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
-        if (text is null) return; // deleted or mid-rename: keep what we have
+        using var owner = _engineOwned ? Ownership.TryEnter() : null;
         lock (_write)
         {
+            string? text, secret;
+            try
+            {
+                text = ReadText(_path);
+                secret = ReadText(_privatePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
+            if (text is null) return; // deleted or mid-rename: keep what we have
             if (_frozen || text == _lastWritten && secret == _lastWrittenPrivate) return; // our own write
             var next = Parse(text, secret, out var migrate, out var broken);
             if (broken) return;
@@ -419,7 +437,7 @@ public sealed class SettingsStore : IDisposable
             _lastWritten = text;
             _lastWrittenPrivate = secret;
             _current = next;
-            if (migrate) Save(next); // a hand edit put a private key into computer.json: move it
+            if (migrate && (!_engineOwned || owner is not null)) Save(next);
         }
         Changed?.Invoke();
     }
@@ -430,3 +448,5 @@ public sealed class SettingsStore : IDisposable
         _reloadDebounce?.Dispose();
     }
 }
+
+internal sealed class EngineInactiveException() : InvalidOperationException("Engine is inactive. Try again when it starts.") { }

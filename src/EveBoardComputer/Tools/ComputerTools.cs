@@ -148,11 +148,14 @@ public static class ComputerTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var live = await computer.PilotAsync(ct);
+            PilotNow? live = null;
+            string? problem = null;
+            try { live = await computer.PilotAsync(ct, who.CharacterId); }
+            catch (EngineCharacterMismatchException ex) { problem = ex.Message; }
             var past = history.Sessions(who.CharacterId).TakeLast(Math.Clamp(sessions, 1, 50)).Reverse().ToList();
             return new
             {
-                pilot = live.LastLogLine is null ? null : new
+                pilot = live is { LastLogLine: not null } ? new
                 {
                     where = live.Where,
                     system = live.System,
@@ -160,12 +163,12 @@ public static class ComputerTools
                     autopilot = live.Autopilot,
                     in_combat = live.InCombat,
                     last_log_line = live.LastLogLine
-                },
-                current_session = live.Session is { } r ? Describe(r) : null,
+                } : null,
+                current_session = live?.Session is { } r ? Describe(r) : null,
                 usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId),
                 recent_sessions = past.Select(Describe).ToList(),
                 briefing = await computer.BriefingAsync(who.CharacterId, ct),
-                note = live.LastLogLine is null ? "No game log lines seen yet by the board computer (the game must be running and logging)." : null
+                note = problem ?? (live?.LastLogLine is null ? "No game log lines seen yet." : null)
             };
         });
 

@@ -94,18 +94,35 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private bool InCombat => Now - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
 
     /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
-    public void BeyondSpeakers(string kind, string text, string key)
+    public Task BeyondSpeakersAsync(string kind, string text, string key)
     {
         lock (_ambientSent)
         {
-            if (_ambientSent.TryGetValue(key, out var last) && Now - last < TimeSpan.FromSeconds(30)) return;
+            if (_ambientSent.TryGetValue(key, out var last) && Now - last < TimeSpan.FromSeconds(30)) return Task.CompletedTask;
             _ambientSent[key] = Now;
         }
         var c = _settings.Current;
-        if (!string.IsNullOrWhiteSpace(c.PushUrl) && (c.PushIdleMinutes <= 0 || Ambient.Idle() >= TimeSpan.FromMinutes(c.PushIdleMinutes)))
-            _ = Ambient.PushAsync(c.PushUrl, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
-        if (!string.IsNullOrWhiteSpace(c.HueBridge) && !string.IsNullOrWhiteSpace(c.HueKey))
-            _ = Ambient.HueFlashAsync(c.HueBridge, c.HueKey, c.HueGroup, CancellationToken.None);
+        var push = c.PushUrl is { Length: > 0 } url
+            ? DeliverAsync("push", async () =>
+            {
+                if (c.PushIdleMinutes > 0 && Ambient.Idle() < TimeSpan.FromMinutes(c.PushIdleMinutes))
+                    return true;
+                return await Ambient.PushAsync(url, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
+            })
+            : Task.CompletedTask;
+        var lights = c.HueBridge is { Length: > 0 } bridge && c.HueKey is { Length: > 0 } keyValue
+            ? DeliverAsync("Hue", () => Ambient.HueFlashAsync(bridge, keyValue, c.HueGroup, CancellationToken.None))
+            : Task.CompletedTask;
+        return Task.WhenAll(push, lights);
+    }
+
+    private async Task DeliverAsync(string destination, Func<Task<bool>> send)
+    {
+        try
+        {
+            if (!await send()) _logger.LogWarning("Urgent alert delivery to {Destination} failed", destination);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Urgent alert delivery to {Destination} failed", destination); }
     }
 
     /// <summary>

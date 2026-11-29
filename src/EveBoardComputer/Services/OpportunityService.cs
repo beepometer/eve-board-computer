@@ -44,9 +44,9 @@ public static class OpportunityService
     public sealed record Opportunity(string Source, string Title, string Fit, double MaxIsk, string Summary);
 
     /// <summary>The single best solo-PvE opportunity right now (for briefings), or null.</summary>
-    public static async Task<Opportunity?> BestForSoloAsync(EsiClient esi, CharacterDataService me, SdeTables tables, long? characterId, CancellationToken ct)
+    public static async Task<Opportunity?> BestForSoloAsync(EsiClient esi, SdeTables tables, long? characterId, CancellationToken ct)
     {
-        var pilot = await PilotAsync(esi, me, characterId?.ToString(), ct);
+        var pilot = await EligibilityAsync(esi, characterId, ct);
         var campaigns = await CampaignsAsync(esi, tables, "solo PvE", pilot.EmpireFaction, ct);
         var freelance = await FreelanceAsync(esi, "solo PvE", pilot.AgeDays, ct);
         return campaigns.Concat(freelance).OrderByDescending(r => r.Value).Select(r => r.Brief).FirstOrDefault();
@@ -55,18 +55,25 @@ public static class OpportunityService
     /// <summary>The pilot's age (freelance age limits) and home empire (campaigns of their own empire first).</summary>
     internal static async Task<(int? AgeDays, long? EmpireFaction)> PilotAsync(EsiClient esi, CharacterDataService me, string? character, CancellationToken ct)
     {
+        long characterId;
         try
         {
-            var who = me.ResolveCharacter(character);
-            var info = await esi.GetAsync<CharacterPublicInfo>($"/characters/{who.CharacterId}/", ct);
-            if (info is null) return (null, null);
-            long? empire = info.RaceId switch { 1 => 500001, 2 => 500002, 4 => 500003, 8 => 500004, _ => null };
-            return ((int)(DateTime.UtcNow - info.Birthday).TotalDays, empire);
+            characterId = me.ResolveCharacter(character).CharacterId;
         }
         catch (NotLoggedInException)
         {
             return (null, null); // not logged in: no filters
         }
+        return await EligibilityAsync(esi, characterId, ct);
+    }
+
+    private static async Task<(int? AgeDays, long? EmpireFaction)> EligibilityAsync(EsiClient esi, long? characterId, CancellationToken ct)
+    {
+        if (characterId is null) return (null, null);
+        var info = await esi.GetAsync<CharacterPublicInfo>($"/characters/{characterId}/", ct);
+        if (info is null) return (null, null);
+        long? empire = info.RaceId switch { 1 => 500001, 2 => 500002, 4 => 500003, 8 => 500004, _ => null };
+        return ((int)(DateTime.UtcNow - info.Birthday).TotalDays, empire);
     }
 
     // ---- military campaigns ----

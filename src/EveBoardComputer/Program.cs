@@ -25,7 +25,7 @@ builder.Logging.AddConsole(consoleLogOptions =>
 });
 if (trayMode)
     builder.AddTray();
-DataPaths.Root = builder.Configuration["DataPath"] ?? "";
+DataPaths.Current = new DataPathOptions(builder.Configuration["DataPath"], builder.Environment.ContentRootPath);
 // Data folder (DataPathOptions) and the downloaded data sets' caches, shared by the engine, tools and tray
 EveBoardComputer.Sde.StaticDataServices.AddDataServices(builder.Services, DataPaths.Current);
 

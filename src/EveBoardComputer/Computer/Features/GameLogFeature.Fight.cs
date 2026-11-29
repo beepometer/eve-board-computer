@@ -25,14 +25,17 @@ public sealed partial class GameLogFeature
     {
         if (ship is null || _dogma is null || _pilot.Now.Who is not { } who) return;
         if (!_duelsRunning.TryAdd((pilot, ship), 0)) return; // already being worked out
-        _ = Task.Run(async () =>
+        if (!_settings.TryStartEngineWork(async stop =>
         {
-            await _duelGate.WaitAsync();
+            var entered = false;
             try
             {
+                await _duelGate.WaitAsync(stop);
+                entered = true;
                 if (!_duels.TryGetValue((pilot, ship), out var d) || Now - d.At > TimeSpan.FromMinutes(30))
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
+                    using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop, budget.Token);
                     // What the fight already shows: other players on you, who is in Local, their weapon and biggest hit
                     var context = DuelContext(pilot);
                     var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token, context);
@@ -41,7 +44,7 @@ public sealed partial class GameLogFeature
                     d = (Now, spoken, text, r);
                     _duels[(pilot, ship)] = d;
                 }
-                if (_fight.Active(Now))
+                if (!stop.IsCancellationRequested && _fight.Active(Now))
                     _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
                         facts: new AlertFacts("fight.duel", d.Result.PWin, _pilot.Now.SystemId is var sys and not 0 ? sys : null, pilot, new
                         {
@@ -49,16 +52,17 @@ public sealed partial class GameLogFeature
                             bait = d.Result.Bait?.Likely, range_km = d.Result.Fits.MaxBy(c => c.Weight)?.Range?.RangeKm
                         }));
             }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Duel verdict for {Pilot} failed", pilot);
             }
             finally
             {
-                _duelGate.Release();
+                if (entered) _duelGate.Release();
                 _duelsRunning.TryRemove((pilot, ship), out _);
             }
-        });
+        }, _logger)) _duelsRunning.TryRemove((pilot, ship), out _);
     }
 
     /// <summary>
@@ -95,7 +99,7 @@ public sealed partial class GameLogFeature
         {
             _fight.PlayerSeen += OnPlayerSeen;
             _duelHooked = true;
-            _ = _npcs.Ready; // the first combat line starts loading the NPC catalog in the background (never blocks)
+            _ = _npcs.Ready(ScheduleCatalog);
         }
         List<FightState.Call> calls;
         lock (_fight)
