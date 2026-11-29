@@ -1,0 +1,1 @@
+Invalid parameter: EFT text needs a header like [Ship, Fit name].

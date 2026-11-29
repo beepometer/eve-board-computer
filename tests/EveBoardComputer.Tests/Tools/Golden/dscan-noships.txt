@@ -1,0 +1,1 @@
+{"read":"No ships on scan.","ships":0,"ships_on_grid":0,"threats":[],"by_class":[],"pilot_named_ships":0,"structures":[],"unknown_types":["Moon"]}
