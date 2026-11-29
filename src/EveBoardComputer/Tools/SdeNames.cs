@@ -31,11 +31,19 @@ public static class SdeNames
             return (id, sde.Types[id].Name);
         if (!fuzzy)
             return null;
-        var hit = sde.Types.Where(kv => kv.Value.Published && kv.Value.Name.Contains(t, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(kv => kv.Value.Name.Length).ThenBy(kv => kv.Key)
-            .Select(kv => (kv.Key, kv.Value.Name))
+        // A name that starts with the text, else one with a word that does ("navy comet"), shortest first.
+        // Never a match inside a word: "Rifer" must not become "'Thurifer' Large Cap Battery" (a typo
+        // gets a "did you mean" from ResolveType instead of a silent, possibly expensive, wrong item).
+        var published = sde.Types.Where(kv => kv.Value.Published).Select(kv => (Id: kv.Key, kv.Value.Name)).ToList();
+        static bool WordStarts(string name, string text)
+            => name.StartsWith(text, StringComparison.OrdinalIgnoreCase)
+               || name.Split(' ', '-', '\'', '(').Any(w => w.StartsWith(text, StringComparison.OrdinalIgnoreCase))
+               || (text.Contains(' ') && name.Contains(" " + text, StringComparison.OrdinalIgnoreCase));
+        var hit = published.Where(p => p.Name.StartsWith(t, StringComparison.OrdinalIgnoreCase))
+            .Concat(published.Where(p => WordStarts(p.Name, t)))
+            .OrderBy(p => p.Name.StartsWith(t, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(p => p.Name.Length).ThenBy(p => p.Id)
             .FirstOrDefault();
-        return hit.Key == 0 ? null : hit;
+        return hit.Id == 0 ? null : (hit.Id, hit.Name);
     }
 
     /// <summary>Like <see cref="TryResolveType"/>, or a "did you mean" error naming what was looked for (<paramref name="kind"/>: item, ship, booster...).</summary>

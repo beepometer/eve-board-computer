@@ -67,6 +67,25 @@ public sealed class SdeNamesTests
     }
 
     [Fact]
+    public void Fuzzy_NeverMatchesInsideAWord()
+    {
+        var sde = new SdeLite
+        {
+            Types =
+            {
+                [587] = new("Rifter", 25, true, 27289),
+                [41503] = new("'Thurifer' Large Cap Battery", 38, true, 5),
+                [17841] = new("Federation Navy Comet", 25, true, 2500),
+            }
+        };
+        sde.Index();
+        Assert.Null(sde.TryResolveType("Rifer", fuzzy: true));                       // a typo: suggest, don't guess
+        Assert.Equal((17841L, "Federation Navy Comet"), sde.TryResolveType("comet", fuzzy: true)); // a word start
+        Assert.Equal((17841L, "Federation Navy Comet"), sde.TryResolveType("navy comet", fuzzy: true));
+        Assert.Equal((41503L, "'Thurifer' Large Cap Battery"), sde.TryResolveType("thurifer", fuzzy: true));
+    }
+
+    [Fact]
     public void ResolveType_NoSuggestionWhenNothingIsClose()
     {
         var ex = Assert.Throws<NotFoundException>(() => Sde.ResolveType("Megathron"));
