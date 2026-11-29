@@ -117,7 +117,7 @@ function confirmButton(label, action) {
 }
 
 // ---------- live state ----------
-const state = { alerts: [], status: null, config: null, listeners: new Set(), fight: null, fightListeners: new Set() };
+const state = { status: null, config: null, listeners: new Set(), fight: null, fightListeners: new Set() };
 function alertEl(a, fresh) {
   return h("div", { class: `alert p${a.Priority}${fresh ? " fresh" : ""}` },
     h("div", { class: "meta" }, h("span", {}, a.Kind), h("span", {}, ago(a.Time)), a.Priority === 2 ? h("span", { class: "bad" }, "urgent") : null),
@@ -137,7 +137,6 @@ function connectEvents() {
   events = new EventSource("/api/events");
   events.addEventListener("alert", ev => {
     const a = JSON.parse(ev.data);
-    state.alerts.push(a);
     if (a.Priority >= 2) { toast(a.Text, true); navigator.vibrate?.([120, 60, 120]); }
     state.listeners.forEach(f => f(a));
   });
@@ -166,6 +165,8 @@ pages.dash = async main => {
   const s = await refreshStatus();
   const sum = s.summary;
   const say = h("input", { placeholder: "Say something through the board computer" });
+  const alerts = liveAlerts(12);
+  main.dispose = alerts.dispose;
   main.append(
     h("div", { class: "grid three" },
       h("section", { class: "card" }, h("div", { class: "stats" },
@@ -185,17 +186,37 @@ pages.dash = async main => {
           say, h("button", { class: "btn primary" }, "Say")))),
     h("div", { class: "grid two", style: "margin-top:12px" },
       toolCard("Briefing", "eve_briefing", {}, { cacheKey: "briefing", wait: "Collecting the briefing…" }),
-      liveAlerts(12)));
+      alerts));
 };
 
-function liveAlerts(count, filter) {
-  const list = h("div", { class: "alerts" });
-  const box = h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Alerts"), h("a", { href: "#alerts", class: "btn small" }, "All")), list);
-  const fill = items => list.replaceChildren(...(items.length ? items.slice(-count).reverse().map(a => alertEl(a)) : [h("div", { class: "empty" }, "Quiet out there.")]));
-  api("/api/alerts?count=" + count).then(a => { state.alerts = a; fill(filter ? a.filter(filter) : a); }).catch(e => handle(e, list));
-  const on = a => { if (!filter || filter(a)) { list.querySelector(".empty")?.remove(); list.prepend(alertEl(a, true)); while (list.children.length > count) list.lastChild.remove(); } };
+function liveAlerts(count, { filter = () => true, historyLink = true } = {}) {
+  const list = h("div", { class: "alerts" }, loading());
+  const error = h("div", {});
+  const box = h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Alerts"),
+    historyLink ? h("a", { href: "#alerts", class: "btn small" }, "All") : null), error, list);
+  let items = [], disposed = false;
+  const fill = fresh => {
+    const shown = items.filter(filter).slice().reverse();
+    list.replaceChildren(...(shown.length ? shown.map(a => alertEl(a, a === fresh)) : [h("div", { class: "empty" }, "No alerts")]));
+  };
+  const on = a => {
+    items.push(a);
+    if (items.length > count) items.shift();
+    fill(a);
+  };
   state.listeners.add(on);
-  box.dispose = () => state.listeners.delete(on);
+  api("/api/alerts?count=" + count).then(history => {
+    if (disposed) return;
+    const received = new Set(items.map(a => JSON.stringify(a)));
+    items = history.filter(a => !received.has(JSON.stringify(a))).concat(items).slice(-count);
+    fill();
+  }).catch(e => {
+    if (disposed) return;
+    fill();
+    handle(e, error);
+  });
+  box.refreshFilter = () => fill();
+  box.dispose = () => { disposed = true; state.listeners.delete(on); };
   return box;
 }
 
@@ -315,18 +336,11 @@ function missionCard(args) {
 pages.alerts = async main => {
   const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets"];
   let kind = "all", minP = 0;
-  const holder = h("div", {});
-  const draw = () => {
-    holder.replaceChildren();
-    const box = liveAlerts(300, a => (kind === "all" || a.Kind === kind) && a.Priority >= minP);
-    box.querySelector(".card-head a")?.remove();
-    holder.append(box);
-    main.dispose = box.dispose;
-  };
-  const tabs = h("div", { class: "tabs" }, kinds.map(k => h("button", { class: "btn small" + (k === kind ? " active" : ""), onclick: e => { kind = k; [...tabs.children].forEach(b => b.classList.toggle("active", b === e.target)); draw(); } }, human(k))));
-  const pr = h("select", { onchange: () => { minP = +pr.value; draw(); } }, h("option", { value: 0 }, "All priorities"), h("option", { value: 1 }, "Notable and urgent"), h("option", { value: 2 }, "Urgent only"));
-  main.append(h("h1", {}, "Alerts"), tabs, h("div", { class: "row", style: "margin-bottom:10px" }, pr), holder);
-  draw();
+  const box = liveAlerts(300, { filter: a => (kind === "all" || a.Kind === kind) && a.Priority >= minP, historyLink: false });
+  const tabs = h("div", { class: "tabs" }, kinds.map(k => h("button", { class: "btn small" + (k === kind ? " active" : ""), onclick: e => { kind = k; [...tabs.children].forEach(b => b.classList.toggle("active", b === e.target)); box.refreshFilter(); } }, human(k))));
+  const pr = h("select", { "aria-label": "Priority", onchange: () => { minP = +pr.value; box.refreshFilter(); } }, h("option", { value: 0 }, "All priorities"), h("option", { value: 1 }, "Notable and urgent"), h("option", { value: 2 }, "Urgent only"));
+  main.append(h("h1", {}, "Alerts"), tabs, h("div", { class: "row", style: "margin-bottom:10px" }, pr), box);
+  main.dispose = box.dispose;
 };
 
 pages.intel = async main => {
@@ -614,6 +628,9 @@ pages.tools = async main => {
 
 // ---------- pairing and routing ----------
 function showPair() {
+  current?.dispose?.();
+  current = null;
+  events?.close();
   $("#nav").style.display = "none";
   const main = $("#main");
   main.replaceChildren($("#pair-tpl").content.cloneNode(true));
