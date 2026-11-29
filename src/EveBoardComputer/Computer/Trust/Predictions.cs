@@ -22,6 +22,9 @@ public sealed record Prediction(
     long? SystemId, string? Subject, DateTime Due, string Text,
     long? GateId = null, long? GateTo = null, string? Source = null, string? Ship = null, bool Implied = false)
 {
+    /// <summary>Gang: the player attackers observed in the closing sighting.</summary>
+    public long[]? GangPilots { get; init; }
+
     /// <summary>Camp and intel: the pilot went through the gate or the system at this time.</summary>
     public DateTime? PassedAt { get; init; }
 
@@ -53,11 +56,11 @@ public sealed record PredictionOutcome(Prediction Prediction, string Outcome, Da
 public abstract record Evidence(DateTime Time)
 {
     /// <summary>A kill (killfeed or the pilot's ESI killmails), at its killmail time.</summary>
-    /// <param name="GangKeys">The attackers' groups as the threat field keys them ("a99000123", "c98000123").</param>
+    /// <param name="AttackerIds">The player attackers, for matching the sighting to a gang.</param>
     /// <param name="JumpsFromPilot">Jumps from the pilot when it was seen (null: far or unknown).</param>
     /// <param name="Attackers">"3 attackers (Thrasher, Atron)", for the loss autopsy.</param>
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
-        string? VictimShip, IReadOnlyCollection<string> GangKeys, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null) : Evidence(Time);
+        string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId) : Evidence(Time);
@@ -138,8 +141,8 @@ public static class PredictionRules
         {
             case "threat.camp" when Long(a.Payload, "gate_id") is { } gate:
                 return Make("camp", a.Confidence, TimeSpan.FromMinutes(30)) with { GateId = gate, GateTo = gateDestination?.Invoke(gate) };
-            case "threat.gang" when Bool(a.Payload, "closing") == true && a.Subject is not null:
-                return Make("gang_closing", a.Confidence, TimeSpan.FromMinutes(30));
+            case "threat.gang" when Bool(a.Payload, "closing") == true && Longs(a.Payload, "attacker_ids") is { Length: > 0 } pilots:
+                return Make("gang_closing", a.Confidence, TimeSpan.FromMinutes(30)) with { GangPilots = pilots };
             case "intel.report" when a.SystemId is not null:
                 return Make("hostiles", a.Confidence, TimeSpan.FromMinutes(20)) with { Source = Str(a.Payload, "speaker") };
             case "intel.clear" when a.SystemId is not null:
@@ -235,7 +238,8 @@ public static class PredictionRules
     {
         switch (e)
         {
-            case Evidence.Kill k when k.Time > p.At && k.Time <= p.Due && p.Subject is { } key && k.GangKeys.Contains(key) && k.JumpsFromPilot is <= 1:
+            case Evidence.Kill k when !k.Npc && k.Time > p.At && k.Time <= p.Due && k.JumpsFromPilot is <= 1
+                                      && p.GangPilots is { } pilots && k.AttackerIds.Any(pilots.Contains):
                 return Settle(p, e, PredictionOutcome.Right, $"the gang killed {(k.JumpsFromPilot == 0 ? "in your system" : "one jump from you")} at {T(k.Time)}", true);
             case Evidence.Clock c when c.Time > p.Due:
                 return Settle(p, e, PredictionOutcome.Wrong, "the gang did not come within one jump of you in 30 minutes", false);
@@ -281,6 +285,16 @@ public static class PredictionRules
                 return Settle(p, e, PredictionOutcome.Unresolved, "the fight's end was never seen");
         }
         return Step.None;
+    }
+
+    private static long[] Longs(JsonElement? payload, string name)
+    {
+        if (payload is not { ValueKind: JsonValueKind.Object } o || !o.TryGetProperty(name, out var values)
+            || values.ValueKind != JsonValueKind.Array) return [];
+        var ids = new List<long>();
+        foreach (var value in values.EnumerateArray())
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var id) && id > 0) ids.Add(id);
+        return ids.ToArray();
     }
 
     private static long? Long(JsonElement? payload, string name)

@@ -1,4 +1,6 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
+using EveBoardComputer.Tests.Computer.Replay;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -44,6 +46,38 @@ public sealed class ThreatTests
         f.Add(K(0, Osoggur, Gate, 28, [A(1, smart: true)]));
         f.Add(K(5, Osoggur, Gate, 28, [A(2)]));
         Assert.Contains("smartbombs", f.Camps(T0.AddMinutes(6))[0].Reasons);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GangTracksRequireSharedAttackersEvenWithinAnAlliance(bool overlaps)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+
+        LiveKill Kill(long id, long system, params long[] attackers) => new()
+        {
+            KillmailId = id,
+            Esi = new()
+            {
+                KillmailTime = replay.Time.GetUtcNow().UtcDateTime, SolarSystemId = system,
+                Attackers = attackers.Select(pilot => new ZkillAttacker { CharacterId = pilot, AllianceId = 99, ShipTypeId = 608 }).ToList()
+            }
+        };
+
+        replay.Killfeed.ProcessKill(Kill(1, ReplayEngine.Sujarento, 1, 2));
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Killfeed.ProcessKill(Kill(2, ReplayEngine.Okkamon, overlaps ? 2 : 3, 4));
+
+        var tracks = replay.Killfeed.Threats.Gangs(replay.Time.GetUtcNow().UtcDateTime);
+        Assert.Equal(overlaps ? 1 : 2, tracks.Count);
+        Assert.Equal(overlaps ? 2 : 1, tracks[0].Trail.Count);
+        var alert = Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.gang");
+        Assert.Equal(2, alert.Priority);
+        Assert.Equal(overlaps, alert.Payload!.Value.GetProperty("closing").GetBoolean());
+        Assert.Equal(overlaps ? 3 : 2, alert.Payload.Value.GetProperty("pilots").GetInt32());
     }
 
     [Fact]

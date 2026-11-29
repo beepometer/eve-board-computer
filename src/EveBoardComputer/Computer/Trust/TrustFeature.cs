@@ -109,11 +109,10 @@ public sealed partial class TrustFeature : IBoardFeature
         lock (_seenKills)
             if (!_seenKills.Add(kill.KillmailId)) return;
         var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
-        var keys = esi.Attackers.Where(a => a.CharacterId is not null)
-            .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
+        var attackers = esi.Attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
         var (ship, pod) = Hull(fix, esi.Victim?.ShipTypeId);
         Feed(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true, victim, attacker, pod,
-            ship, keys, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId))));
+            ship, attackers, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId))));
     }
 
     /// <summary>"3 attackers (Thrasher, Atron)".</summary>
@@ -293,10 +292,9 @@ public sealed partial class TrustFeature : IBoardFeature
                 if (!_seenKills.Add(k.KillmailId)) continue;
             var victim = k.Victim?.CharacterId == who.CharacterId;
             var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
-            var keys = (k.Attackers ?? []).Where(a => a.CharacterId is not null)
-                .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
+            var attackers = (k.Attackers ?? []).Select(a => a.CharacterId).OfType<long>().ToHashSet();
             Feed(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, (k.Attackers ?? []).All(a => a.CharacterId is null),
-                victim, !victim, pod, ship, keys, _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
+                victim, !victim, pod, ship, attackers, _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
                 AttackersText(fix, k.Attackers?.Count ?? 0, (k.Attackers ?? []).Select(a => a.ShipTypeId))));
         }
     }

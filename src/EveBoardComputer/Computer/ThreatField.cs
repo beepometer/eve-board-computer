@@ -23,7 +23,8 @@ public sealed class ThreatField
 
     /// <param name="Probability">That this is a live roaming gang still hunting (pilots, kills, trail, recency, the hour's prior).</param>
     public sealed record Gang(string Key, long? AllianceId, long? CorporationId, int Pilots, List<string> Ships, long LastSystem,
-        DateTime LastSeen, List<(long System, DateTime Time)> Trail, double SecondsPerJump, double Probability = 0);
+        DateTime LastSeen, List<(long System, DateTime Time)> Trail, double SecondsPerJump, double Probability,
+        Kill LastKill, long FirstPilot, IReadOnlyCollection<long> LastPilots);
 
     /// <summary>The prior's shift for a system now (0 without a prior or a profile).</summary>
     private double Prior(long systemId, DateTime now) => _hazard?.Invoke(systemId, now) ?? 0;
@@ -108,40 +109,52 @@ public sealed class ThreatField
 
     // ---- gangs ----
 
-    /// <summary>
-    /// Groups of player attackers (by alliance, else corporation) seen on recent kills, with
-    /// their trail. A gang that killed in three systems in a row is moving; its speed comes from
-    /// its slowest common hull.
-    /// </summary>
+    private sealed record Sighting(Kill Kill, HashSet<long> Pilots, List<Attacker> Attackers);
+
+    /// <summary>Recent groups linked by shared attackers on successive sightings.</summary>
     public List<Gang> Gangs(DateTime now)
     {
         List<Kill> kills;
         lock (_kills) kills = _kills.Where(k => now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
-        var gangs = new Dictionary<string, (long? Al, long? Corp, HashSet<long> Pilots, List<(long? Group, string? Ship)> Hulls, List<(long, DateTime)> Trail)>();
+        var organizations = new Dictionary<string, List<List<Sighting>>>();
         foreach (var k in kills)
-            foreach (var grp in k.Attackers.Where(a => a.CharacterId is not null && (a.AllianceId ?? a.CorporationId) is not null)
-                         .GroupBy(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}"))
-            {
-                if (!gangs.TryGetValue(grp.Key, out var gang))
-                    gangs[grp.Key] = gang = (grp.First().AllianceId, grp.First().AllianceId is null ? grp.First().CorporationId : null, [], [], []);
-                foreach (var a in grp)
-                {
-                    gang.Pilots.Add(a.CharacterId!.Value);
-                    gang.Hulls.Add((a.ShipGroupId, a.Ship));
-                }
-                if (gang.Trail.Count == 0 || gang.Trail[^1].Item1 != k.SystemId) gang.Trail.Add((k.SystemId, k.Time));
-                else gang.Trail[^1] = (k.SystemId, k.Time);
-            }
-        return gangs.Select(kv =>
         {
-            var g = kv.Value;
-            var groups = g.Hulls.Where(h => h.Group is not null).Select(h => h.Group!.Value).ToList();
+            var groups = k.Attackers.Where(a => a.CharacterId is not null && (a.AllianceId ?? a.CorporationId) is not null)
+                .GroupBy(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}");
+            foreach (var group in groups)
+            {
+                var pilots = group.Select(a => a.CharacterId!.Value).ToHashSet();
+                if (!organizations.TryGetValue(group.Key, out var tracks)) organizations[group.Key] = tracks = [];
+                var track = tracks.Where(t => t[^1].Pilots.Overlaps(pilots))
+                    .OrderByDescending(t => Jaccard(t[^1].Pilots, pilots)).ThenByDescending(t => t[^1].Kill.Time).FirstOrDefault();
+                if (track is null) tracks.Add(track = []);
+                track.Add(new Sighting(k, pilots, group.ToList()));
+            }
+        }
+
+        return organizations.SelectMany(org => org.Value.Select(track =>
+        {
+            var attackers = track.SelectMany(s => s.Attackers).ToList();
+            var pilots = track.SelectMany(s => s.Pilots).Distinct().Count();
+            var groups = attackers.Select(a => a.ShipGroupId).OfType<long>().ToList();
             var perJump = groups.Count == 0 ? 60 : groups.All(Fast.Contains) ? 45 : groups.Any(x => !Fast.Contains(x) && !Cruisers.Contains(x)) ? 75 : 60;
-            var ships = g.Hulls.Where(h => h.Ship is not null).GroupBy(h => h.Ship!).OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
-            var last = g.Trail[^1];
-            return new Gang(kv.Key, g.Al, g.Corp, g.Pilots.Count, ships, last.Item1, last.Item2, g.Trail, perJump,
-                GangProbability(g.Pilots.Count, g.Trail.Count, now - last.Item2, Prior(last.Item1, now)));
-        }).OrderByDescending(x => x.LastSeen).ToList();
+            var ships = attackers.Select(a => a.Ship).OfType<string>().GroupBy(ship => ship)
+                .OrderByDescending(g => g.Count()).Select(g => g.Key).Take(4).ToList();
+            var trail = new List<(long System, DateTime Time)>();
+            foreach (var sighting in track)
+            {
+                var point = (sighting.Kill.SystemId, sighting.Kill.Time);
+                if (trail.Count > 0 && trail[^1].System == point.SystemId) trail[^1] = point;
+                else trail.Add(point);
+            }
+
+            var last = track[^1].Kill;
+            var alliance = attackers[0].AllianceId;
+            return new Gang(org.Key, alliance, alliance is null ? attackers[0].CorporationId : null,
+                pilots, ships, last.SystemId, last.Time, trail, perJump,
+                GangProbability(pilots, trail.Count, now - last.Time, Prior(last.SystemId, now)),
+                last, track[0].Pilots.Min(), track[^1].Pilots);
+        })).OrderByDescending(g => g.LastSeen).ToList();
     }
 
     /// <summary>

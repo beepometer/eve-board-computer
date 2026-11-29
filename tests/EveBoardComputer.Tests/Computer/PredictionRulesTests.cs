@@ -16,8 +16,8 @@ public sealed class PredictionRulesTests
             Payload: payload is null ? null : Json(payload));
 
     private static Evidence.Kill Kill(int sec, long system, long? gate = null, bool npc = false, bool mine = false, bool attacker = false,
-        bool pod = false, string? ship = "Rifter", string[]? gangs = null, int? jumps = 0)
-        => new(T0.AddSeconds(sec), system, gate, npc, mine, attacker, pod, ship, gangs ?? [], jumps);
+        bool pod = false, string? ship = "Rifter", long[]? attackerIds = null, int? jumps = 0)
+        => new(T0.AddSeconds(sec), system, gate, npc, mine, attacker, pod, ship, attackerIds ?? [], jumps);
 
     /// <summary>Feed evidence in order until one settles the prediction.</summary>
     private static PredictionOutcome? Run(Prediction p, params Evidence[] evidence)
@@ -104,10 +104,11 @@ public sealed class PredictionRulesTests
     [Fact]
     public void Gang_RightWhenItKillsNextToYou_WrongWhenItNeverCame()
     {
-        var p = PredictionRules.Open(A("threat.gang", system: Kedama, subject: "a99000777", payload: new { closing = true }))!;
-        Assert.Null(Run(p, Kill(60, Kedama, gangs: ["a99000777"], jumps: 2)));
-        Assert.Equal(PredictionOutcome.Right, Run(p, Kill(120, Tama, gangs: ["c1", "a99000777"], jumps: 1))!.Outcome);
-        Assert.Equal(PredictionOutcome.Wrong, Run(p, Kill(120, Tama, gangs: ["a1"], jumps: 0), new Evidence.Clock(T0.AddMinutes(31)))!.Outcome);
+        var p = PredictionRules.Open(A("threat.gang", system: Kedama, subject: "a99000777", payload: new { closing = true, attacker_ids = new long[] { 1, 2 } }))!;
+        Assert.Null(Run(p, Kill(60, Kedama, attackerIds: [1, 2], jumps: 2)));
+        Assert.Null(Run(p, Kill(120, Tama, attackerIds: [3, 4], jumps: 1)));
+        Assert.Equal(PredictionOutcome.Right, Run(p, Kill(120, Tama, attackerIds: [2, 3], jumps: 1))!.Outcome);
+        Assert.Equal(PredictionOutcome.Wrong, Run(p, Kill(120, Tama, attackerIds: [3, 4], jumps: 0), new Evidence.Clock(T0.AddMinutes(31)))!.Outcome);
     }
 
     [Fact]

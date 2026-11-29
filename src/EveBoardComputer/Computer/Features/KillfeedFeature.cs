@@ -198,8 +198,9 @@ public sealed class KillfeedFeature : IBoardFeature
             a.ShipTypeId is null ? null : Group(a.ShipTypeId), a.ShipTypeId is { } st ? sde.Types.GetValueOrDefault(st)?.Name : null,
             Group(a.WeaponTypeId) == 72)).ToList();
         var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
-        _threats.Add(new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
-            sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers));
+        var sighting = new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
+            sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers);
+        _threats.Add(sighting);
         var now = Now;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
         if (!speak) return;
@@ -218,8 +219,7 @@ public sealed class KillfeedFeature : IBoardFeature
         }
 
         // Gangs on this kill heading the pilot's way
-        var keys = attackers.Where(a => a.CharacterId is not null).Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
-        foreach (var gang in _threats.Gangs(now).Where(x => keys.Contains(x.Key) && x.Pilots >= 2))
+        foreach (var gang in _threats.Gangs(now).Where(g => ReferenceEquals(g.LastKill, sighting) && g.Pilots >= 2))
         {
             if (ThreatField.Approach(gang, _pilot.JumpsTo, now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
             var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
@@ -227,9 +227,9 @@ public sealed class KillfeedFeature : IBoardFeature
             _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
                 $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
                 $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
-                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
+                key: $"gang:{gang.Key}:{gang.FirstPilot}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
                 facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
-                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId }));
+                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }));
         }
     }
 
