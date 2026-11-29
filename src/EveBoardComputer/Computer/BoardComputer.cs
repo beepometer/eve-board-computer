@@ -46,7 +46,7 @@ public sealed class BoardComputer : BackgroundService
 
     public BoardComputer(SettingsStore settings, AlertBus bus, SpeechService voice, PilotTracker pilot, IEnumerable<IBoardFeature> features,
         PositionFeature position, KillfeedFeature killfeed, GameLogFeature gamelog, BriefingFeature briefing, ModuleHostFeature modules,
-        CharacterDataService me, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
+        CharacterDataService me, ScanMemory scans, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _started = Now;
@@ -61,6 +61,7 @@ public sealed class BoardComputer : BackgroundService
         _briefing = briefing;
         _modules = modules;
         _me = me;
+        Scans = scans;
         _options = options;
         _setup = setup;
         _logger = logger;
@@ -204,7 +205,7 @@ public sealed class BoardComputer : BackgroundService
     public ThreatField Threats => _killfeed.Threats;
 
     /// <summary>Last Local and d-scan pastes, to report what changed.</summary>
-    public ScanMemory Scans { get; } = new();
+    public ScanMemory Scans { get; }
 
     /// <summary>Camps and gangs within 10 jumps, for the phone and voice.</summary>
     public object ThreatSnapshot() => _killfeed.ThreatSnapshot();

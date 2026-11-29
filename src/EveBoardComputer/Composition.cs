@@ -140,6 +140,8 @@ public static class Composition
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
         services.AddSingleton(_ => new EveClientProbe());
+        // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
+        services.AddSingleton<ScanMemory>();
         // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
         services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));

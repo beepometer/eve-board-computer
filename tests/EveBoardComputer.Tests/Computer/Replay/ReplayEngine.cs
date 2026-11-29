@@ -35,6 +35,7 @@ internal sealed class ReplayEngine : IDisposable
     public GameLogFeature GameLog => _services.GetRequiredService<GameLogFeature>();
     public ChatIntelFeature Chat => _services.GetRequiredService<ChatIntelFeature>();
     public KillfeedFeature Killfeed => _services.GetRequiredService<KillfeedFeature>();
+    public T Get<T>() where T : notnull => _services.GetRequiredService<T>();
     public string GameLogs => Path.Combine(_root, "logs", "Gamelogs");
     public string ChatLogs => Path.Combine(_root, "logs", "Chatlogs");
 

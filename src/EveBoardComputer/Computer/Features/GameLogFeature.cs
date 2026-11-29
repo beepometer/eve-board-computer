@@ -28,6 +28,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly Dogma.DogmaService? _dogma;
     private readonly NpcCatalogStore _npcs;
     private readonly ILogger _logger;
+    private readonly ScanMemory? _scans;
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private int _prepared;
@@ -39,8 +40,10 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     public GameLogFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
         BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
-        CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null)
+        CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null,
+        ScanMemory? scans = null)
     {
+        _scans = scans;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;

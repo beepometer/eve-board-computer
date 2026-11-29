@@ -12,7 +12,10 @@ public sealed class ScanMemory
 {
     public const double KmPerAu = DScanParser.KmPerAu;
 
-    private (HashSet<string> Names, long System, DateTime Time)? _local;
+    // Replaced whole (the clipboard thread writes, the duel reads): read it once into a local
+    private volatile LocalPaste? _local;
+
+    private sealed record LocalPaste(HashSet<string> Names, long System, DateTime Time);
     private (List<DScanParser.Entry> Entries, DateTime Time)? _scan;
 
     public sealed record LocalDiff(List<string> Arrived, List<string> Left, TimeSpan Since);
@@ -25,9 +28,13 @@ public sealed class ScanMemory
         if (_local is { } prev && prev.System == systemId && now - prev.Time < TimeSpan.FromMinutes(30))
             diff = new LocalDiff(set.Except(prev.Names, StringComparer.OrdinalIgnoreCase).Order().ToList(),
                 prev.Names.Except(set, StringComparer.OrdinalIgnoreCase).Order().ToList(), now - prev.Time);
-        _local = (set, systemId, now);
+        _local = new LocalPaste(set, systemId, now);
         return diff;
     }
+
+    /// <summary>The names of the last Local paste, if it was in this system within <paramref name="maxAge"/> (default 10 minutes).</summary>
+    public IReadOnlyList<string>? RecentLocal(long systemId, DateTime now, TimeSpan? maxAge = null)
+        => _local is { } l && l.System == systemId && systemId != 0 && now - l.Time < (maxAge ?? TimeSpan.FromMinutes(10)) ? l.Names.Order().ToList() : null;
 
     public sealed record Closing(string Name, string Type, double FromAu, double ToAu, double AuPerSecond);
     public sealed record ScanDiff(List<string> NewTypes, List<Closing> Closing, bool CombatProbes, TimeSpan Since);

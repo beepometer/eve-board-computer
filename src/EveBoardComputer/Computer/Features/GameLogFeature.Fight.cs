@@ -9,7 +9,7 @@ namespace EveBoardComputer.Computer;
 public sealed partial class GameLogFeature
 {
     private readonly FightState _fight = new();
-    private readonly ConcurrentDictionary<(string, string), (DateTime At, string Spoken, string Text)> _duels = new();
+    private readonly ConcurrentDictionary<(string, string), (DateTime At, string Spoken, string Text, DuelService.Result Result)> _duels = new();
     private readonly ConcurrentDictionary<(string, string), byte> _duelsRunning = new();
     private readonly SemaphoreSlim _duelGate = new(2);
     private bool _duelHooked;
@@ -33,16 +33,21 @@ public sealed partial class GameLogFeature
                 if (!_duels.TryGetValue((pilot, ship), out var d) || Now - d.At > TimeSpan.FromMinutes(30))
                 {
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
-                    var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token);
+                    // What the fight already shows: other players on you, who is in Local, their weapon and biggest hit
+                    var context = DuelContext(pilot);
+                    var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token, context);
                     if (r.Fits.Count == 0) return;
-                    var f = r.Fits[0];
                     d = (Now, $"{ship}: {r.Spoken}",
-                        $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).");
+                        $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).", r);
                     _duels[(pilot, ship)] = d;
                 }
                 if (_fight.Active(Now))
                     _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
-                        facts: new AlertFacts("fight.duel", Subject: pilot, Payload: new { ship }));
+                        facts: new AlertFacts("fight.duel", d.Result.PWin, _pilot.Now.SystemId is var sys and not 0 ? sys : null, pilot, new
+                        {
+                            ship, win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
+                            bait = d.Result.Bait?.Likely, range_km = d.Result.Fits.MaxBy(c => c.Weight)?.Range?.RangeKm
+                        }));
             }
             catch (Exception ex)
             {
@@ -54,6 +59,25 @@ public sealed partial class GameLogFeature
                 _duelsRunning.TryRemove((pilot, ship), out _);
             }
         });
+    }
+
+    /// <summary>
+    /// What the fight tells the duel model about <paramref name="pilot"/>: other players shooting you
+    /// (players on you minus this one), the last Local paste in this system, and the weapon named
+    /// on most of their hits with their biggest hit.
+    /// </summary>
+    internal DuelService.Context DuelContext(string pilot)
+    {
+        var now = Now;
+        int others;
+        FightState.PlayerFire? fire;
+        lock (_fight)
+        {
+            others = Math.Max(0, _fight.PlayersOnYou(now) - 1);
+            fire = _fight.FireOf(pilot);
+        }
+        var local = _scans?.RecentLocal(_pilot.Now.SystemId, now);
+        return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
     }
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>

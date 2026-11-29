@@ -30,6 +30,7 @@ public sealed partial class FightState
 
     private void ResetEstimators()
     {
+        _playerFire.Clear();
         _fire.Clear(); _shotLog.Clear(); _shieldHits.Clear(); _laterHits.Clear(); _crystalSaid.Clear();
         _shieldPinned = false;
         ShieldGoneAt = null;
@@ -56,7 +57,11 @@ public sealed partial class FightState
     /// </summary>
     private Call? RecordIncoming(DateTime time, string who, bool player, string weapon, string quality, long amount, bool miss)
     {
-        if (player) return null;
+        if (player)
+        {
+            NotePlayerFire(who, weapon, amount, miss);
+            return null;
+        }
         _fire.Add((time, who, weapon));
         if (miss || amount <= 0 || _shieldPinned || quality.Equals("Wrecks", StringComparison.OrdinalIgnoreCase)) return null;
         if (Ship is not { Resonance: { Length: 3 } reso } ship || ship.Shield <= 0 || Npcs?.Invoke(who) is not { } npc) return null;
