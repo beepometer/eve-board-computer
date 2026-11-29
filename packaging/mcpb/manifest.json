@@ -1,0 +1,22 @@
+{
+  "manifest_version": "0.2",
+  "name": "eve-board-computer",
+  "display_name": "EVE Board Computer",
+  "version": "0.0.0",
+  "description": "A ship's computer for EVE Online: your character, fits, skills, markets, intel and in-game actions for Claude.",
+  "long_description": "EVE Board Computer gives Claude your EVE Online character (via CCP's SSO), a fitting simulator on CCP's dogma data, skill and money planning, live intel and danger levels, campaign and freelance opportunities, and in-game actions through CCP's API (autopilot, windows, fittings). It never automates the game client. The same exe also runs as a tray app with spoken alerts.",
+  "author": { "name": "beepometer", "url": "https://github.com/beepometer/eve-board-computer" },
+  "homepage": "https://github.com/beepometer/eve-board-computer",
+  "license": "MIT",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "eve-board-computer.exe",
+    "mcp_config": {
+      "command": "${__dirname}/eve-board-computer.exe",
+      "args": ["--mcp"]
+    }
+  },
+  "compatibility": { "platforms": ["win32"] },
+  "keywords": ["eve online", "eve", "gaming", "mmo", "strategy"]
+}

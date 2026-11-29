@@ -40,7 +40,8 @@ if (!computerOnly)
         .AddMcpServer()
         .WithStdioServerTransport()
         .WithToolsFromAssembly()
-        .WithPromptsFromAssembly();
+        .WithPromptsFromAssembly()
+        .WithResourcesFromAssembly();
 }
 
 // Overridable via appsettings.json or ESI__* environment variables
