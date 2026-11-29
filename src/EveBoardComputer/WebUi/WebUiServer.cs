@@ -169,9 +169,22 @@ public sealed class WebUiServer : BackgroundService
         if (_computer.Feature<TrustFeature>() is { } trust) app.MapTrustEndpoints(_computer, trust);
         app.MapToolEndpoints(_tools!, _toolGate);
 
-        // Live: alerts as they happen, status every 10 s (Server-Sent Events)
+        MapEvents(app);
+        MapPage(app);
+    }
+
+    // Live alerts and status (Server-Sent Events).
+    internal void MapEvents(WebApplication app)
+    {
         app.MapGet("/api/events", async (HttpContext http) =>
         {
+            if (WebUiAccess.StreamLifetime(WebUiEndpoints.SessionSecret(http)) is not { } session)
+            {
+                http.Response.StatusCode = 401;
+                return;
+            }
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, session, app.Lifetime.ApplicationStopping);
+            var ct = lifetime.Token;
             if (Interlocked.Increment(ref _streams) > 8)
             {
                 Interlocked.Decrement(ref _streams);
@@ -185,40 +198,47 @@ public sealed class WebUiServer : BackgroundService
             void OnConfig() => queue.Writer.TryWrite("event: config\ndata: {}\n\n");
             _computer.AlertRaised += OnAlert;
             _computer.ConfigChanged += OnConfig;
+            var ticking = TickAsync();
             try
             {
-                var ct = http.RequestAborted;
-                using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
-                var ticking = Task.Run(async () =>
-                {
-                    var n = 0;
-                    while (await tick.WaitForNextTickAsync(ct))
-                    {
-                        // Fight state every second while fighting; status every 10 seconds
-                        if (_computer.Fight.Active(DateTime.UtcNow))
-                            queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n"); // one snapshot a second for all streams
-                        if (n++ % 10 == 0)
-                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
-                    }
-                }, ct);
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
                 await http.Response.Body.FlushAsync(ct);
                 await foreach (var msg in queue.Reader.ReadAllAsync(ct))
                 {
+                    ct.ThrowIfCancellationRequested();
                     await http.Response.WriteAsync(msg, ct);
                     await http.Response.Body.FlushAsync(ct);
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             finally
             {
                 _computer.AlertRaised -= OnAlert;
                 _computer.ConfigChanged -= OnConfig;
                 Interlocked.Decrement(ref _streams);
+                await lifetime.CancelAsync();
+                await ticking;
+            }
+
+            async Task TickAsync()
+            {
+                try
+                {
+                    using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                    var n = 0;
+                    while (await tick.WaitForNextTickAsync(ct))
+                    {
+                        // Fight state every second while fighting; status every 10 seconds.
+                        if (_computer.Fight.Active(DateTime.UtcNow))
+                            queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n");
+                        if (n++ % 10 == 0)
+                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                finally { queue.Writer.TryComplete(); }
             }
         });
-
-        MapPage(app);
     }
 
     /// <summary>The page itself (embedded files); also served by the screenshot demo (<see cref="WebUiDemo"/>).</summary>
