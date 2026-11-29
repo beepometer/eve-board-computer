@@ -66,7 +66,7 @@ public sealed class ComputerConfig
     public bool VoiceCommands { get; set; }
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
     /// <summary>Turn EVE's own sound down while the computer speaks.</summary>
-    public bool DuckEve { get; set; } = true;
+    public bool DuckEve { get; set; }
     /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
     public double DuckLevel { get; set; } = 0.35;
     /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https). Saved in computer-private.json.</summary>
@@ -79,7 +79,7 @@ public sealed class ComputerConfig
     public string HueGroup { get; set; } = "0";
 
     public bool Enabled { get; set; } = true;
-    public bool Voice { get; set; } = true;
+    public bool Voice { get; set; }
     /// <summary>-10 (slow) … 10 (fast).</summary>
     public int VoiceRate { get; set; } = 0;
     /// <summary>Windows voice name (null = best installed).</summary>
@@ -90,13 +90,13 @@ public sealed class ComputerConfig
     /// <summary>Piper folder (piper\piper.exe + voices\*.onnx). Null = <see cref="DataPaths.Piper"/>.</summary>
     public string? PiperPath { get; set; }
     /// <summary>Soft chime before each spoken alert (tone depends on priority).</summary>
-    public bool Chimes { get; set; } = true;
+    public bool Chimes { get; set; }
     /// <summary>Windows notifications (tray balloons) for urgent alerts.</summary>
     public bool Notifications { get; set; } = true;
     /// <summary>0.05 … 1.0</summary>
     public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
-    public int SpeakPriority { get; set; } = 1;
+    public int SpeakPriority { get; set; } = 2;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
     /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded). Saved in computer-private.json.</summary>

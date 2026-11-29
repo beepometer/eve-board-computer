@@ -152,7 +152,9 @@ public static class TrayApp
             _icon.BalloonTipClicked += (_, _) => ShowWindow();
             _showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => _ui.Post(_ => ShowWindow(), null), null, Timeout.Infinite, executeOnlyOnce: false);
             _clipboard = new ClipboardIntel(services);
-            _voiceCommands = new VoiceCommands(services);
+            _services = services;
+            _computer.ConfigChanged += OnConfigChanged;
+            UpdateVoiceCommands();
             _computer.AlertRaised += OnAlert;
             Build();
 
@@ -164,7 +166,26 @@ public static class TrayApp
         private MainWindow? _window;
         private readonly RegisteredWaitHandle _showWait;
         private readonly ClipboardIntel _clipboard;
-        private readonly VoiceCommands _voiceCommands;
+        private readonly IServiceProvider _services;
+        private VoiceCommands? _voiceCommands;
+        private bool _disposed;
+
+        private void OnConfigChanged() => _ui.Post(_ => UpdateVoiceCommands(), null);
+
+        private void UpdateVoiceCommands()
+        {
+            if (_disposed) return;
+            if (_computer.Config.VoiceCommands)
+            {
+                if (_voiceCommands is null) _voiceCommands = new VoiceCommands(_services);
+                else _voiceCommands.Rebind();
+            }
+            else
+            {
+                _voiceCommands?.Dispose();
+                _voiceCommands = null;
+            }
+        }
 
         private void ShowWindow(string? page = null)
         {
@@ -219,7 +240,11 @@ public static class TrayApp
             var voice = new ToolStripMenuItem("Voice");
             voice.DropDownItems.Add(Check("Speak alerts", c.Voice, v => _computer.Configure(x => x.Voice = v)));
             voice.DropDownItems.Add(Check("Chime before alerts", c.Chimes, v => _computer.Configure(x => x.Chimes = v)));
-            voice.DropDownItems.Add(Item("Test voice", () => _computer.Say("Board computer online. All systems nominal.", 2)));
+            voice.DropDownItems.Add(Item("Test voice", () =>
+            {
+                try { _computer.Say("Board computer online. All systems nominal.", 2); }
+                catch (ToolUserException ex) { Balloon("Audio", ex.Message, ToolTipIcon.Info); }
+            }).Also(i => i.Enabled = c.Voice));
             var volume = new ToolStripMenuItem("Volume");
             foreach (var (label, value) in new[] { ("25%", 0.25), ("50%", 0.5), ("80%", 0.8), ("100%", 1.0) })
                 volume.DropDownItems.Add(Radio(label, Math.Abs(c.Volume - value) < 0.01, () => _computer.Configure(x => x.Volume = value)));
@@ -229,7 +254,7 @@ public static class TrayApp
             speak.DropDownItems.Add(Radio("Notable and urgent", c.SpeakPriority == 1, () => _computer.Configure(x => x.SpeakPriority = 1)));
             speak.DropDownItems.Add(Radio("Everything", c.SpeakPriority <= 0, () => _computer.Configure(x => x.SpeakPriority = 0)));
             voice.DropDownItems.Add(speak);
-            voice.DropDownItems.Add(BuildVoices(c));
+            if (c.Voice) voice.DropDownItems.Add(BuildVoices(c));
             _menu.Items.Add(voice);
 
             // Alerts
@@ -311,7 +336,6 @@ public static class TrayApp
                         {
                             await _setup.InstallPiperAsync(name, ct);
                             _computer.Configure(x => { x.VoiceEngine = "piper"; x.PiperVoice = name; });
-                            _computer.Say("Natural voice installed.", 2);
                         });
                 }));
             }
@@ -437,10 +461,12 @@ public static class TrayApp
         {
             if (disposing)
             {
+                _disposed = true;
+                _computer.ConfigChanged -= OnConfigChanged;
                 _computer.AlertRaised -= OnAlert;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
-                _voiceCommands.Dispose();
+                _voiceCommands?.Dispose();
                 _window?.Dispose();
                 _icon.Dispose();
                 _menu.Dispose();

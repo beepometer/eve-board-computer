@@ -78,7 +78,7 @@ public sealed class CalibrationTests
     [Fact]
     public async Task ADemotedRule_SpeaksMoreCarefully_TheTextStaysAsItWas()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         // Camps said "likely" twenty times and were right half of them
         replay.Trust.Ledger.ReplaceOutcomes(Outcomes("threat.camp", 0.9, 10, 10));
         var bus = replay.Get<AlertBus>();

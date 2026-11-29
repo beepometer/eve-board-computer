@@ -128,21 +128,6 @@ public sealed class Ambient
             SaveDucked();
     }
 
-    /// <summary>
-    /// For the speaking loop: restores what a crashed run left turned down now, and EVE's volume
-    /// when disposed (shutdown, or the loop failing).
-    /// </summary>
-    public IDisposable RestoreAtExit()
-    {
-        RestoreAfterCrash();
-        return new Restorer(this);
-    }
-
-    private sealed class Restorer(Ambient ambient) : IDisposable
-    {
-        public void Dispose() => ambient.RestoreEve();
-    }
-
     /// <summary>One EVE audio session turned down: its volume before and after.</summary>
     internal sealed record DuckedSession(uint Pid, float Original, float Ducked);
 

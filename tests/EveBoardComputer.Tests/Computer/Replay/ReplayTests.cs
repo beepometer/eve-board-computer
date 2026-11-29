@@ -20,6 +20,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
         IntelChannels = ["intel"],
         SystemReports = false, // the system report asks ESI and zKillboard: not part of a replay
         Watchers = false,
+        Voice = true,
+        SpeakPriority = 1,
     };
 
     private static ReplayEngine Evening(ComputerConfig config, TimeSpan? feedDelay = null)
@@ -94,7 +96,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
         Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
 
-        // Spoken: everything notable or urgent, the info items only logged (default speak priority 1)
+        // Spoken: everything notable or urgent, the info items only logged
         Assert.Equal(alerts.Where(a => a.Priority >= 1).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
         Assert.All(alerts, a => Assert.Equal(a.Priority >= 1, a.Spoken));
         Assert.Contains(replay.Speech.All, s => s is { Kind: "intel", Priority: 2, Text: "Intel. Tama, in your system." });

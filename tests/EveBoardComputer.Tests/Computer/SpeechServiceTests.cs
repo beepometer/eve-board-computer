@@ -1,9 +1,65 @@
 using EveBoardComputer.Computer;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer;
 
 public sealed class SpeechServiceTests
 {
+    [Theory]
+    [InlineData("tray")]
+    [InlineData("computer")]
+    public async Task DisabledAudioHasNoSessionAndReenablingStartsWithAnEmptyQueue(string host)
+    {
+        using var settings = new SettingsStore(null);
+        Assert.False(settings.Current.Voice);
+        Assert.False(settings.Current.Chimes);
+        Assert.False(settings.Current.DuckEve);
+        Assert.False(settings.Current.VoiceCommands);
+        Assert.Equal(2, settings.Current.SpeakPriority);
+        settings.Update(c => c.VoiceEngine = "piper");
+        var options = new ComputerOptions { Host = host };
+        var speech = new SpeechService(settings, options, NullLogger<SpeechService>.Instance);
+        using var stop = new CancellationTokenSource();
+        var started = new TaskCompletionSource<SpeechService.AudioSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restarted = new TaskCompletionSource<SpeechService.AudioSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runs = 0;
+        var playback = speech.RunAudioAsync(Run, stop.Token);
+        try
+        {
+            Assert.False(started.Task.IsCompleted);
+            Assert.Throws<ToolUserException>(() => speech.Say("Disabled."));
+            speech.Enqueue(new("Disabled alert.", 2, "combat", DateTime.UtcNow));
+
+            settings.Update(c => c.Voice = true);
+            var first = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(first.Queue.Reader.TryPeek(out _));
+            speech.Say("Queued before disable.");
+            Assert.True(first.Queue.Reader.TryPeek(out _));
+
+            settings.Update(c => c.Voice = false);
+            await finishing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Throws<ToolUserException>(() => speech.Say("Disabled again."));
+            settings.Update(c => c.Voice = true);
+            var next = await restarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotSame(first, next);
+            Assert.False(first.Queue.Reader.TryPeek(out _));
+            Assert.False(next.Queue.Reader.TryPeek(out _));
+        }
+        finally
+        {
+            stop.Cancel();
+            await playback.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        async Task Run(SpeechService.AudioSession session, CancellationToken ct)
+        {
+            (Interlocked.Increment(ref runs) == 1 ? started : restarted).SetResult(session);
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { finishing.TrySetResult(); }
+        }
+    }
+
     [Fact]
     public async Task PlaybackRestoresVolumeWhenNotableSpeechIsDeferredAndExpires()
     {

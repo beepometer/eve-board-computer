@@ -30,6 +30,7 @@ public sealed class VoiceOutput : IDisposable
 
     private string? _preparedKey;
     private CancellationTokenSource? _prerender;
+    private Task? _prerenderTask;
 
     /// <param name="clipFolder">Where pre-rendered phrases are kept (null = the data folder's voice-clips).</param>
     public VoiceOutput(ILogger logger, string? clipFolder = null)
@@ -49,21 +50,32 @@ public sealed class VoiceOutput : IDisposable
     /// Call before speaking (cheap when nothing changed): when the voice changed, switch the clip
     /// cache to it and pre-render its missing phrases in the background.
     /// </summary>
-    public void Prepare(ComputerConfig config)
+    public void Prepare(ComputerConfig config, CancellationToken stop = default)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested) return;
         var spec = Resolve(config);
         if (spec is null || spec.Key == _preparedKey) return;
         _preparedKey = spec.Key;
+        EndPrerender();
+        if (stop.IsCancellationRequested) return;
+        var cts = _prerender = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        _prerenderTask = Task.Run(() => Prerender(spec, cts.Token));
+    }
+
+    private void EndPrerender()
+    {
         _prerender?.Cancel();
-        var cts = _prerender = new CancellationTokenSource();
-        _ = Task.Run(() => Prerender(spec, cts.Token));
+        _prerenderTask?.GetAwaiter().GetResult();
+        _prerender?.Dispose();
+        _prerender = null;
+        _prerenderTask = null;
     }
 
     private void Prerender(VoiceSpec spec, CancellationToken ct)
     {
         try
         {
+            if (ct.IsCancellationRequested) return;
             _clips.Use(spec.Key);
             var missing = _clips.Missing(spec.Key);
             if (missing.Count == 0) return;
@@ -75,8 +87,8 @@ public sealed class VoiceOutput : IDisposable
                 while (Volatile.Read(ref _liveWaiting) > 0 && !ct.IsCancellationRequested) Thread.Sleep(50);
                 if (ct.IsCancellationRequested) return;
                 if (_clips.Has(spec.Key, phrase)) continue;
-                var pcm = Synthesize(spec, phrase);
-                if (pcm is null) return; // engine trouble: try again on the next voice change or start
+                var pcm = Synthesize(spec, phrase, ct);
+                if (pcm is null || ct.IsCancellationRequested) return;
                 _clips.Put(spec.Key, phrase, pcm);
                 made++;
             }
@@ -96,6 +108,7 @@ public sealed class VoiceOutput : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return true;
         var gen = generation ?? Player.Generation;
+        if (gen != Player.Generation) return false;
         var volume = Math.Clamp(config.Volume, 0.05, 1.0);
         var speechAt = Environment.TickCount64;
         if (config.Chimes)
@@ -224,10 +237,11 @@ public sealed class VoiceOutput : IDisposable
     }
 
     /// <summary>PCM for one piece of text with exactly this voice (silence trimmed), or null.</summary>
-    private short[]? Synthesize(VoiceSpec spec, string text)
+    private short[]? Synthesize(VoiceSpec spec, string text, CancellationToken stop = default)
     {
         lock (_engine)
         {
+            if (stop.IsCancellationRequested) return null;
             var pcm = spec.Engine == "piper" ? PiperPcm(spec, text) : WindowsPcm(spec, text);
             return pcm is null ? null : FadeEdges(TrimSilence(pcm));
         }
@@ -532,8 +546,8 @@ public sealed class VoiceOutput : IDisposable
 
     public void Dispose()
     {
-        _prerender?.Cancel();
         Stop();
+        EndPrerender();
         lock (_engine)
         {
             _piper?.Dispose();

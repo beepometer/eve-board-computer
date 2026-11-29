@@ -29,11 +29,11 @@ public class SettingsStoreTests
 
         Assert.Throws<InvalidOperationException>(() => store.Update(c =>
         {
-            c.Voice = false;
+            c.Voice = true;
             throw new InvalidOperationException("half way");
         }));
 
-        Assert.True(store.Current.Voice);
+        Assert.False(store.Current.Voice);
         Assert.Equal(0, changed);
     }
 

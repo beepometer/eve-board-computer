@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using EveBoardComputer.Setup;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -12,13 +13,11 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private readonly SettingsStore _settings;
     private readonly ComputerOptions _options;
     private readonly ILogger _logger;
+    private readonly DataSetup? _setup;
 
-    // Every line keeps the time it was raised: one that waited (for example while this instance was passive) is dropped, not spoken late
-    private readonly Channel<SpeechArbiter.Item> _queue = Channel.CreateBounded<SpeechArbiter.Item>(new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest });
-    private readonly SpeechArbiter _arbiter = new();
+    private readonly object _audio = new();
+    private AudioSession? _session;
     private readonly Dictionary<string, DateTime> _ambientSent = [];
-    private readonly SemaphoreSlim _signal = new(0);
-    private volatile int _playingPriority = -1;
     private long _lastCombatTicks = DateTime.MinValue.Ticks;
     private Ambient? _ambient;
 
@@ -27,12 +26,14 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time = null)
+    public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time = null,
+        DataSetup? setup = null)
     {
         _time = time ?? TimeProvider.System;
         _settings = settings;
         _options = options;
         _logger = logger;
+        _setup = setup;
     }
 
     public string Name => "speech";
@@ -40,11 +41,24 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
 
     /// <summary>Queue a line (the arbiter decides when, and drops it once stale).</summary>
-    public void Enqueue(SpeechArbiter.Item item) => _queue.Writer.TryWrite(item);
+    public void Enqueue(SpeechArbiter.Item item)
+    {
+        lock (_audio)
+            if (_settings.Current.Voice && _session is { Stop.IsCancellationRequested: false } session)
+                session.Queue.Writer.TryWrite(item);
+    }
 
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null)
-        => Enqueue(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? Now));
+    {
+        lock (_audio)
+        {
+            if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Audio.");
+            if (_session is not { Stop.IsCancellationRequested: false } session)
+                throw new ToolUserException("Audio is unavailable. Open the active instance or wait for startup.");
+            session.Queue.Writer.TryWrite(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? Now));
+        }
+    }
 
     /// <summary>Combat seen in the game log at this time (keeps lesser lines for quiet moments).</summary>
     public void NoteCombat(DateTime at)
@@ -79,11 +93,106 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
     /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
     /// </summary>
-    public Task RunAsync(CancellationToken stop)
+    public Task RunAsync(CancellationToken stop) => OperatingSystem.IsWindows()
+        ? RunAudioAsync(RunSessionAsync, stop) : Task.CompletedTask;
+
+    internal sealed class AudioSession(CancellationToken stop) : IDisposable
     {
-        if (!OperatingSystem.IsWindows())
-            return Task.CompletedTask;
-        return RunWorkersAsync(IntakeLoop, SpeakLoop, stop);
+        public CancellationTokenSource Stop { get; } = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        public Channel<SpeechArbiter.Item> Queue { get; } = Channel.CreateBounded<SpeechArbiter.Item>(
+            new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest });
+        public SpeechArbiter Arbiter { get; } = new();
+        public SemaphoreSlim Signal { get; } = new(0);
+        public object Playback { get; } = new();
+        public volatile int PlayingPriority = -1;
+
+        public void Dispose()
+        {
+            Queue.Writer.TryComplete();
+            while (Queue.Reader.TryRead(out _)) { }
+            Signal.Dispose();
+            Stop.Dispose();
+        }
+    }
+
+    internal async Task RunAudioAsync(Func<AudioSession, CancellationToken, Task> run, CancellationToken stop)
+    {
+        using var changed = new SemaphoreSlim(0, 1);
+        var watching = true;
+        _settings.Changed += OnChanged;
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                AudioSession? session;
+                lock (_audio)
+                    session = _session = _settings.Current.Voice ? new AudioSession(stop) : null;
+                if (session is null)
+                {
+                    await changed.WaitAsync(stop);
+                    continue;
+                }
+
+                using (session)
+                {
+                    try
+                    {
+                        await run(session, session.Stop.Token);
+                        if (!session.Stop.IsCancellationRequested) return;
+                    }
+                    catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+                    finally
+                    {
+                        lock (_audio) _session = null;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _settings.Changed -= OnChanged;
+            lock (_audio) watching = false;
+        }
+
+        void OnChanged()
+        {
+            lock (_audio)
+            {
+                if (!watching) return;
+                if (!_settings.Current.Voice) _session?.Stop.Cancel();
+                if (changed.CurrentCount == 0) changed.Release();
+            }
+        }
+    }
+
+    private async Task RunSessionAsync(AudioSession session, CancellationToken stop)
+    {
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var repair = RepairPiperAsync(_settings.Current, run.Token);
+        try
+        {
+            await RunWorkersAsync(ct => IntakeLoop(session, ct), ct => SpeakLoop(session, ct), run.Token);
+        }
+        finally
+        {
+            run.Cancel();
+            await repair;
+        }
+    }
+
+    private async Task RepairPiperAsync(ComputerConfig config, CancellationToken stop)
+    {
+        if (_setup is null || stop.IsCancellationRequested || !config.Voice || config.VoiceEngine != "piper" || config.PiperPath is not null)
+            return;
+        try
+        {
+            await _setup.RepairVoiceAsync(config.PiperVoice, stop);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+        {
+            _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
+        }
     }
 
     internal static async Task RunWorkersAsync(Func<CancellationToken, Task> intake,
@@ -110,46 +219,53 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         async Task Run(Func<CancellationToken, Task> worker) => await worker(pair.Token);
     }
 
-    private async Task IntakeLoop(CancellationToken stop)
+    private async Task IntakeLoop(AudioSession session, CancellationToken stop)
     {
-        while (await _queue.Reader.WaitToReadAsync(stop))
-            while (_queue.Reader.TryRead(out var item))
+        while (await session.Queue.Reader.WaitToReadAsync(stop))
+            while (!stop.IsCancellationRequested && session.Queue.Reader.TryRead(out var item))
             {
                 if (SpeechArbiter.Stale(item, Now))
                 {
                     _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
                     continue;
                 }
-                if (_arbiter.Add(item, _playingPriority))
+                if (session.Arbiter.Add(item, session.PlayingPriority))
                     VoiceOutput.Stop();
-                _signal.Release();
+                session.Signal.Release();
             }
     }
 
-    private async Task SpeakLoop(CancellationToken stop)
+    private async Task SpeakLoop(AudioSession session, CancellationToken stop)
     {
         using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
-        using var cut = stop.Register(VoiceOutput.Stop);
-        using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
+        using var cut = stop.Register(() =>
+        {
+            lock (session.Playback)
+            {
+                VoiceOutput.Stop();
+                Ambient.RestoreEve();
+            }
+        });
         while (!stop.IsCancellationRequested)
         {
-            await Cadence.WaitAsync(_signal, _arbiter.WaitHint(Now), _time, stop);
-            var config = _settings.Current;
-            if (!config.Voice)
-            {
-                Ambient.RestoreEve();
-                continue;
-            }
-            voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
-            await PlayBatchAsync(_arbiter.Take(Now, InCombat), PlayLine, Ambient.RestoreEve);
+            await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
+            await PlayBatchAsync(session.Arbiter.Take(Now, InCombat), PlayLine, Ambient.RestoreEve);
 
             async Task<bool> PlayLine(string text, int priority)
             {
+                var config = _settings.Current;
+                if (!config.Voice || stop.IsCancellationRequested) return false;
                 try
                 {
-                    var generation = VoiceOutput.Generation; // before _playingPriority: an interrupt from now on counts
-                    _playingPriority = priority;
-                    if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
+                    voice.Prepare(config, stop);
+                    long generation;
+                    lock (session.Playback)
+                    {
+                        if (stop.IsCancellationRequested || !_settings.Current.Voice) return false;
+                        generation = VoiceOutput.Generation; // interrupts after this snapshot count
+                        session.PlayingPriority = priority;
+                        if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
+                    }
                     // Cut off by an urgent line: leave the rest of this batch, speak that one next
                     return await Task.Run(() => voice.Speak(text, priority, config, generation), stop);
                 }
@@ -160,7 +276,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 }
                 finally
                 {
-                    _playingPriority = -1;
+                    session.PlayingPriority = -1;
                 }
             }
         }
@@ -189,7 +305,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
             return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).OfType<string>().ToList();
         }
-        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
+        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             return [];
         }
@@ -197,19 +313,12 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
 
     public object Voices()
     {
-        var windows = new List<string>();
-        if (OperatingSystem.IsWindows())
-        {
-            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).OfType<string>().ToList();
-        }
         var config = _settings.Current;
         return new
         {
             engine = config.VoiceEngine,
-            windows_voices = windows,
-            piper_voices = VoiceOutput.PiperVoices(config),
-            note = "Piper is a local neural voice (offline). Enable with configure voiceEngine=piper piperVoice=<name>."
+            windows_voices = config.Voice ? WindowsVoiceNames() : [],
+            piper_voices = config.Voice ? VoiceOutput.PiperVoices(config) : []
         };
     }
 }

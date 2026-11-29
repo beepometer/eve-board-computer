@@ -113,7 +113,7 @@ public sealed class RouteWatchTests
     [Fact]
     public async Task OnAutopilot_ACampOnTheGatesAhead_IsSpokenBeforeTheJump()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true, SpeakPriority = 1 });
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         replay.Pilot.SetOnline(true);

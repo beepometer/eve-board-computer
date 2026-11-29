@@ -264,7 +264,7 @@ internal sealed class MainWindow : Form
         if (_computer.Feature<TrustFeature>() is { } trust)
             page.Controls.Add(P(trust.SummaryLine()));
         page.Controls.Add(Row(
-            Action("Test voice", () => _computer.Say("Board computer online. All systems nominal.", 2)),
+            Action("Test voice", PreviewSpeech).Also(b => b.Enabled = _computer.Config.Voice),
             Action(_computer.Config.Voice ? "Mute" : "Unmute", () => { Set(c => c.Voice = !c.Voice); ShowPage("Status"); }),
             Action("Open alert log", () => Open(_computer.AlertLogPath))));
         page.Controls.Add(H("Recent alerts"));
@@ -446,7 +446,7 @@ internal sealed class MainWindow : Form
         var c = _computer.Config;
         var page = Page();
         page.Controls.Add(H("Voice"));
-        page.Controls.Add(Toggle("Speak alerts", c.Voice, v => Set(x => x.Voice = v)));
+        page.Controls.Add(Toggle("Speak alerts", c.Voice, v => { Set(x => x.Voice = v); ShowPage(_page); }));
         page.Controls.Add(Toggle("Soft chime before each alert (two notes = notable, three = urgent)", c.Chimes, v => Set(x => x.Chimes = v)));
 
         var speak = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
@@ -462,7 +462,7 @@ internal sealed class MainWindow : Form
         var rate = new TrackBar { Minimum = -5, Maximum = 5, TickFrequency = 1, Value = Math.Clamp(c.VoiceRate, -5, 5), Width = 240, AutoSize = false, Height = 30 };
         Debounced(rate, () => Set(x => x.VoiceRate = rate.Value));
         page.Controls.Add(Row(Field("Speed"), rate));
-        page.Controls.Add(Row(Action("Test voice", () => _computer.Say("Intel. Tama, two jumps out.", 2))));
+        page.Controls.Add(Row(Action("Test voice", PreviewSpeech).Also(b => b.Enabled = c.Voice)));
 
         page.Controls.Add(H("Voice commands"));
         page.Controls.Add(Toggle("Listen for a command when I press the hotkey", c.VoiceCommands, v => Set(x => x.VoiceCommands = v)));
@@ -473,7 +473,7 @@ internal sealed class MainWindow : Form
         page.Controls.Add(H("Which voice"));
         var engines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
         var options = new List<(string Label, Action Select)>();
-        foreach (var w in BoardComputer.WindowsVoiceNames())
+        foreach (var w in _computer.WindowsVoiceNames())
             options.Add(($"Windows: {w}", () => Set(x => { x.VoiceEngine = "windows"; x.VoiceName = w; })));
         var installed = _setup.InstalledVoices.ToHashSet();
         foreach (var v in DataSetup.Voices.Keys)
@@ -659,6 +659,12 @@ internal sealed class MainWindow : Form
     }
 
     // ---- actions ----
+
+    private void PreviewSpeech()
+    {
+        try { _computer.Say("Intel. Tama, two jumps out.", 2); }
+        catch (ToolUserException ex) { Toast(ex.Message); }
+    }
 
     /// <summary>Login result when this window is already gone.</summary>
     public event Action<string>? LoginFinished;

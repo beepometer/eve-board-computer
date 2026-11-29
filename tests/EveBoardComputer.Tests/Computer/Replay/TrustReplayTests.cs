@@ -14,7 +14,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
 
     internal static ReplayEngine Evening()
     {
-        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false };
+        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false, Voice = true, SpeakPriority = 1 };
         var replay = new ReplayEngine(Start, config);
         replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
         replay.Pilot.SetOnline(true);

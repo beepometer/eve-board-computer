@@ -189,7 +189,7 @@ public sealed class BoardComputer : BackgroundService
     internal Ambient Ambient => _voice.Ambient;
 
     /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
-    public static List<string> WindowsVoiceNames() => SpeechService.WindowsVoiceNames();
+    public List<string> WindowsVoiceNames() => Config.Voice ? SpeechService.WindowsVoiceNames() : [];
 
     public object Voices() => _voice.Voices();
 
@@ -287,6 +287,7 @@ public sealed class BoardComputer : BackgroundService
         _active = true;
         _started = Now;
         _logger.LogInformation("Board computer: active");
+        if (OperatingSystem.IsWindows()) _voice.Ambient.RestoreAfterCrash();
         _activated.TrySetResult();
 
         // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
@@ -314,17 +315,6 @@ public sealed class BoardComputer : BackgroundService
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
                 {
                     _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
-                }
-            }, stop);
-
-        // A Piper voice downloaded from another revision crashes the pinned Piper: fetch the pinned one (background)
-        if (config.VoiceEngine == "piper" && config.PiperPath is null)
-            _ = Task.Run(async () =>
-            {
-                try { await _setup.RepairVoiceAsync(config.PiperVoice, stop); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
-                {
-                    _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
                 }
             }, stop);
 

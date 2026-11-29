@@ -31,8 +31,15 @@ internal static partial class WebUiEndpoints
         app.MapPost("/api/say", async (HttpContext http) =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            if (body.TryGetProperty("text", out var t) && t.GetString() is { Length: > 0 } text)
-                computer.Say(text.Length > 300 ? text[..300] : text);
+            try
+            {
+                if (body.TryGetProperty("text", out var t) && t.GetString() is { Length: > 0 } text)
+                    computer.Say(text.Length > 300 ? text[..300] : text);
+            }
+            catch (ToolUserException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
             return Results.Ok();
         });
         app.MapPost("/api/mute", async (HttpContext http) =>
@@ -56,7 +63,7 @@ internal static partial class WebUiEndpoints
             ["push"] = string.IsNullOrEmpty(computer.Config.PushUrl) ? "not set" : "set (change it in the board computer window)",
             ["hue"] = string.IsNullOrEmpty(computer.Config.HueKey) ? "not paired" : "paired",
             ["addresses"] = new JsonArray(WebUiServer.Addresses(computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
-            ["voices"] = JsonSerializer.SerializeToNode(BoardComputer.WindowsVoiceNames()),
+            ["voices"] = JsonSerializer.SerializeToNode(computer.WindowsVoiceNames()),
             ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
             ["events"] = new JsonArray(EventRule.Kinds.Select(k => (JsonNode)new JsonObject
             {

@@ -28,7 +28,7 @@ public sealed class AlertJournalTests : IDisposable
     [Fact]
     public void Raise_WritesTheTextLogAndOneStructuredLine()
     {
-        var bus = Bus(out var journal);
+        var bus = Bus(out var journal, new ComputerConfig { Voice = true });
         bus.Raise(2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots.", "Kill in your system, Amamake.",
             key: "kill:30002537", url: "https://zkillboard.com/kill/1/",
             facts: new AlertFacts("killfeed.kill", null, 30002537, "Vexor", new { killmail_id = 1, jumps = 0, attackers = 6 }));
@@ -75,6 +75,21 @@ public sealed class AlertJournalTests : IDisposable
         Assert.Equal([info, fight], journal.Recent(10));
         Assert.Equal([info, fight], visual);
         Assert.Equal(fight, Assert.Single(urgent));
+    }
+
+    [Fact]
+    public void FreshSettings_KeepUrgentAndVisualDeliveryWithSpeechOff()
+    {
+        var bus = Bus(out var journal);
+        Alert? visual = null, urgent = null;
+        bus.Raised += alert => visual = alert;
+        bus.Urgent += (alert, _) => urgent = alert;
+
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+        Assert.False(fight.Spoken);
+        Assert.Equal(fight, Assert.Single(journal.Recent(10)));
+        Assert.Equal(fight, visual);
+        Assert.Equal(fight, urgent);
     }
 
     [Fact]
