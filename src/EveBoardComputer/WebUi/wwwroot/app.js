@@ -377,6 +377,74 @@ function threatsCard() {
   return h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Threats near you"), h("button", { class: "btn small", onclick: refresh }, "Refresh")), body);
 }
 
+// ---------- trust ----------
+const RULE_NAMES = {
+  "threat.camp": "Gate camps", "threat.gang": "Gangs closing", "intel.report": "Intel reports", "intel.clear": "Intel “clear”",
+  "fight.duel": "Duel win chance", "fight.losing": "“Losing. Plan exit.”", "fight.leave": "“Warp out now.”", "fight.tackled_fading": "“Tank fading” (tackled)",
+  "fight.range": "Range estimate", "fight.shield_gone": "HP estimate", "fight.capacitor": "Capacitor time"
+};
+const ruleName = r => RULE_NAMES[r] || r;
+const pct = v => v == null ? "—" : Math.round(v * 100) + "%";
+const OUTCOME_CLASS = { right: "good", wrong: "bad", untested: "dim", unresolved: "dim", pending: "warn", fact: "dim" };
+const outcomeChip = o => h("span", { class: "chip " + (OUTCOME_CLASS[o] || "dim") }, o);
+const clock = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+pages.trust = async main => {
+  const holder = h("div", {}, loading("Reading the ledger…"));
+  main.append(h("h1", {}, "Trust"), holder);
+  const draw = d => {
+    const t = d.trust || {};
+    const cards = [];
+    cards.push(h("section", { class: "card" }, h("h2", {}, "How often I was right"),
+      (t.summary || []).map(line => h("p", { class: "big-line" }, line)),
+      h("p", { class: "dim small" }, `${t.scored || 0} calls scored, ${t.pending || 0} still being checked. Losses seen from: ${t.losses_seen_from || "—"}.`)));
+    if ((t.proposals || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Proposed changes"),
+      h("p", { class: "dim small" }, "Learned from your flying. Nothing changes until you accept."),
+      h("div", { class: "items" }, t.proposals.map(p => h("div", { class: "item" },
+        h("div", { class: "row" }, h("strong", {}, p.title), h("span", { class: "spacer" }), h("span", { class: "chip warn" }, `${p.from ?? "default"} → ${p.to}`)),
+        h("div", { class: "dim small" }, p.why),
+        h("div", { class: "row", style: "margin-top:6px" },
+          h("button", { class: "btn small primary", onclick: async () => { try { draw(await api("/api/trust/proposal", { id: p.id, accept: true })); toast("Accepted."); } catch (e) { handle(e); } } }, "Accept"),
+          h("button", { class: "btn small", onclick: async () => { try { draw(await api("/api/trust/proposal", { id: p.id, accept: false })); toast("Kept as it is."); } catch (e) { handle(e); } } }, "Not now")))))));
+    if ((d.autopsies || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Loss autopsy"),
+      d.autopsies.map(a => h("div", { class: "item" },
+        h("div", { class: "row" }, h("strong", { class: "bad" }, `${a.ship || "Ship"} lost`), h("span", {}, a.system || ""), h("span", { class: "spacer" }), h("span", { class: "dim" }, ago(a.at))),
+        (a.verdict || []).map(v => h("p", {}, v)),
+        a.counterfactual ? h("p", { class: "warn" }, a.counterfactual) : null,
+        (a.timeline || []).length ? h("details", {}, h("summary", {}, `Timeline (${a.timeline.length})`),
+          h("ol", { class: "order" }, a.timeline.map(e => h("li", {}, h("span", { class: "num dim" }, e.t), " ", e.text)))) : null,
+        a.note ? h("p", { class: "dim small" }, a.note) : null))));
+    if ((d.debriefs || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Last fights"),
+      h("div", { class: "items" }, d.debriefs.map(b => h("div", { class: "item" },
+        h("div", { class: "row" }, h("strong", {}, `${clock(b.start)} · ${b.duration}`), h("span", {}, b.system || ""), h("span", { class: "spacer" }),
+          h("span", { class: b.lost ? "chip bad" : "chip" }, b.ending)),
+        h("div", { class: "dim small" }, `took ${fmtNum(b.damage_in)} · dealt ${fmtNum(b.damage_out)}${b.closest_call ? ` · closest: ${b.closest_call}` : ""}`),
+        (b.calls || []).length ? h("ul", { class: "calls" }, b.calls.map(c => h("li", {}, outcomeChip(c.outcome), " ", h("span", {}, c.said), c.why ? h("span", { class: "dim small" }, ` — ${c.why}`) : null))) : null,
+        (b.change || []).map(c => h("div", { class: "warn small" }, "→ " + c)))))));
+    if ((t.rules || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "By rule"),
+      h("div", { class: "items" }, t.rules.map(r => h("div", { class: "item" },
+        h("div", { class: "row" }, h("strong", {}, ruleName(r.rule)), h("span", { class: "chip" }, r.band + (r.implied ? " (wording)" : "")),
+          r.demoted ? h("span", { class: "chip warn" }, `now says “${r.spoken_as}”`) : null, h("span", { class: "spacer" }),
+          h("span", { class: "num" }, r.scored ? `${r.right}/${r.scored} · ${pct(r.hit_rate)}` : "—")),
+        h("div", { class: "dim small" }, [r.claim, r.scored ? `range ${pct(r.low)}–${pct(r.high)}` : null, r.untested ? `${r.untested} heeded` : null,
+          r.unresolved ? `${r.unresolved} unresolved` : null, r.brier != null ? `Brier ${r.brier}` : null].filter(Boolean).join(" · ")),
+        r.note ? h("div", { class: "small " + (r.demoted ? "warn" : "dim") }, r.note) : null)))));
+    if ((t.reporters || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Intel reporters"),
+      h("div", { class: "items" }, t.reporters.map(s => h("div", { class: "item row" }, h("span", {}, s.source), h("span", { class: "spacer" }), h("span", { class: "num" }, `${s.right}/${s.scored} · ${pct(s.hit_rate)}`))))));
+    if (t.instructor) cards.push(h("section", { class: "card" }, h("h2", {}, "Instructor"),
+      h("p", { class: "dim" }, t.instructor.status),
+      (t.instructor.rules || []).length ? h("div", { class: "chips" }, t.instructor.rules.map(r => h("span", { class: "chip " + (r.retired ? "good" : "") }, `${ruleName(r.rule)} ${r.followed}/${r.needed}${r.retired ? " ✓" : ""}`))) : null));
+    if ((t.recent || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Recently scored"),
+      h("div", { class: "items" }, t.recent.map(o => h("div", { class: "item" },
+        h("div", { class: "row" }, outcomeChip(o.outcome), h("span", {}, ruleName(o.rule)), h("span", { class: "spacer" }), h("span", { class: "dim small" }, ago(o.at))),
+        h("div", { class: "small" }, o.said), h("div", { class: "dim small" }, o.evidence))))));
+    if ((t.not_scored || []).length) cards.push(h("section", { class: "card flat" }, h("h2", {}, "Not scored"),
+      h("ul", {}, t.not_scored.map(n => h("li", { class: "dim small" }, `${ruleName(n.rule)}: ${n.why}`)))));
+    holder.replaceChildren(h("div", { class: "grid two" }, cards));
+  };
+  try { draw(await api("/api/trust")); } catch (e) { handle(e, holder); }
+};
+
 pages.contracts = async main => {
   const cfg = await getConfig();
   const watch = h("input", { value: cfg.ContractWatch || "", placeholder: "Confessor, Imperial Navy Heat Sink" });

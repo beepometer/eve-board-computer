@@ -34,7 +34,9 @@ public sealed partial class TrustFeature : IBoardFeature
         _logger = logger;
         _time = time ?? TimeProvider.System;
         Ledger = new PredictionLedger(options.Folder);
+        Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
+        bus.Wording = Wording;
         killfeed.KillSeen += OnKill;
     }
 

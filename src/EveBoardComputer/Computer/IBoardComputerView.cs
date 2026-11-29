@@ -28,6 +28,9 @@ public interface IBoardComputerView
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightRepairerAsync(bool running, CancellationToken ct);
     Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct);
+    /// <summary>The Trust page (flight assistant phase E): <paramref name="part"/> is trust (calibration, proposals), debriefs, autopsies or all.</summary>
+    Task<object> TrustAsync(string part, int count, CancellationToken ct)
+        => throw new InvalidOperationException("This board computer keeps no trust ledger (an older engine host?).");
 }
 
 /// <summary>The followed pilot's live state (from the game log; nulls before any log line).</summary>
@@ -94,4 +97,8 @@ public sealed class LocalBoardComputerView(BoardComputer computer) : IBoardCompu
         computer.FightMission(title, waves);
         return Task.CompletedTask;
     }
+
+    public Task<object> TrustAsync(string part, int count, CancellationToken ct)
+        => Task.FromResult(computer.Feature<TrustFeature>()?.Snapshot(part, count)
+                           ?? throw new InvalidOperationException("The trust feature is not running in this engine host."));
 }

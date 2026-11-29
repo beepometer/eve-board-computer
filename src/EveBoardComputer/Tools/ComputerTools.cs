@@ -10,12 +10,12 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute'.")]
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'trust' (how often each kind of call was right: calibration per rule and hedge word, rules speaking more carefully, proposed setting changes).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | configure | say | test | voices | mute | unmute")] string action = "status",
+        [Description("status | alerts | configure | say | test | voices | mute | unmute | trust")] string action = "status",
         [Description("say: text to speak")] string? text = null,
-        [Description("alerts: how many (default 20)")] int count = 20,
+        [Description("alerts: how many (default 20); trust: how many recent entries")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
         [Description("configure: minimum priority spoken (0 all, 1 notable, 2 urgent only)")] int? speakPriority = null,
@@ -49,10 +49,11 @@ public static class ComputerTools
                 "test" => await Test(computer, ct),
                 "mute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = false }, ct),
                 "unmute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = true }, ct),
+                "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
                 "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, speakPriority, voiceRate, voiceName, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, voiceEngine, piperVoice, chimes, volume, events, contractWatch,
                     contractMinDiscount, contractMaxPrice), ct),
-                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute or unmute.", nameof(action))
+                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute or trust.", nameof(action))
             };
         });
 

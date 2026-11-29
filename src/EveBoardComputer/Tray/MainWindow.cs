@@ -260,6 +260,9 @@ internal sealed class MainWindow : Form
         _statusDetail = P("");
         page.Controls.Add(_statusLine);
         page.Controls.Add(_statusDetail);
+        // Phase E: how the calls have fared, and proposals waiting for the pilot (details on the phone's Trust page)
+        if (_computer.Feature<TrustFeature>() is { } trust)
+            page.Controls.Add(P(trust.SummaryLine()));
         page.Controls.Add(Row(
             Action("Test voice", () => _computer.Say("Board computer online. All systems nominal.", 2)),
             Action(_computer.Config.Voice ? "Mute" : "Unmute", () => { Set(c => c.Voice = !c.Voice); ShowPage("Status"); }),

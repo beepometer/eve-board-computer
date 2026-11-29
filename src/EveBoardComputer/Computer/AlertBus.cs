@@ -39,6 +39,12 @@ public sealed class AlertBus
     /// <summary>The structured journal (events.jsonl) the recent list is read from.</summary>
     public AlertJournal Journal => _journal;
 
+    /// <summary>
+    /// Adjusts the spoken form by rule ID (the trust feature softens the hedge word of a rule whose
+    /// record is well under what it says). Returns the line to speak; the journal keeps what was said.
+    /// </summary>
+    public Func<string, string, string>? Wording { get; set; }
+
     /// <summary>Raised for every alert that passed its rules and cooldown, once it is in the journal.</summary>
     public event Action<Alert>? Raised;
 
@@ -70,16 +76,18 @@ public sealed class AlertBus
             }
         }
         var spoken = config.Voice && speak && priority >= config.SpeakPriority;
+        var said = speech ?? text;
+        if (Wording is { } wording) said = wording(facts?.RuleId ?? kind, said);
         var alert = new Alert(Now, priority, kind, text, url,
             facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
-            speech is not null && speech != text ? speech : null, spoken);
+            said != text ? said : null, spoken);
         _journal.Append(alert);
         foreach (var sink in _sinks)
             sink.Write(alert);
         if (spoken)
             // "Everything" also speaks info items, at quiet moments like notable ones
-            _speech.Enqueue(new SpeechArbiter.Item(speech ?? text, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
+            _speech.Enqueue(new SpeechArbiter.Item(said, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
         Raised?.Invoke(alert);
         if (priority >= 2)
             Urgent?.Invoke(alert, key ?? kind);
