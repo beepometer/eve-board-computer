@@ -37,6 +37,9 @@ public sealed class DataPathOptions
     /// <summary>Board computer settings.</summary>
     public string Config => Path.Combine(Root, "computer.json");
 
+    /// <summary>Board computer settings that are secrets or grant trust (push URL, Hue bridge and key, approved modules).</summary>
+    public string PrivateConfig => Path.Combine(Root, Computer.SettingsStore.PrivateFileName);
+
     /// <summary>Every alert, one per line.</summary>
     public string AlertLog => Path.Combine(Root, "alerts.log");
 
