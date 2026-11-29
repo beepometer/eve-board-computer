@@ -19,9 +19,16 @@ public sealed partial class BoardComputer
 {
     // ---- killfeed ----
 
+    /// <summary>
+    /// Follow zKillboard's live feed (R2Z2): one small file per kill, numbered in sequence. Be a
+    /// polite client: wait 6 s when caught up (30 s while the pilot is offline), and when the
+    /// service says "too many requests" or fails, back off (its Retry-After, else 1 minute doubling
+    /// to 15) without skipping ahead, then rejoin at the live head.
+    /// </summary>
     private async Task KillfeedLoop(CancellationToken stop)
     {
         var misses = 0;
+        var backoff = TimeSpan.Zero;
         while (!stop.IsCancellationRequested)
         {
             if (!_config.Enabled || !_config.Killfeed || _near.Count == 0)
@@ -38,16 +45,22 @@ public sealed partial class BoardComputer
                     _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _near.Count);
                 }
                 var kill = await _zkill.LiveKillAsync(_killSequence, stop);
+                if (backoff > TimeSpan.Zero)
+                {
+                    _logger.LogInformation("Killfeed: zKillboard answers again");
+                    backoff = TimeSpan.Zero;
+                }
                 if (kill is null)
                 {
-                    // Caught up: wait for the next kill. Resync if the feed skipped ahead.
-                    if (++misses > 30)
+                    // Caught up: wait for the next kill. Every ~3 minutes check where the feed is,
+                    // both ways (the sequence can also be ahead of it after a gap)
+                    if (++misses >= (_online ? 30 : 6))
                     {
                         var latest = await _zkill.LiveSequenceAsync(stop);
-                        if (latest > _killSequence) _killSequence = latest;
+                        if (latest + 1 > _killSequence || _killSequence > latest + 1) _killSequence = latest + 1;
                         misses = 0;
                     }
-                    await Task.Delay(TimeSpan.FromSeconds(2), stop);
+                    await Task.Delay(TimeSpan.FromSeconds(_online ? 6 : 30), stop);
                     continue;
                 }
                 misses = 0;
@@ -55,6 +68,15 @@ public sealed partial class BoardComputer
                 if (++_killsSeen % 100 == 0)
                     _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _killSequence);
                 ProcessKill(kill);
+            }
+            catch (ZkillBusyException busy) when (!stop.IsCancellationRequested)
+            {
+                // Never skip ahead here: wait as told (or back off), then rejoin at the live head
+                backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
+                    : backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
+                _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, backoff.TotalMinutes);
+                await Task.Delay(backoff, stop);
+                _killSequence = 0; // rejoin at the head: kills from the pause are old news
             }
             catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !stop.IsCancellationRequested)
             {

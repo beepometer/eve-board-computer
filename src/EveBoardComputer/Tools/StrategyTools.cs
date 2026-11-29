@@ -495,6 +495,10 @@ public sealed class ZkillClient
         using var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{sequence}.json", ct);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             return null;
+        // Throttled or the service is struggling: the caller must back off, not move on
+        if ((int)response.StatusCode is 403 or 420 or 429 || (int)response.StatusCode >= 500)
+            throw new ZkillBusyException((int)response.StatusCode, response.Headers.RetryAfter?.Delta
+                ?? (response.Headers.RetryAfter?.Date is { } d ? d - DateTimeOffset.UtcNow : null));
         response.EnsureSuccessStatusCode();
         return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
     }
@@ -549,4 +553,11 @@ public sealed class ZkillClient
             _gate.Release();
         }
     }
+}
+
+/// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
+public sealed class ZkillBusyException(int status, TimeSpan? retryAfter) : Exception($"zKillboard answered {status}")
+{
+    public int Status { get; } = status;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
 }
