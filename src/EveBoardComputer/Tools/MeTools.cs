@@ -513,7 +513,9 @@ public static class MeTools
         {
             var who = me.ResolveCharacter(character);
             var result = new Dictionary<string, object?>();
-            var ids = new List<long>();
+            const int cap = 40;
+            List<StrategyTools.Standing>? standings = null;
+            List<MarketAdvisorTools.LpBalance>? loyalty = null;
 
             foreach (var (key, suffix) in new[]
                      {
@@ -528,8 +530,13 @@ public static class MeTools
                 try
                 {
                     var data = (await me.GetPageAsync<JsonElement>(who, suffix, ct)).Data;
-                    result[key] = Trim(data, 40);
-                    CollectIds(data, ids, "corporation_id", "from_id", "agent_id");
+                    if (key == "standings" && data.ValueKind == JsonValueKind.Array)
+                        standings = data.Deserialize<List<StrategyTools.Standing>>();
+                    else if (key == "loyalty_points" && data.ValueKind == JsonValueKind.Array)
+                        loyalty = data.Deserialize<List<MarketAdvisorTools.LpBalance>>();
+                    else
+                        result[key] = Trim(data, cap);
+
                 }
                 catch (EsiApiException ex)
                 {
@@ -537,29 +544,30 @@ public static class MeTools
                 }
             }
 
-            var names = await me.Search.TryGetNamesAsync(ids, ct);
-            result["names"] = names.Count > 0 ? names.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value) : null;
+            var topStandings = standings?.OrderBy(s => s.FromType).ThenByDescending(s => s.Value).Take(cap).ToList() ?? [];
+            var topLoyalty = loyalty?.OrderByDescending(l => l.LoyaltyPoints).Take(cap).ToList() ?? [];
+            var names = await me.Search.TryGetNamesAsync(topStandings.Select(s => s.FromId).Concat(topLoyalty.Select(l => l.CorporationId)), ct);
 
-            // Readable views of the two lists people actually act on
-            if (result["standings"] is JsonElement st && st.ValueKind == JsonValueKind.Array)
-                result["standings"] = st.EnumerateArray()
-                    .Select(s => new
-                    {
-                        from = names.GetValueOrDefault(s.GetProperty("from_id").GetInt64(), s.GetProperty("from_id").GetInt64().ToString()),
-                        type = s.GetProperty("from_type").GetString(),
-                        standing = Math.Round(s.GetProperty("standing").GetDouble(), 2)
-                    })
-                    .OrderBy(s => s.type).ThenByDescending(s => s.standing).ToList();
-            if (result["loyalty_points"] is JsonElement lp && lp.ValueKind == JsonValueKind.Array)
-                result["loyalty_points"] = lp.EnumerateArray()
-                    .Select(l => new
-                    {
-                        corporation = names.GetValueOrDefault(l.GetProperty("corporation_id").GetInt64()),
-                        corporation_id = l.GetProperty("corporation_id").GetInt64(),
-                        lp = l.GetProperty("loyalty_points").GetInt64()
-                    })
-                    .OrderByDescending(l => l.lp).ToList();
-            result.Remove("names");
+            if (standings is not null)
+            {
+                var rows = topStandings.Select(s => new
+                {
+                    from = names.GetValueOrDefault(s.FromId, s.FromId.ToString()),
+                    type = s.FromType,
+                    standing = Math.Round(s.Value, 2)
+                }).ToList();
+                result["standings"] = standings.Count > cap ? (object)new { count = standings.Count, first = rows } : rows;
+            }
+            if (loyalty is not null)
+            {
+                var rows = topLoyalty.Select(l => new
+                {
+                    corporation = names.GetValueOrDefault(l.CorporationId),
+                    corporation_id = l.CorporationId,
+                    lp = l.LoyaltyPoints
+                }).ToList();
+                result["loyalty_points"] = loyalty.Count > cap ? (object)new { count = loyalty.Count, first = rows } : rows;
+            }
             result["character"] = who.Name;
             return result;
         });
@@ -631,24 +639,4 @@ public static class MeTools
         => el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > maxItems
             ? new { count = el.GetArrayLength(), first = el.EnumerateArray().Take(maxItems).ToList() }
             : el.ValueKind == JsonValueKind.Undefined ? null : el;
-
-    private static void CollectIds(JsonElement el, List<long> ids, params string[] keys)
-    {
-        switch (el.ValueKind)
-        {
-            case JsonValueKind.Array:
-                foreach (var item in el.EnumerateArray().Take(200))
-                    CollectIds(item, ids, keys);
-                break;
-            case JsonValueKind.Object:
-                foreach (var prop in el.EnumerateObject())
-                {
-                    if (keys.Contains(prop.Name) && prop.Value.TryGetInt64(out var id))
-                        ids.Add(id);
-                    else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                        CollectIds(prop.Value, ids, keys);
-                }
-                break;
-        }
-    }
 }

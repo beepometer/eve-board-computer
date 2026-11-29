@@ -114,6 +114,34 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Activities_LooksUpOnlyDisplayedNamesAndSortsBeforeCapping(bool hasLoyalty)
+    {
+        _handler.Queue404().Queue404().Queue404().QueueJsonResponse(new[] { new { agent_id = 1000 } });
+        if (hasLoyalty)
+            _handler.QueueJsonResponse(Enumerable.Range(1, 41).Select(i => new { corporation_id = i, loyalty_points = i }));
+        else
+            _handler.Queue404();
+        _handler.Queue404();
+        if (hasLoyalty)
+            _handler.QueueJsonResponse(Enumerable.Range(2, 40).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
+
+        using var result = JsonDocument.Parse(await MeTools.Activities(_me));
+        Assert.Equal(hasLoyalty ? 7 : 6, _handler.Requests.Count);
+        if (hasLoyalty)
+        {
+            var loyalty = result.RootElement.GetProperty("loyalty_points");
+            Assert.Equal(41, loyalty.GetProperty("count").GetInt32());
+            var rows = loyalty.GetProperty("first");
+            Assert.Equal(40, rows.GetArrayLength());
+            Assert.Equal("Corp 41", rows[0].GetProperty("corporation").GetString());
+            Assert.Equal("Corp 2", rows[39].GetProperty("corporation").GetString());
+            Assert.DoesNotContain("1000", _handler.RequestBodies[^1]);
+        }
+    }
+
+    [Theory]
     [InlineData("motd", null)]
     [InlineData("invite", " , ")]
     [InlineData("kick", null)]
