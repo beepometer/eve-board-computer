@@ -17,6 +17,8 @@
     <!-- Runs all day next to the game: a smaller, calmer heap matters more than throughput -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>false</TieredPGO>
+    <!-- The module API's XML docs are for module authors, not for the release folder -->
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,6 +40,11 @@
     <!-- Kestrel for the web control center on the local network (bundled in self-contained releases) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="WebUi\wwwroot\**" LogicalName="webui/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The optional-module API: the one assembly the app shares with modules -->
+    <ProjectReference Include="..\EveBoardComputer.Modules.Abstractions\EveBoardComputer.Modules.Abstractions.csproj" />
   </ItemGroup>
 
   <ItemGroup>

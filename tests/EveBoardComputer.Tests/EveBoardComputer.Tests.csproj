@@ -24,6 +24,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EveBoardComputer\EveBoardComputer.csproj" />
+    <!-- Built first, not referenced: ModuleLoaderTests load it as a module from fixtures\TestModule -->
+    <ProjectReference Include="..\EveBoardComputer.TestModule\EveBoardComputer.TestModule.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <Target Name="CopyTestModule" AfterTargets="Build">
+    <MSBuild Projects="..\EveBoardComputer.TestModule\EveBoardComputer.TestModule.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="TestModuleDll" />
+    </MSBuild>
+    <Copy SourceFiles="@(TestModuleDll)" DestinationFolder="$(OutDir)fixtures\TestModule" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
