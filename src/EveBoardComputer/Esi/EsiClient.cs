@@ -22,8 +22,12 @@ public sealed partial class EsiClient : IDisposable
     private readonly EsiClientOptions _options;
     private readonly ILogger<EsiClient> _logger;
 
-    // Response cache: URL → (ETag, body, Expires). Bounded by MaxCacheSizeBytes.
+    // Response cache: URL → (ETag, UTF-8 body, Expires). Bounded by MaxCacheSizeBytes.
     private readonly MemoryCache _cache;
+
+    // Bulk routes (public contract lists and contents) get their own, smaller cache so a
+    // contract scan of a busy region cannot evict the small polled routes and their ETags.
+    private readonly MemoryCache _bulkCache;
 
     // ESI error-limit state (shared across concurrent tool calls)
     private readonly object _errorLimitLock = new();
@@ -38,7 +42,9 @@ public sealed partial class EsiClient : IDisposable
         PropertyNameCaseInsensitive = true
     };
 
-    private sealed record CachedResponse(string? ETag, string Body, DateTimeOffset? Expires, int? Pages);
+    // The body stays as the UTF-8 bytes ESI sent: half the size of a string, and
+    // System.Text.Json reads UTF-8 directly.
+    private sealed record CachedResponse(string? ETag, byte[] Body, DateTimeOffset? Expires, int? Pages);
 
     public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger)
     {
@@ -51,7 +57,12 @@ public sealed partial class EsiClient : IDisposable
         _httpClient.DefaultRequestHeaders.Add("X-Compatibility-Date", _options.CompatibilityDate);
 
         _cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = _options.MaxCacheSizeBytes });
+        _bulkCache = new MemoryCache(new MemoryCacheOptions { SizeLimit = _options.MaxBulkCacheSizeBytes });
     }
+
+    /// <summary>Routes whose responses go to the bulk cache instead of the shared one.</summary>
+    internal static bool IsBulkRoute(string path)
+        => path.StartsWith("/contracts/public/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Perform a GET request to the ESI API with caching and rate limit awareness.
@@ -79,13 +90,14 @@ public sealed partial class EsiClient : IDisposable
     {
         var url = AppendDatasource(path);
         var cacheKey = auth is null ? url : $"{url}#char={auth.CharacterId}";
-        var cached = _cache.Get<CachedResponse>(cacheKey);
+        var cache = IsBulkRoute(path) ? _bulkCache : _cache;
+        var cached = cache.Get<CachedResponse>(cacheKey);
 
         // Honor Expires: ESI forbids re-requesting a resource before its cache expiry.
         if (cached?.Expires is { } expires && DateTimeOffset.UtcNow < expires)
         {
             _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
-            return new EsiPage<T>(JsonSerializer.Deserialize<T>(cached.Body, JsonOptions), cached.Pages ?? 1);
+            return new EsiPage<T>(Deserialize<T>(cached.Body), cached.Pages ?? 1);
         }
 
         for (var attempt = 0; ; attempt++)
@@ -112,8 +124,8 @@ public sealed partial class EsiClient : IDisposable
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
                 var pages304 = ReadPages(response) ?? cached.Pages;
-                Cache(cacheKey, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
-                return new EsiPage<T>(JsonSerializer.Deserialize<T>(cached.Body, JsonOptions), pages304 ?? 1);
+                Cache(cache, cacheKey, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
+                return new EsiPage<T>(Deserialize<T>(cached.Body), pages304 ?? 1);
             }
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -129,16 +141,16 @@ public sealed partial class EsiClient : IDisposable
 
             await EnsureSuccessAsync(response, url, ct);
 
-            var body = await response.Content.ReadAsStringAsync(ct);
+            var body = await response.Content.ReadAsByteArrayAsync(ct);
             var etag = response.Headers.ETag?.Tag;
             var expiry = response.Content.Headers.Expires;
             var pages = ReadPages(response);
             if (etag is not null || expiry is not null)
             {
-                Cache(cacheKey, new CachedResponse(etag, body, expiry, pages));
+                Cache(cache, cacheKey, new CachedResponse(etag, body, expiry, pages));
             }
 
-            return new EsiPage<T>(JsonSerializer.Deserialize<T>(body, JsonOptions), pages ?? 1);
+            return new EsiPage<T>(Deserialize<T>(body), pages ?? 1);
         }
     }
 
@@ -278,12 +290,16 @@ public sealed partial class EsiClient : IDisposable
         }
     }
 
-    private void Cache(string url, CachedResponse entry)
+    // Each hit deserializes a fresh object: callers may sort or edit what they get back,
+    // so a shared memoized instance would leak one caller's changes into the next.
+    private static T? Deserialize<T>(byte[] body) => JsonSerializer.Deserialize<T>(body, JsonOptions);
+
+    private static void Cache(MemoryCache cache, string url, CachedResponse entry)
     {
-        _cache.Set(url, entry, new MemoryCacheEntryOptions
+        cache.Set(url, entry, new MemoryCacheEntryOptions
         {
-            // In-memory footprint: UTF-16 body and key, plus entry overhead
-            Size = entry.Body.Length * sizeof(char) + url.Length * sizeof(char) + 64,
+            // In-memory footprint: UTF-8 body, UTF-16 key, plus entry overhead
+            Size = entry.Body.Length + url.Length * sizeof(char) + 64,
             SlidingExpiration = CacheSlidingExpiration
         });
     }
@@ -346,7 +362,11 @@ public sealed partial class EsiClient : IDisposable
         return $"{path}{separator}datasource={_options.Datasource}";
     }
 
-    public void Dispose() => _cache.Dispose();
+    public void Dispose()
+    {
+        _cache.Dispose();
+        _bulkCache.Dispose();
+    }
 }
 
 /// <summary>An SSO access token for one character.</summary>

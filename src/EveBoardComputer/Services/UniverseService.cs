@@ -318,8 +318,10 @@ public sealed class UniverseService
             : $"{SystemName(systemId)} {Roman(celestialIndex)}";
     }
 
+    // From the loaded SDE slice when it is there, so names do not keep the raw systems table in memory.
     private string SystemName(long systemId)
-        => Tables.Find("mapSolarSystems", systemId) is { } s ? SdeTables.Text(s, "name") ?? systemId.ToString() : systemId.ToString();
+        => _sde?.Loaded?.Systems.GetValueOrDefault(systemId)?.Name
+           ?? (Tables.Find("mapSolarSystems", systemId) is { } s ? SdeTables.Text(s, "name") ?? systemId.ToString() : systemId.ToString());
 
     /// <summary>"Jita IV - Moon 4 - Caldari Navy Assembly Plant".</summary>
     private string StationName(JsonElement s, JsonElement? operation)

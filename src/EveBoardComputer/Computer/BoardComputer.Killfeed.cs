@@ -158,13 +158,7 @@ public sealed partial class BoardComputer
     }
 
     /// <summary>"the Amamake gate" from a stargate's ID.</summary>
-    public string GateName(long gateId)
-    {
-        if (_tables?.Find("mapStargates", gateId) is { } g && g.TryGetProperty("destination", out var d)
-            && SdeTables.Long(d, "solarSystemID") is { } to && _sde?.Systems.GetValueOrDefault(to)?.Name is { } name)
-            return $"the {name} gate";
-        return "a stargate";
-    }
+    public string GateName(long gateId) => _sde?.GateName(gateId) ?? "a stargate";
 
     private void TrackThreats(LiveKill kill, LiveKillEsi esi, int jumps, bool speak)
     {

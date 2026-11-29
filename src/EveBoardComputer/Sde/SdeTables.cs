@@ -17,18 +17,37 @@ public sealed class SdeTables
     private readonly ConcurrentDictionary<string, Lazy<Dictionary<long, string>>> _indexed = new();
     private readonly ConcurrentDictionary<(string, long), string?> _hits = new();
 
-    public SdeTables(SdeService sde) => _sde = sde;
+    private readonly Func<DateTime> _now;
 
+    public SdeTables(SdeService sde) : this(sde, () => DateTime.UtcNow) { }
+
+    internal SdeTables(SdeService sde, Func<DateTime> now)
+    {
+        _sde = sde;
+        _now = now;
+    }
+
+    /// <summary>How often the zip's time stamp is looked at (an update replaces the zip rarely; lookups are frequent).</summary>
+    internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
+
+    private readonly object _stampLock = new();
     private DateTime _zipStamp;
+    private DateTime _stampCheckedAt = DateTime.MinValue;
 
-    /// <summary>Drop caches when the SDE zip was replaced (after an update).</summary>
+    /// <summary>Drop caches when the SDE zip was replaced (after an update); checked at most every 30 s.</summary>
     private void EnsureFresh()
     {
-        var stamp = File.Exists(_sde.ZipPath) ? File.GetLastWriteTimeUtc(_sde.ZipPath) : default;
-        if (stamp == _zipStamp) return;
-        _indexed.Clear();
-        _hits.Clear();
-        _zipStamp = stamp;
+        var now = _now();
+        lock (_stampLock)
+        {
+            if (now - _stampCheckedAt < StampCheckInterval && now >= _stampCheckedAt) return;
+            _stampCheckedAt = now;
+            var stamp = File.Exists(_sde.ZipPath) ? File.GetLastWriteTimeUtc(_sde.ZipPath) : default;
+            if (stamp == _zipStamp) return;
+            _indexed.Clear();
+            _hits.Clear();
+            _zipStamp = stamp;
+        }
     }
 
     /// <summary>One record by its key, or null.</summary>
