@@ -2,6 +2,7 @@ using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -48,6 +49,83 @@ public sealed class RouteWatchTests
         Assert.Equal([Alpha, Lima, Delta], Galaxy.Route(Sde, Alpha, Delta));
         Assert.Equal([Alpha, Bravo, Charlie, Delta], Galaxy.Route(Sde, Alpha, Delta, secure: true));
         Assert.Null(Galaxy.Route(Sde, Alpha, 999));
+    }
+
+    private const long Turnur = 30002086, Alsavoinon = 30003836;
+
+    private static SdeLite ZarzakhMap()
+    {
+        var sde = new SdeLite
+        {
+            Systems =
+            {
+                [Turnur] = new("Turnur", 0.3, 1, 1), [Galaxy.Zarzakh] = new("Zarzakh", -1, 1, 1),
+                [Alsavoinon] = new("Alsavoinon", 0.3, 1, 1),
+            },
+            Gates =
+            {
+                [Turnur] = [Galaxy.Zarzakh], [Galaxy.Zarzakh] = [Turnur, Alsavoinon], [Alsavoinon] = [Galaxy.Zarzakh]
+            }
+        };
+        sde.Index();
+        return sde;
+    }
+
+    [Fact]
+    public void ZarzakhIsAnEndpointAndAnActiveLockUsesTheEntryGate()
+    {
+        var map = ZarzakhMap();
+        Assert.Null(Galaxy.Route(map, Turnur, Alsavoinon));
+        Assert.DoesNotContain(Alsavoinon, Galaxy.Distances(map, Turnur, 5, false).Keys);
+        Assert.Equal([Turnur, Galaxy.Zarzakh], Galaxy.Route(map, Turnur, Galaxy.Zarzakh));
+        Assert.Equal(1, Galaxy.Distances(map, Turnur, 5, false)[Galaxy.Zarzakh]);
+
+        Assert.Equal([Galaxy.Zarzakh, Turnur], Galaxy.Route(map, Galaxy.Zarzakh, Turnur, zarzakhExitSystem: Turnur));
+        Assert.Null(Galaxy.Route(map, Galaxy.Zarzakh, Alsavoinon, zarzakhExitSystem: Turnur));
+        var locked = Galaxy.Distances(map, Galaxy.Zarzakh, 5, false, Turnur);
+        Assert.Equal(1, locked[Turnur]);
+        Assert.DoesNotContain(Alsavoinon, locked.Keys);
+    }
+
+    [SdeFact]
+    public async Task RealGateGraphDoesNotOfferTheTurnurZarzakhShortcut()
+    {
+        var sde = await new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance).GetAsync();
+        var turnur = sde.ResolveSystem("Turnur");
+        var alsavoinon = sde.ResolveSystem("Alsavoinon");
+        Assert.Equal(Galaxy.Zarzakh, sde.ResolveSystem("Zarzakh"));
+        Assert.Equal([turnur, Galaxy.Zarzakh], Galaxy.Route(sde, turnur, Galaxy.Zarzakh));
+        Assert.Equal([Galaxy.Zarzakh, turnur], Galaxy.Route(sde, Galaxy.Zarzakh, turnur, zarzakhExitSystem: turnur));
+        Assert.DoesNotContain(alsavoinon, Galaxy.Distances(sde, turnur, 2, false).Keys);
+        Assert.True(Galaxy.Route(sde, turnur, alsavoinon) is null or { Count: > 3 });
+    }
+
+    [Fact]
+    public void RouteWatchAndPilotDistancesUseTheLoggedEntryUntilTheLockExpires()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(ZarzakhMap());
+        replay.Pilot.MoveTo(Galaxy.Zarzakh, 5); // ESI can report arrival before the log is read
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Alsavoinon));
+        Assert.Equal([Galaxy.Zarzakh, Alsavoinon], route.Watch.Current!.Systems);
+
+        replay.Get<PositionFeature>().MovedByLog(Galaxy.Zarzakh, (Turnur, T0));
+        route.Step();
+        Assert.Empty(route.Watch.Current!.Systems);
+        Assert.Null(replay.Pilot.JumpsTo(Alsavoinon));
+        Assert.DoesNotContain(Alsavoinon, replay.Pilot.Now.Near.Keys);
+
+        route.Apply(new RouteRequest(Turnur));
+        Assert.Equal([Galaxy.Zarzakh, Turnur], route.Watch.Current!.Systems);
+        Assert.Equal(1, replay.Pilot.JumpsTo(Turnur));
+
+        replay.Time.Advance(TimeSpan.FromHours(6));
+        route.Apply(new RouteRequest(Alsavoinon));
+        Assert.Equal([Galaxy.Zarzakh, Alsavoinon], route.Watch.Current!.Systems);
+        Assert.Equal(1, replay.Pilot.JumpsTo(Alsavoinon));
+        Assert.Equal(1, replay.Pilot.Now.Near[Alsavoinon]);
     }
 
     [Fact]

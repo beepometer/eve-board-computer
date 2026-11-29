@@ -79,13 +79,16 @@ public sealed class PositionFeature : IBoardFeature
 
     /// <summary>The game log saw a jump or an undock into this system (the ESI poll confirms later).</summary>
     /// <returns>Whether that was a change (and whether it was the first known system).</returns>
-    public (bool Changed, bool First) MovedByLog(long systemId)
+    public (bool Changed, bool First) MovedByLog(long systemId, (long From, DateTime At)? jump = null)
     {
         var fix = _pilot.Now;
-        if (systemId == fix.SystemId) return (false, false);
-        _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, _settings.Current.Radius);
-        return (true, fix.SystemId == 0);
+        var changed = systemId != fix.SystemId;
+        if (changed || (systemId == Galaxy.Zarzakh && jump is not null))
+        {
+            _systemFromLogAt = Now;
+            _pilot.MoveTo(systemId, _settings.Current.Radius, jump);
+        }
+        return (changed, fix.SystemId == 0);
     }
 
     /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>

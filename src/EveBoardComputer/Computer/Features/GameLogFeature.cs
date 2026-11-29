@@ -179,8 +179,9 @@ public sealed partial class GameLogFeature : IBoardFeature
         {
             case "jumped" or "undocked" when followed && _pilot.Now.Sde is { } sde:
                 // Instant system change from the log (the ESI location poll confirms later)
-                if (SessionOf(characterId).System is { } name && sde.SystemByName.TryGetValue(name, out var systemId)
-                    && _position.MovedByLog(systemId) is { Changed: true } moved)
+                var jump = e.Jump is { } j && sde.SystemByName.TryGetValue(j.From, out var from) ? (from, j.At) : ((long, DateTime)?)null;
+                if ((e.Jump?.To ?? SessionOf(characterId).System) is { } name && sde.SystemByName.TryGetValue(name, out var systemId)
+                    && _position.MovedByLog(systemId, jump) is { Changed: true } moved)
                 {
                     if (!moved.First || e.Kind == "undocked")
                         await _position.ReportSystem(stop);

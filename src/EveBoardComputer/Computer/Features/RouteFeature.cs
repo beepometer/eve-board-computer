@@ -49,7 +49,13 @@ public sealed class RouteFeature : IBoardFeature
 
     public RouteWatch Watch { get; } = new();
 
-    private List<long>? Plan(long from, long to, bool secure) => _pilot.Now.Sde is { } sde ? Galaxy.Route(sde, from, to, secure) : null;
+    private List<long>? Plan(long from, long to, bool secure)
+    {
+        var fix = _pilot.Now;
+        return fix.Sde is { } sde
+            ? Galaxy.Route(sde, from, to, secure, from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null)
+            : null;
+    }
 
     /// <summary>Remember (or forget) the route; returns what is known now.</summary>
     public object Apply(RouteRequest request)
@@ -61,7 +67,11 @@ public sealed class RouteFeature : IBoardFeature
             if (fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId))
                 throw new ArgumentException($"Unknown solar system {request.DestinationSystemId}.");
             _lastSystem = fix.SystemId;
-            Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, request.Systems, Plan, Now);
+            var path = request.Systems;
+            if (path is { Count: > 1 } && (path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
+                || (path[0] == Galaxy.Zarzakh && fix.ZarzakhLock is { } gate && path[1] != gate.ExitSystem)))
+                path = null;
+            Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, path, Plan, Now);
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
         return Status();
@@ -114,6 +124,8 @@ public sealed class RouteFeature : IBoardFeature
             if (Watch.Moved(fix.SystemId, Plan, now) is not RouteWatch.Change.None)
                 _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
+        if (fix.ZarzakhLock is { } gateLock && Watch.RestrictZarzakhDeparture(gateLock.ExitSystem, Plan))
+            _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         if (Watch.Current is not { Following: true } || !config.Killfeed) return;
         var legs = Watch.Ahead(3);
         if (legs.Count == 0) return;

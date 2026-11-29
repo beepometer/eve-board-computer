@@ -1,3 +1,5 @@
+using EveBoardComputer.Sde;
+
 namespace EveBoardComputer.Computer;
 
 /// <summary>
@@ -116,6 +118,18 @@ public sealed class RouteWatch
         }
     }
 
+    internal bool RestrictZarzakhDeparture(long exitSystem, Func<long, long, bool, List<long>?> plan)
+    {
+        lock (_lock)
+        {
+            if (_state is not { Here: Galaxy.Zarzakh, JumpsLeft: > 0 } s || s.Systems[s.Index + 1] == exitSystem)
+                return false;
+            var path = Build(Galaxy.Zarzakh, s.Destinations, s.Secure, plan);
+            _state = s with { Systems = path ?? [], Index = 0, Following = path is not null, Source = "planned" };
+            return true;
+        }
+    }
+
     /// <summary>The next systems on the plan (up to <paramref name="count"/>), nearest first.</summary>
     public List<Leg> Ahead(int count)
     {
@@ -144,6 +158,7 @@ public sealed class RouteWatch
         foreach (var d in destinations)
         {
             if (d == path[^1]) continue;
+            if (path.Count > 1 && path[^1] == Galaxy.Zarzakh) return null;
             if (plan(path[^1], d, secure) is not { Count: > 0 } leg) return null;
             path.AddRange(leg.Skip(1));
         }

@@ -15,7 +15,8 @@ public sealed partial class PilotSession
 {
     public enum Where { Unknown, Docked, InSpace }
 
-    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null);
+    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null,
+        (string From, string To, DateTime At)? Jump = null);
 
     /// <summary>One finished (or running) session.</summary>
     public sealed record Report(
@@ -105,10 +106,12 @@ public sealed partial class PilotSession
         else if (Jump().Match(text) is { Success: true } j)
         {
             State = Where.InSpace;
-            System = j.Groups[2].Value.Trim();
+            var to = j.Groups[2].Value.Trim();
+            System = to;
             if (_start is null) Begin(time);
             _jumps++;
-            events.Add(new Event("jumped", $"Jumped from {j.Groups[1].Value.Trim()} to {System}."));
+            var from = j.Groups[1].Value.Trim();
+            events.Add(new Event("jumped", $"Jumped from {from} to {System}.", Jump: (from, to, time)));
         }
         else if (Dock().Match(text) is { Success: true } d)
         {
