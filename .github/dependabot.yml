@@ -5,11 +5,25 @@ updates:
     schedule:
       interval: weekly
     groups:
-      dotnet-dependencies:
+      # Minor and patch updates together: one PR a week to build and test
+      nuget-minor-patch:
+        update-types:
+          - minor
+          - patch
+      # The runtime packages move to a new major together (e.g. 10.x -> 11.x)
+      dotnet-runtime-major:
         patterns:
-          - "*"
+          - "Microsoft.Extensions.*"
+          - "System.*"
+        update-types:
+          - major
+      # Any other major update comes as its own PR, to read its breaking changes
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
