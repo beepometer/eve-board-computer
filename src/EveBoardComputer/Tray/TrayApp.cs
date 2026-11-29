@@ -95,6 +95,14 @@ public static class TrayApp
             window.ShowConnectedDemo();
             window.ShowRouteDemo();
             Capture("route");
+            window.ShowRouteDemo("confirm");
+            Capture("route-confirm");
+            window.ShowRouteDemo("watching");
+            Capture("route-watching");
+            window.ShowRouteDemo("off_route");
+            Capture("route-off-route");
+            window.ShowRouteDemo("unavailable");
+            Capture("route-partial");
             window.ShowInbox();
             Capture("inbox");
             window.ShowInbox(history: true);

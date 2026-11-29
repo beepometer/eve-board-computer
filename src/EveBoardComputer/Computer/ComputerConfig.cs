@@ -148,11 +148,15 @@ public sealed class ComputerConfig
 /// <param name="Spoken">Queued for speech (voice on, loud enough, not silenced by a rule).</param>
 public sealed record Alert(DateTime Time, int Priority, string Kind, string Text, string? Url = null,
     string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null,
-    System.Text.Json.JsonElement? Payload = null, string? Speech = null, bool Spoken = false);
+    System.Text.Json.JsonElement? Payload = null, string? Speech = null, bool Spoken = false)
+{
+    public long? CharacterId { get; init; }
+}
 
 /// <summary>The structured side of an alert, given by the rule that raises it (see <see cref="Alert"/>).</summary>
 /// <param name="Payload">Any object; serialized once into the alert (keep it small: numbers and short strings).</param>
-public sealed record AlertFacts(string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null, object? Payload = null);
+public sealed record AlertFacts(string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null,
+    object? Payload = null, long? CharacterId = null);
 
 public sealed class ComputerOptions
 {

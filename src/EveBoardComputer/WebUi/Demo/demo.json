@@ -1,6 +1,7 @@
 {
   "status": {
     "Active": true,
+    "CharacterId": 1,
     "Character": "Demo Pilot",
     "Online": true,
     "System": "Amamake",
@@ -12,11 +13,14 @@
     "Gate": "Osoggur"
   },
   "intel": {
+    "CharacterId": 1,
+    "Character": "Demo Pilot",
     "Route": {
       "Destination": "Hek",
       "State": "watching",
       "JumpsLeft": 3,
       "Ahead": ["Osoggur", "Lustrevik", "Hek"],
+      "Issue": null,
       "Reports": [
         { "System": "Osoggur", "Gate": "Amamake gate", "Jumps": 1, "Side": "arrival", "Kind": "likely_camp",
           "At": "@-360", "Kills": 7, "Pods": 4, "Pilots": 6, "Evidence": "Repeat attackers, smartbombs" }
@@ -40,7 +44,10 @@
         "Findings": [] }
     ]
   },
+  "route-off": { "Destination": "Hek", "State": "off_route", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
+  "route-partial": { "Destination": "Hek", "State": "unavailable", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": "No stargate route" },
   "inbox": {
+    "CharacterId": 1,
     "Character": "Demo Pilot",
     "Watching": true,
     "Deadlines": {

@@ -33,6 +33,24 @@ public sealed class CharacterDataService
     public SearchService Search => _search;
     public MarketService Market => _market;
 
+    /// <summary>Re-read the login for an already selected pilot. Never fall back to another login.</summary>
+    internal StoredCharacter RequireCharacter(long characterId)
+        => _sso.Characters.FirstOrDefault(c => c.CharacterId == characterId)
+           ?? throw new NotLoggedInException("Pilot signed out.");
+
+    internal const string WaypointScope = "esi-ui.write_waypoint.v1";
+
+    internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct)
+    {
+        var pilot = RequireCharacter(characterId);
+        if (!pilot.Scopes.Contains(WaypointScope))
+            throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Reconnect EVE for waypoint access.");
+        var auth = await _sso.GetAuthAsync(characterId, ct);
+        await _client.WriteAsync(HttpMethod.Post,
+            $"/ui/autopilot/waypoint?destination_id={destinationId}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(addWaypoint ? "false" : "true")}",
+            null, auth, ct);
+    }
+
     /// <summary>Pick the character: by name or ID, or the only one logged in.</summary>
     public StoredCharacter ResolveCharacter(string? character)
     {
@@ -46,8 +64,8 @@ public sealed class CharacterDataService
                 ? all[0]
                 : throw new NotLoggedInException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
         var c = character.Trim();
-        return all.FirstOrDefault(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)
-                                       || x.CharacterId.ToString() == c)
+        return all.FirstOrDefault(x => long.TryParse(c, out var id)
+                   ? x.CharacterId == id : x.Name.Equals(c, StringComparison.OrdinalIgnoreCase))
                ?? throw new NotLoggedInException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
     }
 

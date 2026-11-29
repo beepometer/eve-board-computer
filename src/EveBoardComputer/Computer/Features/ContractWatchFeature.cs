@@ -102,7 +102,7 @@ public sealed class ContractWatchFeature : IBoardFeature
                     && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
                 .ToList();
             _matches = new MatchCheck(who.CharacterId, config, Now, r.Complete, good);
-            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed);
+            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed, who.CharacterId);
             _primed = true;
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)
@@ -115,7 +115,7 @@ public sealed class ContractWatchFeature : IBoardFeature
         => deal.Appraisal.Included.MaxBy(l => (l.UnitValue ?? 0) * l.Quantity)!.Name;
 
     internal static void PublishMatches(AlertBus alerts, Sde.SdeLite sde, string watch,
-        IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck)
+        IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck, long? characterId = null)
     {
         var fresh = deals.Where(d => !seen.Contains(d.ContractId)).DistinctBy(d => d.ContractId).ToList();
         if (firstCheck)
@@ -123,7 +123,7 @@ public sealed class ContractWatchFeature : IBoardFeature
             if (fresh.Count > 0 && alerts.Raise(1, "market",
                 $"{fresh.Count} matching {(fresh.Count == 1 ? "contract" : "contracts")} for {watch}.",
                 $"{fresh.Count} {(fresh.Count == 1 ? "contract matches" : "contracts match")} your watch list.",
-                facts: new AlertFacts("contract.first", Subject: watch, Payload: new { Count = fresh.Count })) is not null)
+                facts: new AlertFacts("contract.first", Subject: watch, Payload: new { Count = fresh.Count }, CharacterId: characterId)) is not null)
                 seen.UnionWith(fresh.Select(d => d.ContractId));
             return;
         }
@@ -138,7 +138,8 @@ public sealed class ContractWatchFeature : IBoardFeature
                 $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
                 key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
                 facts: new AlertFacts("contract.find", null, d.SystemId, what,
-                    new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps })) is not null)
+                    new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps },
+                    characterId)) is not null)
                 seen.Add(d.ContractId);
         }
     }

@@ -78,7 +78,6 @@ public sealed class BoardComputer : BackgroundService
         _pilot.Resize(() => Settings.Current.Radius);
         _pilot.CharacterChanged += () =>
         {
-            Feature<RouteFeature>()?.Watch.Clear();
             _gamelog.FightMission("", null);
             _gamelog.Fight.ClearLiveCue(Now);
         };

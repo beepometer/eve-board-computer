@@ -17,6 +17,7 @@ public sealed class AlertBus
     private readonly AlertJournal _journal;
     private readonly IAlertSink[] _sinks;
     private readonly ILogger<AlertBus>? _logger;
+    private readonly IPilotContext? _pilot;
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
@@ -27,8 +28,9 @@ public sealed class AlertBus
 
     /// <param name="sinks">Written after the journal, in order (alerts.log in the app).</param>
     public AlertBus(SettingsStore settings, ComputerOptions options, ISpeechOutput speech, AlertJournal journal,
-        IEnumerable<IAlertSink> sinks, TimeProvider? time = null, ILogger<AlertBus>? logger = null)
+        IEnumerable<IAlertSink> sinks, TimeProvider? time = null, ILogger<AlertBus>? logger = null, IPilotContext? pilot = null)
     {
+        _pilot = pilot;
         _sinks = sinks.ToArray();
         _logger = logger;
         _time = time ?? TimeProvider.System;
@@ -61,6 +63,7 @@ public sealed class AlertBus
     public Alert? Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null,
         AlertFacts? facts = null)
     {
+        var characterId = facts?.CharacterId ?? _pilot?.Now.Who?.CharacterId;
         var config = _settings.Current;
         // Per-event rules: switch an alert type off, keep it silent, or change its priority
         var speak = true;
@@ -86,7 +89,7 @@ public sealed class AlertBus
         var alert = new Alert(Now, priority, kind, text, url,
             facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
-            said != text ? said : null, spoken);
+            said != text ? said : null, spoken) { CharacterId = characterId };
         Deliver("journal", kind, () => _journal.Append(alert));
         foreach (var sink in _sinks)
             Deliver(sink.GetType().Name, kind, () => sink.Write(alert));

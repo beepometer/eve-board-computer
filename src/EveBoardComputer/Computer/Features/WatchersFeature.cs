@@ -164,13 +164,13 @@ public sealed class WatchersFeature : IBoardFeature
         {
             if (queue.Count == 0)
             {
-                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
+                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name, CharacterId: who.CharacterId));
                 _queueWarned = Now;
             }
             else if (end is { } e && e < Now.AddHours(24) && e > Now)
             {
                 _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - Now).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
+                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }, CharacterId: who.CharacterId));
                 _queueWarned = Now;
             }
         }
@@ -182,7 +182,7 @@ public sealed class WatchersFeature : IBoardFeature
             if (_seenJobs.Add(j.JobId) && !first)
                 _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
-                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
+                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }, CharacterId: who.CharacterId));
 
         var deadlines = new List<Deadline>();
         if (queueRead is not null)
@@ -211,7 +211,7 @@ public sealed class WatchersFeature : IBoardFeature
                 var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
                 if (important)
                     _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.",
-                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }));
+                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }, CharacterId: who.CharacterId));
             }
 
         // Market orders undercut (every 15 minutes)
@@ -230,7 +230,7 @@ public sealed class WatchersFeature : IBoardFeature
                     if (beaten && _undercutOrders.Add(o.OrderId))
                         _alerts.Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
                             $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.",
-                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }));
+                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }, CharacterId: who.CharacterId));
                     else if (!beaten)
                         _undercutOrders.Remove(o.OrderId);
                 }
@@ -251,7 +251,7 @@ public sealed class WatchersFeature : IBoardFeature
                         extractors.Add(new("extractor", exp));
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
                             key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
-                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
+                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }, CharacterId: who.CharacterId));
                     }
             }
             _extractors = new DeadlineCheck(who.CharacterId, now, extractors);

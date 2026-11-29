@@ -38,7 +38,7 @@ public sealed partial class TrustFeature
             facts: new AlertFacts("autopsy.loss", null, loss.SystemId, autopsy.Ship, new
             {
                 killmail_id = loss.KillmailId, point_of_no_return = autopsy.PointOfNoReturn, debrief = debrief?.Id, fight_recorded = track?.Samples.Count > 0
-            }));
+            }, loss.CharacterId));
     }
 
     private Debrief MarkLoss(Debrief d)

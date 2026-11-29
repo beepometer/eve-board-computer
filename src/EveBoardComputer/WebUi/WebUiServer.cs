@@ -206,7 +206,11 @@ public sealed class WebUiServer : BackgroundService
             http.Response.Headers.ContentType = "text/event-stream";
             http.Response.Headers.CacheControl = "no-cache";
             var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropOldest });
-            void OnAlert(Alert a) => queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
+            void OnAlert(Alert a)
+            {
+                if (a.CharacterId == _computer.FollowedPilot.Who?.CharacterId)
+                    queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
+            }
             _computer.AlertRaised += OnAlert;
             var ticking = TickAsync();
             try

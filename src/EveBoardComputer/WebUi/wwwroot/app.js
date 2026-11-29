@@ -58,6 +58,10 @@ let events;
 let pairing = false;
 let previousPanel;
 
+function pilotRequest(path) {
+  return status?.CharacterId == null ? path : `${path}?characterId=${status.CharacterId}`;
+}
+
 function setConnection(label, tone) {
   const connection = $("#connection");
   connection.hidden = false;
@@ -67,13 +71,20 @@ function setConnection(label, tone) {
 }
 
 function acceptStatus(next) {
-  const contextChanged = status?.Character !== next.Character || status?.System !== next.System
-    || status?.Enabled !== next.Enabled;
+  const pilotChanged = status?.CharacterId !== next.CharacterId;
+  const contextChanged = pilotChanged || status?.System !== next.System
+    || status?.Enabled !== next.Enabled || status?.Gate !== next.Gate;
   status = next;
   statusReceived = performance.now();
   setConnection(next.Active ? "Connected" : "Host inactive", next.Active ? "good" : "warn");
   if (activeView === "now") updateNow();
-  else if (contextChanged && activeView !== undefined) refreshPanel();
+  else if (contextChanged && activeView !== undefined) {
+    if (pilotChanged) {
+      previousPanel = null;
+      $("#panel")?.replaceChildren(muted("Loading…"));
+    }
+    refreshPanel();
+  }
 }
 
 function disconnect() {
@@ -88,7 +99,8 @@ function connectEvents() {
   events.addEventListener("status", event => acceptStatus(JSON.parse(event.data)));
   events.addEventListener("alert", event => {
     const alert = JSON.parse(event.data);
-    if (activeView === "inbox" && (alert.Kind === "debrief" || alert.RuleId?.startsWith("contract."))) refreshPanel();
+    if (activeView === "inbox" && alert.CharacterId === status?.CharacterId
+      && (alert.Kind === "debrief" || alert.RuleId?.startsWith("contract."))) refreshPanel();
   });
   events.onerror = async () => {
     const stream = events;
@@ -157,46 +169,51 @@ function updateNow() {
   }
 }
 
-const routeLabels = { watching: "Watching", off_route: "Off route", paused: "Paused", pending: "Awaiting position" };
+const routeLabels = { watching: "Watching", off_route: "Off route", paused: "Watch paused", pending: "Awaiting position",
+  unavailable: "Watch unavailable", arrived: "Arrived" };
 const threatLabels = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill" };
 
 function evidence(at, ...parts) {
   return h("div", { class: "evidence" }, parts.filter(Boolean).map(part => h("p", {}, part)), time(at, true));
 }
 
-function routeSection(route, coverage) {
-  if (!route) return section("Watched route", muted("No route armed"));
+function routeSection(route, feedGap, pilot) {
+  if (!route) return section("Watched route", muted("No watched route"));
   const reports = route.Reports.map(r => {
-    const label = h("span", { class: "row" }, h("span", {}, r.Gate, h("small", {}, r.System, " · ", age(r.At))),
+    const label = h("span", { class: "row" }, h("span", {}, r.Gate.replace(/^the /, ""),
+      h("small", {}, r.System, " · ", titleCase(r.Side), " · ",
+        r.At ? h("time", { datetime: r.At, "data-age": true }, age(r.At)) : "Time unavailable")),
       badge(threatLabels[r.Kind], r.Kind === "likely_camp" ? "bad" : "warn"));
-    return details(`route-${r.System}-${r.Gate}`, label, evidence(r.At,
-      `${titleCase(r.Side)} side · ${plural(r.Jumps, "jump")}`,
-      [plural(r.Kills, "kill"), plural(r.Pods, "pod"), plural(r.Pilots, "attacker")].join(" · "), titleCase(r.Evidence)));
+    return details(`route-${r.System}-${r.Gate}-${r.Jumps}`, label, evidence(r.At,
+      r.Jumps === 0 ? "Here" : plural(r.Jumps, "jump"), titleCase(r.Evidence)));
   });
+  const partial = ["unavailable", "pending", "paused"].includes(route.State);
   return section("Watched route",
-    row(route.Destination, badge(routeLabels[route.State], route.State === "watching" ? "good" : "warn"),
-      route.JumpsLeft !== null ? muted(plural(route.JumpsLeft, "jump") + " left") : null),
-    route.State === "watching" && route.Ahead.length ? h("ol", { class: "route" }, route.Ahead.map(system => h("li", {}, system))) : null,
-    reports.length ? reports : route.State === "watching" && coverage?.State === "live" ? muted("No recent gate reports") : null);
+    row(route.Destination, badge(feedGap ? "Watching · Feed gap" : routeLabels[route.State],
+      route.State === "watching" && !feedGap || route.State === "arrived" ? "good" : "warn"),
+      muted([pilot, partial ? "Destination set" : null, route.Issue,
+        route.JumpsLeft != null ? plural(route.JumpsLeft, "jump") + " left" : null].filter(Boolean).join(" · "))),
+    reports,
+    route.State === "watching" && route.Ahead.length ? h("ol", { class: "route" }, route.Ahead.map(system => h("li", {}, system))) : null);
 }
 
-function threatsSection(nearby, coverage) {
+function threatsSection(nearby, coverage, feedGapOnRoute) {
   const camps = (nearby?.camps || []).slice(0, 5).map(c => details(`camp-${c.system}-${c.gate}`,
     h("span", { class: "row" }, h("span", {}, c.system, h("small", {}, c.gate, " · ", age(c.last_seen))),
       badge(c.probability >= 0.7 ? "Likely camp" : "Possible camp", c.probability >= 0.7 ? "bad" : "warn")),
-    evidence(c.last_seen, `${plural(c.jumps, "jump")} · ${plural(c.kills, "kill")} · ${plural(c.pods, "pod")}`,
+    evidence(c.last_seen, `${plural(c.jumps, "jump")} · ${plural(c.kills, "kill")} reported`,
       c.ships.join(", "), titleCase(c.why))));
   const gangs = (nearby?.gangs || []).slice(0, 5).map((g, i) => details(`gang-${g.last_system}-${i}`,
-    h("span", { class: "row" }, h("span", {}, g.last_system, h("small", {}, `${g.pilots} pilots · ${plural(g.jumps, "jump")} · ${age(g.last_seen)}`)),
+    h("span", { class: "row" }, h("span", {}, g.last_system, h("small", {}, `${plural(g.jumps, "jump")} · ${age(g.last_seen)}`)),
       badge(g.closing ? "Closing gang" : "Roaming gang", g.closing ? "warn" : "")),
-    evidence(g.last_seen, g.closing ? `Earliest arrival · ${g.earliest_arrival_min} min` : null,
+    evidence(g.last_seen, g.closing && coverage?.State === "live" ? `Earliest arrival · ${g.earliest_arrival_min} min` : null,
       g.ships.join(", "), g.trail.join(" → "))));
   const labels = { live: "Live", off: "Off", unavailable: "Unavailable", gap: "Feed gap" };
   return section("Nearby threats",
     !camps.length && !gangs.length && coverage?.State === "live" ? muted("No recent threats") : null,
     camps, gangs,
-    details("feed", h("span", { class: "row" }, h("span", {}, "Killfeed"), badge(labels[coverage?.State] || "Unavailable",
-      coverage?.State === "live" ? "good" : "warn")),
+    details("feed", h("span", { class: "row" }, h("span", {}, "Killfeed"), feedGapOnRoute ? null
+      : badge(labels[coverage?.State] || "Unavailable", coverage?.State === "live" ? "good" : "warn")),
     h("div", { class: "evidence" },
       coverage?.From ? h("div", { class: "row" }, "Coverage since", time(coverage.From, true)) : null,
       coverage?.Through ? h("div", { class: "row" }, "Last checked", time(coverage.Through, true)) : muted("No successful check"))));
@@ -214,7 +231,8 @@ function scanSection(scans) {
 }
 
 function drawIntel(data) {
-  return [routeSection(data.Route, data.Coverage), threatsSection(data.Nearby, data.Coverage), scanSection(data.Scans)];
+  const feedGap = data.Route?.State === "watching" && data.Coverage?.State === "gap";
+  return [routeSection(data.Route, feedGap, data.Character), threatsSection(data.Nearby, data.Coverage, feedGap), scanSection(data.Scans)];
 }
 
 const deadlineLabels = {
@@ -258,7 +276,8 @@ async function loadHistory(into) {
   if (into.childNodes.length) return;
   into.append(muted("Loading…"));
   try {
-    const events = await api("/api/history");
+    const events = await api(pilotRequest("/api/history"));
+    if (!into.isConnected) return;
     into.replaceChildren(...(events.length ? events.reverse().map(event => {
       const kill = event.Kind === "kill" && event.Url?.startsWith("https://zkillboard.com/");
       return row(event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind),
@@ -266,6 +285,7 @@ async function loadHistory(into) {
           kill ? h("a", { href: event.Url, target: "_blank", rel: "noopener" }, "Open kill") : null));
     }) : [muted("No events")]));
   } catch (error) {
+    if (!into.isConnected) return;
     if (error instanceof Unauthorized) showPair();
     else into.replaceChildren(muted("History unavailable"), retry(() => {
       into.replaceChildren();
@@ -283,12 +303,12 @@ function retry(action) {
 let refreshId = 0;
 async function refreshPanel() {
   const page = activeView;
-  if (page !== "intel" && page !== "inbox") return;
+  if (!status || (page !== "intel" && page !== "inbox")) return;
   const panel = $("#panel");
   const request = ++refreshId;
   try {
-    const data = await api(`/api/${page}`);
-    if (request !== refreshId || !panel.isConnected) return;
+    const data = await api(pilotRequest(`/api/${page}`));
+    if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId) return;
     const serialized = JSON.stringify(data);
     if (serialized === previousPanel) return;
     const content = views[page](data);
@@ -383,7 +403,11 @@ async function start() {
 }
 
 window.addEventListener("hashchange", route);
-setInterval(() => { if (activeView === "now") updateNow(); }, 1000);
+setInterval(() => {
+  if (activeView === "now") updateNow();
+  if (activeView === "intel")
+    for (const stamp of document.querySelectorAll("time[data-age]")) stamp.textContent = age(stamp.dateTime);
+}, 1000);
 setInterval(() => { if (!document.hidden) refreshPanel(); }, 15000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {

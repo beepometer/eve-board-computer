@@ -33,12 +33,14 @@ internal static class WebUiDemo
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
 
     /// <param name="Hash">The phone tab.</param>
-    internal sealed record Shot(string Name, string Hash, bool Pairing = false);
+    internal sealed record Shot(string Name, string Hash, bool Pairing = false, string? Route = null);
 
     internal static readonly Shot[] Shots =
     [
         new("web-now", "now"),
         new("web-intel", "intel"),
+        new("web-intel-off-route", "intel", Route: "route-off"),
+        new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-inbox", "inbox"),
         new("web-pair", "now", Pairing: true),
     ];
@@ -51,11 +53,13 @@ internal static class WebUiDemo
     }
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
-    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false)
+    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false, string? route = null)
     {
         IResult Demo(string key)
         {
             var sample = demo[key]!.DeepClone();
+            if (route is not null && key == "intel") sample["Route"] = demo[route]!.DeepClone();
+            if (route is not null && key == "status") sample["Gate"] = null;
             ResolveTimes(sample, computer.UtcNow);
             return Results.Json(sample, WebUiEndpoints.Json);
         }
@@ -111,7 +115,7 @@ internal static class WebUiDemo
         return node;
     }
 
-    private static WebApplication Start(IServiceProvider services, bool pairing = false)
+    private static WebApplication Start(IServiceProvider services, bool pairing = false, string? route = null)
     {
         var computer = services.GetRequiredService<BoardComputer>();
         computer.UseDemoData();
@@ -119,7 +123,7 @@ internal static class WebUiDemo
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
         var app = builder.Build();
-        Map(app, computer, LoadDemo(), pairing);
+        Map(app, computer, LoadDemo(), pairing, route);
         app.StartAsync().GetAwaiter().GetResult();
         return app;
     }
@@ -145,9 +149,9 @@ internal static class WebUiDemo
         }
         Directory.CreateDirectory(dir);
         var failed = 0;
-        foreach (var group in Shots.GroupBy(shot => shot.Pairing))
+        foreach (var group in Shots.GroupBy(shot => (shot.Pairing, shot.Route)))
         {
-            var app = Start(services, group.Key);
+            var app = Start(services, group.Key.Pairing, group.Key.Route);
             try
             {
                 var origin = app.Urls.First().TrimEnd('/');

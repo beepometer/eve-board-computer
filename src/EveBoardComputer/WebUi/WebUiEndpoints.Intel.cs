@@ -4,13 +4,14 @@ namespace EveBoardComputer.WebUi;
 
 internal static partial class WebUiEndpoints
 {
-    internal static object IntelForPage(BoardComputer computer)
+    internal static object IntelForPage(BoardComputer computer, PilotFix fix)
     {
-        var fix = computer.FollowedPilot;
         var killfeed = computer.Feature<KillfeedFeature>();
         return new
         {
-            Route = computer.Feature<RouteFeature>()?.PhoneRoute(),
+            CharacterId = fix.Who?.CharacterId,
+            Character = fix.Who?.Name,
+            Route = computer.Feature<RouteFeature>()?.View(fix),
             Nearby = computer.Config is { Enabled: true, Killfeed: true } && fix.SystemId != 0
                 ? computer.ThreatSnapshot() : null,
             Coverage = killfeed?.PhoneCoverage(),

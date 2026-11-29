@@ -260,18 +260,32 @@ public sealed class ActionToolsTests : IDisposable
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         var pilotView = (PilotView)(object)view;
-        var aliceDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30002813",
+        var aliceDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30002813",
             character: "Test Pilot", computer: view);
         Assert.Contains("\"watching\":true", aliceDestination);
         Assert.Equal(30002813, pilotView.Route!.DestinationSystemId);
 
-        var bobDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30000142",
+        var bobDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30000142",
             character: "Bob", computer: view);
         Assert.Contains("destination set", bobDestination);
         Assert.Contains("\"watching\":false", bobDestination);
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
         Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
         Assert.Equal(30002813, pilotView.Route.DestinationSystemId);
+    }
+
+    [Fact]
+    public async Task ConfirmedWaypointDoesNotFallBackAfterItsPilotSignsOut()
+    {
+        _tokens.Upsert(new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
+        _tokens.Remove(90000001);
+        var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
+
+        await Assert.ThrowsAsync<NotLoggedInException>(() =>
+            RouteService.SetAndWatchAsync(_me, view, 90000001, new(30000142, 30000142, "Jita"), default));
+
+        Assert.Empty(_handler.Requests);
+        Assert.Null(((PilotView)(object)view).Route);
     }
 
     [Theory]
@@ -351,7 +365,7 @@ public sealed class ActionToolsTests : IDisposable
         _handler.QueueJsonResponse(JitaIds());
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
-        var result = await ActionTools.SetDestination(_me, _sso, _search, _sde, "Jita", ct: CancellationToken.None);
+        var result = await ActionTools.SetDestination(_me, _search, _sde, "Jita", ct: CancellationToken.None);
 
         Assert.Contains("destination set", result);
         var post = _handler.Requests[1];
@@ -393,7 +407,7 @@ public sealed class ActionToolsTests : IDisposable
         using var readOnly = new ReadOnlyFixture();
         readOnly.Handler.QueueJsonResponse(JitaIds());
 
-        var result = await ActionTools.SetDestination(readOnly.Me, readOnly.Sso, readOnly.Search, readOnly.Sde, "Jita", ct: CancellationToken.None);
+        var result = await ActionTools.SetDestination(readOnly.Me, readOnly.Search, readOnly.Sde, "Jita", ct: CancellationToken.None);
 
         Assert.Contains("lacks esi-ui.write_waypoint.v1", result);
         Assert.Single(readOnly.Handler.Requests); // only the name lookup

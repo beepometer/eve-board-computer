@@ -45,7 +45,7 @@ Use **Settings** to add or follow a character, manage devices, or connect Claude
 
 ### Routes
 
-Use **Check route** on Home to preview the trip. Set your destination through the Claude integration to start a live route watch. The phone's **Intel** tab shows gate reports for the next three systems as you travel.
+Use **Check route** on Home to preview gate reports, then **Set destination & watch** to confirm the pilot and replace their in-game waypoints. The phone's **Intel** tab shows the watched route and gate reports as you travel.
 
 ## Optional Claude integration
 

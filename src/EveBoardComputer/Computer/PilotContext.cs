@@ -43,7 +43,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
     private volatile PilotFix _now = PilotFix.Unknown;
     private readonly List<ChannelWriter<Movement>> _movements = [];
 
-    internal sealed record Movement(long From, long To, DateTime? At);
+    internal sealed record Movement(long From, long To, DateTime? At, long? CharacterId);
 
     internal (long System, ChannelReader<Movement> Reader) ObserveMoves()
     {
@@ -144,7 +144,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             var from = fromLog ?? old.SystemId;
             if (systemId != 0 && from != systemId)
                 foreach (var movement in _movements)
-                    movement.TryWrite(new Movement(from, systemId, at));
+                    movement.TryWrite(new Movement(from, systemId, at, old.Who?.CharacterId));
         }
     }
 

@@ -4,8 +4,8 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The route the pilot is flying, as far as the board computer can know it. ESI does not expose
-/// the in-game autopilot route, so the only routes known are the ones set through our own tools
-/// (eve_set_destination): the destination and waypoints, and the system
+/// the in-game autopilot route, so the only routes known are the ones set through the board computer:
+/// the destination and waypoints, and the system
 /// list planned for them. While the pilot's jumps follow the list it stays as it is; a jump off it
 /// is explained when possible (the client prefers safer routes: the other preference's plan from
 /// the last system went this way) and the rest is planned again from there; three unexplained
@@ -14,7 +14,12 @@ namespace EveBoardComputer.Computer;
 public sealed class RouteWatch
 {
     /// <summary>A system ahead: how many jumps away, the system before it (its arrival gate leads back there) and after it (its exit gate).</summary>
-    public sealed record Leg(int Jumps, long Prev, long System, long? Next);
+    public sealed record Leg(int Jumps, long? Prev, long System, long? Next)
+    {
+        internal string? Side(SdeLite sde, long gate)
+            => !sde.GateDestinations.TryGetValue(gate, out var to) ? null
+                : to == Prev ? "arrival" : to == Next ? "exit" : null;
+    }
 
     /// <param name="Destinations">The destination and waypoints still to reach, in order (the last is the destination).</param>
     /// <param name="Systems">The planned systems, from where the plan was made to the destination.</param>
@@ -29,7 +34,7 @@ public sealed class RouteWatch
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
     }
 
-    public enum Change { None, OnRoute, Waypoint, Replanned, Left, Arrived }
+    public enum Change { None, OnRoute, Waypoint, Replanned, Left, Arrived, Unreachable }
 
     /// <summary>A plan is dropped after this long without a jump (the pilot docked up or logged off).</summary>
     public static readonly TimeSpan Idle = TimeSpan.FromHours(3);
@@ -59,7 +64,7 @@ public sealed class RouteWatch
             var secure = addWaypoint && _state?.Secure == true;
             var given = !addWaypoint && systems is { Count: > 0 } && systems[0] == origin && systems[^1] == destination;
             var path = given ? systems!.ToList() : origin == 0 ? [] : Build(origin, dests, secure, plan);
-            if (origin != 0 && path is null) return _state; // unreachable: keep what was there
+            if (path is null) return null;
             _off = 0;
             return _state = new State(dests, path ?? [], 0, secure, given ? "set" : "planned", true, now, now);
         }
@@ -80,7 +85,11 @@ public sealed class RouteWatch
             if (s.Systems.Count == 0)
             {
                 // Set while the position was unknown: plan from the first known system
-                if (Build(system, s.Destinations, s.Secure, plan) is not { } fresh) return Change.None;
+                if (Build(system, s.Destinations, s.Secure, plan) is not { } fresh)
+                {
+                    _state = null;
+                    return Change.Unreachable;
+                }
                 _state = s with { Systems = fresh, Index = 0, LastMove = now };
                 return Change.Replanned;
             }
@@ -143,6 +152,14 @@ public sealed class RouteWatch
             legs.Add(new Leg(k, s.Systems[i - 1], s.Systems[i], i + 1 < s.Systems.Count ? s.Systems[i + 1] : null));
         }
         return legs;
+    }
+
+    /// <summary>The gate out of the current system and the arrival and exit gates ahead.</summary>
+    internal static IEnumerable<Leg> TravelLegs(IReadOnlyList<long> systems, int index, int ahead)
+    {
+        for (var i = index; i < systems.Count && i - index <= ahead; i++)
+            yield return new(i - index, i > index ? systems[i - 1] : null, systems[i],
+                i + 1 < systems.Count ? systems[i + 1] : null);
     }
 
     private static int IndexOf(IReadOnlyList<long> list, long value, int from)
