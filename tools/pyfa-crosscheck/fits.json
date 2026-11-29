@@ -1,0 +1,86 @@
+[
+ {
+  "name": "Rifter autocannon",
+  "eft": "[Rifter, Test]\nGyrostabilizer II\nDamage Control II\nSmall Armor Repairer II\n\n1MN Afterburner II\nWarp Scrambler II\nStasis Webifier II\n\n200mm AutoCannon II, Republic Fleet EMP S\n200mm AutoCannon II, Republic Fleet EMP S\n200mm AutoCannon II, Republic Fleet EMP S\n\nSmall Projectile Burst Aerator II\nSmall Projectile Collision Accelerator I\nSmall EM Armor Reinforcer I"
+ },
+ {
+  "name": "Punisher armor laser",
+  "eft": "[Punisher, Test]\nSmall Armor Repairer II\nHeat Sink II\nMultispectrum Energized Membrane II\nDamage Control II\n\n1MN Afterburner II\nCap Recharger II\n\nSmall Focused Pulse Laser II, Imperial Navy Multifrequency S\nSmall Focused Pulse Laser II, Imperial Navy Multifrequency S\nSmall Focused Pulse Laser II, Imperial Navy Multifrequency S\n\nSmall Energy Collision Accelerator II\nSmall Auxiliary Nano Pump II\nSmall Capacitor Control Circuit I"
+ },
+ {
+  "name": "Confessor Defense",
+  "mode": "Defense",
+  "eft": "[Confessor, Test]\nHeat Sink II\nHeat Sink II\nDamage Control II\n\n1MN Afterburner II\nSmall Cap Battery II\nCap Recharger II\n\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\n\nSmall Energy Locus Coordinator II\nSmall Energy Collision Accelerator II"
+ },
+ {
+  "name": "Confessor Sharpshooter",
+  "mode": "Sharpshooter",
+  "eft": "[Confessor, Test]\nHeat Sink II\nHeat Sink II\nDamage Control II\n\n1MN Afterburner II\nSmall Cap Battery II\nCap Recharger II\n\nSmall Focused Pulse Laser II, Scorch S\nSmall Focused Pulse Laser II, Scorch S\nSmall Focused Pulse Laser II, Scorch S\nSmall Focused Pulse Laser II, Scorch S\n\nSmall Energy Locus Coordinator II\nSmall Energy Collision Accelerator II"
+ },
+ {
+  "name": "Confessor Propulsion MWD",
+  "mode": "Propulsion",
+  "eft": "[Confessor, Test]\nHeat Sink II\nHeat Sink II\nDamage Control II\n\n5MN Microwarpdrive II\nSmall Cap Battery II\nCap Recharger II\n\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\nSmall Focused Pulse Laser II, Conflagration S\n\nSmall Energy Locus Coordinator II\nSmall Energy Collision Accelerator II"
+ },
+ {
+  "name": "Coercer beam",
+  "eft": "[Coercer, Test]\nHeat Sink II\nHeat Sink II\nDamage Control II\n\n1MN Afterburner II\nSmall Cap Battery II\n\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\nSmall Focused Beam Laser II, Aurora S\n\nSmall Energy Locus Coordinator II\nSmall Energy Locus Coordinator II"
+ },
+ {
+  "name": "Omen pulse",
+  "eft": "[Omen, Test]\nMedium Armor Repairer II\nHeat Sink II\nHeat Sink II\nMultispectrum Energized Membrane II\nDamage Control II\n\n10MN Afterburner II\nCap Recharger II\nCap Recharger II\n\nFocused Medium Pulse Laser II, Imperial Navy Multifrequency M\nFocused Medium Pulse Laser II, Imperial Navy Multifrequency M\nFocused Medium Pulse Laser II, Imperial Navy Multifrequency M\nFocused Medium Pulse Laser II, Imperial Navy Multifrequency M\nFocused Medium Pulse Laser II, Imperial Navy Multifrequency M\n\nMedium Energy Collision Accelerator II\nMedium Auxiliary Nano Pump I\nMedium Capacitor Control Circuit I"
+ },
+ {
+  "name": "Oracle sniper",
+  "eft": "[Oracle, Test]\nHeat Sink II\nHeat Sink II\nHeat Sink II\nTracking Enhancer II\n\n10MN Afterburner II\nCap Recharger II\nCap Recharger II\n\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\nMega Beam Laser II, Aurora L\n\nMedium Energy Locus Coordinator II\nMedium Energy Locus Coordinator II\nMedium Energy Metastasis Adjuster I"
+ },
+ {
+  "name": "Harbinger armor",
+  "eft": "[Harbinger, Test]\nMedium Armor Repairer II\n1600mm Steel Plates II\nHeat Sink II\nHeat Sink II\nDamage Control II\nMultispectrum Energized Membrane II\n\n10MN Afterburner II\nCap Recharger II\nCap Recharger II\n\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\nHeavy Pulse Laser II, Imperial Navy Multifrequency M\n\nMedium Trimark Armor Pump II\nMedium Trimark Armor Pump II\nMedium Energy Collision Accelerator I\n\nHammerhead II x5"
+ },
+ {
+  "name": "Vexor drones",
+  "eft": "[Vexor, Test]\nDrone Damage Amplifier II\nDrone Damage Amplifier II\nMedium Armor Repairer II\nMultispectrum Energized Membrane II\n\n10MN Afterburner II\nCap Recharger II\nOmnidirectional Tracking Link II\n\nHeavy Neutron Blaster II, Void M\nHeavy Neutron Blaster II, Void M\nHeavy Neutron Blaster II, Void M\nHeavy Neutron Blaster II, Void M\n\nMedium Auxiliary Nano Pump I\nMedium Auxiliary Nano Pump I\nMedium Capacitor Control Circuit I\n\nHammerhead II x5"
+ },
+ {
+  "name": "Caracal missiles shield",
+  "eft": "[Caracal, Test]\nBallistic Control System II\nBallistic Control System II\nDamage Control II\n\n10MN Afterburner II\nLarge Shield Extender II\nMultispectrum Shield Hardener II\nMedium Shield Booster II\nCap Recharger II\n\nRapid Light Missile Launcher II, Scourge Fury Light Missile\nRapid Light Missile Launcher II, Scourge Fury Light Missile\nRapid Light Missile Launcher II, Scourge Fury Light Missile\nRapid Light Missile Launcher II, Scourge Fury Light Missile\nRapid Light Missile Launcher II, Scourge Fury Light Missile\n\nMedium Core Defense Field Extender I\nMedium Core Defense Field Extender I\nMedium Core Defense Field Extender I"
+ },
+ {
+  "name": "Catalyst blasters",
+  "eft": "[Catalyst, Test]\nMagnetic Field Stabilizer II\nMagnetic Field Stabilizer II\nDamage Control II\n\n5MN Microwarpdrive II\nWarp Scrambler II\n\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\nLight Neutron Blaster II, Void S\n\nSmall Hybrid Burst Aerator II\nSmall Hybrid Collision Accelerator I\nSmall Core Defense Field Extender I"
+ },
+ {
+  "name": "Kestrel rockets",
+  "eft": "[Kestrel, Test]\nBallistic Control System II\nBallistic Control System II\n\n1MN Afterburner II\nSmall Shield Extender II\nSmall Shield Extender II\nWarp Disruptor II\n\nRocket Launcher II, Mjolnir Rage Rocket\nRocket Launcher II, Mjolnir Rage Rocket\nRocket Launcher II, Mjolnir Rage Rocket\nRocket Launcher II, Mjolnir Rage Rocket\n\nSmall Warhead Calefaction Catalyst I\nSmall Core Defense Field Extender I\nSmall Core Defense Field Extender I"
+ },
+ {
+  "name": "Drake heavy missiles",
+  "eft": "[Drake, Test]\nBallistic Control System II\nBallistic Control System II\nDamage Control II\nPower Diagnostic System II\n\n10MN Afterburner II\nLarge Shield Extender II\nLarge Shield Extender II\nMultispectrum Shield Hardener II\nEM Shield Hardener II\n\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\n\nMedium Core Defense Field Extender I\nMedium Core Defense Field Extender I\nMedium Core Defense Field Extender I"
+ },
+ {
+  "name": "Sacrilege HAM",
+  "eft": "[Sacrilege, Test]\nBallistic Control System II\nBallistic Control System II\nMedium Armor Repairer II\nMultispectrum Energized Membrane II\nDamage Control II\n\n10MN Afterburner II\nMedium Capacitor Booster II, Navy Cap Booster 400\nWarp Scrambler II\nStasis Webifier II\n\nHeavy Assault Missile Launcher II, Inferno Rage Heavy Assault Missile\nHeavy Assault Missile Launcher II, Inferno Rage Heavy Assault Missile\nHeavy Assault Missile Launcher II, Inferno Rage Heavy Assault Missile\nHeavy Assault Missile Launcher II, Inferno Rage Heavy Assault Missile\nHeavy Assault Missile Launcher II, Inferno Rage Heavy Assault Missile\n\nMedium Auxiliary Nano Pump I\nMedium Auxiliary Nano Pump I"
+ },
+ {
+  "name": "Raven cruise",
+  "eft": "[Raven, Test]\nBallistic Control System II\nBallistic Control System II\nDamage Control II\nPower Diagnostic System II\n\n100MN Afterburner II\nLarge Shield Extender II\nLarge Shield Extender II\nMultispectrum Shield Hardener II\nMultispectrum Shield Hardener II\nTarget Painter II\n\nCruise Missile Launcher II, Scourge Fury Cruise Missile\nCruise Missile Launcher II, Scourge Fury Cruise Missile\nCruise Missile Launcher II, Scourge Fury Cruise Missile\nCruise Missile Launcher II, Scourge Fury Cruise Missile\nCruise Missile Launcher II, Scourge Fury Cruise Missile\nCruise Missile Launcher II, Scourge Fury Cruise Missile\n\nLarge Warhead Calefaction Catalyst I\nLarge Core Defense Field Extender I\nLarge Core Defense Field Extender I"
+ },
+ {
+  "name": "Ishtar sentries",
+  "eft": "[Ishtar, Test]\nDrone Damage Amplifier II\nDrone Damage Amplifier II\nDrone Damage Amplifier II\nDamage Control II\n\n10MN Afterburner II\nLarge Shield Extender II\nLarge Shield Extender II\nMultispectrum Shield Hardener II\n\n\nMedium Core Defense Field Extender I\nMedium Core Defense Field Extender I\n\nGarde II x4"
+ },
+ {
+  "name": "Myrmidon active armor",
+  "eft": "[Myrmidon, Test]\nMedium Armor Repairer II\nMedium Armor Repairer II\nMultispectrum Energized Membrane II\nMultispectrum Energized Membrane II\nDrone Damage Amplifier II\nDamage Control II\n\n10MN Afterburner II\nMedium Capacitor Booster II, Navy Cap Booster 400\nCap Recharger II\n\n\nMedium Auxiliary Nano Pump I\nMedium Auxiliary Nano Pump I\nMedium Nanobot Accelerator I\n\nHammerhead II x5"
+ },
+ {
+  "name": "Hecate Sharpshooter",
+  "mode": "Sharpshooter",
+  "eft": "[Hecate, Test]\nMagnetic Field Stabilizer II\nMagnetic Field Stabilizer II\nDamage Control II\n\n5MN Microwarpdrive II\nSmall Shield Extender II\nSensor Booster II, Targeting Range Script\n\n150mm Railgun II, Spike S\n150mm Railgun II, Spike S\n150mm Railgun II, Spike S\n150mm Railgun II, Spike S\n150mm Railgun II, Spike S\n\nSmall Hybrid Locus Coordinator II\nSmall Hybrid Locus Coordinator II"
+ },
+ {
+  "name": "Hawk shield boost",
+  "eft": "[Hawk, Test]\nBallistic Control System II\nDamage Control II\n\n1MN Afterburner II\nMedium Shield Booster II\nMultispectrum Shield Hardener II\nSmall Capacitor Booster II, Navy Cap Booster 200\n\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\n\nSmall Capacitor Control Circuit I\nSmall Core Defense Field Purger I"
+ }
+]

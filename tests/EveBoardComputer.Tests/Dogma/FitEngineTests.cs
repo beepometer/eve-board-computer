@@ -13,13 +13,13 @@ public class FitEngineTests
         if (!File.Exists(Zip)) return null;
         var sde = SdeService.BuildFromZip(Zip, CancellationToken.None);
         sde.Index();
-        return (sde, DogmaData.Build(Zip, sde, CancellationToken.None));
+        return (sde, ClientEffects.Patch(DogmaData.Build(Zip, sde, CancellationToken.None)));
     });
 
     private static FitEngine Engine(string eft, bool allFive)
     {
         var (sde, dogma) = Data.Value!.Value;
-        var fit = FitTools.Parse(eft, sde);
+        var fit = FitTools.Parse(eft, sde, dogma);
         var e = new FitEngine(dogma, sde, fit.ShipTypeId);
         foreach (var m in fit.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
         foreach (var d in fit.Drones) e.AddDrone(d.TypeId, d.Quantity);

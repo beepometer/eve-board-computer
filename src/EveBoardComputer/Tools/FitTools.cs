@@ -94,7 +94,7 @@ public static partial class FitTools
             {
                 var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
                     ? await CurrentShip(me, who ?? me.ResolveCharacter(character), sde, ct)
-                    : Parse(eft, sde);
+                    : Parse(eft, sde, dogma);
                 var modes = ModesFor(parsed.ShipTypeId);
                 if (modes.Count == 0)
                     return new { name = parsed.Name, unknown = parsed.Unknown.Count > 0 ? parsed.Unknown : null, stats = FitStats.Compute(Build(parsed, null), profile) };
@@ -159,8 +159,28 @@ public static partial class FitTools
     internal sealed record ParsedDrone(long TypeId, int Quantity);
     internal sealed record ParsedFit(long ShipTypeId, string Name, List<ParsedModule> Modules, List<ParsedDrone> Drones, List<string> Unknown);
 
-    internal static ParsedFit Parse(string eft, SdeLite sde)
+    /// <summary>
+    /// Parse EFT text. Modules go to the slot their type actually uses (as the game and Pyfa do),
+    /// so a fit with an empty section or modules in the wrong block still lands correctly;
+    /// section order is only the fallback when slot data is missing.
+    /// </summary>
+    internal static ParsedFit Parse(string eft, SdeLite sde, DogmaData? dogma = null)
     {
+        string? SlotOf(long typeId)
+        {
+            if (dogma?.TypeEffects.GetValueOrDefault(typeId) is not { } effects) return null;
+            foreach (var id in effects)
+                switch (dogma.Effects.GetValueOrDefault(id)?.Name)
+                {
+                    case "loPower": return "LoSlot";
+                    case "medPower": return "MedSlot";
+                    case "hiPower": return "HiSlot";
+                    case "rigSlot": return "RigSlot";
+                    case "subSystem": return "SubSystemSlot";
+                }
+            return null;
+        }
+        var slotCounters = new Dictionary<string, int>();
         var planner = new SkillPlanner(sde);
         long? Find(string n) => sde.TypeByName.TryGetValue(n.Trim(), out var id) ? id : planner.FindType(n.Trim())?.Id;
         bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
@@ -207,7 +227,9 @@ public static partial class FitTools
                 chargeId = Find(chargeName);
                 if (chargeId is null) unknown.Add(chargeName);
             }
-            var flag = section < sections.Length ? $"{sections[section]}{slot}" : "Cargo";
+            var flag = SlotOf(modId) is { } kind
+                ? $"{kind}{(slotCounters[kind] = slotCounters.GetValueOrDefault(kind, -1) + 1)}"
+                : section < sections.Length ? $"{sections[section]}{slot}" : "Cargo";
             if (flag != "Cargo")
                 modules.Add(new ParsedModule(modId, flag, offline ? ModuleState.Offline : ModuleState.Active, chargeId));
             slot++;

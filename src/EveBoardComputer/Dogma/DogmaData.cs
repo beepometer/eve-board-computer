@@ -144,7 +144,7 @@ public sealed class DogmaService
                     await using var gz = new GZipStream(f, CompressionMode.Decompress);
                     var loaded = await JsonSerializer.DeserializeAsync<DogmaData>(gz, cancellationToken: ct);
                     if (loaded?.Version == DogmaData.CurrentVersion)
-                        return _data = loaded;
+                        return _data = ClientEffects.Patch(loaded);
                 }
                 catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
                 {
@@ -159,7 +159,7 @@ public sealed class DogmaService
             await using (var gz = new GZipStream(f, CompressionLevel.Optimal))
                 await JsonSerializer.SerializeAsync(gz, built, cancellationToken: ct);
             File.Move(tmp, CachePath, overwrite: true);
-            return _data = built;
+            return _data = ClientEffects.Patch(built);
         }
         finally
         {

@@ -7,7 +7,7 @@ public static class FitStats
     private const int Cpu = 50, Power = 30, CpuOutput = 48, PowerOutput = 11, Calibration = 1153, CalibrationOutput = 1132;
     private const int HiSlots = 14, MedSlots = 13, LowSlots = 12, RigSlots = 1137, Turrets = 102, Launchers = 101;
     private const int ShieldHp = 263, ArmorHp = 265, HullHp = 9, ShieldRecharge = 479;
-    private const int CapCapacity = 482, CapRecharge = 55, CapNeed = 6, Duration = 73, RateOfFire = 51;
+    private const int CapCapacity = 482, CapRecharge = 55, CapNeed = 6, Duration = 73, RateOfFire = 51, CapacitorBonus = 67, ModuleCapacity = 38, ChargeVolume = 161, ReloadTime = 1795;
     private const int DamageMultiplier = 64, MissileDamageMultiplier = 212;
     private const int Em = 114, Explosive = 116, Kinetic = 117, Thermal = 118;
     private const int Velocity = 37, Mass = 4, Agility = 70, Signature = 552, WarpBase = 1281, WarpMultiplier = 600;
@@ -83,35 +83,30 @@ public static class FitStats
         // --- capacitor ---
         var capacity = G(ship, CapCapacity);
         var tau = G(ship, CapRecharge) / 1000;
-        var usage = active.Sum(m =>
+        // Event simulation: every active module cycling, boosters with their clip and reload
+        var capModules = new List<CapSim.Module>();
+        foreach (var m in active)
         {
-            var need = G(m, CapNeed);
-            if (need <= 0) return 0;
             var weapon = e.HasEffect(m, "turretFitted") || e.HasEffect(m, "launcherFitted");
             var cycle = weapon ? G(m, RateOfFire) / 1000 : Seconds(e, m, Duration);
-            return cycle > 0 ? need / cycle : 0;
-        });
-        var peak = tau > 0 ? 2.5 * capacity / tau : 0;
-        object cap;
-        if (usage <= 0)
-            cap = new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = 0, stable = true, stable_at_pct = 100.0 };
-        else if (usage <= peak)
-        {
-            var k = usage * tau / (10 * capacity);
-            var root = (1 + Math.Sqrt(Math.Max(0, 1 - 4 * k))) / 2;
-            cap = new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), stable = true, stable_at_pct = Math.Round(root * root * 100, 1) };
-        }
-        else
-        {
-            double c = capacity, t = 0;
-            while (c > 0 && t < 3600)
+            if (cycle <= 0) continue;
+            if (m.Charge is not null && e.HasEffect(m, "powerBooster"))
             {
-                var f = c / capacity;
-                c += 10 * capacity / tau * (Math.Sqrt(f) - f) - usage;
-                t += 1;
+                var volume = G(m.Charge, ChargeVolume);
+                var clip = volume > 0 ? (int)Math.Floor(G(m, ModuleCapacity) / volume + 1e-9) : 0;
+                var reload = G(m, ReloadTime) is > 0 and var r ? r / 1000 : 10;
+                capModules.Add(new CapSim.Module(cycle, -G(m.Charge, CapacitorBonus), Math.Max(clip, 1), reload));
             }
-            cap = new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), stable = false, lasts = Clock(t) };
+            else if (G(m, CapNeed) is > 0 and var need)
+                capModules.Add(new CapSim.Module(cycle, need, 0, 0));
         }
+        var usage = capModules.Where(c => !c.Injector).Sum(c => c.Need / c.Duration);
+        var boosters = capModules.Where(c => c.Injector).Sum(c => -c.Need * Math.Max(c.Clip, 1) / (c.Duration * Math.Max(c.Clip, 1) + c.Reload));
+        var peak = tau > 0 ? 2.5 * capacity / tau : 0;
+        var sim = CapSim.Run(capacity, tau, capModules);
+        object cap = sim.Stable
+            ? new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), booster_per_s = boosters > 0 ? Math.Round(boosters, 1) : (double?)null, stable = true, stable_at_pct = sim.StablePct, lasts = (string?)null }
+            : new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), booster_per_s = boosters > 0 ? Math.Round(boosters, 1) : (double?)null, stable = false, stable_at_pct = 0.0, lasts = (string?)Clock(sim.LastsSeconds) };
 
         // --- damage ---
         var weaponsOut = new List<object>();
@@ -146,7 +141,7 @@ public static class FitStats
         // Drones: as many as bandwidth and the character's drone control allow
         var bandwidth = G(ship, DroneBandwidth);
         var slots = (int)Math.Max(0, G(e.Character, MaxActiveDrones));
-        double droneDps = 0;
+        double droneDps = 0, droneVolley = 0;
         var launched = new List<string>();
         foreach (var d in e.Drones.OrderByDescending(d => G(d, Em) + G(d, Thermal) + G(d, Kinetic) + G(d, Explosive)))
             for (var q = 0; q < d.Quantity && slots > 0 && bandwidth >= G(d, DroneBandwidthUsed); q++)
@@ -154,6 +149,7 @@ public static class FitStats
                 var cycle = G(d, RateOfFire) / 1000;
                 var mult = G(d, DamageMultiplier);
                 double[] dmg = [G(d, Em) * mult, G(d, Thermal) * mult, G(d, Kinetic) * mult, G(d, Explosive) * mult];
+                droneVolley += dmg.Sum();
                 if (cycle > 0)
                 {
                     droneDps += dmg.Sum() / cycle;
@@ -201,7 +197,8 @@ public static class FitStats
                 dps = Math.Round(dps + droneDps, 1),
                 weapon_dps = Math.Round(dps, 1),
                 drone_dps = droneDps > 0 ? Math.Round(droneDps, 1) : (double?)null,
-                volley = Math.Round(volley),
+                volley = Math.Round(volley + droneVolley), // weapons + launched drones, as Pyfa counts it
+                weapon_volley = droneVolley > 0 ? Math.Round(volley) : (double?)null,
                 by_type_dps = new { em = Math.Round(byType[0], 1), thermal = Math.Round(byType[1], 1), kinetic = Math.Round(byType[2], 1), explosive = Math.Round(byType[3], 1) },
                 weapons = weaponsOut,
                 drones_launched = launched.Count > 0 ? launched.GroupBy(n => n).Select(g => $"{g.Key} x{g.Count()}").ToList() : null
@@ -212,6 +209,8 @@ public static class FitStats
                 velocity_with_prop = propVelocity is { } pv ? Math.Round(pv) : (double?)null,
                 prop_module = prop?.Name,
                 align_time_s = Math.Round(align, 2),
+                // The prop module adds mass while it runs (what Pyfa shows with the module active)
+                align_with_prop_s = prop is not null ? Math.Round(-Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000, 2) : (double?)null,
                 mass_kg = Math.Round(G(ship, Mass)),
                 signature_m = Math.Round(G(ship, Signature)),
                 signature_with_prop_m = prop is not null ? Math.Round(signature) : (double?)null,
