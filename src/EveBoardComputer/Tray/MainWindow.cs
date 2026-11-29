@@ -763,33 +763,67 @@ internal sealed class ProgressDialog : Form
         MinimizeBox = MaximizeBox = false;
         var status = new Label { Text = "Starting…", Location = new Point(16, 16), Size = new Size(408, 40) };
         var bar = new ProgressBar { Style = ProgressBarStyle.Marquee, Location = new Point(16, 58), Size = new Size(408, 14) };
-        var cts = new CancellationTokenSource();
         var cancel = new Button { Text = "Cancel", Location = new Point(344, 86), Size = new Size(80, 30) };
-        cancel.Click += (_, _) => { cts.Cancel(); status.Text = "Cancelling…"; };
         Controls.AddRange([status, bar, cancel]);
         Theme.Apply(this);
-        var timer = new System.Windows.Forms.Timer { Interval = 300 };
-        timer.Tick += (_, _) => status.Text = progress() ?? status.Text;
-        FormClosing += (_, _) => cts.Cancel(); // closing with X cancels the download too
         Shown += async (_, _) =>
         {
+            using var cts = new CancellationTokenSource();
+            using var timer = new System.Windows.Forms.Timer { Interval = 300 };
+            timer.Tick += (_, _) => status.Text = progress() ?? status.Text;
+            var running = Task.Run(() => work(cts.Token));
+            cancel.Click += CancelClicked;
+            FormClosing += ClosingDuringDownload;
             timer.Start();
             try
             {
-                await Task.Run(() => work(cts.Token));
-                status.Text = "Done.";
-                await Task.Delay(600);
+                await running;
+                timer.Stop();
+                if (!IsDisposed && Visible)
+                {
+                    cancel.Enabled = false;
+                    status.Text = "Done.";
+                    await Task.Delay(600);
+                }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 timer.Stop();
-                if (!IsDisposed)
+                if (!IsDisposed && Visible)
                     MessageBox.Show(this, $"{label} failed: {ex.Message}", "EVE Board Computer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            timer.Dispose();
-            cts.Dispose();
-            if (!IsDisposed) Close();
+            finally
+            {
+                timer.Stop();
+                try
+                {
+                    if (!IsDisposed && Visible) Close();
+                }
+                finally
+                {
+                    FormClosing -= ClosingDuringDownload;
+                    cancel.Click -= CancelClicked;
+                }
+            }
+
+            void CancelClicked(object? sender, EventArgs e) => CancelDownload();
+
+            void ClosingDuringDownload(object? sender, FormClosingEventArgs e)
+            {
+                if (running.IsCompleted) return;
+                e.Cancel = true;
+                CancelDownload();
+            }
+
+            void CancelDownload()
+            {
+                if (running.IsCompleted || cts.IsCancellationRequested) return;
+                timer.Stop();
+                cancel.Enabled = false;
+                status.Text = "Cancelling…";
+                cts.Cancel();
+            }
         };
     }
 }
