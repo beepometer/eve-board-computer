@@ -43,6 +43,12 @@ public sealed partial class BoardComputer
         public ILogger Logger => computer._logger;
         public string Folder => folder;
         public void Announce(int priority, string text, string? speech = null) => computer.Raise(Math.Clamp(priority, 0, 2), "module", $"{name}: {text}", speech);
-        public void Report(ShipStateReading reading) => computer._shipState = reading with { Source = name };
+        public void Report(ShipStateReading reading)
+        {
+            computer._shipState = reading with { Source = name };
+            // A measured reading pins the fight's HP estimate
+            if (reading.Shield is not null || reading.Armor is not null || reading.Hull is not null)
+                computer.FightAnchor(reading.Shield, reading.Armor, reading.Hull, $"measured ({name})");
+        }
     }
 }

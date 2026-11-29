@@ -115,7 +115,7 @@ function confirmButton(label, action) {
 }
 
 // ---------- live state ----------
-const state = { alerts: [], status: null, config: null, listeners: new Set() };
+const state = { alerts: [], status: null, config: null, listeners: new Set(), fight: null, fightListeners: new Set() };
 function alertEl(a, fresh) {
   return h("div", { class: `alert p${a.Priority}${fresh ? " fresh" : ""}` },
     h("div", { class: "meta" }, h("span", {}, a.Kind), h("span", {}, ago(a.Time)), a.Priority === 2 ? h("span", { class: "bad" }, "urgent") : null),
@@ -140,6 +140,14 @@ function connectEvents() {
     state.listeners.forEach(f => f(a));
   });
   events.addEventListener("status", ev => setStatus(JSON.parse(ev.data)));
+  events.addEventListener("fight", ev => {
+    const f = JSON.parse(ev.data);
+    const starting = !state.fight || !state.fight.active;
+    state.fight = f;
+    state.fightListeners.forEach(fn => fn(f));
+    // A fight starting pulls the Bridge over to the Fight screen
+    if (starting && f.active && (location.hash || "#dash") === "#dash") location.hash = "#fight";
+  });
   events.addEventListener("config", () => { state.config = null; });
   events.onerror = () => { $("#dot").className = "dot"; };
 }
@@ -188,6 +196,67 @@ function liveAlerts(count, filter) {
   box.dispose = () => state.listeners.delete(on);
   return box;
 }
+
+// ---------- fight ----------
+const VERDICT = {
+  idle: ["QUIET", "v-idle"], holding: ["HOLDING", "v-hold"], thinning: ["LOSING · PLAN EXIT", "v-thin"],
+  leave: ["WARP OUT NOW", "v-leave"], tackled: ["TACKLED", "v-tackle"]
+};
+function band(label, b) {
+  if (!b || b.mid == null) return h("div", { class: "layer" }, h("span", { class: "lname" }, label), h("span", { class: "dim" }, "unknown"));
+  const low = b.low ?? 0, high = b.high ?? low, mid = b.mid ?? low;
+  return h("div", { class: "layer" },
+    h("span", { class: "lname" }, label),
+    h("div", { class: "bar" },
+      h("div", { class: "fill-band", style: `left:${low}%;width:${Math.max(1, high - low)}%` }),
+      h("div", { class: "fill", style: `width:${low}%` }),
+      h("div", { class: "mid", style: `left:${mid}%` })),
+    h("span", { class: "num pct" }, high - low >= 10 ? `${low}–${high}%` : `${mid}%`));
+}
+pages.fight = async main => {
+  const view = h("div", {});
+  const draw = f => {
+    if (!f) { view.replaceChildren(h("div", { class: "empty" }, "Loading…")); return; }
+    const [label, cls] = VERDICT[f.verdict] || VERDICT.idle;
+    // Red beats violet: being tackled or told to leave matters more than who is shooting
+    const player = (f.attackers || []).some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
+    const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
+      h("button", { class: "btn", onclick: async () => { try { draw(await api("/api/fight/anchor", { layer: "armor", pct: p })); toast(`Armor set to ${p}%.`); } catch (e) { handle(e); } } }, p)));
+    view.replaceChildren(
+      h("section", { class: `card verdict ${player ? "v-player" : cls}` },
+        h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
+        h("div", { class: "vsub" }, f.ship || "ship profile not loaded yet",
+          f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · tank gone" : ` · tank ~${f.time_to_hull_s}s vs exit ~${f.exit_s}s`)),
+      h("div", { class: "grid two", style: "margin-top:12px" },
+        h("section", { class: "card" },
+          h("div", { class: "card-head" }, h("h2", {}, "Tank"), h("span", { class: "dim small" }, f.hp ? (f.hp.since_s == null ? f.hp.source : `${f.hp.source} · ${f.hp.since_s}s ago`) : "")),
+          f.hp ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)] : h("p", { class: "dim" }, "No ship profile yet: it loads from your current fit after undock."),
+          h("div", { class: "stats", style: "margin-top:10px" },
+            h("div", { class: "stat" }, h("span", { class: "k" }, "Incoming"), h("span", { class: "v bad" }, `${f.incoming_dps}/s`)),
+            h("div", { class: "stat" }, h("span", { class: "k" }, "Repairs"), h("span", { class: "v good" }, f.repairs_per_s != null ? `${f.repairs_per_s}/s` : "—")),
+            h("div", { class: "stat" }, h("span", { class: "k" }, "Outgoing"), h("span", { class: "v" }, `${f.outgoing_dps}/s`)))),
+        h("section", { class: "card" }, h("h2", {}, "On you"),
+          (f.tackle || []).length ? h("div", { class: "chips", style: "margin-bottom:8px" }, f.tackle.map(t => h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") }, `${t.Kind.toUpperCase()} · ${t.Source}`))) : null,
+          (f.attackers || []).length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
+            h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Name), h("span", { class: "spacer" }),
+            h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "Nobody is shooting you."),
+          f.hit_quality ? h("p", { class: "dim", style: "margin-top:8px" }, `Your shots: ${f.hit_quality.weak_pct}% weak, ${f.hit_quality.miss_pct}% missed`) : null)),
+      h("section", { class: "card", style: "margin-top:12px" },
+        h("div", { class: "card-head" }, h("h2", {}, "Tell it"), h("span", { class: "dim small" }, `repairer: ${f.repairer}`)),
+        h("p", { class: "dim" }, "Tap your armor to pin the estimate, or say “armor sixty”."),
+        pad,
+        h("div", { class: "row", style: "margin-top:8px" },
+          h("button", { class: "btn", onclick: async () => draw(await api("/api/fight/repairer", { on: true })) }, "Repairer on"),
+          h("button", { class: "btn", onclick: async () => draw(await api("/api/fight/repairer", { on: false })) }, "Repairer off"))),
+      f.why ? h("section", { class: "card flat", style: "margin-top:12px" }, h("h2", {}, "Why"), h("p", {}, f.why)) : null,
+      f.log_delay_s != null ? h("p", { class: "dim small", style: "margin-top:8px" }, `Combat log arrives about ${f.log_delay_s.toFixed(1)} s after the event.`) : null);
+  };
+  main.append(h("h1", {}, "Fight"), view);
+  draw(state.fight || await api("/api/fight"));
+  const on = f => draw(f);
+  state.fightListeners.add(on);
+  main.dispose = () => state.fightListeners.delete(on);
+};
 
 pages.alerts = async main => {
   const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets"];

@@ -13,6 +13,12 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Dark tray menu with quick switches; start with Windows; one active instance shared with Claude.
 - First-run download of CCP's static data and the wormhole statics table.
 
+### Flight assistant (phase A)
+- Live fight state from the combat log: damage in and out, attackers, players, tackle and neuts, and an HP band per layer from your current fit (local repairs are not logged, so the band shows what they might have restored). Pin it by voice ("armor sixty", "rep on") or on the phone.
+- Spoken calls: scrambled/pointed, player engaging, losing, warp out now, tank fading while tackled. Voice questions: status, why, stay or go, who's on me.
+- Phone Fight screen: state colour for peripheral vision, tank bands, damage rates, attackers, armor pad, the reasoning behind the current call.
+- Optional modules (not in releases) can report measured shield/armor/hull, which then replaces the estimate.
+
 ### Web control center
 - Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
 - Pairing by QR code or code from the tray window (Phone page); random token, HTTP-only cookie, renewable. Never runs in Claude's MCP instance.

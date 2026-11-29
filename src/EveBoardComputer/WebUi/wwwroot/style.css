@@ -147,3 +147,22 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
   .pill { max-width: none; flex: 1; min-width: 0; }
   .kv { grid-template-columns: minmax(90px, 38%) minmax(0, 1fr); }
 }
+
+/* fight screen: the verdict's colour is readable from the corner of an eye */
+.verdict { text-align: center; padding: 22px 14px; border: none; }
+.verdict .vlabel { font-size: 1.7rem; font-weight: 750; letter-spacing: .08em; }
+.verdict .vsub { margin-top: 4px; opacity: .85; }
+.v-idle { background: #121a23; } .v-hold { background: #0f3b3a; } .v-thin { background: #5a3d08; color: #ffe2a8; }
+.v-leave { background: #6b1414; color: #ffd6d6; animation: pulse 1s ease-in-out infinite alternate; }
+.v-tackle { background: #6b1414; color: #ffd6d6; } .v-player { background: #3d1d5e; color: #e8d6ff; }
+@keyframes pulse { from { filter: brightness(1); } to { filter: brightness(1.35); } }
+.layer { display: grid; grid-template-columns: 58px 1fr 74px; align-items: center; gap: 10px; margin: 8px 0; }
+.lname { color: var(--dim); font-size: .85rem; }
+.bar { position: relative; height: 16px; background: #0a0f15; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.bar .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); opacity: .9; }
+.bar .fill-band { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, rgba(240,166,58,.35) 0 6px, rgba(240,166,58,.12) 6px 12px); }
+.bar .mid { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; }
+.pct { text-align: right; }
+.small { font-size: .78rem; }
+.pad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.pad .btn { padding: 12px 0; font-size: 1rem; }

@@ -233,7 +233,15 @@ keep dossiers on other players beyond public killboard data (local, expire after
 7. Fitted modules of the current ship: assets (1-hour cache) vs a fit paste.
 
 ## 8. Proposed build order
-**Phase A: foundations, about 2 days.**
+**Phase A: foundations — built 2026-11-29** (`Computer/FightState.cs`): fight state from the
+combat log (incoming/outgoing damage, attackers, player detection, tackle registry, neuts,
+remote reps), HP band per layer with "assumed full at fight start" anchor, pilot pins by voice
+("armor sixty", "rep on/off") or phone pad, measured readings from optional modules; calls:
+scrambled/pointed, player, losing (3× exit time), warp out (1.5×), tank fading while tackled;
+voice "status", "why", "stay or go", "who's on me"; phone Fight screen; ship profile from the
+current fit through the engine. Log is read 4×/s during a fight. Verified with a simulated fight
+through the live app; still to verify on real combat logs (section 7).
+**Phase A (original plan), about 2 days.**
 - Measure the log (section 7), build the fight state core: incoming/outgoing DPS, tackle
   registry, player-vs-NPC detection.
 - Urgent calls: "Scrammed", "Player", "Warp out" (simple band).

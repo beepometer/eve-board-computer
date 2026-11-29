@@ -35,7 +35,27 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         ["danger"] = "danger", ["is it safe"] = "danger", ["threat level"] = "danger",
         ["what should I do"] = "work", ["opportunities"] = "work", ["best work"] = "work",
         ["time"] = "time", ["eve time"] = "time",
+        // Fight (flight assistant): the pilot as a sensor, and quick questions
+        ["why"] = "why", ["why is that"] = "why",
+        ["stay or go"] = "stay", ["can I stay"] = "stay", ["should I leave"] = "stay",
+        ["who's on me"] = "who", ["who is on me"] = "who", ["who is shooting me"] = "who",
+        ["rep on"] = "rep:on", ["repairer on"] = "rep:on", ["rep off"] = "rep:off", ["repairer off"] = "rep:off",
+        ["armor full"] = "armor:100", ["shield full"] = "shield:100", ["shields full"] = "shield:100",
+        ["armor empty"] = "armor:0", ["shield empty"] = "shield:0", ["shields down"] = "shield:0",
     };
+
+    private static readonly string[] Tens = ["ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+    static VoiceCommands()
+    {
+        // "armor sixty", "shield forty": the pilot reads the HUD out loud and pins the estimate
+        for (var i = 0; i < Tens.Length; i++)
+        {
+            Phrases[$"armor {Tens[i]}"] = $"armor:{(i + 1) * 10}";
+            Phrases[$"shield {Tens[i]}"] = $"shield:{(i + 1) * 10}";
+            Phrases[$"shields {Tens[i]}"] = $"shield:{(i + 1) * 10}";
+        }
+    }
 
     public VoiceCommands(IServiceProvider services)
     {
@@ -146,8 +166,45 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         var now = DateTime.UtcNow;
         var session = _computer.Session;
+        if (command.Split(':') is [var layer and ("armor" or "shield"), var pct])
+        {
+            var f = double.Parse(pct, System.Globalization.CultureInfo.InvariantCulture) / 100;
+            if (layer == "armor") _computer.FightAnchor(null, f, null, "pilot said armor " + pct);
+            else _computer.FightAnchor(f, null, null, "pilot said shield " + pct);
+            return "Copy.";
+        }
         switch (command)
         {
+            case "rep:on":
+                _computer.FightRepairer(true);
+                return "Copy. Repairer on.";
+            case "rep:off":
+                _computer.FightRepairer(false);
+                return "Copy. Repairer off.";
+            case "why":
+                return _computer.Fight.LastWhy ?? "Nothing to explain yet.";
+            case "stay":
+            {
+                if (!_computer.Fight.Active(now)) return "No fight.";
+                var ttl = _computer.Fight.TimeToHull(now);
+                return _computer.Fight.Current switch
+                {
+                    FightState.Verdict.Tackled => "You are tackled. Kill the tackler.",
+                    FightState.Verdict.Leave => "Go. Warp out now.",
+                    FightState.Verdict.Thinning => $"Go soon. About {ttl:0} seconds of tank.",
+                    _ => ttl is { } t ? $"Stay. About {t:0} seconds of tank, probably." : "Stay. Holding."
+                };
+            }
+            case "who":
+            {
+                var on = _computer.Fight.Attackers(now);
+                if (on.Count == 0) return "Nobody is shooting you.";
+                var tackle = _computer.Fight.TacklesOn(now).Select(t => t.Kind).Distinct().ToList();
+                var top = on[0];
+                return $"{on.Count}. Most damage from {top.Ship ?? top.Name}." + (tackle.Count > 0 ? $" Tackle: {string.Join(", ", tackle)}." : "");
+            }
+            case "status" when _computer.Fight.Active(now):
+                return _computer.Fight.Spoken(now);
             case "status":
             {
                 var s = _computer.Summary;

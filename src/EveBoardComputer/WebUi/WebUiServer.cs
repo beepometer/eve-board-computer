@@ -208,6 +208,25 @@ public sealed class WebUiServer : BackgroundService
             return Results.Ok(new { muted = on });
         });
 
+        // The fight (flight assistant): live state, and the pilot pinning HP or the repairer
+        app.MapGet("/api/fight", () => Results.Json(_computer.FightSnapshot(), Json));
+        app.MapPost("/api/fight/anchor", async (HttpContext http) =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
+            var layer = body.TryGetProperty("layer", out var l) ? l.GetString() : null;
+            if (!body.TryGetProperty("pct", out var p) || p.ValueKind != JsonValueKind.Number || layer is not ("shield" or "armor" or "hull"))
+                return Results.BadRequest(new { error = "layer (shield/armor/hull) and pct (0-100) are required" });
+            var f = Math.Clamp(p.GetDouble(), 0, 100) / 100;
+            _computer.FightAnchor(layer == "shield" ? f : null, layer == "armor" ? f : null, layer == "hull" ? f : null, $"pilot set {layer} {p.GetDouble():0} (phone)");
+            return Results.Json(_computer.FightSnapshot(), Json);
+        });
+        app.MapPost("/api/fight/repairer", async (HttpContext http) =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
+            _computer.FightRepairer(body.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True);
+            return Results.Json(_computer.FightSnapshot(), Json);
+        });
+
         app.MapGet("/api/tools", () => Results.Json(_tools!.Tools.Values.Select(t => new { t.Name, t.Description, t.Action, t.Params }), Json));
         app.MapPost("/api/tool/{name}", async (string name, HttpContext http) =>
         {
@@ -238,11 +257,18 @@ public sealed class WebUiServer : BackgroundService
             try
             {
                 var ct = http.RequestAborted;
-                using var tick = new PeriodicTimer(TimeSpan.FromSeconds(10));
+                using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
                 var ticking = Task.Run(async () =>
                 {
+                    var n = 0;
                     while (await tick.WaitForNextTickAsync(ct))
-                        queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                    {
+                        // Fight state every second while fighting; status every 10 seconds
+                        if (_computer.Fight.Active(DateTime.UtcNow))
+                            queue.Writer.TryWrite("event: fight\ndata: " + JsonSerializer.Serialize(_computer.FightSnapshot(), Json) + "\n\n");
+                        if (n++ % 10 == 0)
+                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                    }
                 }, ct);
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
                 await http.Response.Body.FlushAsync(ct);

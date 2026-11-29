@@ -1,0 +1,438 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// The live fight, rebuilt from the combat log (flight assistant phase A). The log says exactly
+/// what hit you and what you hit, already after resists, but not how much tank you have left:
+/// local repairer cycles are not written to it. So your HP is a band: the low edge assumes no
+/// repairs since the last known value, the high edge assumes the repairer ran the whole time.
+/// The pilot can pin it ("armor sixty"), and an optional measured reading replaces it.
+/// Decisions use the pessimistic edge. Pure: fed lines and times, no I/O.
+/// </summary>
+public sealed partial class FightState
+{
+    /// <summary>The ship as the fitting engine sees it (raw HP per layer, repair rates, align).</summary>
+    public sealed record ShipProfile(string Ship, double Shield, double Armor, double Hull,
+        double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds);
+
+    public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
+    public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
+    public sealed record Call(int Priority, string Text, string Speech, string Why);
+
+    public enum Verdict { Idle, Holding, Thinning, Leave, Tackled }
+
+    private const int Window = 10;                       // seconds for damage rates
+    private static readonly TimeSpan FightGap = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan TackleHold = TimeSpan.FromSeconds(20);
+    private static readonly HashSet<string> WeakHits = new(StringComparer.OrdinalIgnoreCase) { "Glances Off", "Grazes", "Barely Scratches", "Lightly Hits" };
+
+    private readonly List<(DateTime Time, long Amount, string Who)> _in = [];
+    private readonly List<(DateTime Time, long Amount, string Who)> _out = [];
+    private readonly List<(DateTime Time, bool Weak, bool Miss)> _shots = [];
+    private readonly Dictionary<string, Attacker> _attackers = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Kind, string Source), DateTime> _tackle = [];
+    private readonly List<double> _lagSeconds = [];
+
+    // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
+    private DateTime _anchorTime;
+    private double _anchorShield, _anchorArmor, _anchorHull;
+    private string _anchorSource = "assumed full at fight start";
+    private long _damageSinceAnchor, _remoteRepsSinceAnchor;
+    private DateTime? _repOnSince;
+    private bool? _repRunning;
+
+    private Verdict _verdict = Verdict.Idle, _pending = Verdict.Idle;
+    private bool _tackledLosingSaid;
+    private DateTime _pendingSince;
+
+    public ShipProfile? Ship { get; set; }
+    public DateTime? Started { get; private set; }
+    public DateTime LastEvent { get; private set; }
+    public string? LastWhy { get; private set; }
+
+    /// <summary>Pilot's reaction time before they actually warp (learned later; default 3 s).</summary>
+    public double ReactionSeconds { get; set; } = 3;
+
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public bool Active(DateTime now) => Started is not null && now - LastEvent < FightGap;
+
+    // ---- input ----
+
+    /// <summary>One stripped game-log line ("[ 2026.11.29 10:00:00 ] (combat) …"). Returns calls to speak.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public List<Call> Feed(string line, DateTime now)
+    {
+        var m = Stamp().Match(line);
+        if (!m.Success || !m.Groups[2].Value.Equals("combat", StringComparison.OrdinalIgnoreCase)) return [];
+        var time = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
+        var lag = (now - time).TotalSeconds;
+        if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
+        return FeedCombat(time, m.Groups[3].Value.Trim(), now);
+    }
+
+    internal List<Call> FeedCombat(DateTime time, string text, DateTime now)
+    {
+        var calls = new List<Call>();
+        if (Started is null || time - LastEvent > FightGap) StartFight(time);
+        LastEvent = time;
+
+        if (Hit().Match(text) is { Success: true } h)
+        {
+            var amount = long.Parse(h.Groups[1].Value, CultureInfo.InvariantCulture);
+            var (who, ship, player) = Who(h.Groups[3].Value);
+            var quality = h.Groups[4].Success ? h.Groups[4].Value.Split(" - ").Last().Trim() : "";
+            if (h.Groups[2].Value == "from")
+            {
+                _in.Add((time, amount, who));
+                _damageSinceAnchor += amount;
+                calls.AddRange(Saw(who, ship, player, amount, time, miss: false));
+            }
+            else
+            {
+                _out.Add((time, amount, who));
+                _shots.Add((time, WeakHits.Contains(quality), false));
+            }
+        }
+        else if (MissesYou().Match(text) is { Success: true } mi)
+        {
+            var (who, ship, player) = Who(mi.Groups[1].Value);
+            calls.AddRange(Saw(who, ship, player, 0, time, miss: true));
+        }
+        else if (YouMiss().IsMatch(text))
+            _shots.Add((time, false, true));
+        else if (TackleLine().Match(text) is { Success: true } t)
+        {
+            var kind = t.Groups[1].Value.ToLowerInvariant() switch
+            {
+                var k when k.Contains("scramble") => "scram", var k when k.Contains("disruption") => "point",
+                var k when k.Contains("webifier") => "web", _ => "neut"
+            };
+            var (who, ship, player) = Who(t.Groups[2].Value);
+            var fresh = !_tackle.TryGetValue((kind, who), out var seen) || time - seen > TackleHold;
+            _tackle[(kind, who)] = time;
+            calls.AddRange(Saw(who, ship, player, 0, time, miss: false, counts: false));
+            if (fresh && kind is "scram" or "point")
+                calls.Add(new Call(2, $"{(kind == "scram" ? "Warp scrambled" : "Warp disrupted")} by {who}{(ship is null ? "" : $" ({ship})")}.",
+                    kind == "scram" ? $"Scrambled. {Short(who)}." : $"Pointed. {Short(who)}. Propulsion still works.",
+                    $"The combat log shows a {(kind == "scram" ? "warp scramble" : "warp disruption")} attempt from {who}."));
+        }
+        else if (Neut().Match(text) is { Success: true } n && _attackers.ContainsKey(Who(n.Groups[2].Value).Name))
+        {
+            // Energy neutralized by someone already shooting you (direction is not marked once tags are stripped)
+            var (who, _, _) = Who(n.Groups[2].Value);
+            var fresh = !_tackle.TryGetValue(("neut", who), out var seen) || time - seen > TackleHold;
+            _tackle[("neut", who)] = time;
+            if (fresh) calls.Add(new Call(1, $"Neutralized by {who} ({n.Groups[1].Value} GJ).", $"Neut on you. {Short(who)}.", "The combat log shows energy neutralized by an attacker."));
+        }
+        else if (RemoteRep().Match(text) is { Success: true } rr)
+            _remoteRepsSinceAnchor += long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
+
+        Trim(time);
+        var decision = Decide(now > time ? now : time);
+        if (decision is not null) calls.Add(decision);
+        return calls;
+    }
+
+    /// <summary>The pilot (or a measured reading) says what a layer is at, as a fraction.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public void Anchor(DateTime time, double? shield, double? armor, double? hull, string source)
+    {
+        if (Ship is not { } s) return;
+        var now = Estimate(time);
+        _anchorShield = shield is { } sh ? sh * s.Shield : armor is < 0.99 ? 0 : now.ShieldLow;
+        _anchorArmor = armor is { } a ? a * s.Armor : hull is < 0.99 ? 0 : now.ArmorLow;
+        _anchorHull = hull is { } hu ? hu * s.Hull : now.HullLow;
+        _anchorTime = time;
+        _anchorSource = source;
+        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        if (_repRunning == true) _repOnSince = time;
+    }
+
+    /// <summary>"rep on" / "rep off": narrows the band.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public void Repairer(DateTime time, bool running)
+    {
+        // Settle what ran so far into the anchor, then follow the new state
+        var e = Estimate(time);
+        _anchorShield = e.ShieldMid; _anchorArmor = e.ArmorMid; _anchorHull = e.HullMid;
+        _anchorTime = time; _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        _anchorSource = running ? "repairer on (pilot)" : "repairer off (pilot)";
+        _repRunning = running;
+        _repOnSince = running ? time : null;
+    }
+
+    private void StartFight(DateTime time)
+    {
+        _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
+        Started = time;
+        _verdict = _pending = Verdict.Idle;
+        _tackledLosingSaid = false;
+        if (Ship is { } s)
+        {
+            _anchorShield = s.Shield; _anchorArmor = s.Armor; _anchorHull = s.Hull;
+        }
+        _anchorTime = time;
+        _anchorSource = "assumed full at fight start";
+        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        _repRunning = null;
+        _repOnSince = null;
+    }
+
+    private IEnumerable<Call> Saw(string who, string? ship, bool player, long amount, DateTime time, bool miss, bool counts = true)
+    {
+        var isNew = !_attackers.TryGetValue(who, out var a);
+        a ??= new Attacker(who, ship, player, 0, time, 0, 0);
+        _attackers[who] = a with
+        {
+            Damage = a.Damage + amount, LastHit = time, Ship = a.Ship ?? ship,
+            Hits = a.Hits + (counts && !miss ? 1 : 0), Misses = a.Misses + (miss ? 1 : 0)
+        };
+        if (isNew && player)
+            yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
+                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.");
+    }
+
+    private void Trim(DateTime time)
+    {
+        var cut = time.AddSeconds(-60);
+        _in.RemoveAll(x => x.Time < cut);
+        _out.RemoveAll(x => x.Time < cut);
+        _shots.RemoveAll(x => x.Time < cut);
+    }
+
+    // ---- estimates ----
+
+    public sealed record HpEstimate(double ShieldLow, double ArmorLow, double HullLow, double ShieldMid, double ArmorMid, double HullMid,
+        double ShieldHigh, double ArmorHigh, double HullHigh, string Source)
+    {
+        public double TankLow => ShieldLow + ArmorLow;
+    }
+
+    /// <summary>The HP band now: damage since the anchor drains shield, then armor, then hull.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public HpEstimate Estimate(DateTime now)
+    {
+        var s = Ship ?? new ShipProfile("unknown ship", 0, 0, 0, 0, 0, 10);
+        if (Started is null)
+            return new HpEstimate(s.Shield, s.Armor, s.Hull, s.Shield, s.Armor, s.Hull, s.Shield, s.Armor, s.Hull, "no fight yet");
+        var since = Math.Max(0, (now - _anchorTime).TotalSeconds);
+        var repSince = _repOnSince is { } r ? Math.Max(0, (now - r).TotalSeconds) : 0;
+        // Repairs the pilot could have had: none (low), known-running time or half (mid), all the time (high)
+        var repLow = _repRunning == true ? repSince * s.ArmorRepPerSecond : 0;
+        var repHigh = _repRunning == false ? 0 : since * s.ArmorRepPerSecond;
+        var repMid = _repRunning switch { true => repLow, false => 0, _ => repHigh / 2 };
+        var shieldRep = since * s.ShieldRepPerSecond * (_repRunning == false ? 0 : 1);
+
+        (double, double, double) Drain(double armorRep, double shieldBoost)
+        {
+            double sh = _anchorShield, ar = _anchorArmor, hu = _anchorHull;
+            double dmg = _damageSinceAnchor - _remoteRepsSinceAnchor;
+            // Repairs land on their own layer up to its maximum; damage peels layers in order
+            var take = Math.Min(sh + shieldBoost, Math.Max(0, dmg));
+            sh = Math.Clamp(sh + shieldBoost - take, 0, s.Shield); dmg -= take;
+            take = Math.Min(ar + armorRep, Math.Max(0, dmg));
+            ar = Math.Clamp(ar + armorRep - take, 0, s.Armor); dmg -= take;
+            hu = Math.Clamp(hu - Math.Max(0, dmg), 0, s.Hull);
+            return (sh, ar, hu);
+        }
+        var low = Drain(repLow, 0);
+        var mid = Drain(repMid, shieldRep / 2);
+        var high = Drain(repHigh, shieldRep);
+        return new HpEstimate(low.Item1, low.Item2, low.Item3, mid.Item1, mid.Item2, mid.Item3, high.Item1, high.Item2, high.Item3, _anchorSource);
+    }
+
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public double IncomingDps(DateTime now) => Rate(_in, now);
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public double OutgoingDps(DateTime now) => Rate(_out, now);
+
+    private double Rate(List<(DateTime Time, long Amount, string Who)> events, DateTime now)
+    {
+        var from = now.AddSeconds(-Window);
+        var span = Math.Max(3, Math.Min(Window, (now - (Started ?? now)).TotalSeconds));
+        return events.Where(e => e.Time > from).Sum(e => e.Amount) / span;
+    }
+
+    /// <summary>Share of your last shots that grazed/glanced or missed (null under 8 shots).</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public (double Weak, double Miss)? HitQuality()
+    {
+        var last = _shots.TakeLast(20).ToList();
+        if (last.Count < 8) return null;
+        return (last.Count(s => s.Weak) / (double)last.Count, last.Count(s => s.Miss) / (double)last.Count);
+    }
+
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public List<Tackle> TacklesOn(DateTime now)
+        => _tackle.Where(t => now - t.Value < TackleHold).Select(t => new Tackle(t.Key.Kind, t.Key.Source, t.Value)).ToList();
+
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public List<Attacker> Attackers(DateTime now)
+        => _attackers.Values.Where(a => now - a.LastHit < TimeSpan.FromSeconds(30)).OrderByDescending(a => a.Damage).ToList();
+
+    public double? LogDelaySeconds => _lagSeconds.Count < 5 ? null : _lagSeconds.Order().ElementAt(_lagSeconds.Count / 2);
+
+    /// <summary>Seconds until shield and armor are gone at the current rate, pessimistic (null: holding).</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public double? TimeToHull(DateTime now)
+    {
+        var s = Ship;
+        var reps = s is null ? 0 : (_repRunning == false ? 0 : s.ArmorRepPerSecond + s.ShieldRepPerSecond);
+        var net = IncomingDps(now) - reps;
+        if (net <= 1) return null;
+        return Estimate(now).TankLow / net;
+    }
+
+    /// <summary>Align + reaction + a margin: how long getting out actually takes.</summary>
+    public double ExitSeconds => (Ship?.AlignSeconds ?? 10) + ReactionSeconds + 2;
+
+    // ---- decisions ----
+
+    private Call? Decide(DateTime now)
+    {
+        var want = Classify(now, out var why);
+        LastWhy = why; // "why" always explains the latest numbers
+        // Scrambled with the tank running out: the one thing left to say is what to do about it
+        if (want == Verdict.Tackled && !_tackledLosingSaid && TimeToHull(now) is { } ttl && ttl < 30
+            && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
+        {
+            _tackledLosingSaid = true;
+            return new Call(2, $"Tank fading while tackled: about {ttl:0} seconds. Kill {tackler.Source} or overheat.",
+                $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why);
+        }
+        if (want != _pending) { _pending = want; _pendingSince = now; }
+        // A change must hold for 3 seconds (no flapping); tackle and leave act at once
+        var urgent = want is Verdict.Leave or Verdict.Tackled;
+        if (want == _verdict || (!urgent && now - _pendingSince < TimeSpan.FromSeconds(3))) return null;
+        var worse = Rank(want) > Rank(_verdict);
+        _verdict = want;
+        if (!worse) return null; // getting better is shown, not spoken
+        return want switch
+        {
+            Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why),
+            Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why),
+            _ => null // tackle has its own call
+        };
+    }
+
+    private static int Rank(Verdict v) => v switch { Verdict.Idle => 0, Verdict.Holding => 1, Verdict.Thinning => 2, Verdict.Leave => 3, _ => 4 };
+
+    private Verdict Classify(DateTime now, out string why)
+    {
+        var tackled = TacklesOn(now).Any(t => t.Kind == "scram" || t.Kind == "point");
+        var ttl = TimeToHull(now);
+        var exit = ExitSeconds;
+        var dps = IncomingDps(now);
+        var reps = Ship is { } s ? s.ArmorRepPerSecond + s.ShieldRepPerSecond : 0;
+        why = ttl is { } t
+            ? $"Incoming about {dps:0} per second against repairs of {reps:0}: shield and armor gone in about {t:0} seconds at worst. Getting out takes about {exit:0} (align plus reaction)."
+            : $"Incoming about {dps:0} per second, repairs {reps:0}: holding.";
+        if (tackled)
+        {
+            why = "You are scrambled or pointed: warping out is not possible until the tackler dies or loses you. " + why;
+            return Verdict.Tackled;
+        }
+        if (dps < 1) return Verdict.Idle;
+        if (ttl is null) return Verdict.Holding;
+        if (ttl < 1.5 * exit) return Verdict.Leave;
+        if (ttl < 3 * exit) return Verdict.Thinning;
+        return Verdict.Holding;
+    }
+
+    public Verdict Current => _verdict;
+
+    /// <summary>Answer-first status for "status" mid-fight.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public string Spoken(DateTime now)
+    {
+        if (!Active(now)) return "No fight.";
+        var e = Estimate(now);
+        var s = Ship;
+        string Pct(double v, double max) => max <= 0 ? "unknown" : $"near {Math.Round(v / max * 10) * 10:0}";
+        var hedge = e.Source.StartsWith("assumed") ? "probably" : "likely";
+        var armor = s is null ? "armor unknown" : e.ShieldMid > 1 ? $"shield {Pct(e.ShieldMid, s.Shield)}" : $"armor {Pct(e.ArmorMid, s.Armor)}, {hedge}";
+        var verdict = _verdict switch { Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackled", _ => "Holding" };
+        var on = Attackers(now).Count;
+        return $"{verdict}. {armor}. {on} on you.";
+    }
+
+    /// <summary>For the phone: everything the fight screen shows.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
+    public object Snapshot(DateTime now)
+    {
+        var e = Estimate(now);
+        var s = Ship;
+        double? Pct(double v, double max) => max > 0 ? Math.Round(v / max * 100) : null;
+        return new
+        {
+            active = Active(now),
+            started = Started,
+            verdict = _verdict.ToString().ToLowerInvariant(),
+            why = LastWhy,
+            ship = s?.Ship,
+            incoming_dps = Math.Round(IncomingDps(now)),
+            outgoing_dps = Math.Round(OutgoingDps(now)),
+            repairs_per_s = s is null ? (double?)null : Math.Round(s.ArmorRepPerSecond + s.ShieldRepPerSecond),
+            time_to_hull_s = TimeToHull(now) is { } t ? Math.Round(t) : (double?)null,
+            exit_s = Math.Round(ExitSeconds),
+            hp = s is null ? null : new
+            {
+                shield = new { low = Pct(e.ShieldLow, s.Shield), mid = Pct(e.ShieldMid, s.Shield), high = Pct(e.ShieldHigh, s.Shield) },
+                armor = new { low = Pct(e.ArmorLow, s.Armor), mid = Pct(e.ArmorMid, s.Armor), high = Pct(e.ArmorHigh, s.Armor) },
+                hull = new { low = Pct(e.HullLow, s.Hull), mid = Pct(e.HullMid, s.Hull), high = Pct(e.HullHigh, s.Hull) },
+                source = e.Source,
+                since_s = Started is null ? (double?)null : Math.Round((now - _anchorTime).TotalSeconds)
+            },
+            repairer = _repRunning switch { true => "on", false => "off", _ => "unknown" },
+            tackle = TacklesOn(now).Select(t => new { t.Kind, t.Source }).ToList(),
+            attackers = Attackers(now).Take(8).Select(a => new { a.Name, a.Ship, a.Player, a.Damage, a.Hits, a.Misses }).ToList(),
+            hit_quality = HitQuality() is { } q ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100) } : null,
+            log_delay_s = LogDelaySeconds
+        };
+    }
+
+    // ---- parsing ----
+
+    /// <summary>"Pilot Name[TICK](Comet)" → player; "Pithum Nullifier" → NPC.</summary>
+    internal static (string Name, string? Ship, bool Player) Who(string raw)
+    {
+        var text = raw.Trim();
+        var p = PlayerName().Match(text);
+        return p.Success ? (p.Groups[1].Value.Trim(), p.Groups[3].Value.Trim(), true) : (text, null, false);
+    }
+
+    private static string Short(string name) => name.Length > 24 ? name[..24] : name;
+
+    [GeneratedRegex(@"^\[\s*(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2})\s*\]\s*\((\w+)\)\s*(.*)$")]
+    private static partial Regex Stamp();
+
+    // "52 to Guristas Despoiler - Light Missile - Hits" / "34 from Pilot[TICK](Comet) - Light Ion Blaster II - Smashes"
+    [GeneratedRegex(@"^(\d+)\s+(to|from)\s+(.+?)(?:\s+-\s+(.*))?$")]
+    private static partial Regex Hit();
+
+    // "Pithum Nullifier misses you completely - Scourge Heavy Missile"
+    [GeneratedRegex(@"^(.+?)\s+misses you completely", RegexOptions.IgnoreCase)]
+    private static partial Regex MissesYou();
+
+    // "Your Small Focused Pulse Laser II misses Pithum Nullifier completely"
+    [GeneratedRegex(@"^Your .+? misses .+? completely", RegexOptions.IgnoreCase)]
+    private static partial Regex YouMiss();
+
+    [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
+    private static partial Regex TackleLine();
+
+    // "42 GJ energy neutralized Corpii Herald - Small Energy Neutralizer II"
+    [GeneratedRegex(@"^(\d+)\s*GJ energy neutralized\s+(.+?)(?:\s+-\s+.*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex Neut();
+
+    // "120 remote armor repaired by Pilot[TICK](Guardian) - Large Remote Armor Repairer II"
+    [GeneratedRegex(@"^(\d+)\s+remote (?:armor|shield|hull|structure) (?:repaired|boosted) by\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RemoteRep();
+
+    // "Name[TICK](Ship)" or "Name [TICK] (Ship)"
+    [GeneratedRegex(@"^(.+?)\s*\[([^\]]+)\]\s*\(([^)]+)\)")]
+    private static partial Regex PlayerName();
+}

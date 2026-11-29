@@ -149,7 +149,8 @@ public sealed partial class BoardComputer
     {
         while (!stop.IsCancellationRequested)
         {
-            await Task.Delay(TimeSpan.FromSeconds(1), stop);
+            // Four reads a second during a fight (log line → spoken call well under a second), else one
+            await Task.Delay(_fight.Active(DateTime.UtcNow) ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(1), stop);
             if (!_config.Enabled || !_logs.Exists)
                 continue;
             var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Gamelogs"));
@@ -163,9 +164,10 @@ public sealed partial class BoardComputer
                     continue;
                 }
                 var characterId = CharacterOf(file.Name);
+                var followed = _who is null || characterId is null || characterId == _who.CharacterId;
                 foreach (var raw in ReadNew(file, tail, Encoding.UTF8))
                 {
-                    if (_config.CombatAlerts)
+                    if (_config.CombatAlerts && followed)
                         HandleCombat(EveLogService.StripTags(raw));
                     if (characterId is { } id)
                         await HandleSessionEvents(id, SessionOf(id).Feed(raw), stop);
@@ -217,7 +219,10 @@ public sealed partial class BoardComputer
                             await ReportSystem(stop);
                     }
                     if (e.Kind == "undocked")
+                    {
                         await UndockBriefing(characterId, stop);
+                        _ = RefreshShipProfileAsync(stop, force: true); // the ship may have been refitted while docked
+                    }
                     break;
                 case "arrived" when followed:
                     Raise(1, "system", e.Text, "Destination reached.");
@@ -242,18 +247,65 @@ public sealed partial class BoardComputer
            $", damage taken {r.DamageTaken:N0}, dealt {r.DamageDealt:N0}, {r.Jumps} jumps" +
            (r.OreUnits > 0 ? $", {r.OreUnits:N0} ore units" : "") + ".";
 
+    // ---- the fight (flight assistant phase A) ----
+
+    private readonly FightState _fight = new();
+
+    /// <summary>The live fight rebuilt from the combat log.</summary>
+    public FightState Fight => _fight;
+
     private void HandleCombat(string line)
     {
-        // "(combat) Warp scramble attempt from Pilot [CORP](Ship) to you!" and disruption/web variants
-        var m = Tackle().Match(line);
-        if (!m.Success)
-            return;
-        var kind = m.Groups[1].Value.ToLowerInvariant();
-        var from = m.Groups[2].Value.Trim();
-        var shortName = from.Split('[', '(')[0].Trim();
-        Raise(2, "combat", $"{m.Groups[1].Value} from {from}.", $"Warning. {kind} from {shortName}.", key: $"tackle:{kind}:{shortName}", cooldown: TimeSpan.FromSeconds(30));
+        List<FightState.Call> calls;
+        lock (_fight)
+            calls = _fight.Feed(line, DateTime.UtcNow);
+        foreach (var c in calls)
+            Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30));
     }
 
-    [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
-    private static partial Regex Tackle();
+    /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
+    public void FightAnchor(double? shield, double? armor, double? hull, string source)
+    {
+        lock (_fight) _fight.Anchor(DateTime.UtcNow, shield, armor, hull, source);
+    }
+
+    public void FightRepairer(bool running)
+    {
+        lock (_fight) _fight.Repairer(DateTime.UtcNow, running);
+    }
+
+    public object FightSnapshot()
+    {
+        lock (_fight) return _fight.Snapshot(DateTime.UtcNow);
+    }
+
+    private DateTime _profileAt = DateTime.MinValue;
+
+    /// <summary>The flown ship through the fitting engine (raw HP per layer, repairs, align), refreshed every 15 minutes.</summary>
+    private async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false)
+    {
+        if (_dogma is null || _who is null || (!force && DateTime.UtcNow - _profileAt < TimeSpan.FromMinutes(15))) return;
+        _profileAt = DateTime.UtcNow;
+        try
+        {
+            var json = await Tools.FitTools.FitStatsTool(_dogma, _sdeService, _me, "current", "mine", character: _who.Name, ct: stop);
+            if (!json.StartsWith('{')) return;
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var fit = doc.RootElement.GetProperty("fit");
+            var stats = fit.GetProperty("stats");
+            var tank = stats.GetProperty("tank");
+            double Layer(string name) => tank.GetProperty("layers").EnumerateArray().First(l => l.GetProperty("layer").GetString() == name).GetProperty("hp").GetDouble();
+            double Opt(string name) => tank.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetDouble() : 0;
+            var nav = stats.GetProperty("navigation");
+            var align = nav.TryGetProperty("align_with_prop_s", out var ap) && ap.ValueKind == System.Text.Json.JsonValueKind.Number ? ap.GetDouble() : nav.GetProperty("align_time_s").GetDouble();
+            var name = fit.TryGetProperty("name", out var n) ? n.GetString() ?? "ship" : "ship";
+            var profile = new FightState.ShipProfile(name, Layer("shield"), Layer("armor"), Layer("hull"), Opt("armor_rep_hp_per_s"), Opt("shield_boost_hp_per_s"), align);
+            lock (_fight) _fight.Ship = profile;
+            _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
+        }
+        catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException)
+        {
+            _logger.LogDebug(ex, "Fight profile not refreshed");
+        }
+    }
 }

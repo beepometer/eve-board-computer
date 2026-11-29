@@ -93,6 +93,9 @@ public sealed partial class BoardComputer
 
     private async Task Watch(StoredCharacter who, bool first, int round, CancellationToken stop)
     {
+        // The flown ship's profile for the fight estimate (every 15 minutes)
+        await RefreshShipProfileAsync(stop);
+
         // Long-term history: hourly snapshot + journal merge
         if (_history.LastSnapshot(who.CharacterId) is not { } lastSnap || lastSnap < DateTime.UtcNow.AddMinutes(-55))
             await HistoryStore.CaptureAsync(_history, _me, who, stop);

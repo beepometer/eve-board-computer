@@ -34,6 +34,7 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly HistoryStore _history;
     private readonly Setup.DataSetup _setup;
     private readonly ContractService? _contracts;
+    private readonly Dogma.DogmaService? _dogma;
     private readonly IHttpClientFactory? _httpFactory;
 
     private readonly object _lock = new();
@@ -56,8 +57,9 @@ public sealed partial class BoardComputer : BackgroundService
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
-        SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null)
+        SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null)
     {
+        _dogma = dogma;
         _tables = tables;
         _contracts = contracts;
         _httpFactory = httpFactory;
