@@ -15,7 +15,7 @@ The one exception is `optional/`: it is never built into releases. It holds the 
 ## Screenshots
 The README pictures use sample data only (`Demo Pilot`, made-up fights, threats and contracts); never put a real pilot's data in them. Run these from a build, with `EVEBC_DATA` pointing at an empty temporary folder:
 - Window pages: `eve-board-computer.exe --tray --render-ui <folder>`.
-- Phone pages: `eve-board-computer.exe --tray --render-web <folder>` serves the web control center with the answers in `src/EveBoardComputer/WebUi/Demo/demo.json` on a free localhost port and photographs Bridge, Fight, Mission plan, Intel, Contracts and Trust at 400×860 with headless Chrome or Edge (`EVEBC_BROWSER` picks another). `--tray --serve-web [minutes]` serves the same sample page for your own browser and prints its address.
+- Phone pages: `eve-board-computer.exe --tray --render-web <folder>` serves the web control center with the answers in `src/EveBoardComputer/WebUi/Demo/demo.json` on a free localhost port and photographs Bridge, Fight, Mission plan, Intel and Contracts at 400×860 with headless Chrome or Edge (`EVEBC_BROWSER` picks another). `--tray --serve-web [minutes]` serves the same sample page for your own browser and prints its address.
 - Keep them small: the phone pictures in `docs/images` are reduced to 256 colours, e.g. with Pillow: `python -c "import sys; from PIL import Image; [Image.open(f).convert('RGB').quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(f, optimize=True) for f in sys.argv[1:]]" docs/images/web-*.png`.
 
 ## Code

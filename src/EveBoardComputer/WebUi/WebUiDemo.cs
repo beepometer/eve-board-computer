@@ -43,7 +43,6 @@ internal static class WebUiDemo
         new("web-mission", "fight?mission=The%20Blockade&level=4"),
         new("web-intel", "intel"),
         new("web-contracts", "contracts?want="),
-        new("web-trust", "trust"),
     ];
 
     internal static JsonNode LoadDemo()
@@ -73,8 +72,6 @@ internal static class WebUiDemo
         app.MapPost("/api/fight/anchor", () => Demo("fight"));
         app.MapPost("/api/fight/repairer", () => Demo("fight"));
         app.MapGet("/api/threats", () => Demo("threats"));
-        app.MapGet("/api/trust", () => Demo("trust"));
-        app.MapPost("/api/trust/proposal", () => Demo("trust"));
         app.MapPost("/api/mission", (WebUiEndpoints.MissionRequest request) => string.IsNullOrWhiteSpace(request.Name)
             ? Results.BadRequest(new { error = "Enter a mission name." })
             : Demo("mission"));

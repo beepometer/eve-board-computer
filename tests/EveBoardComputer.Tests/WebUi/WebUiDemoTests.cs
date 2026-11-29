@@ -24,12 +24,6 @@ public sealed class WebUiDemoTests
         Assert.NotEmpty(Demo["tools"]!["eve_contract_deals"]!["results"]!.AsArray());
         Assert.NotNull(Demo["tools"]!["eve_briefing"]);
         Assert.NotNull(Demo["config"]!["ContractWatch"]);
-        // Trust page: calibration lines, a rule speaking more carefully, a debrief, an autopsy, a proposal
-        Assert.NotEmpty(Demo["trust"]!["trust"]!["summary"]!.AsArray());
-        Assert.Contains(Demo["trust"]!["trust"]!["rules"]!.AsArray(), r => (int)r!["demoted"]! > 0);
-        Assert.NotEmpty(Demo["trust"]!["debriefs"]!.AsArray());
-        Assert.NotEmpty(Demo["trust"]!["autopsies"]!.AsArray());
-        Assert.NotEmpty(Demo["trust"]!["trust"]!["proposals"]!.AsArray());
     }
 
     [Fact]
@@ -44,7 +38,7 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverThePagesTheReadmeShows()
     {
-        Assert.Equal(["web-bridge", "web-fight", "web-mission", "web-intel", "web-contracts", "web-trust"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-bridge", "web-fight", "web-mission", "web-intel", "web-contracts"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.All(WebUiDemo.Shots, s => Assert.DoesNotContain(' ', s.Hash));
         Assert.True(WebUiDemo.Width < 500, "a phone-sized frame (headless Chrome's own windows are wider)");
     }

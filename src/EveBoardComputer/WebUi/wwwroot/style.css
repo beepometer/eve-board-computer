@@ -172,7 +172,3 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .pad .btn { padding: 12px 0; font-size: 1rem; }
 
 .order { margin: 0; padding-left: 20px; } .order li { margin: 3px 0; }
-/* Trust page */
-.big-line { font-size: 1.02rem; margin: 2px 0 6px; }
-.calls { list-style: none; margin: 6px 0 2px; padding: 0; }
-.calls li { margin: 3px 0; }
