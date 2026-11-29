@@ -97,6 +97,9 @@ public sealed class ComputerConfig
     public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
     public int SpeakPriority { get; set; } = 1;
+    /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
+    public bool OptionalModules { get; set; }
+
     /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; needs the pairing code).</summary>
     public bool WebUi { get; set; }
     public int WebUiPort { get; set; } = 8790;

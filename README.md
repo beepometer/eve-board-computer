@@ -45,7 +45,7 @@
 - **In-game actions** through CCP's API: set autopilot destination, open market/info windows, save fits, send mail, set contacts, fleet invites
 - **Knowledge**: EVE news and patch notes, static-data changes per patch, EVE University wiki
 
-It never plays the game for you: no input automation, no reading the game's memory or screen.
+It never plays the game for you: no input automation, no reading the game's memory or screen. (The `optional/` folder of the source holds extras that are not part of releases; see its README.)
 
 ## Quick start
 

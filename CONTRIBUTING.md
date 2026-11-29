@@ -5,6 +5,8 @@ Thanks for helping! A few ground rules keep EVE Board Computer safe and useful.
 ## The one hard rule
 Nothing may automate the game client: no simulated input, no reading game memory, no screen scraping. Everything goes through CCP's ESI, the game's own log files, or public community data. This keeps users clear of CCP's EULA.
 
+The one exception is `optional/`: it is never built into releases. Experimental or grey-area features (for example a HUD reader) live there as optional modules that a pilot builds and enables themselves, at their own risk; even those may never send input, read game memory or modify the client. Developer tooling with third-party licences (the Pyfa and refine cross-checks) lives there too. See `optional/README.md`.
+
 ## Development
 - Windows, .NET 10 SDK. `dotnet build EveBoardComputer.sln` and `dotnet test EveBoardComputer.sln`.
 - Integration tests use CCP's static data: set `EVEBC_SDE_ZIP` to the SDE zip (the app downloads it to `%LOCALAPPDATA%\EVE Board Computer\sde\sde.zip`). Without it those tests return early.

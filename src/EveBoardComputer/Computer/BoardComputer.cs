@@ -349,6 +349,10 @@ public sealed partial class BoardComputer : BackgroundService
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
 
+        // Optional modules from the data folder (none in releases; the pilot builds and enables them)
+        if (_config.OptionalModules)
+            StartModules(stop);
+
         // Monthly danger baseline from CCP's economic report (background; ~70 MB download, ~2 MB kept)
         if (_config.DangerBaseline)
             _ = Task.Run(async () =>

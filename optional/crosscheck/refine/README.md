@@ -17,7 +17,7 @@ refcheck\target\release\refcheck.exe sde refine_in.json > refine_out.json
 python compare3.py path\to\eve-board-computer.exe fits-extra.json - refine_out.json
 ```
 
-For the three-way check with Pyfa, pass the Pyfa output (see `../pyfa-crosscheck`) instead of `-`
+For the three-way check with Pyfa, pass the Pyfa output (see `../pyfa`) instead of `-`
 and the 20 Pyfa fits. `fits-extra.json` entries take optional `overheat`, `environment` (our
 wording) with `env_type` (the SDE name), `boosters` and `enemy` (`em,th,kin,exp` weights).
 
