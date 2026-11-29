@@ -12,6 +12,7 @@ public static class FitStats
     private const int Em = 114, Explosive = 116, Kinetic = 117, Thermal = 118;
     private const int Velocity = 37, Mass = 4, Agility = 70, Signature = 552, WarpBase = 1281, WarpMultiplier = 600;
     private const int LockRange = 76, ScanRes = 564, MaxTargets = 192, Optimal = 54, Falloff = 158, Tracking = 160, ExplosionDelay = 281;
+    private const int ExplosionVelocity = 653, ExplosionRadius = 654, DamageReductionFactor = 1353, OptimalSigRadius = 620;
     private const int SpeedFactor = 20, SpeedBoostFactor = 567, MassAddition = 796, SignatureBonus = 554;
     private const int DroneBandwidth = 1271, DroneBandwidthUsed = 1272, MaxActiveDrones = 352;
     private const int ArmorRepairAmount = 84, ShieldBoostAmount = 68, HullRepairAmount = 83;
@@ -118,7 +119,12 @@ public static class FitStats
             weaponsOut.Add(new WeaponReport(m.Name, c.Name, Math.Round(v / cycle, 1), Math.Round(v),
                 turret
                     ? $"{G(m, Optimal) / 1000:0.#} km + {G(m, Falloff) / 1000:0.#} km falloff, tracking {G(m, Tracking):0.###}"
-                    : $"{G(c, Velocity) * G(c, ExplosionDelay) / 1000 / 1000:0.#} km"));
+                    : $"{G(c, Velocity) * G(c, ExplosionDelay) / 1000 / 1000:0.#} km")
+            {
+                Application = turret
+                    ? new WeaponApplication(false, G(m, Optimal), G(m, Falloff), G(m, Tracking), G(m, OptimalSigRadius), 0, 0, 0, 0)
+                    : new WeaponApplication(true, 0, 0, 0, 0, G(c, Velocity) * G(c, ExplosionDelay) / 1000, G(c, ExplosionRadius), G(c, ExplosionVelocity), G(c, DamageReductionFactor))
+            });
         }
 
         // Drones: as many as bandwidth and the character's drone control allow
