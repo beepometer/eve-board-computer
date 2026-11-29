@@ -113,6 +113,34 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal("unknown", rows[25].GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task KillmailValuation_IncludesDroppedAndDestroyedNestedCargo()
+    {
+        using var sde = new FakeSde();
+        _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = "hash" } });
+        _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 }, new { type_id = 34, average_price = 10 } });
+        _handler.QueueJsonResponse(new
+        {
+            killmail_id = 1, solar_system_id = 30000142,
+            victim = new { character_id = 90000001, ship_type_id = 587, items = new[]
+            {
+                new { item_type_id = 34, quantity_dropped = 1, items = new[]
+                {
+                    new { item_type_id = 34, quantity_destroyed = 2, items = new[]
+                    {
+                        new { item_type_id = 34, quantity_dropped = 3, quantity_destroyed = 4 }
+                    } }
+                } }
+            } }
+        });
+        _handler.QueueJsonResponse(Array.Empty<object>());
+
+        using var result = JsonDocument.Parse(await AdvisorTools.Killmails(_me, new GameplayService(_me.Client), sde.Service));
+        var root = result.RootElement;
+        Assert.Equal(200, root.GetProperty("isk_lost").GetDouble());
+        Assert.Equal(200, root.GetProperty("killmails")[0].GetProperty("estimated_isk").GetDouble());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

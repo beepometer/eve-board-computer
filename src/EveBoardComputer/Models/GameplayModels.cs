@@ -73,6 +73,9 @@ public sealed class KillmailItem
     [JsonPropertyName("quantity_dropped")]
     public long? QuantityDropped { get; set; }
 
+    [JsonPropertyName("items")]
+    public List<KillmailItem>? Items { get; set; }
+
     [JsonPropertyName("flag")]
     public int Flag { get; set; }
 

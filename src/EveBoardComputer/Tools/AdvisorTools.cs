@@ -480,7 +480,7 @@ public static class AdvisorTools
                 var final = k.Attackers?.FirstOrDefault(a => a.FinalBlow);
                 var mine = k.Attackers?.FirstOrDefault(a => a.CharacterId == who.CharacterId);
                 var value = prices.GetValueOrDefault(k.Victim?.ShipTypeId ?? 0)
-                            + (k.Victim?.Items ?? []).Sum(i => prices.GetValueOrDefault(i.ItemTypeId) * ((i.QuantityDestroyed ?? 0) + (i.QuantityDropped ?? 0)));
+                            + CargoValue(k.Victim?.Items, prices);
                 return new
                 {
                     time = k.KillmailTime,
@@ -509,6 +509,10 @@ public static class AdvisorTools
                 note = refs.Count == 0 ? "ESI returns killmails from about the last 90 days." : null
             };
         });
+
+    private static double CargoValue(List<KillmailItem>? items, IReadOnlyDictionary<long, double> prices)
+        => items?.Sum(item => prices.GetValueOrDefault(item.ItemTypeId)
+            * ((item.QuantityDestroyed ?? 0) + (item.QuantityDropped ?? 0)) + CargoValue(item.Items, prices)) ?? 0;
 
     // ---- notifications ----
 
