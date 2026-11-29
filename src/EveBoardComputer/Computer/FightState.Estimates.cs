@@ -96,10 +96,7 @@ public sealed partial class FightState
         _anchorShield = 0;
         _anchorArmor = armor;
         _anchorHull = est.HullMid;
-        _anchorTime = time;
-        _anchorSource = "shield likely gone (hit sizes, estimate)";
-        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-        if (_repRunning == true) _repOnSince = time;
+        ResetHpAnchor(time, "Shield loss estimated from hits");
         _shieldPinned = true;
         ShieldGoneAt = time;
         return new Call(0, $"Shield likely gone: armor about {armor / ship.Armor:P0}. {why}", "Shield down.", why) { Rule = "fight.shield_gone" };

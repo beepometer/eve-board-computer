@@ -49,6 +49,7 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
     public bool Lost { get; init; }
 
     public string? AutopsyId { get; init; }
+    public FightEncounter? Encounter { get; init; }
 
     public TimeSpan Duration => End - Start;
 }
@@ -63,7 +64,7 @@ public static partial class DebriefBuilder
     private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.shield_gone"];
 
     /// <param name="calls">The fight's alerts (rule IDs starting with "fight."), oldest first.</param>
-    /// <param name="leftAt">When the pilot left (jump, dock, or the last hit of a warp-out); null when they stayed.</param>
+    /// <param name="leftAt">When a jump or dock was observed, if any.</param>
     public static Debrief Build(string id, DateTime start, DateTime end, string? ship, string? system, long damageIn, long damageOut,
         IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, bool left, string how, DateTime? leftAt)
     {
@@ -79,7 +80,8 @@ public static partial class DebriefBuilder
         var said = a.Speech ?? a.Text;
         if (Scored.Contains(rule))
         {
-            var why = rule != "fight.duel" && left && leftAt is { } at ? $"you {Short(how)} {Math.Max(0, (at - a.Time).TotalSeconds):0} s after it" : "checked against a loss for 6 minutes";
+            var why = rule != "fight.duel" && left && leftAt is { } at && at > a.Time
+                ? $"you {how} {(at - a.Time).TotalSeconds:0} s after it" : "Checking loss evidence";
             return new DebriefCall(a.Time, rule, said, "pending", why, PredictionRules.Open(a)?.Id);
         }
         if (Facts.Contains(rule)) return new DebriefCall(a.Time, rule, said, "fact", null);
@@ -93,8 +95,6 @@ public static partial class DebriefBuilder
         }
         return new DebriefCall(a.Time, rule, said, "advice", null);
     }
-
-    private static string Short(string how) => how.StartsWith("warped out", StringComparison.Ordinal) ? "warped out" : how;
 
     /// <summary>What to change, most important first (at most three).</summary>
     private static List<string> Changes(IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, FightSample? closest, bool left, string how, DateTime? leftAt)
@@ -114,8 +114,6 @@ public static partial class DebriefBuilder
             if (exit is { } e && waited > e)
                 change.Add($"You left {waited:0} s after “{exitCall.Speech ?? exitCall.Text}”; getting out takes about {e:0} s. Start aligning at the first call.");
         }
-        else if (exitCall is not null && !left && fading is null)
-            change.Add($"“{exitCall.Speech ?? exitCall.Text}” came and you stayed: if the tank held, the Trust page will show the call as early for this ship.");
         if (closest is { TankPct: < 0.25 } low && exitCall is null && fading is null)
             change.Add($"The tank went down to {low.Tank} with no leave call: pin your HP (“armor sixty”) so the estimate stays honest.");
         foreach (var c in calls.Where(c => c.RuleId == "fight.kill_order"))

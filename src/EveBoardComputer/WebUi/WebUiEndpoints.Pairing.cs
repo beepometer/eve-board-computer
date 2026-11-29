@@ -7,7 +7,7 @@ namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// The web control center's endpoints, one file per area: pairing and the request guard (here),
-/// fight, intel (alerts, threats, mission), config (status, settings, voice) and tools.
+/// fight, intel (alerts, threats, mission), config (status and settings) and tools.
 /// </summary>
 internal static partial class WebUiEndpoints
 {
@@ -15,12 +15,11 @@ internal static partial class WebUiEndpoints
     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = null };
 
     /// <summary>A live device session, from the cookie or an "Authorization: Bearer" header.</summary>
-    internal static bool Authorized(HttpContext http, Func<string?, bool> valid)
-    {
-        var given = http.Request.Cookies.TryGetValue(Cookie, out var c) ? c
+    internal static bool Authorized(HttpContext http, Func<string?, bool> valid) => valid(SessionSecret(http));
+
+    internal static string? SessionSecret(HttpContext http)
+        => http.Request.Cookies.TryGetValue(Cookie, out var c) ? c
             : http.Request.Headers.Authorization.ToString() is { } h && h.StartsWith("Bearer ") ? h[7..] : null;
-        return valid(given);
-    }
 
     /// <summary>
     /// Requests must be addressed to this server by a name it serves (no DNS rebinding), and

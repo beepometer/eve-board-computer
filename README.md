@@ -2,115 +2,61 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center"><b>A ship's computer for EVE Online.</b> Spoken intel, live kill and tackle alerts, a fitting simulator, skill and money planning — and an MCP server so Claude can be your strategist.</p>
+<p align="center"><b>Live intel and combat alerts for EVE Online.</b> See nearby threats, track tackle and your estimated tank, and check what needs attention from a phone or second screen.</p>
 
 <p align="center"><i>Fan-made, unofficial. Not affiliated with or endorsed by CCP Games.</i></p>
 
-<p align="center"><img src="docs/images/window-status.png" width="720" alt="The board computer window: status and recent alerts"></p>
-
----
-
-## What it does
-
-**The board computer** runs in your notification area and talks to you while you play:
-
-- 🔊 **Spoken alerts** with soft chimes — Windows voices, or optional natural offline voices (Piper)
-- ☠️ **Kills near you, live** (zKillboard stream): gate camps, your own losses, kills within N jumps
-- 📡 **Intel channels**: reads your intel chat as it is written, spots system names, tells you how many jumps away (*"Intel. Tama, two jumps out."*)
-- ⚠️ **Tackle warnings** from your combat log (*"Warning. Warp scramble attempt from …"*)
-- 🌌 **Jump reports**: security and real player-kill activity of every system you enter
-- 🧭 **Knows what you're doing** from the game log: undock, jumps (instant system reports), autopilot arrival, combat
-- 📊 **Session reports**: bounty ISK/hour against your usual, damage taken by faction, and one coaching line ("38% of your hits were glancing")
-- 🎙️ **Undock briefing**: training, wallet since yesterday, and the best-paying solo work right now
-- 🔥 **"Hotter than usual"**: live kills compared with each system's normal level for the hour (CCP's monthly kill data)
-- ⏰ **Watchers**: skill queue running out, industry jobs done, wars and attacks, undercut market orders, planetary extractors expiring
-- 📋 **Clipboard intel** (opt-in): copy Local or a d-scan in EVE and hear who's dangerous
-- 🗣️ **Voice commands** (opt-in): press a hotkey, say "status", "danger", "session", "what should I do"
-- 💡 **Beyond the speakers**: EVE's sound dips while the computer speaks; urgent alerts to your phone when you're away; Hue lights flash
-- 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
-
-- ⚔️ **Fight assistant**: live from your combat log: who is shooting you and with what, tackle and neuts, your tank as a band per layer, kill order, and one verdict (*holding*, *losing: plan exit*, *warp out now*), spoken and on your phone
-- 🚨 **Threats near you**: gate camps and roaming gangs within 10 jumps from the live killfeed, with how sure it is and when a gang could reach you
-- 🤺 **Duels**: when a player engages you, "can I win?" from their own recent losses run through the fitting engine against your ship
-- 🗺️ **Mission planner**: every wave of a mission (EVE University wiki) against your fit before you undock, with trigger calls during the fight
-- 📦 **Contract deals**: fitted ships and items under their parts' value near you, with the usual catches flagged, and a spoken watch list
-
-**On your phone** (or any screen at home): a web control center served by the tray app on your own network: the bridge with live alerts and your briefing, the fight screen, mission plans, intel with threats near you, contract deals, your character, every setting and every tool. Switch it on in the board computer window (Phone page) and scan the QR code; only paired devices get in, and with Tailscale it works away from home too.
-
-<p align="center">
-  <img src="docs/images/web-bridge.png" width="200" alt="Phone: the bridge with status and briefing">
-  <img src="docs/images/web-fight.png" width="200" alt="Phone: the fight screen with verdict, tank and attackers">
-  <img src="docs/images/web-mission.png" width="200" alt="Phone: a mission plan, wave by wave against your fit">
-  <img src="docs/images/web-intel.png" width="200" alt="Phone: intel with gate camps and a gang closing in">
-  <img src="docs/images/web-contracts.png" width="200" alt="Phone: contract deals under their parts' value">
-</p>
-<p align="center"><i>Phone pages with sample data (<code>--render-web</code>).</i></p>
-
-**With Claude** (Claude Code or Claude Desktop, via MCP) you get 119 tools, 9 ready-made prompts and live resources, including:
-
-- **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes, overheating, boosters, wormhole effects, Reactive Armor Hardener adaptation — checked against the game client, Pyfa and refine
-- **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
-- **Your character**: overview, ships and fits (EFT), assets with values, wallet and trading P&L, orders (undercut check), industry, PI, killmails, notifications
-- **Intel**: threat score for a pasted Local list (zKillboard history, alts, red list), d-scan analysis, route danger, hottest systems, faction warfare status
-- **Money**: price checks and appraisals by name, price trends (is now a good time to buy or sell?), hub comparison, hauling planner, contract deals (fitted ships and items under their parts' value, with the usual catches flagged, plus a spoken wish list), LP store ISK/LP, ore and reprocessing values, build cost and profit, blueprint library, order fill rates
-- **Travel**: multi-stop routes, danger now vs normal and quiet hours per system, Thera/Turnur shortcuts (EVE-Scout), wormhole classes, effects and statics, cosmic signature lookup
-- **Where the money is**: CCP's Military Campaign objectives and the Freelance Jobs board, ranked for what your ship can do (your own empire first)
-- **Fight review and duels**: who hit you, which damage types that means, how your shots landed, and what to change; and "can I win against this pilot?" from their own lost fits run through the fitting engine against your ship
-- **Missions**: usable agents nearby by standing, mission intel, epic arcs, and a plan per mission: every wave from the EVE University wiki run against your fit (incoming damage, how long your tank lasts vs how long the wave takes, ewar, kill order, triggers)
-- **In-game actions** through CCP's API: set autopilot destination, open market/info windows, save fits, send mail, set contacts, fleet invites
-- **Knowledge**: EVE news and patch notes, static-data changes per patch, EVE University wiki
-
-It never plays the game for you: no input automation, no reading the game's memory or screen. (The `optional/` folder of the source holds extras that are not part of releases; see its README.)
-
 ## Quick start
 
-1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and unzip it anywhere.
-2. Run `eve-board-computer.exe`. A radar icon appears in the notification area.
-   *Windows SmartScreen may warn about an unsigned app: "More info" → "Run anyway".*
-3. On first start it downloads EVE's static data (about 100 MB).
-4. The window opens on **Characters**: click **Log in a character…** and approve in your browser.
-5. Optional: **Data → Start with Windows**, and **Voice → Which voice** for a natural voice.
+1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases). Unzip it and run `eve-board-computer.exe` on Windows.
+2. Open **Characters**, select **Log in to EVE**, and approve in your browser. The app downloads EVE's static data on first start.
+3. In EVE, enable combat and chat logging for Fight and intel channels. Set your intel channels and watch radius from **Alerts** on the PC.
+4. On the PC, open **Settings → Phone** and select **Enable dashboard**. Scan the QR code from a device on the same network or Tailscale. The tray icon opens the PC window.
 
-### Use it with Claude
+## On your phone or second screen
 
-The window's **Claude** page has both of these ready to copy. For Claude Code:
+| View | What you can do |
+|---|---|
+| **Now** | See urgent alerts, orders that need attention, and contract watch notices. |
+| **Fight** | See the live verdict, tackle and estimated tank. Set armor or repairer state under **Tank estimate**. Open **Mission planner** and select **Track mission** to arm the wave tracker. Mission links fill in the form. |
+| **Alerts** | Browse and filter alert history by type and priority. |
+| **Intel** | Check nearby camps and gangs, analyse Local or d-scan, or check a route. |
+| **Contracts** | Search for deals, review what is included and how it was valued, and save a watch. Select **Open in EVE**, then **Confirm** while logged into the game. |
+| **Pilot** | Check your skills, wallet, orders, industry, planets, ships, opportunities and history. |
+| **Settings** | Change monitoring, alert priorities and delivery. Pairing, optional audio and data downloads are managed on the PC. |
+
+<p align="center">
+  <img src="docs/images/web-now.png" width="200" alt="Now with urgent alerts, attention items and contract watch notices">
+  <img src="docs/images/web-fight.png" width="200" alt="Fight with verdict, tackle, tank estimate and tracked mission">
+  <img src="docs/images/web-alerts.png" width="200" alt="Alert history and filters">
+  <img src="docs/images/web-intel.png" width="200" alt="Intel with nearby camps and an approaching gang">
+  <img src="docs/images/web-contracts.png" width="200" alt="Contract search, watch and valuation">
+</p>
+<p align="center"><i>Phone pages with sample data.</i></p>
+
+### Routes
+
+**Intel → Route check** assesses a route on demand. Live gate warnings follow a route whose destination was set through EVE Board Computer's Claude integration. The app checks the next three systems while your jumps follow that route. Routes set directly in EVE are outside the route watch. Nearby kill and intel alerts continue to display separately.
+
+## Optional Claude integration
+
+Use Claude Code or Claude Desktop to ask about fits, training, markets, missions, or the route ahead. Open **Settings → Connect Claude** on the PC for the setup command and configuration.
+
+Add the server for Claude Code from a terminal.
 
 ```
 claude mcp add eve-board-computer -s user -- "C:\path\to\eve-board-computer.exe"
 ```
 
-For **Claude Desktop**, the easiest way is to download `eve-board-computer.mcpb` from Releases and double-click it. Or add to `claude_desktop_config.json`:
+For Claude Desktop, install `eve-board-computer.mcpb` from Releases. The bundle supplies the MCP server. Run the tray app for the visual interface.
 
-```json
-{
-  "mcpServers": {
-    "eve-board-computer": { "command": "C:\\path\\to\\eve-board-computer.exe" }
-  }
-}
-```
+Try *“Give me a sitrep”*, *“Check this fit for Abyssal T2”*, or *“Set my destination to Amamake”*. The last request uses CCP's API and starts the live route watch. See the [strategist prompt](docs/strategist-prompt.md) for more.
 
-Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*, *"plan my skills to fly a Paladin"*, *"who's in Local?"* (paste the list), or pick a prompt (`sitrep`, `undock_check`, `where_to_earn`, `post_fight`, `plan_for_ship`, `check_fit`, `pilot_check`, `money_plan`, `weekly_review`). See [docs/strategist-prompt.md](docs/strategist-prompt.md) for a system prompt that makes Claude use the tools well.
+The tray app hosts the engine. Claude uses a local named pipe restricted to your Windows account. If the tray is closed, the MCP server can start the engine in the background. EVE Board Computer uses CCP's API, game logs and public data. It does not automate game input or read game memory or the screen.
 
-The tray app runs the board computer; Claude talks to it over a private local channel (a named pipe only your Windows account can open), so Claude sees the tray's live alerts, session and fight, `say` speaks through the tray, and settings changed by Claude are applied by the tray. If the tray is not running, Claude starts a headless board computer (`--computer`) in the background; it steps aside when you start the tray.
+## Optional audio settings
 
-## The window and the tray menu
-
-Click the tray icon to open the board computer window; right-click it for quick switches.
-
-| Page | What it does |
-|---|---|
-| Status | Who is followed and where, what is being watched, recent alerts (double-click a kill to open it on zKillboard) |
-| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, clipboard intel, range in jumps, your red list |
-| Delivery | Per alert type: normal, urgent (interrupts), notable, briefing only, silent, off; EVE sound ducking; phone push; Hue lights |
-| Voice | Speak alerts, chimes, what to speak (urgent / notable / everything), volume, speed, voice commands and hotkey, Windows or natural voice |
-| Characters | Log in / out, which character to follow |
-| Claude | The setup command for Claude Code and the config for Claude Desktop, ready to copy |
-| Data | Update EVE static data, open the data folder, start with Windows |
-
-<p align="center">
-  <img src="docs/images/window-alerts.png" width="400" alt="Alert settings">
-  <img src="docs/images/window-voice.png" width="400" alt="Voice settings">
-</p>
+Audio is off by default. To opt in, turn on **Speak alerts** in **Settings → Audio** on the PC. Windows voices are available locally. Installing a Piper voice explicitly downloads the offline engine and model.
 
 ## Privacy and data
 
@@ -118,7 +64,6 @@ Click the tray icon to open the board computer window; right-click it for quick 
 - EVE logins use CCP's SSO with PKCE; refresh tokens are encrypted with **Windows DPAPI** (only your Windows account can read them).
 - Read permissions are requested for your character; the action permissions are used only when you (or Claude, at your request) take an action.
 - Outgoing connections: CCP (ESI, SSO, static data, monthly economic report), zKillboard, EVE-KILL, EVE-Scout, Fuzzwork, Mokaam, EVE Tycoon, WormholeSystems data on GitHub, EVE University wiki, and the optional voice downloads; your own ntfy/Discord/Hue only if you set them up. No telemetry.
-- Clipboard intel and voice commands are off until you turn them on; neither ever sends anything to the game.
 - Your game logs (`Documents\EVE\logs`) are read locally and never uploaded.
 
 ## Building from source

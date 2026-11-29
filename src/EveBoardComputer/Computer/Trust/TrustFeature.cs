@@ -1,4 +1,5 @@
-using EveBoardComputer.Models;
+using System.Threading.Channels;
+using EveBoardComputer.Auth;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -14,27 +15,32 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly AlertBus _bus;
     private readonly GameLogFeature _gamelog;
     private readonly IPilotContext _pilot;
+    private readonly KillfeedFeature _killfeed;
     private readonly SettingsStore _settings;
     private readonly IPilotKillmails _killmails;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
-    private readonly HashSet<long> _seenKills = [];
     private readonly string _folder;
+    private readonly ChannelReader<PilotTracker.Movement> _moves;
+    private readonly object _reviewLock = new();
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, IPilotContext pilot, SettingsStore settings,
+    public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, PilotTracker pilot, SettingsStore settings,
         ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null)
     {
         _bus = bus;
         _gamelog = gamelog;
         _pilot = pilot;
+        _moves = pilot.ObserveMoves().Reader;
+        _killfeed = killfeed;
         _settings = settings;
         _killmails = killmails;
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;
+        _debriefs = new JsonLineStore<Debrief>(_folder, DebriefsFile, d => d.Id);
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
@@ -61,11 +67,19 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         var now = Now;
         ApplySettings();
-        WatchPilot(now);
-        WatchFight(now);
+        lock (_reviewLock)
+        {
+            WatchPilot(now);
+            WatchFight(now);
+            AfterStep(now);
+        }
         await PollKillmailsAsync(now, stop);
-        Ledger.Feed(new Evidence.Clock(now));
-        AfterStep(now);
+        lock (_reviewLock)
+        {
+            var checkedAt = Now;
+            CompleteFightChecks(checkedAt);
+            Ledger.Feed(new Evidence.Clock(checkedAt));
+        }
     }
 
     partial void AfterStep(DateTime now);
@@ -77,10 +91,13 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         try
         {
-            RememberCall(a);
-            Explain(a);
-            if (PredictionRules.Open(a, GateTo) is { } p)
-                Ledger.Open(p);
+            lock (_reviewLock)
+            {
+                var encounter = a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) == true ? EncounterFor(a) : null;
+                RememberCall(a, encounter);
+                if (PredictionRules.Open(a, GateTo) is { } p)
+                    Ledger.Open(encounter is null ? p : p with { SystemId = encounter.SystemId, Encounter = encounter });
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -88,44 +105,27 @@ public sealed partial class TrustFeature : IBoardFeature
         }
     }
 
-    partial void RememberCall(Alert a);
-    partial void Explain(Alert a);
-    partial void CountFollowed(Debrief d, IReadOnlyList<FightSample> samples);
+    partial void RememberCall(Alert a, FightEncounter? encounter);
 
     private long? GateTo(long gateId) => _pilot.Now.Sde?.GateDestinations.TryGetValue(gateId, out var to) == true ? to : null;
 
-    // ---- kills in: evidence ----
-
-    /// <summary>A kill from the live feed: evidence when near (10 jumps) or when the pilot is on it.</summary>
-    private void OnKill(LiveKill kill)
+    private FightEncounter? EncounterFor(Alert alert)
     {
-        if (kill.Esi is not { } esi) return;
         var fix = _pilot.Now;
-        var me = fix.Who?.CharacterId;
-        var victim = me is not null && esi.Victim?.CharacterId == me;
-        var attacker = me is not null && esi.Attackers.Any(a => a.CharacterId == me);
-        var jumps = _pilot.JumpsTo(esi.SolarSystemId);
-        if (jumps is null or > 10 && !victim && !attacker) return;
-        lock (_seenKills)
-            if (!_seenKills.Add(kill.KillmailId)) return;
-        var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
-        var keys = esi.Attackers.Where(a => a.CharacterId is not null)
-            .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
-        var (ship, pod) = Hull(fix, esi.Victim?.ShipTypeId);
-        Feed(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true, victim, attacker, pod,
-            ship, keys, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId))));
+        var fight = _gamelog.Fight;
+        lock (fight)
+        {
+            if (!fight.Active(alert.Time) || fight.Started is not { } start || fight.LastEvent <= _trackEnded) return null;
+            if (alert.Payload is { ValueKind: System.Text.Json.JsonValueKind.Object } payload
+                && payload.TryGetProperty("fight_start", out var value)
+                && (value.ValueKind != System.Text.Json.JsonValueKind.String || !value.TryGetDateTime(out var called) || called != start))
+                return null;
+            if (alert.SystemId is { } system && system != fix.SystemId) return null;
+            return _track is { } running && running.LogStart == start
+                && running.Encounter.CharacterId == fix.Who?.CharacterId && running.SystemId == fix.SystemId
+                ? running.Encounter : new FightEncounter(fix.Who?.CharacterId, fix.SystemId, start > _trackEnded ? start : fight.LastEvent);
+        }
     }
-
-    /// <summary>"3 attackers (Thrasher, Atron)".</summary>
-    private static string AttackersText(PilotFix fix, int count, IEnumerable<long?> ships)
-    {
-        var names = ships.OfType<long>().Select(t => fix.Sde?.Types.GetValueOrDefault(t)?.Name).OfType<string>()
-            .GroupBy(n => n).OrderByDescending(g => g.Count()).Select(g => g.Key).Take(3).ToList();
-        return $"{count} attacker{(count == 1 ? "" : "s")}{(names.Count > 0 ? $" ({string.Join(", ", names)})" : "")}";
-    }
-
-    private static (string? Name, bool Pod) Hull(PilotFix fix, long? typeId)
-        => typeId is { } t && fix.Sde?.Types.GetValueOrDefault(t) is { } type ? (type.Name, type.GroupId == ThreatField.CapsuleGroup) : (null, false);
 
     private void Feed(Evidence e)
     {
@@ -133,12 +133,11 @@ public sealed partial class TrustFeature : IBoardFeature
         OnEvidence(e);
     }
 
-    /// <summary>Evidence for the parts beyond the ledger (the loss autopsy).</summary>
     partial void OnEvidence(Evidence e);
 
     // ---- the pilot: jumps, docking ----
 
-    private long _system;
+    private long? _observedCharacter;
     private PilotSession.Where _where = PilotSession.Where.Unknown;
     private DateTime? _jumpedAt, _dockedAt;
 
@@ -146,17 +145,27 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         var fix = _pilot.Now;
         var session = _gamelog.Session;
-        // The log line's own time when it is fresh (the jump or dock happened then), else now
-        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
-        if (fix.SystemId != 0 && fix.SystemId != _system)
+        var character = fix.Who?.CharacterId;
+        if (_observedCharacter != character)
         {
-            if (_system != 0)
-            {
-                _jumpedAt = at;
-                Feed(new Evidence.Arrived(at, _system, fix.SystemId));
-            }
-            _system = fix.SystemId;
+            if (_track is { } running) running.FeedInterrupted = true;
+            foreach (var track in _finishedFights) track.FeedInterrupted = true;
+            _observedCharacter = character;
+            _where = PilotSession.Where.Unknown;
+            _jumpedAt = _dockedAt = null;
         }
+
+        while (_moves.TryRead(out var move))
+        {
+            if (move.From == 0) continue;
+            var jump = move.At ?? now;
+            Feed(new Evidence.Arrived(jump, move.From, move.To));
+            if (_track is { } running && running.Encounter.CharacterId == character && move.From == running.SystemId
+                && jump >= running.LastEvent && jump > running.Start && (_jumpedAt is null || jump < _jumpedAt))
+                _jumpedAt = jump;
+        }
+        // Prefer the docking log's timestamp when the last line is fresh.
+        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
         if (session is { } snap && snap.State != _where)
         {
             if (snap.State == PilotSession.Where.Docked && _where != PilotSession.Where.Unknown) _dockedAt = at;
@@ -169,144 +178,100 @@ public sealed partial class TrustFeature : IBoardFeature
     /// <summary>The fight being followed (null between fights).</summary>
     private sealed class Track
     {
-        public required DateTime Start;
+        public required FightEncounter Encounter;
+        public required DateTime LogStart;
+        public StoredCharacter? Who;
+        public DateTime Start => Encounter.Start;
+        public long SystemId => Encounter.SystemId;
         public DateTime LastEvent;
-        public FightState.View? Last;
+        public DateTime? SampledEvent;
+        public DateTime? LeftAt;
+        public DateTime[] Checks = [];
+        public bool InitialCheckDone;
+        public int NextCheck;
+        public bool CheckFailed;
+        public bool FeedInterrupted;
+        public bool Finalized;
+        public bool Lost;
+        public ReactionSample? Reaction;
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
-        /// <summary>The fight once a second (debrief, autopsy, reaction times).</summary>
         public readonly List<FightSample> Samples = [];
-        /// <summary>The session's damage totals before the fight, and the latest seen during it.</summary>
         public long BaseIn, BaseOut, In, Out;
         public string? Ship;
-        public long SystemId;
     }
 
     private Track? _track;
-    /// <summary>The last fight that ended (the loss autopsy looks at it).</summary>
-    private Track? _lastFight;
+    private readonly List<Track> _finishedFights = [];
     private DateTime _trackEnded = DateTime.MinValue;
 
     private void WatchFight(DateTime now)
     {
         var fight = _gamelog.Fight;
+        var fix = _pilot.Now;
         FightState.View view;
+        FightState.View? eventView;
         DateTime lastEvent;
         lock (fight)
         {
             view = fight.Read(now);
             lastEvent = fight.LastEvent;
+            eventView = view.Active && lastEvent != _track?.SampledEvent ? fight.Read(lastEvent) : null;
         }
+
+        if (_track is { } previous)
+        {
+            var sameCharacter = previous.Encounter.CharacterId == fix.Who?.CharacterId;
+            var jumped = sameCharacter ? _jumpedAt : null;
+            var docked = sameCharacter ? _dockedAt : null;
+            if (docked is { } dock && dock >= previous.LastEvent && dock >= previous.Start)
+                EndFight(previous, "docked", dock, now);
+            else if (jumped is { } jump && jump >= previous.LastEvent && jump > previous.Start)
+                EndFight(previous, "jumped out", jump, now);
+            else if (!sameCharacter || previous.SystemId != fix.SystemId || previous.LogStart != view.Started || !view.Active)
+                EndFight(previous, "combat ended", null, now);
+        }
+
+        if (!view.Active || view.Started is not { } started || lastEvent <= _trackEnded) return;
         if (_track is null)
         {
-            if (!view.Active || view.Started is not { } started || lastEvent <= _trackEnded) return;
-            _track = new Track { Start = started > _trackEnded ? started : lastEvent, LastEvent = lastEvent };
-            CheckKillmails(now, TimeSpan.Zero); // what is already there is not news from this fight
+            var start = started > _trackEnded ? started : lastEvent;
+            _track = new Track
+            {
+                Encounter = new FightEncounter(fix.Who?.CharacterId, fix.SystemId, start),
+                LogStart = started, LastEvent = lastEvent, Who = fix.Who
+            };
             FightStarted(_track, view, now);
         }
+
         var track = _track;
-        foreach (var a in view.Attackers.Where(a => a.Player))
+        foreach (var a in view.Attackers.Where(a => a.Player && a.LastHit >= track.Start))
             if (!track.Players.TryGetValue(a.Name, out var seen) || a.LastHit > seen)
             {
                 track.Players[a.Name] = a.LastHit;
-                Feed(new Evidence.PlayerEngaged(a.LastHit, _system, a.Name));
+                Feed(new Evidence.PlayerEngaged(a.LastHit, track.SystemId, a.Name));
             }
-        if (view.Active && lastEvent >= track.LastEvent)
+        if (lastEvent >= track.LastEvent)
         {
             track.LastEvent = lastEvent;
-            track.Last = view;
-            RecordSample(track, view, now);
+            RecordSample(track, view, eventView, now);
         }
+    }
 
-        // The end: docked or jumped out of it, or the log quiet long enough
-        string? how = null;
-        var left = false;
-        DateTime? leftAt = null;
-        if (_dockedAt is { } docked && docked >= track.LastEvent - TimeSpan.FromSeconds(5)) { how = "docked"; left = true; leftAt = docked; }
-        else if (_jumpedAt is { } jumped && jumped >= track.LastEvent - TimeSpan.FromSeconds(5) && jumped > track.Start) { how = "jumped out"; left = true; leftAt = jumped; }
-        else if (!view.Active)
-        {
-            // Hits that stopped while the call was "losing" or "leave": the pilot warped out (inferred)
-            var verdict = track.Last?.Verdict;
-            left = verdict is FightState.Verdict.Leave or FightState.Verdict.Thinning;
-            how = left ? "warped out (inferred: the hits stopped while losing)" : verdict == FightState.Verdict.Tackled ? "stayed (tackled)" : "stayed";
-            if (left) leftAt = track.LastEvent;
-        }
-        if (how is null) return;
+    private void EndFight(Track track, string how, DateTime? leftAt, DateTime now)
+    {
         _track = null;
-        _trackEnded = track.LastEvent;
+        _trackEnded = leftAt is { } exit && exit > track.LastEvent ? exit : track.LastEvent;
         _dockedAt = _jumpedAt = null;
-        var lossCheck = LossCheckAvailable();
-        Feed(new Evidence.FightEnded(track.LastEvent, left, how, lossCheck));
-        CheckKillmails(now, TimeSpan.FromSeconds(45), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5.5));
-        FightEnded(track, left, how, leftAt, now);
+        track.LeftAt = leftAt;
+        var finalCheck = now.AddMinutes(5.5);
+        var minimum = track.LastEvent + PredictionRules.LossGrace;
+        track.Checks = [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
+        _finishedFights.Add(track);
+        Feed(new Evidence.FightEnded(track.LastEvent, track.Encounter, how, leftAt));
+        FightEnded(track, leftAt is not null, how, leftAt, now);
     }
 
     partial void FightStarted(Track track, FightState.View view, DateTime now);
-    partial void RecordSample(Track track, FightState.View view, DateTime now);
+    partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now);
-    partial void ReactionsFrom(Debrief d, Track track);
-
-    // ---- the pilot's own killmails (ESI) ----
-
-    private readonly List<DateTime> _killmailChecks = [];
-    private bool? _esiKillmails;
-
-    /// <summary>Would a loss show up? ESI killmails readable, or the killfeed on while the pilot is online.</summary>
-    private bool LossCheckAvailable()
-    {
-        var c = _settings.Current;
-        return _esiKillmails == true || (c.Enabled && c.Killfeed && _pilot.Now.Online);
-    }
-
-    /// <summary>Check the killmails at these times from now (after a fight: when a loss or kill has had time to reach ESI).</summary>
-    private void CheckKillmails(DateTime now, params TimeSpan[] after)
-    {
-        foreach (var a in after) _killmailChecks.Add(now + a);
-    }
-
-    private async Task PollKillmailsAsync(DateTime now, CancellationToken stop)
-    {
-        if (!_killmailChecks.Any(t => t <= now)) return;
-        _killmailChecks.RemoveAll(t => t <= now);
-        var fix = _pilot.Now;
-        if (fix.Who is not { } who) { _esiKillmails = false; return; }
-        IReadOnlyList<Killmail> mails;
-        try
-        {
-            HashSet<long> known;
-            lock (_seenKills) known = [.. _seenKills];
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
-            cts.CancelAfter(TimeSpan.FromSeconds(20));
-            mails = await _killmails.RecentAsync(who, known, 10, cts.Token);
-            _esiKillmails = true;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-        {
-            // No scope, no token, ESI down: say so on the Trust page; fight claims then stay unresolved
-            _esiKillmails = false;
-            _logger.LogDebug(ex, "Killmails not read");
-            return;
-        }
-        foreach (var k in mails.OrderBy(k => k.KillmailTime))
-        {
-            lock (_seenKills)
-                if (!_seenKills.Add(k.KillmailId)) continue;
-            var victim = k.Victim?.CharacterId == who.CharacterId;
-            var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
-            var keys = (k.Attackers ?? []).Where(a => a.CharacterId is not null)
-                .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
-            Feed(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, (k.Attackers ?? []).All(a => a.CharacterId is null),
-                victim, !victim, pod, ship, keys, _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
-                AttackersText(fix, k.Attackers?.Count ?? 0, (k.Attackers ?? []).Select(a => a.ShipTypeId))));
-        }
-    }
-
-    /// <summary>For the Trust page: whether losses can be seen at all.</summary>
-    public string LossSource => _esiKillmails switch
-    {
-        true => "your ESI killmails and the killfeed",
-        false when _settings.Current.Killfeed => "the killfeed only (ESI killmails not readable: log in with the killmail scope)",
-        false => "none (killfeed off, ESI killmails not readable): fight calls stay unresolved",
-        null => "not checked yet (after the first fight)"
-    };
 }

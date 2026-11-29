@@ -3,16 +3,16 @@ using System.Text.Json;
 namespace EveBoardComputer.Computer;
 
 /// <summary>How long the pilot took to act on an exit call.</summary>
-/// <param name="Seconds">Reaction alone: for a warp-out the align time is taken out (inferred from the hits stopping).</param>
-/// <param name="How">jumped out, docked, warped out.</param>
+/// <param name="Seconds">Seconds from the exit call to the observed departure.</param>
+/// <param name="How">Jumped out or docked.</param>
 public sealed record ReactionSample(DateTime At, string Rule, double Seconds, string How);
 
-/// <summary>A proposal the pilot said "not now" to, and how many reaction samples there were then.</summary>
-public sealed record Dismissed(string Id, int Samples);
+/// <summary>A dismissed proposal and the number of reactions observed when it was dismissed.</summary>
+public sealed record Dismissed(string Id, long Observations);
 
 /// <summary>
 /// What the trust feature learns about the pilot, kept in trust-state.json in the data folder:
-/// reaction times, dismissed proposals, and the Instructor's count of calls followed per rule.
+/// reaction times and dismissed proposals.
 /// </summary>
 public sealed class TrustState
 {
@@ -20,9 +20,8 @@ public sealed class TrustState
     public const int KeepReactions = 30;
 
     public List<ReactionSample> Reactions { get; set; } = [];
+    public long ReactionObservations { get; set; }
     public List<Dismissed> Dismissed { get; set; } = [];
-    /// <summary>Instructor: rule → times the pilot followed it (the rule's explanation retires at <see cref="TrustFeature.InstructorRetireAfter"/>).</summary>
-    public Dictionary<string, int> Followed { get; set; } = [];
 
     private static readonly JsonSerializerOptions Json = new(AlertJournal.LineJson) { WriteIndented = true };
 
@@ -55,6 +54,7 @@ public sealed class TrustState
 
     public void AddReaction(ReactionSample r)
     {
+        ReactionObservations++;
         Reactions.Add(r);
         if (Reactions.Count > KeepReactions) Reactions.RemoveRange(0, Reactions.Count - KeepReactions);
     }
@@ -70,24 +70,17 @@ public static class ReactionLearning
     public const double DefaultSeconds = 3;
 
     /// <summary>
-    /// The reaction in one debrief: from the first exit call ("Losing", "Warp out now") the pilot was not
-    /// tackled at, to leaving. A warp-out's time includes the align, which is taken out; jumps and docking
-    /// are counted whole. Null when the pilot stayed, or the numbers make no sense (over a minute).
+    /// Time from the first actionable exit call to an observed jump or dock.
     /// </summary>
-    /// <param name="currentReaction">The allowance in the exit time the samples were taken with (to find the align inside it).</param>
-    public static ReactionSample? FromDebrief(Debrief d, IReadOnlyList<FightSample> samples, double currentReaction)
+    public static ReactionSample? FromDebrief(Debrief d, IReadOnlyList<FightSample> samples)
     {
-        if (!d.Left || d.LeftAt is not { } left) return null;
+        if (d.Lost || !d.Left || d.LeftAt is not { } left || d.Ending is not ("jumped out" or "docked")) return null;
         foreach (var call in d.Calls.Where(c => c.Rule is "fight.losing" or "fight.leave"))
         {
-            var at = samples.LastOrDefault(s => s.At <= call.At) ?? samples.FirstOrDefault();
-            if (at is { Tackled: true }) continue;
+            if (samples.LastOrDefault(s => s.At <= call.At) is not { Tackled: false }) continue;
             var waited = (left - call.At).TotalSeconds;
-            if (waited is < 0 or > 60) return null;
-            var warp = d.Ending.StartsWith("warped out", StringComparison.Ordinal);
-            var align = warp && at is not null ? Math.Max(0, at.Exit - currentReaction - 2) : 0;
-            var seconds = Math.Round(Math.Clamp(waited - align, 0.5, 30), 1);
-            return new ReactionSample(call.At, call.Rule, seconds, warp ? "warped out" : d.Ending);
+            if (waited is <= 0 or > 60) continue;
+            return new ReactionSample(call.At, call.Rule, Math.Round(waited, 1), d.Ending);
         }
         return null;
     }
@@ -102,20 +95,21 @@ public static class ReactionLearning
     }
 
     /// <summary>A proposal when the learned reaction differs from the setting by a second or more (and was not just dismissed).</summary>
-    public static TrustFeature.Proposal? Propose(IReadOnlyList<ReactionSample> samples, double? setting, IReadOnlyList<Dismissed> dismissed)
+    public static TrustFeature.Proposal? Propose(TrustState state, double? setting)
     {
-        if (Learned(samples) is not { } learned) return null;
+        var samples = state.Reactions;
+        if (Learned(samples) is not { } observed) return null;
+        var learned = Math.Clamp(observed, 0.5, 20);
         var current = setting ?? DefaultSeconds;
         if (Math.Abs(learned - current) < 1) return null;
         var id = $"reaction:{learned:0.#}";
         // "Not now" holds until five more reactions came in
-        if (dismissed.Any(d => d.Id == id && samples.Count - d.Samples < MinSamples)) return null;
+        if (state.Dismissed.Any(d => d.Id == id && state.ReactionObservations - d.Observations < MinSamples)) return null;
         var recent = samples.TakeLast(15).ToList();
         var shift = 1.5 * (learned - current);
         return new TrustFeature.Proposal(id,
-            $"Leave call: your reaction time is about {learned:0.#} s, not {current:0.#} s",
-            $"Median of your last {recent.Count} reactions to “Losing” and “Warp out now”: {recent.Min(s => s.Seconds):0.#}–{recent.Max(s => s.Seconds):0.#} s " +
-            $"(align taken out for warp-outs, which are inferred from the hits stopping). The leave call would come about {Math.Abs(shift):0.#} s {(shift > 0 ? "earlier" : "later")}.",
+            $"Exit reaction: {current:0.#} s → {learned:0.#} s",
+            $"{recent.Count} observed exits. Leave call about {Math.Abs(shift):0.#} s {(shift > 0 ? "earlier" : "later")}.",
             "ReactionSeconds", current, learned);
     }
 }

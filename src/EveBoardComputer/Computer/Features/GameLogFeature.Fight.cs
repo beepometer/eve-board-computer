@@ -23,16 +23,21 @@ public sealed partial class GameLogFeature
     /// </summary>
     private void OnPlayerSeen(string pilot, string? ship)
     {
-        if (ship is null || _dogma is null || _pilot.Now.Who is not { } who) return;
+        var fix = _pilot.Now;
+        var started = _fight.Started;
+        if (ship is null || _dogma is null || fix.Who is not { } who) return;
         if (!_duelsRunning.TryAdd((pilot, ship), 0)) return; // already being worked out
-        _ = Task.Run(async () =>
+        if (!_settings.TryStartEngineWork(async stop =>
         {
-            await _duelGate.WaitAsync();
+            var entered = false;
             try
             {
+                await _duelGate.WaitAsync(stop);
+                entered = true;
                 if (!_duels.TryGetValue((pilot, ship), out var d) || Now - d.At > TimeSpan.FromMinutes(30))
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
+                    using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop, budget.Token);
                     // What the fight already shows: other players on you, who is in Local, their weapon and biggest hit
                     var context = DuelContext(pilot);
                     var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token, context);
@@ -41,24 +46,29 @@ public sealed partial class GameLogFeature
                     d = (Now, spoken, text, r);
                     _duels[(pilot, ship)] = d;
                 }
-                if (_fight.Active(Now))
+                var current = _pilot.Now;
+                bool sameFight;
+                lock (_fight) sameFight = _fight.Started == started && _fight.Active(Now);
+                if (!stop.IsCancellationRequested && sameFight && current.Who?.CharacterId == who.CharacterId && current.SystemId == fix.SystemId)
                     _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
-                        facts: new AlertFacts("fight.duel", d.Result.PWin, _pilot.Now.SystemId is var sys and not 0 ? sys : null, pilot, new
+                        facts: new AlertFacts("fight.duel", d.Result.PWin, fix.SystemId != 0 ? fix.SystemId : null, pilot, new
                         {
-                            ship, win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
+                            ship = d.Result.Ship, opponent_id = d.Result.OpponentId, fight_start = started,
+                            win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
                             bait = d.Result.Bait?.Likely, range_km = d.Result.Fits.MaxBy(c => c.Weight)?.Range?.RangeKm
                         }));
             }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Duel verdict for {Pilot} failed", pilot);
             }
             finally
             {
-                _duelGate.Release();
+                if (entered) _duelGate.Release();
                 _duelsRunning.TryRemove((pilot, ship), out _);
             }
-        });
+        }, _logger)) _duelsRunning.TryRemove((pilot, ship), out _);
     }
 
     /// <summary>
@@ -95,7 +105,7 @@ public sealed partial class GameLogFeature
         {
             _fight.PlayerSeen += OnPlayerSeen;
             _duelHooked = true;
-            _ = _npcs.Ready; // the first combat line starts loading the NPC catalog in the background (never blocks)
+            _ = _npcs.Ready(ScheduleCatalog);
         }
         List<FightState.Call> calls;
         lock (_fight)
@@ -140,20 +150,23 @@ public sealed partial class GameLogFeature
 
     private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
     private readonly object _sharedFightLock = new();
-    private (DateTime At, string? Json) _sharedFight;
+    private (DateTime At, bool Active, string? Json) _sharedFight;
 
     /// <summary>
     /// The fight snapshot as JSON, built at most about once a second and shared by every live web
     /// stream (each phone or browser tab used to build and serialize its own).
     /// </summary>
-    public string SharedFightJson()
+    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle)
     {
-        var now = Now;
         lock (_sharedFightLock)
+        lock (_fight)
         {
-            if (_sharedFight.Json is null || FightSnapshotStale(_sharedFight.At, now))
-                _sharedFight = (now, JsonSerializer.Serialize(FightSnapshot(), SnapshotJson));
-            return _sharedFight.Json;
+            var now = Now;
+            var active = _fight.Active(now);
+            if (!active && !includeIdle) return (false, null);
+            if (_sharedFight.Json is null || _sharedFight.Active != active || FightSnapshotStale(_sharedFight.At, now))
+                _sharedFight = (now, active, JsonSerializer.Serialize(_fight.Snapshot(now), SnapshotJson));
+            return (active, _sharedFight.Json);
         }
     }
 

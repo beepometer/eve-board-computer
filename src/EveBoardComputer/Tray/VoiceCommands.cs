@@ -21,7 +21,8 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     private readonly IServiceProvider _services;
     private SpeechRecognitionEngine? _engine;
     private bool _listening;
-    private System.Threading.Timer? _unmute;
+    private volatile bool _disposed;
+    private string? _hotkey;
 
     /// <summary>Spoken phrase → command.</summary>
     internal static readonly Dictionary<string, string> Phrases = new(StringComparer.OrdinalIgnoreCase)
@@ -29,7 +30,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         ["status"] = "status", ["status report"] = "status", ["report"] = "status", ["where am I"] = "status",
         ["repeat"] = "repeat", ["say again"] = "repeat", ["repeat that"] = "repeat",
         ["mute"] = "mute", ["silence"] = "mute", ["quiet"] = "mute", ["mute for ten minutes"] = "mute",
-        ["unmute"] = "unmute", ["voice on"] = "unmute", ["resume"] = "unmute",
+        ["unmute"] = "unmute", ["resume"] = "unmute",
         ["session"] = "session", ["how am I doing"] = "session", ["session report"] = "session", ["isk this session"] = "session",
         ["briefing"] = "briefing", ["brief me"] = "briefing",
         ["danger"] = "danger", ["is it safe"] = "danger", ["threat level"] = "danger",
@@ -63,33 +64,24 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
         CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
-        _computer.ConfigChanged += Rebind;
         Rebind();
     }
 
     /// <summary>Register (or drop) the hotkey to match the settings.</summary>
-    private void Rebind()
+    internal void Rebind()
     {
-        if (Handle == IntPtr.Zero) return;
-        if (InvokeRequiredOffThread()) return;
-        UnregisterHotKey(Handle, HotkeyId);
         var c = _computer.Config;
-        if (!c.VoiceCommands) return;
-        if (ParseHotkey(c.VoiceCommandHotkey) is not { } hk)
+        if (Handle == IntPtr.Zero || _hotkey == c.VoiceCommandHotkey) return;
+        UnregisterHotKey(Handle, HotkeyId);
+        _hotkey = c.VoiceCommandHotkey;
+        if (ParseHotkey(_hotkey) is not { } hk)
+        {
+            _computer.Announce(1, "status", "Invalid push-to-talk hotkey.");
             return;
+        }
         if (!RegisterHotKey(Handle, HotkeyId, hk.Modifiers | 0x4000 /* MOD_NOREPEAT */, hk.Key))
-            _computer.Announce(1, "status", $"Voice commands: the hotkey {c.VoiceCommandHotkey} is taken by another program. Pick another one in the window.");
+            _computer.Announce(1, "status", $"{_hotkey} is in use. Choose another shortcut.");
     }
-
-    // ConfigChanged can fire from another thread: hop to the UI thread
-    private bool InvokeRequiredOffThread()
-    {
-        if (SynchronizationContext.Current is WindowsFormsSynchronizationContext) return false;
-        _ui?.Post(_ => Rebind(), null);
-        return true;
-    }
-
-    private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
 
     protected override void WndProc(ref Message m)
     {
@@ -100,18 +92,17 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
 
     private void Listen()
     {
-        if (_listening) return;
+        if (_disposed || !_computer.Config.VoiceCommands || _listening) return;
         try
         {
             _engine ??= CreateEngine();
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or PlatformNotSupportedException)
         {
-            _computer.Announce(1, "status", "Voice commands need an English Windows speech recognizer (Settings → Time & language → Speech).");
+            _computer.Announce(1, "status", "Install English speech recognition in Windows Settings → Time & language → Speech.");
             return;
         }
         _listening = true;
-        System.Media.SystemSounds.Asterisk.Play(); // "listening"
         try { _engine.RecognizeAsync(RecognizeMode.Single); }
         catch (InvalidOperationException) { _listening = false; }
     }
@@ -147,17 +138,22 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
 
     private void Run(string? command)
     {
-        if (command is null) return;
+        if (command is null || _disposed || !_computer.Config.VoiceCommands) return;
         _ = Task.Run(async () =>
         {
             try
             {
                 var reply = await ReplyAsync(command);
-                if (reply is not null) _computer.Say(reply, 2);
+                if (reply is not null && !_disposed && _computer.Config.Voice)
+                    _computer.Say(reply, 2);
+            }
+            catch (ToolUserException)
+            {
+                // Push-to-talk can run without speech output.
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                _computer.Say("Sorry, that didn't work.", 2);
+                _computer.Announce(0, "status", "Command failed.");
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         });
@@ -171,8 +167,8 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         if (command.Split(':') is [var layer and ("armor" or "shield"), var pct])
         {
             var f = double.Parse(pct, System.Globalization.CultureInfo.InvariantCulture) / 100;
-            if (layer == "armor") _computer.FightAnchor(null, f, null, "pilot said armor " + pct);
-            else _computer.FightAnchor(f, null, null, "pilot said shield " + pct);
+            if (layer == "armor") _computer.FightAnchor(null, f, null, $"Armor set to {pct}%");
+            else _computer.FightAnchor(f, null, null, $"Shield set to {pct}%");
             return "Copy.";
         }
         switch (command)
@@ -221,19 +217,11 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "repeat":
                 return _computer.Recent(20).LastOrDefault(a => a.Priority >= 1 && a.Kind != "say")?.Text ?? "Nothing to repeat.";
             case "mute":
-                _computer.Configure(c => c.Voice = false);
-                _unmute?.Dispose();
-                _unmute = new System.Threading.Timer(_ =>
-                {
-                    try { _computer.Configure(c => c.Voice = true); }
-                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                }, null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
-                System.Media.SystemSounds.Hand.Play();
-                return null; // muted: nothing to say
+                _computer.MuteSpeechFor(TimeSpan.FromMinutes(10));
+                return null;
             case "unmute":
-                _unmute?.Dispose();
-                _computer.Configure(c => c.Voice = true);
-                return "Voice on.";
+                _computer.ResumeSpeech();
+                return "Speech resumed.";
             case "session":
                 if (session?.Current(now) is not { } cur) return "No session running.";
                 return PilotSession.Speak(cur, null).Replace("Session report. ", "So far: ");
@@ -285,8 +273,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
 
     public void Dispose()
     {
-        _computer.ConfigChanged -= Rebind;
-        _unmute?.Dispose();
+        _disposed = true;
         _engine?.Dispose();
         if (Handle != IntPtr.Zero)
         {

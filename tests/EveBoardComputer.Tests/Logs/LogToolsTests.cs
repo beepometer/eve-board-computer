@@ -23,12 +23,15 @@ public sealed class LogToolsTests : IDisposable
     private static string Now(int minutesAgo = 0) => DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
 
     private void WriteGamelog(string name, string listener, params string[] lines)
+        => WriteSession(name, listener, Now(60), lines);
+
+    private void WriteSession(string name, string listener, string started, params string[] lines)
     {
         var header = $"""
             ------------------------------------------------------------
               Gamelog
               Listener: {listener}
-              Session Started: {Now(60)}
+              Session Started: {started}
             ------------------------------------------------------------
             """;
         File.WriteAllText(Path.Combine(_root, "Gamelogs", name), header + "\n" + string.Join("\n", lines) + "\n", new UTF8Encoding(false));
@@ -59,6 +62,41 @@ public sealed class LogToolsTests : IDisposable
         Assert.Equal(1233, root.GetProperty("mined_units").GetProperty("Veldspar").GetInt64());
         Assert.Equal("Test Pilot", root.GetProperty("characters")[0].GetString());
         Assert.Contains("Clone State Omega", root.GetProperty("notable_messages")[0].GetString());
+    }
+
+    [Fact]
+    public async Task OverlappingGamelogs_UseEventTimeForLatestLineAndBountyRate()
+    {
+        var now = DateTime.UtcNow;
+        string At(int minutesAgo) => now.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
+        WriteSession("early.txt", "Pilot", At(80),
+            $"[ {At(70)} ] (bounty) 1,000 ISK added",
+            $"[ {At(10)} ] (combat) 42 to Latest Target - Hits");
+        WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (info) Older event");
+
+        using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, last: 1));
+        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("text").GetString());
+        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs));
+        Assert.Equal(now.AddMinutes(-10).Ticks / TimeSpan.TicksPerSecond,
+            summary.RootElement.GetProperty("to").GetDateTime().Ticks / TimeSpan.TicksPerSecond);
+        Assert.Equal(1000, summary.RootElement.GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
+    }
+
+    [Fact]
+    public async Task NamedGamelog_IgnoresImpossibleDatesInSummary()
+    {
+        const string file = "invalid-date.txt";
+        WriteGamelog(file, "Pilot",
+            "[ 2026.02.30 09:00:00 ] (bounty) 9,000 ISK added",
+            "[ 2026.03.01 09:00:00 ] (bounty) 1,000 ISK added",
+            "[ 2026.03.01 10:00:00 ] (combat) 42 to Target - Hits");
+
+        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs, file));
+        var result = summary.RootElement;
+        Assert.Equal(new DateTime(2026, 3, 1, 9, 0, 0, DateTimeKind.Utc), result.GetProperty("from").GetDateTime());
+        Assert.Equal(2, result.GetProperty("lines").GetInt32());
+        Assert.Equal(42, result.GetProperty("damage_dealt").GetProperty("Total").GetInt64());
+        Assert.Equal(1000, result.GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
     }
 
     [Fact]
@@ -127,6 +165,27 @@ public sealed class LogToolsTests : IDisposable
         Assert.Equal(4.0, root.GetProperty("sell").GetProperty("best_price").GetDouble());
         Assert.Equal(3.0, root.GetProperty("buy").GetProperty("best_price").GetDouble());
         Assert.Equal(25.0, root.GetProperty("spread_pct").GetDouble());
+    }
+
+    [Fact]
+    public async Task MarketExport_SkipsMalformedRows()
+    {
+        const string csv = """
+            price,volRemaining,typeID,range,minVolume,bid,stationID,solarSystemID,jumps,
+            4,500.0,34,32767,1,False,60003760,30000142,0,
+            3,500.0,34,-1,1,True,60003760,30000142,0,
+            1,500.0,34,-1,1,False,60003760,
+            1,500.0,34,-1,1,Sell,60003760,30000142,0,
+            0,500.0,34,-1,1,False,60003760,30000142,0,
+            NaN,500.0,34,-1,1,False,60003760,30000142,0,
+            Infinity,500.0,34,-1,1,False,60003760,30000142,0,
+            """;
+        File.WriteAllText(Path.Combine(_root, "Marketlogs", "test.txt"), csv);
+
+        using var summary = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, "test.txt"));
+        Assert.Equal(1, summary.RootElement.GetProperty("sell").GetProperty("orders").GetInt32());
+        Assert.Equal(1, summary.RootElement.GetProperty("buy").GetProperty("orders").GetInt32());
+        Assert.Equal(25, summary.RootElement.GetProperty("spread_pct").GetDouble());
     }
 
     [Theory]

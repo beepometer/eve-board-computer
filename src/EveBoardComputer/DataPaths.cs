@@ -9,8 +9,9 @@ namespace EveBoardComputer;
 public sealed class DataPathOptions
 {
     /// <param name="root">The data folder; null or blank = the default.</param>
-    public DataPathOptions(string? root = null)
-        => Root = string.IsNullOrWhiteSpace(root) ? DefaultRoot() : root;
+    /// <param name="contentRoot">Base directory for relative paths; defaults to the executable directory.</param>
+    public DataPathOptions(string? root = null, string? contentRoot = null)
+        => Root = Path.GetFullPath(string.IsNullOrWhiteSpace(root) ? DefaultRoot() : root, contentRoot ?? AppContext.BaseDirectory);
 
     public string Root { get; }
 

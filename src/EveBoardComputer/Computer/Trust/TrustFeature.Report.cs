@@ -4,7 +4,6 @@ namespace EveBoardComputer.Computer;
 public sealed partial class TrustFeature
 {
     private volatile TrustReport? _report;
-    private volatile Dictionary<string, int>? _demotions;
 
     /// <summary>The calibration now (rebuilt after each settled prediction).</summary>
     public TrustReport Report => _report ??= Calibration.Build(Ledger.Outcomes(), Now);
@@ -12,36 +11,19 @@ public sealed partial class TrustFeature
     private void OnSettled(PredictionOutcome o)
     {
         _report = null;
-        _demotions = null;
         DebriefSettled(o);
     }
 
     partial void DebriefSettled(PredictionOutcome o);
 
     /// <summary>The alert bus's wording hook: a demoted rule's hedge word one or two steps softer.</summary>
-    private string Wording(string rule, string speech)
+    private string Wording(string rule, double? confidence, string speech)
     {
-        var demotions = _demotions ??= Report.Demotions();
-        return demotions.TryGetValue(rule, out var steps) ? Calibration.Soften(speech, steps) : speech;
+        var band = PredictionRules.SpokenBand(rule, confidence);
+        return Report.WordingSteps.TryGetValue((rule, band), out var steps) ? Calibration.Soften(speech, steps) : speech;
     }
 
-    /// <summary>One line for the tray: the busiest hedge word's record, and what waits for the pilot.</summary>
-    public string SummaryLine()
-    {
-        var r = Report;
-        var band = r.Bands.OrderByDescending(b => b.Scored).FirstOrDefault();
-        var softened = r.Rules.Count(x => x is { Applied: true, Demotion: > 0 });
-        var proposals = Proposals().Count;
-        var parts = new List<string>
-        {
-            band is null ? $"Trust: nothing scored yet ({Ledger.Pending().Count} claims being checked)." : "Trust: " + band.Line
-        };
-        if (softened > 0) parts.Add($"{softened} rule{(softened == 1 ? "" : "s")} speaking more carefully.");
-        if (proposals > 0) parts.Add($"{proposals} proposed change{(proposals == 1 ? "" : "s")} waiting (phone: Trust).");
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>For the phone, the tray and Claude: calibration, proposals, debriefs, autopsies (see <paramref name="part"/>).</summary>
+    /// <summary>Calibration, proposals, debriefs, and autopsies (see <paramref name="part"/>).</summary>
     /// <param name="part">trust (calibration and proposals), debriefs, autopsies, or all.</param>
     public object Snapshot(string part = "all", int count = 10)
     {
@@ -80,15 +62,13 @@ public sealed partial class TrustFeature
                 at = o.Prediction.At, rule = o.Prediction.RuleId, band = o.Prediction.Band, said = o.Prediction.Text, outcome = o.Outcome, evidence = o.Evidence
             }).ToList(),
             reaction = ReactionSnapshot(),
-            proposals = Proposals().Select(p => new { id = p.Id, title = p.Title, why = p.Why, setting = p.Setting, from = p.From, to = p.To }).ToList(),
-            instructor = InstructorSnapshot()
+            proposals = Proposals().Select(p => new { id = p.Id, title = p.Title, why = p.Why, setting = p.Setting, from = p.From, to = p.To }).ToList()
         };
     }
 
     // Filled in by the debrief, autopsy and learning parts
     private partial object DebriefsSnapshot(int count);
     private partial object AutopsiesSnapshot(int count);
-    private partial object? InstructorSnapshot();
 
     /// <summary>A settings change the trust feature proposes; applied only when the pilot accepts it.</summary>
     public sealed record Proposal(string Id, string Title, string Why, string Setting, object? From, object To);

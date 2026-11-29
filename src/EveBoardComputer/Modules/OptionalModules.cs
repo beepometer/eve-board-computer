@@ -10,12 +10,12 @@ namespace EveBoardComputer.Modules;
 // modules compile against that small versioned assembly only, never against the app.
 
 /// <summary>
-/// One module's own collectible load context. It shares only the abstractions assembly (so the
+/// One module's own process-lifetime load context. It shares only the abstractions assembly (so the
 /// module's IOptionalModule is the app's) and .NET's own libraries with the app; anything else comes
 /// from the module's folder, whose DLLs the pilot approved together (<see cref="ModuleLoader.Scan()"/>).
 /// The app's own assembly and its private dependencies are never handed to a module.
 /// </summary>
-public sealed class ModuleLoadContext(string name, string folder) : AssemblyLoadContext("module:" + name, isCollectible: true)
+public sealed class ModuleLoadContext(string name, string folder) : AssemblyLoadContext("module:" + name)
 {
     /// <summary>The one app assembly modules share.</summary>
     public static readonly string SharedAssembly = typeof(IOptionalModule).Assembly.GetName().Name!;
@@ -51,8 +51,14 @@ public static class ModuleLoader
 {
     public static string Folder => Path.Combine(DataPaths.Root, "modules");
 
-    /// <summary>A running module and the load context it lives in (shared by the modules of one DLL).</summary>
-    public sealed record Loaded(IOptionalModule Module, string Path, ModuleLoadContext Context);
+    /// <summary>A loaded module and its task status.</summary>
+    public sealed class Loaded(IOptionalModule module, string path)
+    {
+        private volatile bool _running;
+        public IOptionalModule Module { get; } = module;
+        public string Path { get; } = path;
+        public bool Running { get => _running; internal set => _running = value; }
+    }
 
     /// <summary>A module DLL in the folder: its name, path and SHA-256 (hex; over all its folder's DLLs when it ships more than one).</summary>
     public sealed record Found(string Name, string Path, string Sha256);
@@ -103,10 +109,10 @@ public static class ModuleLoader
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
     }
 
-    /// <summary>Module types in an assembly (public, concrete, with a parameterless constructor).</summary>
+    /// <summary>Module types in an assembly (public, concrete, closed, with a parameterless constructor).</summary>
     internal static IEnumerable<IOptionalModule> FindIn(Assembly assembly)
         => assembly.GetExportedTypes()
-            .Where(t => typeof(IOptionalModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false } && t.GetConstructor(Type.EmptyTypes) is not null)
+            .Where(t => typeof(IOptionalModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false } && t.GetConstructor(Type.EmptyTypes) is not null)
             .Select(t => (IOptionalModule)Activator.CreateInstance(t)!)
             .ToList();
 
@@ -146,14 +152,12 @@ public static class ModuleLoader
                 if (Incompatible(assembly) is { } why)
                 {
                     failed.Add(new Failed(f, why));
-                    context.Unload();
                     continue;
                 }
-                var modules = FindIn(assembly).Select(m => new Loaded(m, f.Path, context)).ToList();
+                var modules = FindIn(assembly).Select(m => new Loaded(m, f.Path)).ToList();
                 if (modules.Count == 0)
                 {
                     failed.Add(new Failed(f, "it contains no public IOptionalModule class with a parameterless constructor"));
-                    context.Unload();
                     continue;
                 }
                 loaded.AddRange(modules);
@@ -163,7 +167,6 @@ public static class ModuleLoader
             {
                 logger.LogWarning(ex, "Optional module {Path} could not be loaded", f.Path);
                 failed.Add(new Failed(f, ex.Message));
-                context.Unload();
             }
         }
         return new Result(loaded, skipped, failed);

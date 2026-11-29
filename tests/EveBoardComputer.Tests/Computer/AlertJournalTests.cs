@@ -28,7 +28,7 @@ public sealed class AlertJournalTests : IDisposable
     [Fact]
     public void Raise_WritesTheTextLogAndOneStructuredLine()
     {
-        var bus = Bus(out var journal);
+        var bus = Bus(out var journal, new ComputerConfig { Voice = true });
         bus.Raise(2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots.", "Kill in your system, Amamake.",
             key: "kill:30002537", url: "https://zkillboard.com/kill/1/",
             facts: new AlertFacts("killfeed.kill", null, 30002537, "Vexor", new { killmail_id = 1, jumps = 0, attackers = 6 }));
@@ -46,6 +46,42 @@ public sealed class AlertJournalTests : IDisposable
         Assert.True(root.GetProperty("spoken").GetBoolean());
     }
 
+    private sealed class RecordingSpeech : ISpeechOutput
+    {
+        public List<SpeechArbiter.Item> Items { get; } = [];
+
+        public void Enqueue(SpeechArbiter.Item item) => Items.Add(item);
+    }
+
+    [Fact]
+    public void UrgentAlert_ReachesEveryWorkingDestinationWhenTheLogAndListenersThrow()
+    {
+        var options = new ComputerOptions { DataPath = _folder };
+        Directory.CreateDirectory(Path.Combine(_folder, AlertTextLog.FileName));
+        using var settings = new SettingsStore(null);
+        settings.Update(c => c.Voice = true);
+        var journal = new AlertJournal(_folder);
+        var speech = new RecordingSpeech();
+        var bus = new AlertBus(settings, options, speech, journal, [new AlertTextLog(options)]);
+        var live = new List<Alert>();
+        var push = new List<(Alert, string)>();
+        var lights = new List<(Alert, string)>();
+        bus.Raised += _ => throw new InvalidOperationException();
+        bus.Raised += live.Add;
+        bus.Urgent += (_, _) => throw new InvalidOperationException();
+        bus.Urgent += (alert, key) => push.Add((alert, key));
+        bus.Urgent += (alert, key) => lights.Add((alert, key));
+
+        var raised = bus.Raise(2, "kill", "Gate camp", key: "gate");
+
+        Assert.NotNull(raised);
+        Assert.Single(File.ReadAllLines(journal.Path!));
+        Assert.Equal(raised, Assert.Single(live));
+        Assert.Equal((raised, "gate"), Assert.Single(push));
+        Assert.Equal((raised, "gate"), Assert.Single(lights));
+        Assert.Equal("Gate camp", Assert.Single(speech.Items).Text);
+    }
+
     [Fact]
     public void Raise_WithoutFacts_UsesTheKindAsRule_AndSameTextIsNoSpeech()
     {
@@ -54,6 +90,42 @@ public sealed class AlertJournalTests : IDisposable
         Assert.Equal("status", alert.RuleId);
         Assert.Null(alert.Speech);
         Assert.Null(alert.Payload);
+    }
+
+    [Fact]
+    public void NoSpeech_LeavesTheJournalAndUrgentDeliveryIntact()
+    {
+        var config = new ComputerConfig { Voice = true, SpeakPriority = 2 };
+        config.Events["combat"] = new EventRule { Speak = false };
+        var bus = Bus(out var journal, config);
+        var visual = new List<Alert>();
+        var urgent = new List<Alert>();
+        bus.Raised += visual.Add;
+        bus.Urgent += (alert, _) => urgent.Add(alert);
+
+        var info = Assert.IsType<Alert>(bus.Raise(0, "system", "Jumped to Hek."));
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+
+        Assert.False(info.Spoken);
+        Assert.False(fight.Spoken);
+        Assert.Equal([info, fight], journal.Recent(10));
+        Assert.Equal([info, fight], visual);
+        Assert.Equal(fight, Assert.Single(urgent));
+    }
+
+    [Fact]
+    public void FreshSettings_KeepUrgentAndVisualDeliveryWithSpeechOff()
+    {
+        var bus = Bus(out var journal);
+        Alert? visual = null, urgent = null;
+        bus.Raised += alert => visual = alert;
+        bus.Urgent += (alert, _) => urgent = alert;
+
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+        Assert.False(fight.Spoken);
+        Assert.Equal(fight, Assert.Single(journal.Recent(10)));
+        Assert.Equal(fight, visual);
+        Assert.Equal(fight, urgent);
     }
 
     [Fact]

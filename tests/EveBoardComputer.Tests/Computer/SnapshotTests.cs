@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Tests.Computer.Replay;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -9,6 +10,55 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class SnapshotTests
 {
     private static readonly DateTime T0 = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task OverlappingRadiusUpdatesLeaveTheLatestWatchSet()
+    {
+        using var settings = new SettingsStore(null);
+        var pilot = new PilotTracker();
+        pilot.SetSde(ReplayEngine.Sde());
+        pilot.MoveTo(ReplayEngine.Nourvukaiken, settings.Current.Radius);
+        var readTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseTwo = new ManualResetEventSlim();
+        var savedTen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        settings.Changed += () =>
+        {
+            if (settings.Current.Radius == 10) savedTen.TrySetResult();
+            pilot.Resize(() =>
+            {
+                var radius = settings.Current.Radius;
+                if (radius == 2)
+                {
+                    readTwo.TrySetResult();
+                    releaseTwo.Wait();
+                }
+                return radius;
+            });
+        };
+
+        Task<ComputerConfig> UpdateRadius(int radius) => Task.Factory.StartNew(() => settings.Update(c => c.Radius = radius),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var first = UpdateRadius(2);
+        Task<ComputerConfig>? second = null;
+        var timeout = TimeSpan.FromSeconds(30);
+        try
+        {
+            await readTwo.Task.WaitAsync(timeout);
+            second = UpdateRadius(10);
+            await savedTen.Task.WaitAsync(timeout);
+        }
+        finally
+        {
+            releaseTwo.Set();
+            await first.WaitAsync(timeout);
+            if (second is not null) await second.WaitAsync(timeout);
+        }
+        var before = pilot.Now;
+        settings.Update(c => c.ChatIntel = !c.ChatIntel);
+        Assert.Same(before, pilot.Now);
+        Assert.Equal(10, before.Radius);
+        Assert.Equal(4, before.Near[ReplayEngine.Sujarento]);
+    }
 
     [Fact]
     public void PilotSession_Latest_FollowsEveryChange_AndStaysAsItWas()

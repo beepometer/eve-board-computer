@@ -17,13 +17,13 @@ public sealed class SpeechArbiterTests
     }
 
     [Fact]
-    public void Info_IsNeverSpoken_OnlyKeptForBriefings()
+    public void Info_IsNotQueued()
     {
         var a = new SpeechArbiter();
         a.Add(new("Jumped to Hek.", 0, "system", T0), -1);
 
         Assert.Empty(a.Take(T0.AddSeconds(5), inCombat: false));
-        Assert.Single(a.Digest(T0.AddMinutes(-1)));
+        Assert.Equal(0, a.Pending);
     }
 
     [Fact]
@@ -75,7 +75,6 @@ public sealed class SpeechArbiterTests
     [InlineData(1, "intel", 130, true)]
     [InlineData(1, "say", 50, false)]
     [InlineData(2, "say", 70, true)]      // Claude's "say" that waited for an engine to start
-    [InlineData(0, "system", 3600, false)] // info goes to the briefing digest whatever its age
     public void Stale_IsJudgedByWhenTheLineWasRaised(int priority, string kind, int ageSeconds, bool stale)
         => Assert.Equal(stale, SpeechArbiter.Stale(new(kind, priority, kind, T0), T0.AddSeconds(ageSeconds)));
 

@@ -1,4 +1,5 @@
 using EveBoardComputer.Modules;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -35,8 +36,10 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>Completes when this instance holds the engine mutex (the engine channel opens then).</summary>
     internal Task WhenActive => _activated.Task;
 
-    private Mutex? _mutex;
-    private volatile bool _active;
+    private const string MutexName = @"Local\EveBoardComputer";
+    private bool Active => Settings.Ownership.Active;
+    private CancellationToken _ownerStop;
+    private volatile string? _setupStatus;
     private DateTime _started;
 
     private readonly TimeProvider _time;
@@ -64,13 +67,25 @@ public sealed class BoardComputer : BackgroundService
         Scans = scans;
         _options = options;
         _setup = setup;
+        _setup.Updated += kind =>
+        {
+            if ((kind & (StaticDataKind.Sde | StaticDataKind.Wormholes)) != 0 && _setup.SdeInstalled && _setup.StaticsInstalled)
+                _setupStatus = null;
+        };
         _logger = logger;
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
+        _pilot.Resize(() => Settings.Current.Radius);
+        _pilot.CharacterChanged += () =>
+        {
+            Feature<RouteFeature>()?.Watch.Clear();
+            _gamelog.FightMission("", null);
+        };
         // Urgent alerts also go to the phone and the lights, but only from the active instance
         _bus.Urgent += (alert, key) =>
         {
-            if (_active) _voice.BeyondSpeakers(alert.Kind, alert.Text, key);
+            // Let a flash turn off normally even if shutdown begins during delivery.
+            Settings.Ownership.TryStart(_ => _voice.BeyondSpeakersAsync(alert.Kind, alert.Text, key), _logger);
         };
     }
 
@@ -80,13 +95,9 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
     public SettingsStore Settings { get; }
 
-    private int _radiusApplied = -1;
-
     private void OnSettingsChanged()
     {
-        var radius = Settings.Current.Radius;
-        if (radius != Interlocked.Exchange(ref _radiusApplied, radius))
-            _pilot.Resize(radius);
+        _pilot.Resize(() => Settings.Current.Radius);
         ConfigChanged?.Invoke();
     }
 
@@ -107,7 +118,8 @@ public sealed class BoardComputer : BackgroundService
         {
             if (_demo) return (true, "Demo Pilot", true, "Amamake", 1284, null);
             var fix = _pilot.Now;
-            return (_active, fix.Who?.Name, fix.Online, fix.SystemName, _killfeed.KillsSeen, _setup.Progress);
+            var setup = _setup.Progress ?? _setup.DownloadProblem ?? _setupStatus;
+            return (Active, fix.Who?.Name, fix.Online, fix.SystemName, _killfeed.KillsSeen, setup);
         }
     }
 
@@ -130,6 +142,7 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-17), 0, "system", "Jumped to Amamake (0.4): 14 ship kills in the last hour, busy low-sec hub."),
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
+            new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
             new(now.AddMinutes(-3), 2, "combat", "Warp scramble attempt from Hostile Pilot [Svipul]."),
         });
     }
@@ -145,14 +158,14 @@ public sealed class BoardComputer : BackgroundService
         var fix = _pilot.Now;
         return new
         {
-            running = _active,
-            note = _active ? null : "Another board computer (tray or --computer) is the active one, or startup failed; this one is passive.",
+            running = Active,
+            note = Active ? null : "Another board computer (tray or --computer) is the active one, or startup failed; this one is passive.",
             since = _started,
             character = fix.Who?.Name,
             online = fix.Online,
             system = fix.SystemName,
             systems_watched = fix.Near.Count,
-            radius = config.Radius,
+            radius = fix.Radius,
             voice = config.Voice,
             killfeed = config.Killfeed ? $"on ({_killfeed.KillsSeen} kills processed)" : "off",
             chat_intel = config.ChatIntel ? string.Join(", ", config.IntelChannels) : "off",
@@ -176,7 +189,10 @@ public sealed class BoardComputer : BackgroundService
 
     /// <summary>Raise an alert from outside the engine (clipboard intel in the tray app).</summary>
     public void Announce(int priority, string kind, string text, string? speech = null, AlertFacts? facts = null)
-        => _bus.Raise(priority, kind, text, speech, facts: facts);
+    {
+        using var owner = Settings.Ownership.TryEnter();
+        if (owner is not null) _bus.Raise(priority, kind, text, speech, facts: facts);
+    }
 
     /// <summary>The structured event journal (events.jsonl) the recent alerts are read from.</summary>
     public AlertJournal Journal => _bus.Journal;
@@ -184,15 +200,15 @@ public sealed class BoardComputer : BackgroundService
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null) => _voice.Say(text, priority, raisedAt);
 
+    internal void MuteSpeechFor(TimeSpan duration) => _voice.MuteFor(duration);
+    internal void ResumeSpeech() => _voice.ResumeSpeech();
+
     public string AlertLogPath => _bus.LogPath;
 
     internal Ambient Ambient => _voice.Ambient;
 
-    /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
-    public List<SpeechArbiter.Item> Digest(DateTime since) => _voice.Digest(since);
-
     /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
-    public static List<string> WindowsVoiceNames() => SpeechService.WindowsVoiceNames();
+    public List<string> WindowsVoiceNames() => Config.Voice ? SpeechService.WindowsVoiceNames() : [];
 
     public object Voices() => _voice.Voices();
 
@@ -219,6 +235,24 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>The followed pilot's state from the game log, an immutable copy (null before any log line).</summary>
     public PilotSession.Snapshot? Session => _gamelog.Session;
 
+    internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action) => _pilot.ForCharacter(characterId, action);
+
+    internal PilotNow PilotState(long? characterId) => ForCharacter(characterId, fix =>
+    {
+        var s = _gamelog.SessionFor(fix.Who?.CharacterId);
+        var now = Now;
+        return new PilotNow(
+            fix.Who?.Name,
+            s?.State.ToString(),
+            s?.System ?? fix.SystemName,
+            s?.Station,
+            s?.Autopilot,
+            s?.InCombat(now),
+            s is null || s.LastLine == default ? null : s.LastLine,
+            s?.Current(now),
+            fix.Who?.CharacterId);
+    });
+
     /// <summary>The live fight rebuilt from the combat log (its writer is the log loop; readers take <see cref="FightNow"/>).</summary>
     public FightState Fight => _gamelog.Fight;
 
@@ -236,7 +270,7 @@ public sealed class BoardComputer : BackgroundService
     public object FightSnapshot() => _gamelog.FightSnapshot();
 
     /// <summary>The fight snapshot as JSON, built at most about once a second and shared by every live web stream.</summary>
-    public string SharedFightJson() => _gamelog.SharedFightJson();
+    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle) => _gamelog.SharedFightSnapshot(includeIdle);
 
     /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
     internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => GameLogFeature.FightSnapshotStale(builtAt, now);
@@ -247,7 +281,7 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>For tools: the briefing for the followed (or given) character.</summary>
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken stop) => _briefing.BriefingAsync(characterId, stop);
 
-    /// <summary>Optional modules running in this instance (only an engine host loads them).</summary>
+    /// <summary>Optional modules loaded in this instance and their task status.</summary>
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules.Modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
@@ -255,83 +289,78 @@ public sealed class BoardComputer : BackgroundService
 
     // ---- main loop ----
 
+    // The host must wait for writes already admitted, even after its usual shutdown timeout.
+    public override Task StopAsync(CancellationToken cancellationToken) => base.StopAsync(CancellationToken.None);
+
     protected override async Task ExecuteAsync(CancellationToken stop)
     {
-        // One speaking instance per Windows session; passive instances take over when it exits.
-        // The mutex is owned by a dedicated thread, because mutexes belong to the thread that acquired them.
-        var acquired = new TaskCompletionSource();
-        var owner = new Thread(() =>
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stop, _lifetime?.ApplicationStopping ?? default);
+        try
         {
-            _mutex = new Mutex(false, @"Local\EveBoardComputer");
-            while (!stop.IsCancellationRequested)
+            var acquired = await Settings.Ownership.RunAsync(MutexName,
+                _options.ExitIfPassive ? TimeSpan.FromSeconds(5) : Timeout.InfiniteTimeSpan,
+                Settings.LoadForOwner, RunOwnedAsync, stopping.Token,
+                _options.Host == "tray" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct) : null);
+            if (!acquired && !stopping.IsCancellationRequested)
             {
-                try
-                {
-                    if (_mutex.WaitOne(TimeSpan.FromSeconds(_options.ExitIfPassive ? 5 : 15))) break;
-                }
-                catch (AbandonedMutexException) { break; } // previous owner died; we own it now
-                if (_options.ExitIfPassive)
-                {
-                    // Started on demand by Claude's process, but another engine host is already running: not needed
-                    _logger.LogInformation("Board computer: another engine host is active; exiting");
-                    acquired.TrySetCanceled();
-                    _lifetime?.StopApplication();
-                    return;
-                }
+                _logger.LogInformation("Board computer: another engine host is active; exiting");
+                _lifetime?.StopApplication();
             }
-            if (stop.IsCancellationRequested) { acquired.TrySetCanceled(); return; }
-            acquired.TrySetResult();
-            stop.WaitHandle.WaitOne();
-            try { _mutex.ReleaseMutex(); } catch (ApplicationException) { /* not owned */ }
-        }) { IsBackground = true, Name = "board-computer-mutex" };
-        owner.Start();
-        try { await acquired.Task.WaitAsync(stop); }
-        catch (OperationCanceledException) { return; }
-        _active = true;
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        finally { _activated.TrySetCanceled(stopping.Token); }
+    }
+
+    internal async Task RunChannelAsync(Func<CancellationToken, Task> serve, CancellationToken stop)
+    {
+        try
+        {
+            await WhenActive.WaitAsync(stop);
+            using var owner = Settings.Ownership.TryEnter();
+            if (owner is null) return;
+            using var stopped = CancellationTokenSource.CreateLinkedTokenSource(stop, _ownerStop);
+            await serve(stopped.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested || _ownerStop.IsCancellationRequested || WhenActive.IsCanceled) { }
+    }
+
+    private async Task RunOwnedAsync(CancellationToken stop)
+    {
+        _ownerStop = stop;
         _started = Now;
+        OnSettingsChanged();
         _logger.LogInformation("Board computer: active");
+        if (OperatingSystem.IsWindows()) _voice.Ambient.RestoreAfterCrash();
         _activated.TrySetResult();
 
-        // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
+        // Check installed data before the features start, including archives that exist but cannot be rebuilt.
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
+            _setupStatus = "Downloading EVE data (~100 MB)…";
+        try
         {
-            if (!_setup.SdeInstalled)
-                _bus.Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
-                    "First start. Downloading EVE static data.", facts: new AlertFacts("setup.download"));
-            try { await _setup.EnsureRequiredAsync(stop); }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-            {
-                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.", facts: new AlertFacts("setup.failed"));
-            }
+            await _setup.EnsureRequiredAsync(stop);
+            _setupStatus = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Static data download failed");
+            _setupStatus = "Download failed. Retry in Data";
         }
 
         // Retried every minute by the position feature when it fails (e.g. after "Update static data" in the tray)
         await _position.LoadSdeAsync(stop);
 
-        var config = Settings.Current;
-        // Monthly danger baseline from CCP's economic report (background; ~70 MB download, ~2 MB kept)
-        if (config.DangerBaseline)
-            _ = Task.Run(async () =>
-            {
-                try { await _setup.RefreshDangerBaselineAsync(stop); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
-                {
-                    _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
-                }
-            }, stop);
+        var baseline = Settings.Current.DangerBaseline ? RefreshBaselineAsync(stop) : Task.CompletedTask;
+        await Task.WhenAll(_features.Select(f => Guard(f.Name, f.RunAsync, stop)).Append(baseline));
+    }
 
-        // A Piper voice downloaded from another revision crashes the pinned Piper: fetch the pinned one (background)
-        if (config.VoiceEngine == "piper" && config.PiperPath is null)
-            _ = Task.Run(async () =>
-            {
-                try { await _setup.RepairVoiceAsync(config.PiperVoice, stop); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
-                {
-                    _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
-                }
-            }, stop);
-
-        await Task.WhenAll(_features.Select(f => Guard(f.Name, f.RunAsync, stop)));
+    private async Task RefreshBaselineAsync(CancellationToken stop)
+    {
+        try { await _setup.RefreshDangerBaselineAsync(stop); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TimeoutException or TaskCanceledException)
+        {
+            _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
+        }
     }
 
     /// <summary>Keep a loop alive: log and restart it after unexpected errors.</summary>

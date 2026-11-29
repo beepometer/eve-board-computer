@@ -34,7 +34,10 @@ public static class DuelService
     /// <param name="TheirSkill">The skill multiplier used for them (null: unknown age, drawn from 0.85/0.95/1.0).</param>
     public sealed record Result(string Pilot, string Ship, List<Candidate> Fits, string Verdict, string Spoken,
         double PWin = 0.5, double PWinLow = 0.5, double PWinHigh = 0.5, double PWinDuel = 0.5,
-        DuelModel.Bait? Bait = null, double? TheirSkill = null, int? TheirAgeDays = null);
+        DuelModel.Bait? Bait = null, double? TheirSkill = null, int? TheirAgeDays = null)
+    {
+        internal long? OpponentId { get; init; }
+    }
 
     /// <summary>What the caller knows of the fight: other players shooting you, Local, what they hit you with.</summary>
     public sealed record Context(int OthersInFight = 0, IReadOnlyList<string>? Local = null, DuelModel.Observed? Seen = null);
@@ -77,24 +80,22 @@ public static class DuelService
         var theirSkill = DuelModel.SkillFromAge(ageDays);
 
         // Their fits: their own losses of this hull first, then anyone's
-        var losses = new List<(ZkillKill Kill, string Source)>();
-        if (pilotId is { } pid)
-            losses.AddRange((await zkill.LossesAsync($"characterID/{pid}/shipTypeID/{hull}", ct)).Take(count).Select(k => (k, OwnLoss)));
-        if (losses.Count < count)
-            losses.AddRange((await zkill.LossesAsync($"shipTypeID/{hull}", ct)).Take(count - losses.Count).Select(k => (k, "recent loss of this hull")));
+        var personal = pilotId is { } pid
+            ? await zkill.LossesAsync($"characterID/{pid}/shipTypeID/{hull}", ct)
+            : [];
+        var losses = await SampleLossesAsync(personal, () => zkill.LossesAsync($"shipTypeID/{hull}", ct),
+            (id, hash) => gameplay.GetKillmailAsync(id, hash, ct), hull, count);
         if (losses.Count == 0)
-            throw new ArgumentException($"No recent {ship} losses on zKillboard to learn a fit from.");
+            throw new ArgumentException($"No usable recent {ship} losses on zKillboard.");
 
         var who = me.ResolveCharacter(character);
         var mine = await StatsAsync(fits, "current", "mine", who.Name, null, ct);
         var (myScram, myWeb) = await MyTackleAsync(me, who, sde, ct);
         var candidates = new List<Candidate>();
         var priors = new List<DuelModel.Prior>();
-        foreach (var (kill, source) in losses)
+        foreach (var (km, source) in losses)
         {
-            if (kill.Zkb?.Hash is not { } hash || await gameplay.GetKillmailAsync(kill.KillmailId, hash, ct) is not { Victim: { } victim } km)
-                continue;
-            var eft = EftFromKillmail(victim, sde);
+            var eft = EftFromKillmail(km.Victim!, sde);
             // Each side's tank against the other's actual damage mix
             var theirsRaw = await StatsAsync(fits, eft, "all5", who.Name, Mix(mine), ct);
             var mineVs = await StatsAsync(fits, "current", "mine", who.Name, Mix(theirsRaw), ct);
@@ -121,16 +122,44 @@ public static class DuelService
             });
             priors.Add(new DuelModel.Prior(themShip, meShip, weight));
         }
-        if (candidates.Count == 0)
-            throw new ArgumentException("Could not read their fits from the killmails.");
-
         var odds = DuelModel.Simulate(priors, theirSkill);
         candidates = candidates.Select((c, i) => WithOdds(c, odds.PerCandidate[i])).ToList();
         var bait = await BaitAsync(chars, search, gameplay, zkill, pilotId, info, context, ct);
         var (verdict, spoken) = Summarize(candidates, odds, bait);
         return new Result(pilot ?? "(any pilot)", sde.Types[hull].Name, candidates, verdict, spoken,
             Math.Round(odds.PWin * bait.Penalty, 3), Math.Round(odds.Low * bait.Penalty, 3), Math.Round(odds.High * bait.Penalty, 3),
-            Math.Round(odds.PWin, 3), bait, theirSkill, ageDays);
+            Math.Round(odds.PWin, 3), bait, theirSkill, ageDays) { OpponentId = pilotId };
+    }
+
+    internal static async Task<List<(Killmail Mail, string Source)>> SampleLossesAsync(
+        IReadOnlyList<ZkillKill> personal, Func<Task<List<ZkillKill>>> publicLosses,
+        Func<long, string, Task<Killmail?>> fetch, long shipTypeId, int count)
+    {
+        var personalIds = personal.Select(k => k.KillmailId).ToHashSet();
+        var included = new HashSet<long>();
+        var attempted = new HashSet<(long, string)>();
+        var sample = new List<(Killmail, string)>();
+
+        async Task AddAsync(IEnumerable<ZkillKill> losses)
+        {
+            foreach (var kill in losses)
+            {
+                if (sample.Count >= count) break;
+                if (included.Contains(kill.KillmailId) || kill.Zkb?.Hash is not { Length: > 0 } hash
+                    || !attempted.Add((kill.KillmailId, hash))) continue;
+                Killmail? mail;
+                try { mail = await fetch(kill.KillmailId, hash); }
+                catch (Esi.EsiApiException) { continue; }
+                if (mail?.Victim?.ShipTypeId != shipTypeId) continue;
+                included.Add(kill.KillmailId);
+                sample.Add((mail, personalIds.Contains(kill.KillmailId) ? OwnLoss : "recent loss of this hull"));
+            }
+        }
+
+        await AddAsync(personal);
+        if (sample.Count < count)
+            await AddAsync(await publicLosses());
+        return sample;
     }
 
     /// <summary>

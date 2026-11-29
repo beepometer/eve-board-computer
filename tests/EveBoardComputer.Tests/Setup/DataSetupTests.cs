@@ -1,0 +1,243 @@
+using System.IO.Compression;
+using System.IO.Pipelines;
+using System.Net;
+using System.Security.Cryptography;
+using EveBoardComputer.Dogma;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Setup;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace EveBoardComputer.Tests.Setup;
+
+public sealed class DataSetupTests : IDisposable
+{
+    private readonly DataPathOptions _paths = new(Path.Combine(Path.GetTempPath(), "evebc-setup-" + Guid.NewGuid().ToString("N")));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_paths.Root)) Directory.Delete(_paths.Root, true);
+    }
+
+    [Theory]
+    [InlineData("invalid zip")]
+    [InlineData("missing table")]
+    [InlineData("invalid row")]
+    public async Task FailedSdeUpdateKeepsInstalledArchiveAndBothCaches(string problem)
+    {
+        var sde = NewSde();
+        var valid = SdeZip(41);
+        var content = valid;
+        var setup = NewSetup(sde, (_, _) => Task.FromResult(Response(content)));
+        var updates = new List<StaticDataKind>();
+        setup.Updated += updates.Add;
+        await setup.DownloadSdeAsync(default);
+        var original = await sde.GetAsync();
+
+        var files = Directory.GetFiles(_paths.Sde).ToDictionary(path => path, File.ReadAllBytes);
+        Assert.Equal(3, files.Count);
+        content = problem switch
+        {
+            "missing table" => SdeZip(42, omit: "dogmaEffects"),
+            "invalid row" => SdeZip(42, dogma: """{"_key":587,"dogmaAttributes":"wrong"}"""),
+            _ => "not a zip"u8.ToArray()
+        };
+        await Assert.ThrowsAsync<InvalidDataException>(() => setup.DownloadSdeAsync(default));
+
+        Assert.Equal([StaticDataKind.Sde], updates);
+        Assert.Same(original, await sde.GetAsync());
+        Assert.Equal(41, original.Build);
+        Assert.Equal(3, Directory.GetFiles(_paths.Sde).Length);
+        foreach (var (path, bytes) in files) Assert.Equal(bytes, File.ReadAllBytes(path));
+        var restarted = await NewSde().GetAsync();
+        Assert.Equal(41, restarted.Build);
+        Assert.Equal("Rifter", restarted.Types[587].Name);
+        Assert.False(restarted.ToolsLoaded);
+        Assert.Equal("Test division", restarted.Divisions[1]);
+        Assert.Equal(restarted.Source, restarted.Tools.Source);
+
+        var old = await NewSde().GetAsync();
+        Assert.False(old.ToolsLoaded);
+        content = SdeZip(42);
+        await setup.DownloadSdeAsync(default);
+        var current = await sde.GetAsync();
+        Assert.Equal(42, current.Build);
+        Assert.Equal(42, (await NewSde().GetAsync()).Build);
+        Assert.NotEqual(current.Source, old.Source);
+        Assert.Equal(old.Source, old.Tools.Source);
+        Assert.Equal("Test division", old.Divisions[1]);
+    }
+
+    [Fact]
+    public async Task RequiredSetupReplacesAnUnusableArchiveAtStartup()
+    {
+        Directory.CreateDirectory(_paths.Sde);
+        Directory.CreateDirectory(_paths.Wormholes);
+        File.WriteAllText(Path.Combine(_paths.Wormholes, "system_static.csv"), "");
+        foreach (var file in WormholeData.Files) File.WriteAllText(Path.Combine(_paths.Wormholes, file), "");
+        var sde = NewSde();
+        File.WriteAllBytes(sde.ZipPath, SdeZip(41, dogma: """{"_key":587,"dogmaAttributes":false}"""));
+        var calls = 0;
+        var setup = NewSetup(sde, (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(Response(SdeZip(42)));
+        });
+
+        await setup.EnsureRequiredAsync(default);
+
+        Assert.Equal(1, calls);
+        Assert.True(setup.SdeInstalled);
+        Assert.Equal(42, (await sde.GetAsync()).Build);
+    }
+
+    [Fact]
+    public async Task DogmaDataIsUsableWhenACacheReaderPreventsReplacement()
+    {
+        var sde = NewSde();
+        var archive = SdeZip(42, dogma: """{"_key":587,"dogmaAttributes":[{"attributeID":9,"value":350}]}""");
+        var setup = NewSetup(sde, (_, _) => Task.FromResult(Response(archive)));
+        await setup.DownloadSdeAsync(default);
+        var core = await sde.GetCurrentAsync(default);
+        var cache = Path.Combine(_paths.Sde, "sde-dogma.json.gz");
+        File.WriteAllText(cache, "invalid cache");
+
+        using (File.Open(cache, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+            Assert.Equal(350d, (await dogma.GetAsync(core, default)).TypeAttributes[587][9]);
+            Assert.Equal("invalid cache", File.ReadAllText(cache));
+        }
+        Assert.Empty(Directory.GetFiles(_paths.Sde, "sde-dogma*.tmp"));
+    }
+
+    [Fact]
+    public async Task StalledDownloadBodyTimesOutAndReleasesSetupForRetry()
+    {
+        var pipe = new Pipe();
+        var calls = 0;
+        var sde = NewSde();
+        var setup = NewSetup(sde, (_, _) =>
+        {
+            if (++calls == 1)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) });
+            return Task.FromResult(Response(SdeZip(42)));
+        }, TimeSpan.FromMilliseconds(150));
+        var testTimeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(
+                () => setup.DownloadSdeAsync(CancellationToken.None).WaitAsync(testTimeout));
+            Assert.Contains("Download stalled for CCP static data", error.Message);
+            Assert.Equal(error.Message, setup.DownloadProblem);
+            Assert.Null(setup.Progress);
+            Assert.Empty(Directory.GetFiles(_paths.Sde));
+
+            await setup.DownloadSdeAsync(CancellationToken.None).WaitAsync(testTimeout);
+            Assert.Equal(2, calls);
+            Assert.Null(setup.DownloadProblem);
+            Assert.Equal(42, (await sde.GetAsync()).Build);
+        }
+        finally { await pipe.Writer.CompleteAsync(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VoiceRepairRejectsAndReplacesEitherTruncatedFile(bool truncateConfig)
+    {
+        const string voice = "test-voice";
+        var modelData = "verified ONNX model"u8.ToArray();
+        var configData = """{"voice":"test"}"""u8.ToArray();
+        var pins = new DataSetup.PiperVoiceFiles("test/", Hash(modelData), Hash(configData));
+        var voicesFolder = Path.Combine(_paths.Piper, "voices");
+        Directory.CreateDirectory(voicesFolder);
+        Directory.CreateDirectory(Path.Combine(_paths.Piper, "piper"));
+        File.WriteAllText(Path.Combine(_paths.Piper, "piper", "piper.exe"), "");
+        var model = Path.Combine(voicesFolder, voice + ".onnx");
+        var config = model + ".json";
+        File.WriteAllBytes(model, modelData);
+        File.WriteAllBytes(config, configData);
+        Assert.True(DataSetup.VoiceCurrent(_paths.Piper, voice, pins)); // prime cached verification
+        File.WriteAllText(truncateConfig ? config : model, "x");
+        Assert.False(DataSetup.VoiceCurrent(_paths.Piper, voice, pins));
+
+        var files = new List<string>();
+        var setup = NewSetup(NewSde(), (request, _) =>
+        {
+            var file = request.RequestUri!.AbsolutePath;
+            files.Add(Path.GetFileName(file));
+            return Task.FromResult(Response(file.EndsWith(".json", StringComparison.Ordinal) ? configData : modelData));
+        });
+        Assert.True(await setup.RepairVoiceAsync(voice, pins, default));
+        Assert.Equal([voice + ".onnx", voice + ".onnx.json"], files);
+        Assert.Equal(modelData, File.ReadAllBytes(model));
+        Assert.Equal(configData, File.ReadAllBytes(config));
+        Assert.True(DataSetup.VoiceCurrent(_paths.Piper, voice, pins));
+        Assert.False(await setup.RepairVoiceAsync(voice, pins, default));
+
+        static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+    }
+
+    private SdeService NewSde() => new(new SdeOptions { Path = _paths.Sde }, NullLogger<SdeService>.Instance);
+
+    private DataSetup NewSetup(SdeService sde, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
+        TimeSpan? bodyTimeout = null)
+        => new(sde, new Factory(new Handler(send)), NullLogger<DataSetup>.Instance, paths: _paths)
+        {
+            BodyInactivityTimeout = bodyTimeout ?? TimeSpan.FromSeconds(30)
+        };
+
+    private static HttpResponseMessage Response(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+
+    private static byte[] SdeZip(int build, string? omit = null, string? dogma = null)
+    {
+        var rows = new Dictionary<string, string>
+        {
+            ["_sde"] = $$"""{"buildNumber":{{build}}}""",
+            ["categories"] = """{"_key":6,"name":"Ship"}""",
+            ["groups"] = """{"_key":25,"name":"Frigate","categoryID":6}""",
+            ["types"] = """{"_key":587,"name":"Rifter","groupID":25,"published":true}""",
+            ["typeDogma"] = dogma ?? "",
+            ["dogmaAttributes"] = "",
+            ["dogmaEffects"] = "",
+            ["cloneGrades"] = "",
+            ["mapRegions"] = "",
+            ["mapConstellations"] = "",
+            ["mapSolarSystems"] = """{"_key":30000142,"name":"Jita"}""",
+            ["mapStargates"] = "",
+            ["npcStations"] = "",
+            ["npcCorporations"] = "",
+            ["npcCorporationDivisions"] = """{"_key":1,"name":"Test division"}""",
+            ["agentTypes"] = "",
+            ["typeLists"] = "",
+            ["dungeons"] = "",
+            ["missions"] = "",
+            ["typeMaterials"] = "",
+            ["blueprints"] = "",
+            ["certificates"] = "",
+            ["masteries"] = "",
+            ["npcCharacters"] = "",
+            ["epicArcs"] = ""
+        };
+        using var data = new MemoryStream();
+        using (var zip = new ZipArchive(data, ZipArchiveMode.Create, leaveOpen: true))
+            foreach (var (table, row) in rows)
+            {
+                if (table == omit) continue;
+                using var writer = new StreamWriter(zip.CreateEntry(table + ".jsonl").Open());
+                writer.WriteLine(row);
+            }
+        return data.ToArray();
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => send(request, cancellationToken);
+    }
+
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+}

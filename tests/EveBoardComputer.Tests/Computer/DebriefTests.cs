@@ -28,11 +28,11 @@ public sealed class DebriefTests
             Call(41, "fight.leave", "Leave now: your tank will not hold long enough to warp later.", "Warp out now."),
         };
         var d = DebriefBuilder.Build("x", T0, T0.AddSeconds(52), "Myrmidon", "Kedama", 18240, 26410, samples, calls,
-            left: true, how: "warped out (inferred: the hits stopped while losing)", leftAt: T0.AddSeconds(52));
+            left: true, how: "jumped out", leftAt: T0.AddSeconds(52));
 
         Assert.Equal(("armor about 22%", 0.22), (d.ClosestCall, d.LowestPct));
         Assert.Equal(("followed", "you switched in 6 s"), (d.Calls[0].Outcome, d.Calls[0].Why));
-        Assert.Equal(("pending", "you warped out 22 s after it"), (d.Calls[1].Outcome, d.Calls[1].Why));
+        Assert.Equal(("pending", "you jumped out 22 s after it"), (d.Calls[1].Outcome, d.Calls[1].Why));
         Assert.NotNull(d.Calls[1].PredictionId);
         // 22 s after "Losing" with a 9 s exit: start aligning at the first call
         Assert.Equal("You left 22 s after “Losing. Plan exit.”; getting out takes about 9 s. Start aligning at the first call.", d.Change[0]);

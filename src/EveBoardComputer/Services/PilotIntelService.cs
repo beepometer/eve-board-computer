@@ -88,7 +88,7 @@ public sealed class PilotIntelService(SearchService search, CharacterService cha
                 r.Apply(stats, sde);
                 detailed++;
             }
-            catch (HttpRequestException) { /* zKill unavailable for this pilot */ }
+            catch (Exception ex) when (ex is HttpRequestException or ZkillBusyException) { /* zKill unavailable for this pilot */ }
             if (detailed <= 15)
                 await EveKillIntelAsync(httpFactory, r, ct);
             try

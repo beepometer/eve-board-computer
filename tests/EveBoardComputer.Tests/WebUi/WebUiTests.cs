@@ -1,28 +1,39 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Services;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace EveBoardComputer.Tests.WebUi;
 
 public sealed class WebUiTests
 {
-    private static readonly HashSet<Type> Services =
-    [
-        typeof(CharacterDataService), typeof(MarketService), typeof(UniverseService), typeof(EveBoardComputer.Sde.SdeService), typeof(ContractService),
-        typeof(IHttpClientFactory), typeof(EveBoardComputer.Dogma.DogmaService), typeof(BoardComputer), typeof(EveBoardComputer.Sde.SdeTables), typeof(EveBoardComputer.Esi.EsiClient)
-    ];
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t ")]
+    public async Task TrackMission_RejectsABlankNameBeforeCallingTheService(string? name)
+    {
+        var result = await WebUiEndpoints.TrackMissionAsync(new(name, 4, null), null!, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+    }
 
     [Fact]
-    public void Tools_SendingThingsInThePilotsNameAreNeverOffered()
+    public void Tools_OnlyDedicatedWorkflowsAreOffered()
     {
-        var tools = ToolInvoker.Discover(t => Services.Contains(t) || t.Namespace?.StartsWith("EveBoardComputer") == true && t.IsClass && !t.IsAbstract && t != typeof(string));
-        Assert.Contains(tools, t => t.Name == "eve_contract_deals");
-        Assert.DoesNotContain(tools, t => t.Name is "eve_send_mail" or "eve_set_contact" or "eve_fleet" or "eve_auth_logout" or "eve_computer");
-        Assert.True(tools.Single(t => t.Name == "eve_set_destination").Action);
-        Assert.False(tools.Single(t => t.Name == "eve_price_check").Action);
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
+        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false).AddWebUi();
+        using var services = builder.Services.BuildServiceProvider();
+        var tools = ToolInvoker.Discover(services.GetRequiredService<IServiceProviderIsService>().IsService);
+        Assert.Equal(new[]
+        {
+            "eve_briefing", "eve_contract_deals", "eve_dscan", "eve_history", "eve_hot_systems", "eve_intel_pilots",
+            "eve_me_industry", "eve_me_orders", "eve_me_overview", "eve_me_planets", "eve_me_ships", "eve_me_skills",
+            "eve_me_wallet", "eve_open_window", "eve_opportunities", "eve_route_danger"
+        }, tools.Select(t => t.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("eve_open_window", Assert.Single(tools, t => t.Action).Name);
     }
 
     [Theory]
@@ -40,22 +51,31 @@ public sealed class WebUiTests
     [Fact]
     public void Settings_OnlyTheAllowlistIsChangedFromThePage()
     {
-        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine" };
+        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine", Voice = false };
+        c.Events["kill"] = new EventRule { Speak = false };
         WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
-            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "silent"},
+            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "notable", "kill": "urgent",
+             "instructor": "notable", "combat": "silent", "session": "briefing"},
              "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
-             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "something", "Nope": 1}
+             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "piper", "Voice": true, "ReactionSeconds": 6, "Nope": 1}
             """)!.AsObject());
         Assert.Equal(30, c.Radius);                       // clamped
         Assert.Equal(["a", "b"], c.IntelChannels);
-        Assert.Equal("silent", EventRule.ModeOf(c.Events["market"]));
+        Assert.Equal("notable", EventRule.ModeOf(c.Events["market"]));
+        Assert.Equal("urgent", EventRule.ModeOf(c.Events["kill"]));
+        Assert.False(c.Events["kill"].Speak);
+        Assert.False(c.Events.ContainsKey("instructor"));
+        Assert.False(c.Events.ContainsKey("combat"));
+        Assert.False(c.Events.ContainsKey("session"));
         Assert.Null(c.PiperPath);                         // never from the web
         Assert.False(c.OptionalModules);
         Assert.Equal("https://ntfy.sh/mine", c.PushUrl);
         Assert.Null(c.HueBridge);
         Assert.Equal("secret", c.HueKey);
         Assert.Equal("windows", c.VoiceEngine);
-        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
+        Assert.False(c.Voice);
+        Assert.Null(c.ReactionSeconds);
+        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "default"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }
 

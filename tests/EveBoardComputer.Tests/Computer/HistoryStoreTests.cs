@@ -1,6 +1,7 @@
 using System.Text;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -18,6 +19,54 @@ public sealed class HistoryStoreTests : IDisposable
     private string FileOf(string name) => Directory.GetFiles(_dir, name, SearchOption.AllDirectories).Single();
     private static Snapshot Snap(DateTime t, long id = 1, double wallet = 1) => new(t, id, wallet, 1000, 0, 50, 30002187, 587);
     private static WalletJournalEntry Entry(long id) => new() { Id = id, Date = DateTime.UtcNow, RefType = "bounty_prizes", Amount = id };
+
+    [Fact]
+    public async Task ConcurrentStores_AppendEachJournalIdOnce()
+    {
+        var first = NewStore();
+        var second = NewStore();
+        var entry = Entry(1);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<int> Merge(HistoryStore store)
+        {
+            await start.Task;
+            return store.MergeJournal(1, [entry]);
+        }
+
+        var tasks = new[] { Merge(first), Merge(second) };
+        start.SetResult();
+        Assert.Equal(1, (await Task.WhenAll(tasks)).Sum());
+        Assert.Single(File.ReadLines(FileOf("1-journal.jsonl")));
+    }
+
+    [Fact]
+    public void Journal_DuplicateRowsContributeOnceToTotals()
+    {
+        var store = NewStore();
+        var bounty = Entry(1);
+        bounty.Amount = 10_000_000;
+        store.MergeJournal(1, [bounty]);
+        var path = FileOf("1-journal.jsonl");
+        File.AppendAllText(path, File.ReadAllText(path));
+
+        Assert.Equal(10_000_000d, store.Journal(1).Sum(j => j.Amount ?? 0));
+    }
+
+    [Fact]
+    public void NetWorthTrend_UsesOnlyCompleteSnapshots()
+    {
+        var complete = Snap(DateTime.UtcNow.AddDays(-3), wallet: 100_000_000) with { AssetValue = 900_000_000 };
+        var walletOnly = complete with { Time = complete.Time.AddDays(1), AssetValue = null };
+        var assetsOnly = complete with { Time = complete.Time.AddDays(2), Wallet = null };
+        var cappedAssets = complete with { Time = complete.Time.AddDays(3), AssetValue = 50, AssetsIncomplete = true };
+
+        Assert.Equal(100_000_000d, walletOnly.Wallet);
+        Assert.Equal(900_000_000d, assetsOnly.AssetValue);
+        Assert.All(new[] { walletOnly, assetsOnly, cappedAssets }, s => Assert.Null(s.NetWorth));
+        Assert.Null(HistoryTools.NetWorthTrend([complete, walletOnly, assetsOnly, cappedAssets]).Change);
+        Assert.Equal(25d, HistoryTools.NetWorthTrend([complete, walletOnly, assetsOnly,
+            complete with { Time = complete.Time.AddDays(3), Wallet = 100_000_025 }]).Change);
+    }
 
     [Theory]
     [InlineData(4)]

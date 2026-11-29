@@ -14,6 +14,15 @@ internal static partial class Eft
 
     private const int ChargeCategory = 8;
 
+    private static readonly (string Family, string Marker)[] SlotFamilies =
+    [
+        ("LoSlot", "[Empty Low slot]"), ("MedSlot", "[Empty Med slot]"), ("HiSlot", "[Empty High slot]"),
+        ("RigSlot", "[Empty Rig slot]"), ("SubSystemSlot", "[Empty Subsystem slot]")
+    ];
+
+    internal static string? EmptySlotFamily(string line)
+        => SlotFamilies.FirstOrDefault(s => s.Marker.Equals(line, StringComparison.OrdinalIgnoreCase)).Family;
+
     public static string Format(string shipTypeName, string fitName, IEnumerable<FitItem> items,
         IReadOnlyDictionary<long, Services.CharacterDataService.TypeMeta> types)
     {
@@ -24,18 +33,22 @@ internal static partial class Eft
         var sb = new StringBuilder();
         sb.Append('[').Append(shipTypeName).Append(", ").Append(fitName).Append("]\n");
 
-        foreach (var prefix in new[] { "LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot" })
+        foreach (var (prefix, marker) in SlotFamilies)
         {
             var slots = list.Where(i => i.Flag.StartsWith(prefix, StringComparison.Ordinal))
                 .GroupBy(i => i.Flag)
                 .OrderBy(g => SlotIndex(g.Key))
                 .ToList();
+            var nextIndex = 0;
             foreach (var slot in slots)
             {
                 var module = slot.FirstOrDefault(i => !IsCharge(i.TypeId));
                 var charge = slot.FirstOrDefault(i => IsCharge(i.TypeId));
                 if (module is null)
                     continue;
+                var index = SlotIndex(slot.Key);
+                for (; nextIndex < index; nextIndex++) sb.Append(marker).Append('\n');
+                nextIndex = index + 1;
                 sb.Append(Name(module.TypeId));
                 if (charge is not null)
                     sb.Append(", ").Append(Name(charge.TypeId));

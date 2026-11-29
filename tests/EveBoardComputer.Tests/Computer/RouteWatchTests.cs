@@ -1,6 +1,8 @@
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.Logging.Abstractions;
+using LiveKill = EveBoardComputer.Models.LiveKill;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -47,6 +49,94 @@ public sealed class RouteWatchTests
         Assert.Equal([Alpha, Lima, Delta], Galaxy.Route(Sde, Alpha, Delta));
         Assert.Equal([Alpha, Bravo, Charlie, Delta], Galaxy.Route(Sde, Alpha, Delta, secure: true));
         Assert.Null(Galaxy.Route(Sde, Alpha, 999));
+    }
+
+    [Fact]
+    public void SaferPrefersThreeJumpsThroughLowSecOverTwoThroughNullSec()
+    {
+        var sde = Map();
+        sde.Systems[Lima] = new("Lima", 0, 1, 1);
+        sde.Systems[Bravo] = new("Bravo", 0.44, 1, 1);
+
+        Assert.Equal([Alpha, Lima, Delta], Galaxy.Route(sde, Alpha, Delta));
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], Galaxy.Route(sde, Alpha, Delta, secure: true));
+    }
+
+    private const long Turnur = 30002086, Alsavoinon = 30003836;
+
+    private static SdeLite ZarzakhMap()
+    {
+        var sde = new SdeLite
+        {
+            Systems =
+            {
+                [Turnur] = new("Turnur", 0.3, 1, 1), [Galaxy.Zarzakh] = new("Zarzakh", -1, 1, 1),
+                [Alsavoinon] = new("Alsavoinon", 0.3, 1, 1),
+            },
+            Gates =
+            {
+                [Turnur] = [Galaxy.Zarzakh], [Galaxy.Zarzakh] = [Turnur, Alsavoinon], [Alsavoinon] = [Galaxy.Zarzakh]
+            }
+        };
+        sde.Index();
+        return sde;
+    }
+
+    [Fact]
+    public void ZarzakhIsAnEndpointAndAnActiveLockUsesTheEntryGate()
+    {
+        var map = ZarzakhMap();
+        Assert.Null(Galaxy.Route(map, Turnur, Alsavoinon));
+        Assert.DoesNotContain(Alsavoinon, Galaxy.Distances(map, Turnur, 5, false).Keys);
+        Assert.Equal([Turnur, Galaxy.Zarzakh], Galaxy.Route(map, Turnur, Galaxy.Zarzakh));
+        Assert.Equal(1, Galaxy.Distances(map, Turnur, 5, false)[Galaxy.Zarzakh]);
+
+        Assert.Equal([Galaxy.Zarzakh, Turnur], Galaxy.Route(map, Galaxy.Zarzakh, Turnur, zarzakhExitSystem: Turnur));
+        Assert.Null(Galaxy.Route(map, Galaxy.Zarzakh, Alsavoinon, zarzakhExitSystem: Turnur));
+        var locked = Galaxy.Distances(map, Galaxy.Zarzakh, 5, false, Turnur);
+        Assert.Equal(1, locked[Turnur]);
+        Assert.DoesNotContain(Alsavoinon, locked.Keys);
+    }
+
+    [SdeFact]
+    public async Task RealGateGraphDoesNotOfferTheTurnurZarzakhShortcut()
+    {
+        var sde = await new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance).GetAsync();
+        var turnur = sde.SystemByName["Turnur"];
+        var alsavoinon = sde.SystemByName["Alsavoinon"];
+        Assert.Equal(Galaxy.Zarzakh, sde.SystemByName["Zarzakh"]);
+        Assert.Equal([turnur, Galaxy.Zarzakh], Galaxy.Route(sde, turnur, Galaxy.Zarzakh));
+        Assert.Equal([Galaxy.Zarzakh, turnur], Galaxy.Route(sde, Galaxy.Zarzakh, turnur, zarzakhExitSystem: turnur));
+        Assert.DoesNotContain(alsavoinon, Galaxy.Distances(sde, turnur, 2, false).Keys);
+        Assert.True(Galaxy.Route(sde, turnur, alsavoinon) is null or { Count: > 3 });
+    }
+
+    [Fact]
+    public void RouteWatchAndPilotDistancesUseTheLoggedEntryUntilTheLockExpires()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(ZarzakhMap());
+        replay.Pilot.MoveTo(Galaxy.Zarzakh, 5); // ESI can report arrival before the log is read
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Alsavoinon));
+        Assert.Equal([Galaxy.Zarzakh, Alsavoinon], route.Watch.Current!.Systems);
+
+        replay.Get<PositionFeature>().MovedByLog(Galaxy.Zarzakh, Turnur, T0, undocked: false);
+        route.Step();
+        Assert.Empty(route.Watch.Current!.Systems);
+        Assert.Null(replay.Pilot.JumpsTo(Alsavoinon));
+        Assert.DoesNotContain(Alsavoinon, replay.Pilot.Now.Near.Keys);
+
+        route.Apply(new RouteRequest(Turnur));
+        Assert.Equal([Galaxy.Zarzakh, Turnur], route.Watch.Current!.Systems);
+        Assert.Equal(1, replay.Pilot.JumpsTo(Turnur));
+
+        replay.Time.Advance(TimeSpan.FromHours(6));
+        route.Apply(new RouteRequest(Alsavoinon));
+        Assert.Equal([Galaxy.Zarzakh, Alsavoinon], route.Watch.Current!.Systems);
+        Assert.Equal(1, replay.Pilot.JumpsTo(Alsavoinon));
+        Assert.Equal(1, replay.Pilot.Now.Near[Alsavoinon]);
     }
 
     [Fact]
@@ -113,7 +203,7 @@ public sealed class RouteWatchTests
     [Fact]
     public async Task OnAutopilot_ACampOnTheGatesAhead_IsSpokenBeforeTheJump()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true, SpeakPriority = 1 });
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         replay.Pilot.SetOnline(true);
@@ -130,8 +220,6 @@ public sealed class RouteWatchTests
         threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
         // One kill on Delta's gate to Charlie
         threats.Add(GateKill(T0.AddMinutes(-5), Delta, DeltaToCharlie));
-        Assert.True(route.Covers(Charlie, CharlieToBravo));             // the plain camp alert leaves it to the route check
-        Assert.False(route.Covers(Charlie, 50_000_999));
 
         route.Step();
         route.Step();                                                  // the cooldown holds the repeat back
@@ -162,9 +250,59 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
+    public void RouteWarnsForTheExitCampWhileTheStrongerArrivalCampIsOnCooldown()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Bravo, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Bravo, Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
+        threats.Add(GateKill(T0.AddMinutes(-3).AddSeconds(20), Charlie, CharlieToBravo, pod: true));
+        route.Step();
+
+        threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
+        threats.Add(GateKill(T0.AddMinutes(-1), Charlie, CharlieToDelta));
+        route.Step();
+
+        Assert.Equal(["arrival", "exit"], replay.Alerts.All.Where(a => a.RuleId == "route.camp_ahead")
+            .Select(a => a.Payload!.Value.GetProperty("side").GetString()));
+    }
+
+    [Fact]
+    public void RouteCooldownDoesNotSuppressAnOrdinaryCampAlert()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Bravo, 5);
+        replay.Pilot.SetOnline(true);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Bravo, Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToDelta));
+        threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
+        route.Step();
+
+        replay.Killfeed.ProcessKill(new LiveKill
+        {
+            KillmailId = 1,
+            Esi = new()
+            {
+                SolarSystemId = Charlie, KillmailTime = T0, Victim = new() { ShipTypeId = 587 },
+                Attackers = [new() { CharacterId = 11, AllianceId = 99, ShipTypeId = 16240 }]
+            },
+            Zkb = new() { LocationId = CharlieToDelta }
+        });
+
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "route.camp_ahead");
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.camp");
+    }
+
+    [Fact]
     public async Task NoRouteSet_NothingIsChecked()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         var route = replay.Get<RouteFeature>();

@@ -17,10 +17,15 @@ public sealed class KillfeedFeature : IBoardFeature
     private readonly IPilotContext _pilot;
     private readonly ILogger _logger;
     private readonly ThreatField _threats;
+    private readonly HashSet<long> _seenKillIds = [];
+    private readonly Queue<(long Id, DateTime SeenAt)> _killReceipts = new();
     private long _killSequence;
     private int _killsSeen;
     private int _misses;
     private TimeSpan _backoff;
+    internal sealed record FeedCoverage(DateTime From, DateTime Through);
+    private volatile FeedCoverage? _coverage;
+    internal FeedCoverage? Coverage => _coverage;
 
     private readonly TimeProvider _time;
 
@@ -48,8 +53,8 @@ public sealed class KillfeedFeature : IBoardFeature
 
     public ThreatField Threats => _threats;
 
-    /// <summary>System and gate → the route check announces camps there (with the jumps ahead); this feature then does not.</summary>
-    public Func<long, long, bool>? RouteCovers { get; set; }
+    /// <summary>Try to deliver a route warning for a camp.</summary>
+    internal Func<ThreatField.Camp, bool>? WarnRouteCamp { get; set; }
     /// <summary>Every kill read from the feed, before any filtering (the trust ledger takes its evidence here).</summary>
     public event Action<LiveKill>? KillSeen;
 
@@ -60,7 +65,7 @@ public sealed class KillfeedFeature : IBoardFeature
     /// Follow zKillboard's live feed (R2Z2): one small file per kill, numbered in sequence. Be a
     /// polite client: wait 6 s when caught up (30 s while the pilot is offline), and when the
     /// service says "too many requests" or fails, back off (its Retry-After, else 1 minute doubling
-    /// to 15) without skipping ahead, then rejoin at the live head.
+    /// to 15), then resume from the same sequence.
     /// </summary>
     public async Task RunAsync(CancellationToken stop)
     {
@@ -80,7 +85,9 @@ public sealed class KillfeedFeature : IBoardFeature
         var config = _settings.Current;
         if (!config.Enabled || !config.Killfeed || _pilot.Now.Near.Count == 0)
         {
+            _coverage = null;
             _killSequence = 0;
+            _misses = 0;
             return TimeSpan.FromSeconds(10);
         }
         try
@@ -90,27 +97,43 @@ public sealed class KillfeedFeature : IBoardFeature
                 _killSequence = await _feed.LiveSequenceAsync(stop) + 1;
                 _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _pilot.Now.Near.Count);
             }
-            var kill = await _feed.LiveKillAsync(_killSequence, stop);
+            var online = _pilot.Now.Online;
+            // A sequence can disappear after a long gap. Resync after ~3 minutes of 404s.
+            // Try the head query again if it was throttled, keeping the current sequence meanwhile.
+            if (_misses >= (online ? 30 : 6))
+            {
+                var next = await _feed.LiveSequenceAsync(stop) + 1;
+                if (next != _killSequence) _coverage = null;
+                _killSequence = next;
+                _misses = 0;
+            }
+
+            LiveKill? kill;
+            try { kill = await _feed.LiveKillAsync(_killSequence, stop); }
+            catch (JsonException ex)
+            {
+                _coverage = null;
+                _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
+                _killSequence++;
+                return TimeSpan.Zero;
+            }
+
             if (_backoff > TimeSpan.Zero)
             {
                 _logger.LogInformation("Killfeed: zKillboard answers again");
                 _backoff = TimeSpan.Zero;
             }
-            var online = _pilot.Now.Online;
             if (kill is null)
             {
-                // Caught up: wait for the next kill. Every ~3 minutes check where the feed is,
-                // both ways (the sequence can also be ahead of it after a gap)
-                if (++_misses >= (online ? 30 : 6))
-                {
-                    var latest = await _feed.LiveSequenceAsync(stop);
-                    if (latest + 1 > _killSequence || _killSequence > latest + 1) _killSequence = latest + 1;
-                    _misses = 0;
-                }
+                _misses++;
+                var now = Now;
+                var from = _coverage is { } coverage && now - coverage.Through <= TimeSpan.FromSeconds(45) ? coverage.From : now;
+                _coverage = new FeedCoverage(from, now);
                 return TimeSpan.FromSeconds(online ? 6 : 30);
             }
             _misses = 0;
             _killSequence++;
+            if (kill.Esi is null) _coverage = null;
             if (Interlocked.Increment(ref _killsSeen) % 100 == 0)
                 _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _killSequence);
             ProcessKill(kill);
@@ -118,25 +141,18 @@ public sealed class KillfeedFeature : IBoardFeature
         }
         catch (ZkillBusyException busy) when (!stop.IsCancellationRequested)
         {
-            // Never skip ahead here: wait as told (or back off), then rejoin at the live head
+            _coverage = null;
             _backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
                 : _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, _backoff.TotalMinutes);
-            _killSequence = 0; // rejoin at the head after the pause: kills from it are old news
             return _backoff;
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (!stop.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
-            _killSequence++; // a broken entry: never get stuck on it
-            return TimeSpan.Zero;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
-        {
-            // The network or the service is down: wait (1 min doubling to 15), never skip ahead
+            _coverage = null;
+            // Network or unreadable sequence response. Keep the current cursor.
             _backoff = _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, _backoff.TotalMinutes);
-            _killSequence = 0; // rejoin at the live head after the pause
             return _backoff;
         }
     }
@@ -198,15 +214,16 @@ public sealed class KillfeedFeature : IBoardFeature
             a.ShipTypeId is null ? null : Group(a.ShipTypeId), a.ShipTypeId is { } st ? sde.Types.GetValueOrDefault(st)?.Name : null,
             Group(a.WeaponTypeId) == 72)).ToList();
         var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
-        _threats.Add(new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
-            sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers));
+        var sighting = new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
+            sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers);
+        _threats.Add(sighting);
         var now = Now;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
         if (!speak) return;
 
         // A camp in or next to the pilot's system
-        if (gate is { } g && jumps <= 2 && RouteCovers?.Invoke(esi.SolarSystemId, g) != true
-            && _threats.Camps(now).FirstOrDefault(c => c.GateId == g) is { Probability: >= 0.7 } camp)
+        if (gate is { } g && _threats.Camps(now).FirstOrDefault(c => c.SystemId == esi.SolarSystemId && c.GateId == g) is { Probability: >= 0.7 } camp
+            && WarnRouteCamp?.Invoke(camp) != true && jumps <= 2)
         {
             var where = $"on {GateName(g)} in {system}";
             _alerts.Raise(jumps == 0 ? 2 : 1, "intel",
@@ -218,8 +235,7 @@ public sealed class KillfeedFeature : IBoardFeature
         }
 
         // Gangs on this kill heading the pilot's way
-        var keys = attackers.Where(a => a.CharacterId is not null).Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
-        foreach (var gang in _threats.Gangs(now).Where(x => keys.Contains(x.Key) && x.Pilots >= 2))
+        foreach (var gang in _threats.Gangs(now).Where(g => ReferenceEquals(g.LastKill, sighting) && g.Pilots >= 2))
         {
             if (ThreatField.Approach(gang, _pilot.JumpsTo, now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
             var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
@@ -227,20 +243,36 @@ public sealed class KillfeedFeature : IBoardFeature
             _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
                 $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
                 $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
-                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
+                key: $"gang:{gang.Key}:{gang.FirstPilot}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
                 facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
-                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId }));
+                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }));
         }
     }
 
     private bool Fresh(LiveKillEsi esi) => Now - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
 
+    private bool FirstReceipt(long id, DateTime now)
+    {
+        lock (_seenKillIds)
+        {
+            while (_killReceipts.TryPeek(out var old) && now - old.SeenAt > ThreatField.Memory)
+            {
+                _killReceipts.Dequeue();
+                _seenKillIds.Remove(old.Id);
+            }
+            if (!_seenKillIds.Add(id)) return false;
+            _killReceipts.Enqueue((id, now));
+            return true;
+        }
+    }
+
     /// <summary>One kill from the feed: threats within 10 jumps, an alert when it is near and fresh.</summary>
     internal void ProcessKill(LiveKill kill)
     {
+        if (kill.Esi is not { } wideEsi || !FirstReceipt(kill.KillmailId, Now)) return;
         KillSeen?.Invoke(kill);
         var fix = _pilot.Now;
-        if (fix.Sde is not { } sde || kill.Esi is not { } wideEsi) return;
+        if (fix.Sde is not { } sde) return;
         // A player kill confirms the intel reports on its system
         if (kill.Zkb?.Npc != true)
             _reporters?.Kill(wideEsi.SolarSystemId, wideEsi.KillmailTime.ToUniversalTime(), Now);
@@ -252,9 +284,10 @@ public sealed class KillfeedFeature : IBoardFeature
             return;
         if (kill.Zkb?.Npc == true)
             return;
+        if (fix.Who is { } who && esi.Victim?.CharacterId == who.CharacterId)
+            return; // The trust feature reports the pilot's own losses.
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? esi.SolarSystemId.ToString();
         var victim = esi.Victim is { } v ? sde.Types.GetValueOrDefault(v.ShipTypeId)?.Name ?? "ship" : "ship";
-        var mine = esi.Victim?.CharacterId == fix.Who?.CharacterId;
         var attackers = esi.Attackers.Count;
         var mainShip = esi.Attackers.Select(a => a.ShipTypeId ?? 0).Where(t => t > 0).GroupBy(t => t)
             .OrderByDescending(g => g.Count()).Select(g => sde.Types.GetValueOrDefault(g.Key)?.Name).FirstOrDefault();
@@ -263,13 +296,12 @@ public sealed class KillfeedFeature : IBoardFeature
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
         var text = $"Kill {where} in {system}: {victim} ({value / 1e6:0.#}M ISK) by {attackers} {(attackers == 1 ? "pilot" : "pilots")}"
                    + (mainShip is null ? "" : $" in {mainShip}") + (onGate ? ", on a stargate" : "") + ".";
-        var priority = mine ? 2 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
-        var speech = mine ? $"Ship lost. Your {victim} was destroyed in {system}."
-            : $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
+        var priority = jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
+        var speech = $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
         // One spoken alert per system per 3 minutes; the rest are logged
-        _alerts.Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
+        _alerts.Raise(priority, "kill", text, speech, key: $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
             url: $"https://zkillboard.com/kill/{kill.KillmailId}/",
-            facts: new AlertFacts(mine ? "killfeed.loss" : "killfeed.kill", null, esi.SolarSystemId, victim,
+            facts: new AlertFacts("killfeed.kill", null, esi.SolarSystemId, victim,
                 new { killmail_id = kill.KillmailId, jumps, value_isk = Math.Round(value), attackers, main_ship = mainShip, on_gate = onGate }));
     }
 }

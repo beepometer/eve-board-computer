@@ -31,6 +31,8 @@ public static class CapSim
         var queue = new PriorityQueue<(int Index, int Shot), double>();
         for (var i = 0; i < active.Count; i++) queue.Enqueue((i, 0), 0);
         var waiting = new List<(int Index, int Shot)>();
+        var readyThisCycle = new List<(int Index, int Shot)>();
+        double? batchTime = null;
 
         double cap = capacity, lowestAfter = capacity, lowestBefore = capacity, tLast = 0;
 
@@ -65,7 +67,17 @@ public static class CapSim
                 lowestBefore = Math.Min(lowestBefore, cap);
                 tLast = now;
             }
+            if (batchTime != now)
+            {
+                batchTime = now;
+                readyThisCycle.Clear();
+                if (queue.TryPeek(out _, out var next) && next == now)
+                    foreach (var (cycle, at) in queue.UnorderedItems)
+                        if (at == now && active[cycle.Index].Injector)
+                            readyThisCycle.Add(cycle);
+            }
             var m = active[item.Index];
+            if (m.Injector) readyThisCycle.Remove(item);
 
             if (m.Injector && cap - m.Need > capacity)
             {
@@ -73,9 +85,19 @@ public static class CapSim
                 continue;
             }
 
-            // A module needs more than is left: top up from waiting boosters first
-            while (!m.Injector && m.Need > cap && cap < capacity && waiting.Count > 0)
+            // Keep normal cycle and top-up timing. Before declaring depletion, also offer
+            // any booster already ready at this timestamp that the queue has yet to process.
+            while (!m.Injector && m.Need > cap && cap < capacity)
             {
+                if (waiting.Count == 0)
+                {
+                    if (readyThisCycle.Count == 0) break;
+                    foreach (var injector in readyThisCycle)
+                        queue.Remove(injector, out _, out _);
+                    waiting.AddRange(readyThisCycle);
+                    readyThisCycle.Clear();
+                }
+
                 var needed = Math.Min(m.Need - cap, capacity - cap);
                 var enough = waiting.Where(w => -active[w.Index].Need >= needed).ToList();
                 var pick = enough.Count > 0

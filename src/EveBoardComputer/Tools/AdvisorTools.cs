@@ -31,11 +31,16 @@ public static class AdvisorTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var attention = new List<string>();
+            var attention = new List<BriefingAttention>();
             var problems = new List<string>();
             async Task<T?> Try<T>(string label, Func<Task<T?>> f)
             {
-                try { return await f(); }
+                try
+                {
+                    var value = await f();
+                    if (value is null) problems.Add(label);
+                    return value;
+                }
                 catch (EsiApiException ex) { problems.Add($"{label}: {ex.Message}"); return default; }
                 catch (Auth.SsoException ex) { problems.Add($"{label}: {ex.Message}"); return default; }
             }
@@ -48,28 +53,28 @@ public static class AdvisorTools
             var status = await Try("server", () => gameplay.GetStatusAsync(ct));
             var location = await Try("location", () => me.GetAsync<CharLocation>(who, "location", ct));
             var ship = await Try("ship", () => me.GetAsync<CharShip>(who, "ship", ct));
-            var wallet = await Try("wallet", async () => (double?)await me.GetAsync<double>(who, "wallet", ct));
-            var journal = await Try("journal", async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 2, ct)) ?? [];
+            var wallet = await Try("wallet", () => me.GetAsync<double?>(who, "wallet", ct));
+            var journal = await Try("journal", async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 2, ct));
             var skills = await Try("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
-            var queue = (await Try("queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct)) ?? []).OrderBy(q => q.QueuePosition).ToList();
+            var queue = (await Try("queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct)))?.OrderBy(q => q.QueuePosition).ToList();
             var jobs = await Try("industry", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs", ct)) ?? [];
             var orders = await Try("orders", () => me.GetAsync<List<CharOrder>>(who, "orders", ct)) ?? [];
             var contracts = await Try("contracts", () => me.GetAsync<List<ContractRow>>(who, "contracts", ct)) ?? [];
             var notes = await Try("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct)) ?? [];
 
             // Skill training
-            var training = queue.FirstOrDefault(q => q.FinishDate > DateTime.UtcNow);
-            var queueEnd = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
-            var paused = queue.Count > 0 && queue.All(q => q.FinishDate is null);
+            var training = queue?.FirstOrDefault(q => q.FinishDate > DateTime.UtcNow);
+            var queueEnd = queue?.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
+            var paused = queue is { Count: > 0 } && queue.All(q => q.FinishDate is null);
             var alpha = skills?.Skills.Any(s => s.ActiveLevel < s.TrainedLevel) == true;
-            if (queue.Count == 0) attention.Add("Skill queue is empty: you are not training.");
-            else if (paused) attention.Add(alpha ? "Skill queue is stalled: Alpha clone (Omega needed)." : "Skill queue is paused.");
-            else if (queueEnd < DateTime.UtcNow.AddHours(24)) attention.Add($"Skill queue runs out {queueEnd:yyyy-MM-dd HH:mm} UTC: add skills.");
-            if (skills?.UnallocatedSp > 0) attention.Add($"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP waiting to be applied.");
+            if (queue is { Count: 0 }) attention.Add(new("training_idle", "Skill queue is empty."));
+            else if (paused) attention.Add(new("training_paused", alpha ? "Training paused. Alpha skill limits apply." : "Training paused."));
+            else if (queueEnd < DateTime.UtcNow.AddHours(24)) attention.Add(new("training_ending", $"Skill queue ends {queueEnd:yyyy-MM-dd HH:mm} UTC."));
+            if (skills?.UnallocatedSp > 0) attention.Add(new("unallocated_sp", $"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP."));
 
             // Industry
             var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow).ToList();
-            if (ready.Count > 0) attention.Add($"{ready.Count} industry job(s) ready to deliver.");
+            if (ready.Count > 0) attention.Add(new("industry_ready", $"{ready.Count} industry jobs ready."));
 
             // Orders: cheap undercut check on the first 10 distinct items
             var undercut = 0;
@@ -88,43 +93,45 @@ public static class AdvisorTools
                 }
                 catch (EsiApiException) { /* skip */ }
             }
-            if (undercut > 0) attention.Add($"{undercut} market order(s) undercut/outbid: see eve_me_orders.");
+            if (undercut > 0) attention.Add(new("orders_beaten", $"{undercut} orders undercut or outbid."));
 
             var waiting = contracts.Where(c => c.Status is "outstanding" or "in_progress").ToList();
             var assignedToMe = waiting.Count(c => c.AssigneeId == who.CharacterId && c.IssuerId != who.CharacterId);
-            if (assignedToMe > 0) attention.Add($"{assignedToMe} contract(s) assigned to you are waiting.");
+            if (assignedToMe > 0) attention.Add(new("contracts_waiting", $"{assignedToMe} assigned contracts waiting."));
 
             var recentNotes = notes.Where(n => n.Timestamp >= since).ToList();
             var important = recentNotes.Where(n => ImportantNotification(n.Type)).ToList();
-            if (important.Count > 0) attention.Add($"{important.Count} important notification(s): {string.Join(", ", important.Select(n => n.Type).Distinct().Take(5))}.");
+            if (important.Count > 0) attention.Add(new("notifications", $"{important.Count} important notifications."));
 
-            var day = journal.Where(j => j.Date >= since).ToList();
+            var day = journal?.Where(j => j.Date >= since).ToList();
             return new
             {
                 character = who.Name,
                 server = status is null ? null : new { players = status.Players, vip = status.Vip == true ? true : (bool?)null },
-                clone = alpha ? "Alpha" : "Omega",
+                clone = alpha ? "Alpha" : null,
                 location = location is null ? null : new
                 {
                     system = sde?.Systems.GetValueOrDefault(location.SolarSystemId)?.Name ?? location.SolarSystemId.ToString(),
                     docked = location.StationId is not null || location.StructureId is not null
                 },
                 ship = ship is null ? null : $"{Name(ship.ShipTypeId)} \"{ship.ShipName}\"",
-                attention = attention.Count > 0 ? attention : ["Nothing urgent."],
-                wallet = new
+                attention,
+                wallet = wallet is null && day is null ? null : new
                 {
                     balance = wallet,
-                    last_24h_net = Math.Round(day.Sum(j => j.Amount ?? 0)),
-                    last_24h_by_source = day.GroupBy(j => j.RefType)
+                    last_24h_net = day is null ? (double?)null : Math.Round(day.Sum(j => j.Amount ?? 0)),
+                    last_24h_by_source = day?.GroupBy(j => j.RefType)
                         .Select(g => new { source = g.Key, isk = Math.Round(g.Sum(j => j.Amount ?? 0)) })
                         .OrderByDescending(x => Math.Abs(x.isk)).Take(6).ToList()
                 },
-                training = new
+                training = queue is null && skills is null ? null : new
                 {
                     now = training is null ? null : $"{Name(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
                     finishes = training?.FinishDate,
-                    queue_length = queue.Count,
+                    queue_length = queue?.Count,
                     queue_ends = queueEnd,
+                    paused = paused ? true : (bool?)null,
+                    unallocated_sp = skills?.UnallocatedSp,
                     total_sp = skills?.TotalSp
                 },
                 industry = jobs.Count == 0 ? null : new
@@ -135,6 +142,7 @@ public static class AdvisorTools
                 },
                 market = orders.Count == 0 ? null : new { open_orders = orders.Count, undercut_or_outbid = undercut },
                 contracts = waiting.Count == 0 ? null : new { open = waiting.Count, assigned_to_you = assignedToMe },
+                important_notifications = important.Count == 0 ? null : important.Select(n => n.Type).Distinct().Take(5).ToList(),
                 notifications_24h = recentNotes.Count == 0 ? null : recentNotes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).Take(8).ToDictionary(g => g.Key, g => g.Count()),
                 unavailable = problems.Count > 0 ? problems : null
             };
@@ -145,6 +153,8 @@ public static class AdvisorTools
            || type.Contains("Kill", StringComparison.Ordinal) || type.Contains("Insurance", StringComparison.Ordinal)
            || type.Contains("Structure", StringComparison.Ordinal) || type.Contains("Sov", StringComparison.Ordinal)
            || type.Contains("CorpApp", StringComparison.Ordinal) || type.Contains("Locator", StringComparison.Ordinal);
+
+    private sealed record BriefingAttention(string kind, string text);
 
     // ---- remap ----
 
@@ -180,10 +190,9 @@ public static class AdvisorTools
                 var needed = new Dictionary<long, int>();
                 foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    var (text, level) = StrategyTools.SplitLevel(raw);
-                    if (sde.TryResolveType(text, fuzzy: true) is not { } hit)
+                    if (SkillTarget.Resolve(sde, raw) is not { } target)
                         continue;
-                    foreach (var (s, l) in planner.RequiredSkills(hit.Id, sde.Skills.ContainsKey(hit.Id) ? level ?? 5 : null))
+                    foreach (var (s, l) in planner.RequiredSkills(target.Id, target.Level))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
                 }
                 work = planner.Plan(needed, levels, attrs).Select(s => (s.SkillId, s.Sp)).ToList();
@@ -480,7 +489,7 @@ public static class AdvisorTools
                 var final = k.Attackers?.FirstOrDefault(a => a.FinalBlow);
                 var mine = k.Attackers?.FirstOrDefault(a => a.CharacterId == who.CharacterId);
                 var value = prices.GetValueOrDefault(k.Victim?.ShipTypeId ?? 0)
-                            + (k.Victim?.Items ?? []).Sum(i => prices.GetValueOrDefault(i.ItemTypeId) * ((i.QuantityDestroyed ?? 0) + (i.QuantityDropped ?? 0)));
+                            + CargoValue(k.Victim?.Items, prices);
                 return new
                 {
                     time = k.KillmailTime,
@@ -509,6 +518,10 @@ public static class AdvisorTools
                 note = refs.Count == 0 ? "ESI returns killmails from about the last 90 days." : null
             };
         });
+
+    private static double CargoValue(List<KillmailItem>? items, IReadOnlyDictionary<long, double> prices)
+        => items?.Sum(item => prices.GetValueOrDefault(item.ItemTypeId)
+            * ((item.QuantityDestroyed ?? 0) + (item.QuantityDropped ?? 0)) + CargoValue(item.Items, prices)) ?? 0;
 
     // ---- notifications ----
 

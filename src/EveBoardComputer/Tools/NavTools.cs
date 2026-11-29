@@ -207,83 +207,107 @@ public static class NavTools
             if (targets.Count == 0) throw new ArgumentException("Give at least one stop.");
             if (targets.Count > 20) throw new ArgumentException("At most 20 stops.");
 
-            var nodes = new List<long> { origin };
-            nodes.AddRange(targets);
-            var dist = new int[nodes.Count, nodes.Count];
-            for (var i = 0; i < nodes.Count; i++)
-            {
-                var d = Galaxy.Distances(sde, nodes[i], 200, highSecOnly);
-                for (var j = 0; j < nodes.Count; j++)
-                    dist[i, j] = d.TryGetValue(nodes[j], out var v) ? v : 9999;
-            }
-            var unreachable = targets.Where((t, i) => dist[0, i + 1] >= 9999).Select(t => sde.Systems[t].Name).ToList();
-            if (unreachable.Count > 0)
-                throw new ArgumentException($"Not reachable{(highSecOnly ? " through high-sec" : "")}: {string.Join(", ", unreachable)}.");
-
-            int Cost(IReadOnlyList<int> order)
-            {
-                var c = 0;
-                var prev = 0;
-                foreach (var o in order) { c += dist[prev, o]; prev = o; }
-                return c + (returnToStart ? dist[prev, 0] : 0);
-            }
-
-            var idx = Enumerable.Range(1, targets.Count).ToList();
-            List<int> best;
-            if (idx.Count <= 9)
-            {
-                best = idx;
-                var bestCost = int.MaxValue;
-                foreach (var perm in Permutations(idx))
-                {
-                    var c = Cost(perm);
-                    if (c < bestCost) { bestCost = c; best = perm.ToList(); }
-                }
-            }
-            else
-            {
-                // Nearest neighbour, then 2-opt improvement
-                best = [];
-                var left = new HashSet<int>(idx);
-                var cur = 0;
-                while (left.Count > 0)
-                {
-                    var next = left.MinBy(n => dist[cur, n]);
-                    best.Add(next);
-                    left.Remove(next);
-                    cur = next;
-                }
-                for (var improved = true; improved;)
-                {
-                    improved = false;
-                    for (var i = 0; i < best.Count - 1; i++)
-                        for (var k = i + 1; k < best.Count; k++)
-                        {
-                            var candidate = best.Take(i).Concat(best.Skip(i).Take(k - i + 1).Reverse()).Concat(best.Skip(k + 1)).ToList();
-                            if (Cost(candidate) < Cost(best)) { best = candidate; improved = true; }
-                        }
-                }
-            }
-
-            var legs = new List<object>();
-            var from = 0;
-            foreach (var o in best.Append(returnToStart ? 0 : -1).Where(o => o >= 0))
-            {
-                legs.Add(new { from = sde.Systems[nodes[from]].Name, to = sde.Systems[nodes[o]].Name, jumps = dist[from, o] });
-                from = o;
-            }
-            var naive = Cost(idx);
-            return new
-            {
-                start = sde.Systems[origin].Name,
-                routes = highSecOnly ? "high-sec only" : "any security",
-                total_jumps = Cost(best),
-                saved_vs_given_order = naive - Cost(best),
-                order = best.Select(o => sde.Systems[nodes[o]].Name).ToList(),
-                legs,
-                note = "Jump counts from CCP's stargate map. Use eve_set_destination for each leg, and eve_route_danger to check them."
-            };
+            return PlanMultiRoute(sde, origin, targets, returnToStart, highSecOnly);
         });
+
+    private const int Unreachable = int.MaxValue;
+
+    internal static object PlanMultiRoute(SdeLite sde, long origin, List<long> targets, bool returnToStart, bool highSecOnly)
+    {
+        var nodes = new List<long> { origin };
+        nodes.AddRange(targets);
+        var dist = new int[nodes.Count, nodes.Count];
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            var d = Galaxy.Distances(sde, nodes[i], 200, highSecOnly);
+            for (var j = 0; j < nodes.Count; j++)
+                dist[i, j] = d.TryGetValue(nodes[j], out var v) ? v : Unreachable;
+        }
+        var unreachable = targets.Where((t, i) => dist[0, i + 1] == Unreachable).Select(t => sde.Systems[t].Name).ToList();
+        if (unreachable.Count > 0)
+            throw new ArgumentException($"Not reachable{(highSecOnly ? " through high-sec" : "")}: {string.Join(", ", unreachable)}.");
+
+        if (returnToStart && Enumerable.Range(1, targets.Count).All(i => dist[i, 0] == Unreachable))
+            throw new ArgumentException($"Return to {sde.Systems[origin].Name} is unreachable{(highSecOnly ? " through high-sec" : "")}.");
+
+        var (best, cost, givenOrderCost) = OptimizeStops(dist, returnToStart);
+        if (cost == Unreachable)
+            throw new ArgumentException("No route visits every stop with the selected routing policy.");
+
+        var legs = new List<object>();
+        var from = 0;
+        foreach (var o in best.Append(returnToStart ? 0 : -1).Where(o => o >= 0))
+        {
+            legs.Add(new { from = sde.Systems[nodes[from]].Name, to = sde.Systems[nodes[o]].Name, jumps = dist[from, o] });
+            from = o;
+        }
+        return new
+        {
+            start = sde.Systems[origin].Name,
+            routes = highSecOnly ? "high-sec only" : "any security",
+            total_jumps = cost,
+            saved_vs_given_order = givenOrderCost == Unreachable ? (int?)null : givenOrderCost - cost,
+            order = best.Select(o => sde.Systems[nodes[o]].Name).ToList(),
+            legs,
+            note = "Jump counts from CCP's stargate map. Use eve_set_destination for each leg, and eve_route_danger to check them."
+        };
+    }
+
+    internal static (List<int> Order, int Cost, int GivenOrderCost) OptimizeStops(int[,] dist, bool returnToStart)
+    {
+        int Cost(IReadOnlyList<int> order)
+        {
+            var c = 0;
+            var prev = 0;
+            foreach (var o in order)
+            {
+                if (dist[prev, o] == Unreachable) return int.MaxValue;
+                c += dist[prev, o];
+                prev = o;
+            }
+            if (!returnToStart) return c;
+            return dist[prev, 0] == Unreachable ? int.MaxValue : c + dist[prev, 0];
+        }
+
+        var idx = Enumerable.Range(1, dist.GetLength(0) - 1).ToList();
+        List<int> best;
+        if (idx.Count <= 9)
+        {
+            best = idx;
+            var bestCost = int.MaxValue;
+            foreach (var perm in Permutations(idx))
+            {
+                var c = Cost(perm);
+                if (c < bestCost) { bestCost = c; best = perm.ToList(); }
+            }
+        }
+        else
+        {
+            // Nearest neighbour, then 2-opt improvement
+            best = [];
+            var left = new HashSet<int>(idx);
+            var cur = 0;
+            while (left.Count > 0)
+            {
+                var next = left.MinBy(n => dist[cur, n]);
+                best.Add(next);
+                left.Remove(next);
+                cur = next;
+            }
+            for (var improved = true; improved;)
+            {
+                improved = false;
+                for (var i = 0; i < best.Count - 1; i++)
+                    for (var k = i + 1; k < best.Count; k++)
+                    {
+                        var candidate = best.Take(i).Concat(best.Skip(i).Take(k - i + 1).Reverse()).Concat(best.Skip(k + 1)).ToList();
+                        if (Cost(candidate) < Cost(best)) { best = candidate; improved = true; }
+                    }
+            }
+        }
+
+        return (best, Cost(best), Cost(idx));
+    }
 
     private static IEnumerable<IReadOnlyList<int>> Permutations(List<int> items)
     {

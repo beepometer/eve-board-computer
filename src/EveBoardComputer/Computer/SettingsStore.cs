@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
@@ -38,22 +40,29 @@ public sealed class SettingsStore : IDisposable
 
     private readonly string? _path;
     private readonly string? _privatePath;
+    private readonly string? _pendingPath;
     private readonly ILogger? _logger;
     private readonly object _write = new();
+    private readonly bool _engineOwned;
     private volatile ComputerConfig _current;
     private FileSystemWatcher? _watcher;
     private Timer? _reloadDebounce;
     private string? _lastWritten;
     private string? _lastWrittenPrivate;
-    private bool _frozen;
+    private volatile bool _frozen;
+    private bool _disposed;
+
+    internal EngineOwnership Ownership { get; } = new();
 
     /// <param name="path">computer.json (<see cref="PrivateFileName"/> lives next to it); null keeps the settings in memory only (tests, demo).</param>
-    public SettingsStore(string? path, ILogger? logger = null, bool watch = true)
+    public SettingsStore(string? path, ILogger? logger = null, bool watch = true, bool engineOwned = false)
     {
-        _path = path;
-        _privatePath = path is null ? null : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, PrivateFileName);
+        _path = path is null ? null : Path.GetFullPath(path);
+        _privatePath = _path is null ? null : Path.Combine(Path.GetDirectoryName(_path)!, PrivateFileName);
+        _pendingPath = _path is null ? null : _path + ".pending";
         _logger = logger;
-        _current = Load();
+        _engineOwned = engineOwned;
+        _current = Load(canRecover: !engineOwned);
         if (watch && path is not null)
             Watch();
     }
@@ -70,6 +79,7 @@ public sealed class SettingsStore : IDisposable
     /// <summary>Change settings: <paramref name="change"/> runs on a copy, which replaces the current settings when it succeeds.</summary>
     public ComputerConfig Update(Action<ComputerConfig> change)
     {
+        using var owner = _engineOwned && !_frozen ? Ownership.TryEnter() ?? throw new EngineInactiveException() : null;
         ComputerConfig next;
         lock (_write)
         {
@@ -82,6 +92,19 @@ public sealed class SettingsStore : IDisposable
         Changed?.Invoke();
         return next;
     }
+
+    internal void LoadForOwner()
+    {
+        lock (_write)
+        {
+            if (_frozen || _disposed) return;
+            _lastWritten = _lastWrittenPrivate = null;
+            _current = Load(canRecover: true);
+        }
+    }
+
+    internal bool TryStartEngineWork(Func<CancellationToken, Task> work, ILogger logger)
+        => Ownership.TryStart(work, logger, withoutOwnership: !_engineOwned || _frozen);
 
     /// <summary>
     /// Apply a patch of computer.json property names (plus "_events": {kind: mode}, "_redlistAdd" and
@@ -114,10 +137,9 @@ public sealed class SettingsStore : IDisposable
     /// server itself, voice-command hotkey, followed character) stays in the tray window.</summary>
     public static readonly string[] WebKeys =
     [
-        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
-        "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
-        "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
-        "ReactionSeconds", "Instructor", "_events"
+        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline",
+        "Radius", "IntelChannels", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
+        "_events"
     ];
 
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
@@ -125,7 +147,7 @@ public sealed class SettingsStore : IDisposable
     [
         "Radius", "IntelChannels", "SpeakPriority", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
         "SystemReports", "Watchers", "Character", "VoiceEngine", "PiperVoice", "Chimes", "Volume", "Voice",
-        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds", "Instructor",
+        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
 
@@ -153,16 +175,22 @@ public sealed class SettingsStore : IDisposable
                 {
                     case "_events":
                         if (value is not JsonObject modes) { problems.Add("_events must be an object of type: mode."); break; }
+                        if (DuplicateKey(modes.Select(kv => kv.Key)) is { } duplicate)
+                        {
+                            problems.Add($"Duplicate event setting '{duplicate}'.");
+                            break;
+                        }
                         foreach (var (kind, mode) in modes)
                         {
                             var known = EventRule.Kinds.FirstOrDefault(k => k.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase)).Kind;
                             var m = mode is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim().ToLowerInvariant() : null;
-                            if (known is null || m is null || !(EventRule.Modes.Contains(m) || m is "default" or "info" or "log"))
+                            if (known is null || m is null || !EventRule.Modes.Contains(m))
                             {
                                 problems.Add($"'{kind}={mode}': use type=mode with a type from {string.Join(", ", EventRule.Kinds.Select(k => k.Kind))} and a mode from {string.Join(", ", EventRule.Modes)}.");
                                 continue;
                             }
-                            if (EventRule.FromMode(m) is { } rule) c.Events[known] = rule;
+                            var speak = c.Events.GetValueOrDefault(known)?.Speak ?? true;
+                            if (EventRule.FromMode(m, speak) is { } rule) c.Events[known] = rule;
                             else c.Events.Remove(known);
                         }
                         break;
@@ -215,9 +243,22 @@ public sealed class SettingsStore : IDisposable
         c.RedList = (c.RedList ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         c.HueGroup = Blank(c.HueGroup) ?? "0";
         if (string.IsNullOrWhiteSpace(c.VoiceCommandHotkey)) c.VoiceCommandHotkey = new ComputerConfig().VoiceCommandHotkey;
+        if (DuplicateKey(c.Events?.Keys ?? Enumerable.Empty<string>()) is { } duplicate)
+            throw new ArgumentException($"Duplicate event setting '{duplicate}'.");
+        if (DuplicateKey(c.ApprovedModules?.Keys ?? Enumerable.Empty<string>()) is { } module)
+            throw new ArgumentException($"Duplicate module approval '{module}'.");
+
         // Loaded or patched dictionaries come back case-sensitive: settings keys never are
         c.Events = new Dictionary<string, EventRule>((c.Events ?? []).Where(kv => kv.Value is not null), StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in c.Events.Values)
+            if (rule.Priority is not (1 or 2)) rule.Priority = null;
         c.ApprovedModules = new Dictionary<string, string>(c.ApprovedModules ?? [], StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string? DuplicateKey(IEnumerable<string> keys)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return keys.FirstOrDefault(key => !seen.Add(key));
     }
 
     private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
@@ -250,123 +291,181 @@ public sealed class SettingsStore : IDisposable
         public Dictionary<string, string>? ApprovedModules { get; set; }
     }
 
-    private static string? ReadText(string? path) => path is not null && File.Exists(path) ? File.ReadAllText(path) : null;
+    private sealed record PendingSave(string? PreviousPublic, string PrivateHash);
 
-    private ComputerConfig Load()
+    private static string? ReadText(string? path)
     {
-        string? main = null, secret = null;
+        if (path is null) return null;
+        try { return File.ReadAllText(path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    private ComputerConfig Load(bool canRecover)
+    {
         try
         {
-            main = ReadText(_path);
-            secret = ReadText(_privatePath);
+            return TryReadSettings(canRecover, out var main, out var secret)
+                ? Parse(main, secret) : new ComputerConfig();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (IsConfigError(ex))
         {
-            _logger?.LogWarning(ex, "Board computer config unreadable; using defaults");
+            _logger?.LogWarning(ex, "Settings rejected at startup; using defaults. Fix the settings files to reload them");
+            return new ComputerConfig();
         }
-        var c = Parse(main, secret, out var migrate, out _);
+    }
+
+    private bool TryReadSettings(bool canRecover, out string? main, out string? secret)
+    {
+        main = secret = null;
+        if (canRecover)
+            RecoverSave();
+        else if (File.Exists(_pendingPath))
+            return false;
+
+        main = ReadText(_path);
+        secret = ReadText(_privatePath);
+        // The owner can start or finish a save while a passive engine is reading.
+        return canRecover || (!File.Exists(_pendingPath) && main == ReadText(_path));
+    }
+
+    private static ComputerConfig Parse(string? main, string? secret)
+    {
+        var c = new ComputerConfig();
+        if (main is not null)
+        {
+            using var doc = JsonDocument.Parse(main);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new JsonException("computer.json must contain an object.");
+            foreach (var property in doc.RootElement.EnumerateObject())
+            {
+                if (property.NameEquals("Events") && property.Value.ValueKind == JsonValueKind.Object
+                    && DuplicateKey(property.Value.EnumerateObject().Select(e => e.Name)) is { } duplicate)
+                    throw new JsonException($"Duplicate event setting '{duplicate}'.");
+            }
+            c = doc.RootElement.Deserialize<ComputerConfig>()!;
+        }
+        var p = secret is null ? null : (JsonSerializer.Deserialize<PrivateSettings>(secret)
+            ?? throw new JsonException($"{PrivateFileName} must contain an object."));
+        c.PushUrl = p?.PushUrl;
+        c.HueBridge = p?.HueBridge;
+        c.HueKey = p?.HueKey;
+        c.ApprovedModules = p?.ApprovedModules ?? [];
         Normalize(c);
-        if (migrate && !_frozen)
-        {
-            // One-time move (also for a hand edit that put them back): computer.json keeps no secrets
-            Save(c);
-            _logger?.LogInformation("Moved the push URL, Hue bridge and key and module approvals from computer.json to {File}", PrivateFileName);
-        }
         return c;
     }
 
-    /// <summary>
-    /// Both files into one settings object (not normalized). A private key with a value in computer.json (files
-    /// from before the split, or a hand edit) wins over the private file and is moved: <paramref name="migrate"/>
-    /// says computer.json still names private keys and both files should be written again.
-    /// <paramref name="broken"/>: computer.json is not readable JSON (defaults used, the private file still applied).
-    /// </summary>
-    private ComputerConfig Parse(string? main, string? secret, out bool migrate, out bool broken)
-    {
-        migrate = false;
-        broken = false;
-        ComputerConfig c;
-        JsonObject? mainNode = null;
-        try
-        {
-            if (main is not null)
-                mainNode = JsonNode.Parse(main) as JsonObject;
-            c = mainNode?.Deserialize<ComputerConfig>() ?? new ComputerConfig();
-        }
-        catch (JsonException ex)
-        {
-            _logger?.LogWarning(ex, "Board computer config unreadable; using defaults");
-            broken = true;
-            mainNode = null;
-            c = new ComputerConfig();
-        }
-        PrivateSettings? p = null;
-        try
-        {
-            if (secret is not null)
-                p = JsonSerializer.Deserialize<PrivateSettings>(secret);
-        }
-        catch (JsonException ex)
-        {
-            _logger?.LogWarning(ex, "{File} unreadable; push, Hue and module approvals are off until it is fixed", PrivateFileName);
-        }
-
-        var inMain = PrivateKeys.Where(k => mainNode?.ContainsKey(k) == true).ToHashSet();
-        migrate = inMain.Count > 0;
-        bool FromMain(string key) => inMain.Contains(key) && mainNode![key] switch
-        {
-            null => false,
-            JsonValue v when v.TryGetValue<string>(out var s) => !string.IsNullOrWhiteSpace(s),
-            JsonObject o => o.Count > 0,
-            _ => true
-        };
-        if (!FromMain("PushUrl")) c.PushUrl = p?.PushUrl;
-        if (!FromMain("HueBridge")) c.HueBridge = p?.HueBridge;
-        if (!FromMain("HueKey")) c.HueKey = p?.HueKey;
-        if (!FromMain("ApprovedModules")) c.ApprovedModules = p?.ApprovedModules ?? [];
-        return c;
-    }
+    private static bool IsFileError(Exception ex) => ex is IOException or UnauthorizedAccessException;
+    private static bool IsConfigError(Exception ex) => IsFileError(ex) || ex is JsonException or ArgumentException;
 
     private void Save(ComputerConfig c)
     {
-        if (_path is null || _privatePath is null || _frozen) return;
-        var main = JsonSerializer.SerializeToNode(c, FileJson)!.AsObject();
-        foreach (var key in PrivateKeys)
-            main.Remove(key);
-        var json = main.ToJsonString(FileJson);
-        var secret = JsonSerializer.Serialize(new PrivateSettings
+        if (_path is null || _privatePath is null || _pendingPath is null || _frozen) return;
+        try
         {
-            PushUrl = c.PushUrl, HueBridge = c.HueBridge, HueKey = c.HueKey, ApprovedModules = c.ApprovedModules
-        }, FileJson);
-        // The private file first: a crash in between leaves the values in both, never in neither
-        if (WriteFile(_privatePath, secret)) _lastWrittenPrivate = secret;
-        if (WriteFile(_path, json)) _lastWritten = json;
+            RecoverSave();
+            var main = JsonSerializer.SerializeToNode(c, FileJson)!.AsObject();
+            foreach (var key in PrivateKeys)
+                main.Remove(key);
+            var json = main.ToJsonString(FileJson);
+            var secret = JsonSerializer.Serialize(new PrivateSettings
+            {
+                PushUrl = c.PushUrl, HueBridge = c.HueBridge, HueKey = c.HueKey, ApprovedModules = c.ApprovedModules
+            }, FileJson);
+            var previous = ReadText(_path);
+            var writePublic = previous != json;
+            var writePrivate = ReadText(_privatePath) != secret;
+            if (writePublic && writePrivate)
+                SaveBoth(_path, _privatePath, _pendingPath, previous, json, secret);
+            else if (writePublic)
+                WriteFile(_path, json);
+            else if (writePrivate)
+                WriteFile(_privatePath, secret);
+
+            _lastWritten = json;
+            _lastWrittenPrivate = secret;
+        }
+        catch (Exception ex) when (IsConfigError(ex))
+        {
+            _logger?.LogWarning(ex, "Settings could not be saved");
+            throw new IOException("Settings could not be saved. Check both settings files and try again.", ex);
+        }
     }
 
-    /// <summary>Write-then-rename so a reader never sees half a file; false when it could not be written.</summary>
-    private bool WriteFile(string path, string text)
+    // Write the public file first. The private write is the commit point; until then the journal
+    // lets us restore the public file even if the process exits before it can roll back.
+    private void SaveBoth(string path, string privatePath, string pendingPath, string? previous, string json, string secret)
+    {
+        WriteFile(pendingPath, JsonSerializer.Serialize(new PendingSave(previous, Hash(secret))));
+        var publicWritten = false;
+        try
+        {
+            WriteFile(path, json);
+            publicWritten = true;
+            WriteFile(privatePath, secret);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            if (publicWritten) RestorePublic(path, previous);
+            DeleteJournal(pendingPath);
+            throw;
+        }
+        DeleteJournal(pendingPath);
+    }
+
+    private void RecoverSave()
+    {
+        if (_path is null || _pendingPath is null || ReadText(_pendingPath) is not { } journal)
+            return;
+        var pending = JsonSerializer.Deserialize<PendingSave>(journal) ?? throw new JsonException("Invalid settings journal.");
+        var secret = ReadText(_privatePath);
+        if (secret is null || Hash(secret) != pending.PrivateHash)
+            RestorePublic(_path, pending.PreviousPublic);
+        // Fail before a new save if the old journal cannot be removed.
+        File.Delete(_pendingPath);
+    }
+
+    private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static void RestorePublic(string path, string? previous)
+    {
+        if (ReadText(path) == previous) return;
+        if (previous is null) File.Delete(path);
+        else WriteFile(path, previous);
+    }
+
+    private void DeleteJournal(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            _logger?.LogWarning(ex, "Settings journal cleanup will be retried");
+        }
+    }
+
+    /// <summary>Write-then-rename so a reader never sees half a file.</summary>
+    private static void WriteFile(string path, string text)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
-        for (var attempt = 1; ; attempt++)
+        try
         {
-            try
+            File.WriteAllText(tmp, text);
+            for (var attempt = 1; ; attempt++)
             {
-                File.WriteAllText(tmp, text);
-                File.Move(tmp, path, overwrite: true);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (attempt >= 3)
+                try
                 {
-                    // Keep the setting in memory; the next change saves again
-                    _logger?.LogWarning(ex, "Settings not saved to {File}", Path.GetFileName(path));
-                    try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                    return false;
+                    File.Move(tmp, path, overwrite: true);
+                    break;
                 }
-                Thread.Sleep(100 * attempt);
+                catch (Exception ex) when (IsFileError(ex) && attempt < 3)
+                {
+                    Thread.Sleep(100 * attempt);
+                }
             }
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (IsFileError(ex)) { }
         }
     }
 
@@ -383,12 +482,19 @@ public sealed class SettingsStore : IDisposable
             };
             _watcher.Filters.Add(Path.GetFileName(_path!));
             _watcher.Filters.Add(PrivateFileName);
-            _watcher.EnableRaisingEvents = true;
-            void OnChange(object? _, FileSystemEventArgs __) =>
-                (_reloadDebounce ??= new Timer(_ => Reload())).Change(300, Timeout.Infinite);
+            var timer = _reloadDebounce = new Timer(_ => Reload());
+            void OnChange(object? _, FileSystemEventArgs __)
+            {
+                lock (_write)
+                {
+                    if (!_disposed) timer.Change(300, Timeout.Infinite);
+                }
+            }
             _watcher.Changed += OnChange;
             _watcher.Created += OnChange;
+            _watcher.Deleted += OnChange;
             _watcher.Renamed += (s, e) => OnChange(s, e);
+            _watcher.EnableRaisingEvents = true;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or PlatformNotSupportedException)
         {
@@ -396,34 +502,41 @@ public sealed class SettingsStore : IDisposable
         }
     }
 
-    internal void Reload()
+    internal void Reload(Action? afterRead = null)
     {
-        if (_path is null) return;
-        string? text, secret;
-        try
-        {
-            text = ReadText(_path);
-            secret = ReadText(_privatePath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
-        if (text is null) return; // deleted or mid-rename: keep what we have
+        using var owner = _engineOwned ? Ownership.TryEnter() : null;
         lock (_write)
         {
-            if (_frozen || text == _lastWritten && secret == _lastWrittenPrivate) return; // our own write
-            var next = Parse(text, secret, out var migrate, out var broken);
-            if (broken) return;
-            Normalize(next);
-            _lastWritten = text;
-            _lastWrittenPrivate = secret;
-            _current = next;
-            if (migrate) Save(next); // a hand edit put a private key into computer.json: move it
+            if (_path is null || _frozen || _disposed) return;
+            try
+            {
+                if (!TryReadSettings(!_engineOwned || owner is not null, out var text, out var secret)
+                    || text is null || text == _lastWritten && secret == _lastWrittenPrivate)
+                    return;
+                afterRead?.Invoke();
+                var next = Parse(text, secret);
+                _lastWritten = text;
+                _lastWrittenPrivate = secret;
+                _current = next;
+            }
+            catch (Exception ex) when (IsConfigError(ex))
+            {
+                _logger?.LogWarning(ex, "Settings reload rejected; fix the settings files and save them again");
+                return;
+            }
         }
         Changed?.Invoke();
     }
 
     public void Dispose()
     {
+        lock (_write)
+        {
+            _disposed = true;
+            _reloadDebounce?.Dispose();
+        }
         _watcher?.Dispose();
-        _reloadDebounce?.Dispose();
     }
 }
+
+internal sealed class EngineInactiveException() : InvalidOperationException("Engine is inactive. Try again when it starts.") { }

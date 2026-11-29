@@ -7,8 +7,7 @@ namespace EveBoardComputer.Computer;
 /// <item>Urgent (2): spoken at once and may cut off a lesser line; expires after 30 s.</item>
 /// <item>Notable (1): waits for a quiet moment (no urgent line for a few seconds, not in combat),
 /// expires after 2 minutes, and a pile of them becomes one summary sentence.</item>
-/// <item>Info (0): never spoken; kept for the next briefing.</item>
-/// <item>Test phrases ("say") are spoken as written and never expire.</item>
+/// <item>Test phrases ("say") are spoken as written.</item>
 /// </list>
 /// Pure logic (no audio, no clock of its own) so it can be tested.
 /// </summary>
@@ -28,31 +27,23 @@ public sealed class SpeechArbiter
     /// <summary>
     /// Too old to speak, judged by when it was raised (not when it reached the speech loop):
     /// an urgent line after 30 s, a notable one after 2 minutes, a "say" line after a minute.
-    /// Info lines are never spoken, so they still go to the briefing digest.
     /// </summary>
     public static bool Stale(Item item, DateTime now)
     {
-        if (item.Priority <= 0 && item.Kind != "say") return false;
         var life = item.Kind == "say" ? SayLife : item.Priority >= 2 ? UrgentLife : NotableLife;
         return now - item.At > life;
     }
 
     private readonly List<Item> _queue = [];
-    private readonly List<Item> _digest = [];
     private readonly object _lock = new();
     private DateTime _lastUrgent = DateTime.MinValue;
 
     /// <summary>Queue a line. Returns true when it should interrupt whatever is playing.</summary>
     public bool Add(Item item, int playingPriority)
     {
+        if (item.Priority <= 0 && item.Kind != "say") return false;
         lock (_lock)
         {
-            if (item.Priority <= 0 && item.Kind != "say")
-            {
-                _digest.Add(item);
-                if (_digest.Count > 200) _digest.RemoveAt(0);
-                return false;
-            }
             _queue.Add(item);
             return item.Priority >= 2 && playingPriority is >= 0 and < 2;
         }
@@ -63,7 +54,7 @@ public sealed class SpeechArbiter
     {
         lock (_lock)
         {
-            _queue.RemoveAll(i => i.Kind != "say" && now - i.At > (i.Priority >= 2 ? UrgentLife : NotableLife));
+            _queue.RemoveAll(i => i.Kind != "say" && Stale(i, now));
             // Let a burst finish arriving, then speak it as a whole
             if (_queue.Count == 0 || now - _queue.Max(i => i.At) < Window())
                 return [];
@@ -94,16 +85,14 @@ public sealed class SpeechArbiter
 
     private TimeSpan Window() => _queue.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
 
-    /// <summary>Info-level items since <paramref name="since"/>, for briefings.</summary>
-    public List<Item> Digest(DateTime since)
-    {
-        lock (_lock)
-            return _digest.Where(i => i.At >= since).ToList();
-    }
-
     public int Pending
     {
         get { lock (_lock) return _queue.Count; }
+    }
+
+    internal void Clear()
+    {
+        lock (_lock) _queue.Clear();
     }
 
     /// <summary>

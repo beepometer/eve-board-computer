@@ -76,7 +76,7 @@ public static class ContractFinder
             string location;
             if (sde.StationSystem.TryGetValue(c.StartLocationId, out system))
                 location = (await universe.GetStationAsync(c.StartLocationId, ct))?.Name ?? sde.Systems.GetValueOrDefault(system)?.Name ?? "?";
-            else if (await StructureAsync(contracts.Structures, me, who, c.StartLocationId, ct) is { } st)
+            else if (await StructureAsync(me, who, c.StartLocationId, ct) is { } st)
                 (system, location) = (st.System, st.Name);
             else
                 continue; // a structure we cannot see into (no docking access): skip rather than guess
@@ -97,21 +97,21 @@ public static class ContractFinder
         return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals);
     }
 
-    private static async Task<(long System, string Name)?> StructureAsync(StructureNameCache structures, CharacterDataService me, Auth.StoredCharacter? who, long id, CancellationToken ct)
+    internal static async Task<(long System, string Name)?> StructureAsync(CharacterDataService me, Auth.StoredCharacter? who, long id, CancellationToken ct)
     {
-        if (structures.TryGet(id, out var known)) return known;
-        (long, string)? result = null;
-        if (who is not null)
-            try
-            {
-                var page = await me.GetRawAsync(who, $"/universe/structures/{id}/", ct);
-                if (page.Data.ValueKind == JsonValueKind.Object)
-                    result = (page.Data.GetProperty("solar_system_id").GetInt64(), page.Data.GetProperty("name").GetString() ?? "structure");
-            }
-            catch (Esi.EsiApiException) { /* no access */ }
-        // Not logged in says nothing about the structure: ask again once a pilot is
-        if (who is not null) structures.Set(id, result);
-        return result;
+        if (who is null) return null;
+        try
+        {
+            // The authenticated ESI cache handles successful reads for this character.
+            var page = await me.GetRawAsync(who, $"/universe/structures/{id}/", ct);
+            return page.Data.ValueKind == JsonValueKind.Object
+                ? (page.Data.GetProperty("solar_system_id").GetInt64(), page.Data.GetProperty("name").GetString() ?? "structure")
+                : null;
+        }
+        catch (Esi.EsiApiException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk; types without a price are left out.</summary>

@@ -1,5 +1,6 @@
 using EveBoardComputer.Computer;
 using Xunit.Abstractions;
+using LiveKill = EveBoardComputer.Models.LiveKill;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
 
@@ -20,6 +21,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
         IntelChannels = ["intel"],
         SystemReports = false, // the system report asks ESI and zKillboard: not part of a replay
         Watchers = false,
+        Voice = true,
+        SpeakPriority = 1,
     };
 
     private static ReplayEngine Evening(ComputerConfig config, TimeSpan? feedDelay = null)
@@ -40,6 +43,67 @@ public sealed class ReplayTests(ITestOutputHelper output)
     {
         foreach (var a in alerts)
             output.WriteLine($"{a.Time:HH:mm:ss} p{a.Priority} {a.RuleId} | {a.Text} | {a.Speech} | spoken={a.Spoken}");
+    }
+
+    [Fact]
+    public async Task BatchedJumpsReachRouteAndTrustInLogOrder()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(ReplayEngine.Kedama));
+        route.Apply(new RouteRequest(ReplayEngine.Sujarento, AddWaypoint: true));
+        var trust = replay.Trust;
+        trust.Ledger.Open(new Prediction("first", Start, "route.camp_ahead", "camp", 0.75, "likely",
+            ReplayEngine.Tama, null, Start.AddMinutes(10), "", GateTo: ReplayEngine.Kedama));
+        trust.Ledger.Open(new Prediction("second", Start, "route.camp_ahead", "camp", 0.75, "likely",
+            ReplayEngine.Kedama, null, Start.AddMinutes(10), "", GateTo: ReplayEngine.Okkamon));
+
+        var gamelog = Path.Combine(replay.GameLogs, "20261128_205800_90000001.txt");
+        File.WriteAllText(gamelog, "Listener: Demo Pilot\r\n");
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+        var first = Start.AddSeconds(3);
+        var second = Start.AddSeconds(8);
+        File.AppendAllLines(gamelog,
+        [
+            $"[ {first:yyyy.MM.dd HH:mm:ss} ] (None) Jumping from Tama to Kedama",
+            $"[ {second:yyyy.MM.dd HH:mm:ss} ] (None) Jumping from Kedama to Okkamon",
+        ]);
+        replay.Time.Advance(TimeSpan.FromSeconds(12));
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+        route.Step();
+        await trust.StepAsync(CancellationToken.None);
+
+        var state = Assert.IsType<RouteWatch.State>(route.Watch.Current);
+        Assert.Equal(ReplayEngine.Okkamon, state.Here);
+        Assert.Equal(ReplayEngine.Sujarento, Assert.Single(state.Destinations));
+        Assert.Equal(second, state.LastMove);
+        Assert.Equal(first, trust.Ledger.Pending().Single(p => p.Id == "first").PassedAt);
+        Assert.Equal(second, trust.Ledger.Pending().Single(p => p.Id == "second").PassedAt);
+    }
+
+    [Fact]
+    public void UrgentOnlySpeech_DeliversPlanExitDuringCombatBeforeWarp()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true, SpeakPriority = 2 });
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 0, 0, 5);
+        var arbiter = new SpeechArbiter();
+        var spoken = new List<string>();
+        var queued = 0;
+        for (var s = 0; s <= 9; s++)
+        {
+            var at = Start.AddSeconds(s);
+            replay.Time.SetUtcNow(new DateTimeOffset(at));
+            replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {(s < 8 ? 40 : 500)} from Raider - Hits");
+            foreach (var item in replay.Speech.All.Skip(queued))
+            {
+                arbiter.Add(item, -1);
+                queued++;
+            }
+            spoken.AddRange(arbiter.Take(at.AddMilliseconds(100), inCombat: true).Select(item => item.Text));
+        }
+
+        Assert.Equal(new[] { "Losing. Plan exit.", "Warp out now." }, spoken);
     }
 
     [Fact]
@@ -70,7 +134,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.tackle", "Warp scrambled by Hostile Pilot (Sabre)."),
             (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
-            (At(21, 7, 31), 1, "intel.report", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
+            (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)
             (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, took 1,166, dealt 275"),
             // Twenty quiet minutes end the session
@@ -94,7 +158,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
         Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
 
-        // Spoken: everything notable or urgent, the info items only logged (default speak priority 1)
+        // Spoken: everything notable or urgent, the info items only logged
         Assert.Equal(alerts.Where(a => a.Priority >= 1).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
         Assert.All(alerts, a => Assert.Equal(a.Priority >= 1, a.Spoken));
         Assert.Contains(replay.Speech.All, s => s is { Kind: "intel", Priority: 2, Text: "Intel. Tama, in your system." });
@@ -114,8 +178,70 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var alerts = replay.Alerts.All;
         Dump(alerts);
         Assert.DoesNotContain(alerts, a => a.RuleId is "killfeed.kill" or "threat.camp" or "threat.gang");
-        Assert.Contains(replay.Killfeed.Threats.Camps(At(21, 10, 0)), c => c.GateId == ReplayEngine.TamaNourvukaikenGate);
+        var camp = Assert.Single(replay.Killfeed.Threats.Camps(At(21, 10, 0)));
+        Assert.Equal((ReplayEngine.TamaNourvukaikenGate, 1, 1), (camp.GateId, camp.Kills, camp.Pods));
+        Assert.Equal(2, replay.Killfeed.KillsSeen); // the third feed entry arrives at 21:12:41
         Assert.Contains(alerts, a => a.RuleId == "intel.report");
+    }
+
+    [Fact]
+    public async Task RepublishingAKillUnderANewSequenceDoesNotCreateACamp()
+    {
+        var config = Config();
+        using var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetOnline(true);
+        await replay.Killfeed.StepAsync(default);
+
+        LiveKill GateKill(long id, DateTime at) => new()
+        {
+            KillmailId = id,
+            Esi = new()
+            {
+                KillmailTime = at, SolarSystemId = ReplayEngine.Tama, Victim = new() { ShipTypeId = 587 },
+                Attackers = [new() { CharacterId = 1, AllianceId = 99, ShipTypeId = 16240 }]
+            },
+            Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }
+        };
+
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Single(replay.Killfeed.Threats.Recent(Start));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "threat.camp");
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Feed.Publish(GateKill(2, Start.AddMinutes(1)));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Equal(2, replay.Killfeed.Threats.Recent(Start).Count);
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.camp");
+    }
+
+    [Fact]
+    public async Task ReplayStopsAtTheReceiptCutoff()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        var delivered = new List<int>();
+        replay.At(cutoff - replay.ReadLag - TimeSpan.FromSeconds(2), () => delivered.Add(1));
+        replay.At(cutoff - replay.ReadLag, () => delivered.Add(2));
+        replay.At(cutoff - replay.ReadLag + TimeSpan.FromMilliseconds(1), () => delivered.Add(3));
+
+        await replay.RunAsync(cutoff);
+
+        Assert.Equal([1, 2], delivered);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
+    }
+
+    [Fact]
+    public async Task ReplayClampsTheFinalIdleAdvance()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        await replay.RunAsync(cutoff);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
     }
 
     [Fact]

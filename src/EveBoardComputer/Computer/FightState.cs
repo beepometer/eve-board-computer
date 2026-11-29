@@ -52,7 +52,7 @@ public sealed partial class FightState
         public string Rule { get; init; } = "fight.call";
     }
 
-    public enum Verdict { Idle, Holding, Thinning, Leave, Tackled }
+    public enum Verdict { Idle, Holding, Thinning, Leave, Tackled, Unknown }
 
     /// <summary>A player appeared in the fight (name, ship): the board computer looks up a duel verdict.</summary>
     public event Action<string, string?>? PlayerSeen;
@@ -70,12 +70,13 @@ public sealed partial class FightState
     private readonly List<double> _lagSeconds = [];
 
     // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
-    private DateTime _anchorTime;
+    private DateTime? _anchorTime;
     private double _anchorShield, _anchorArmor, _anchorHull;
-    private string _anchorSource = "assumed full at fight start";
+    private string _anchorSource = "Assumed full at start";
     private long _damageSinceAnchor, _remoteRepsSinceAnchor;
-    private DateTime? _repOnSince;
+    private DateTime? _repStateSince;
     private bool? _repRunning;
+    private (double On, double Unknown) _repairHistory;
 
     private Verdict _verdict = Verdict.Idle, _pending = Verdict.Idle;
     private bool _tackledLosingSaid;
@@ -95,7 +96,19 @@ public sealed partial class FightState
     private readonly HashSet<int> _capSaid = [];
     private DateTime _pendingSince;
 
-    public ShipProfile? Ship { get; set; }
+    private ShipProfile? _ship;
+
+    public ShipProfile? Ship
+    {
+        get => _ship;
+        [MethodImpl(MethodImplOptions.Synchronized)]
+        set
+        {
+            _ship = value is { } profile && HasTankCapacity(profile) ? profile : null;
+            if (_anchorTime is null && Started is { } start && _ship is { } loaded)
+                AssumeFullAtStart(loaded, start);
+        }
+    }
     public DateTime? Started { get; private set; }
     public DateTime LastEvent { get; private set; }
     public string? LastWhy { get; private set; }
@@ -226,14 +239,17 @@ public sealed partial class FightState
     }
 
     /// <summary>
-    /// Call on every log read during a fight: runs the advice a throttled line left owed, so no call
-    /// comes later than one <see cref="AdviceInterval"/> (plus the read cadence) after its line.
+    /// Recheck tackle expiry and a newly available HP baseline on each log poll, and run throttled advice when due.
     /// </summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
     public List<Call> Tick(DateTime now)
     {
-        if (!_adviceOwed || !Active(now) || !AdviceDue(_lastAdviceAt, now)) return [];
-        return RunAdvice(now);
+        if (!Active(now)) return [];
+        var decision = _verdict == Verdict.Tackled || (_verdict == Verdict.Unknown && _anchorTime is not null)
+            ? Decide(now) : null;
+        var calls = _adviceOwed && AdviceDue(_lastAdviceAt, now) ? RunAdvice(now) : [];
+        if (decision is not null) calls.Insert(0, decision);
+        return calls;
     }
 
     /// <summary>The pilot (or a measured reading) says what a layer is at, as a fraction.</summary>
@@ -241,14 +257,12 @@ public sealed partial class FightState
     public void Anchor(DateTime time, double? shield, double? armor, double? hull, string source)
     {
         if (Ship is not { } s) return;
+        if (_anchorTime is null) AssumeFullAtStart(s, time);
         var now = Estimate(time);
         _anchorShield = shield is { } sh ? sh * s.Shield : armor is < 0.99 ? 0 : now.ShieldLow;
         _anchorArmor = armor is { } a ? a * s.Armor : hull is < 0.99 ? 0 : now.ArmorLow;
         _anchorHull = hull is { } hu ? hu * s.Hull : now.HullLow;
-        _anchorTime = time;
-        _anchorSource = source;
-        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-        if (_repRunning == true) _repOnSince = time;
+        ResetHpAnchor(time, source);
         if (_anchorShield > 0) ShieldBack();
     }
 
@@ -257,12 +271,30 @@ public sealed partial class FightState
     public void Repairer(DateTime time, bool running)
     {
         // Settle what ran so far into the anchor, then follow the new state
-        var e = Estimate(time);
-        _anchorShield = e.ShieldMid; _anchorArmor = e.ArmorMid; _anchorHull = e.HullMid;
-        _anchorTime = time; _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-        _anchorSource = running ? "repairer on (pilot)" : "repairer off (pilot)";
+        if (Ship is not null && _anchorTime is not null)
+        {
+            var e = Estimate(time);
+            _anchorShield = e.ShieldMid; _anchorArmor = e.ArmorMid; _anchorHull = e.HullMid;
+            ResetHpAnchor(time, running ? "Repairer reported on" : "Repairer reported off");
+        }
+        else if (Started is { } start)
+        {
+            // The fit may arrive later. Keep the observed running time and the unresolved part.
+            var elapsed = Math.Max(0, (time - (_repStateSince ?? start)).TotalSeconds);
+            if (_repRunning == true) _repairHistory.On += elapsed;
+            if (_repRunning is null) _repairHistory.Unknown += elapsed;
+        }
         _repRunning = running;
-        _repOnSince = running ? time : null;
+        _repStateSince = time;
+    }
+
+    private void ResetHpAnchor(DateTime time, string source)
+    {
+        _anchorTime = time;
+        _anchorSource = source;
+        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        _repairHistory = default;
+        _repStateSince = time;
     }
 
     private void StartFight(DateTime time)
@@ -276,15 +308,24 @@ public sealed partial class FightState
         _lastPrimary = null; _capSaid.Clear();
         _lastAdviceAt = null; _adviceOwed = false;
         ResetEstimators();
-        if (Ship is { } s)
-        {
-            _anchorShield = s.Shield; _anchorArmor = s.Armor; _anchorHull = s.Hull;
-        }
-        _anchorTime = time;
-        _anchorSource = "assumed full at fight start";
+        _anchorTime = null;
+        if (Ship is { } s) AssumeFullAtStart(s, time);
         _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
         _repRunning = null;
-        _repOnSince = null;
+        _repStateSince = null;
+        _repairHistory = default;
+    }
+
+    private static bool HasTankCapacity(ShipProfile profile)
+        => double.IsFinite(profile.Shield) && profile.Shield >= 0
+            && double.IsFinite(profile.Armor) && profile.Armor >= 0
+            && double.IsFinite(profile.Hull) && profile.Hull > 0;
+
+    private void AssumeFullAtStart(ShipProfile profile, DateTime time)
+    {
+        (_anchorShield, _anchorArmor, _anchorHull) = (profile.Shield, profile.Armor, profile.Hull);
+        _anchorTime = time;
+        _anchorSource = "Assumed full at start";
     }
 
     private IEnumerable<Call> Saw(string who, string? ship, bool player, long amount, DateTime time, bool miss, bool counts = true)
@@ -401,7 +442,7 @@ public sealed partial class FightState
     public List<(string Name, double Score, string Reason)> KillOrder(DateTime now)
     {
         var mix = Ship?.DamageMix ?? [0.25, 0.25, 0.25, 0.25];
-        var tackling = TacklesOn(now).ToDictionary(t => t.Source, t => t.Kind);
+        var tackling = TacklesOn(now).ToLookup(t => t.Source, t => t.Kind, StringComparer.Ordinal);
         var list = new List<(string, double, string)>();
         foreach (var a in Attackers(now).Where(a => !a.Player))
         {
@@ -415,10 +456,20 @@ public sealed partial class FightState
             var reason = count > 1
                 ? $"about {dps:0} damage per second on you from each of ~{count} (estimated from their fire cadence), {ehp:0} effective HP each"
                 : $"about {dps:0} damage per second on you, {ehp:0} effective HP";
-            if (tackling.TryGetValue(a.Name, out var kind) && kind is "scram" or "point") { score += 1000; reason = $"it {(kind == "scram" ? "scrams" : "points")} you"; }
-            else if (info is { Web: true } || tackling.GetValueOrDefault(a.Name) == "web") { score += 300; reason = "it webs"; }
-            else if (info is { Neut: true }) { score += 200; reason = "it neuts"; }
-            else if (info is { Jam: true }) { score += 150; reason = "it jams"; }
+            var effects = tackling[a.Name];
+            var scram = effects.Contains("scram");
+            var point = effects.Contains("point");
+            var web = info is { Web: true } || effects.Contains("web");
+            var neut = info is { Neut: true } || effects.Contains("neut");
+            var jam = info is { Jam: true };
+            score += scram || point ? 1000 : web ? 300 : neut ? 200 : jam ? 150 : 0;
+            var ewar = new List<string>();
+            if (scram) ewar.Add("scrams you");
+            if (point) ewar.Add("points you");
+            if (web) ewar.Add("webs");
+            if (neut) ewar.Add("neuts");
+            if (jam) ewar.Add("jams");
+            if (ewar.Count > 0) reason = $"it {string.Join(" and ", ewar)}";
             list.Add((a.Name, score, reason));
         }
         return list.OrderByDescending(x => x.Item2).ToList();
@@ -538,16 +589,18 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
     public HpEstimate Estimate(DateTime now)
     {
-        var s = Ship ?? new ShipProfile("unknown ship", 0, 0, 0, 0, 0, 10);
-        if (Started is null)
+        if (Ship is not { } s)
+            return new HpEstimate(0, 0, 0, 0, 0, 0, 0, 0, 0, "unknown");
+        if (_anchorTime is not { } anchor)
             return new HpEstimate(s.Shield, s.Armor, s.Hull, s.Shield, s.Armor, s.Hull, s.Shield, s.Armor, s.Hull, "no fight yet");
-        var since = Math.Max(0, (now - _anchorTime).TotalSeconds);
-        var repSince = _repOnSince is { } r ? Math.Max(0, (now - r).TotalSeconds) : 0;
-        // Repairs the pilot could have had: none (low), known-running time or half (mid), all the time (high)
-        var repLow = _repRunning == true ? repSince * s.ArmorRepPerSecond : 0;
-        var repHigh = _repRunning == false ? 0 : since * s.ArmorRepPerSecond;
-        var repMid = _repRunning switch { true => repLow, false => 0, _ => repHigh / 2 };
-        var shieldRep = since * s.ShieldRepPerSecond * (_repRunning == false ? 0 : 1);
+        var elapsed = Math.Max(0, (now - (_repStateSince ?? anchor)).TotalSeconds);
+        var on = _repairHistory.On + (_repRunning == true ? elapsed : 0);
+        var unknown = _repairHistory.Unknown + (_repRunning is null ? elapsed : 0);
+        // Each edge includes known repairs, plus none, half or all of the uncertain ones.
+        var repLow = on * s.ArmorRepPerSecond;
+        var repMid = (on + unknown / 2) * s.ArmorRepPerSecond;
+        var repHigh = (on + unknown) * s.ArmorRepPerSecond;
+        var shieldRep = (on + unknown) * s.ShieldRepPerSecond;
 
         (double, double, double) Drain(double armorRep, double shieldBoost)
         {
@@ -645,8 +698,8 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
     public double? TimeToHull(DateTime now)
     {
-        var s = Ship;
-        var reps = s is null ? 0 : (_repRunning == false ? 0 : s.ArmorRepPerSecond + s.ShieldRepPerSecond);
+        if (Ship is not { } s || _anchorTime is null) return null;
+        var reps = _repRunning == false ? 0 : s.ArmorRepPerSecond + s.ShieldRepPerSecond;
         var net = IncomingDps(now) - reps;
         if (net <= 1) return null;
         return Estimate(now).TankLow / net;
@@ -661,6 +714,13 @@ public sealed partial class FightState
     {
         var want = Classify(now, out var why);
         LastWhy = why; // "why" always explains the latest numbers
+        if (want != _pending) { _pending = want; _pendingSince = now; }
+        // A change must hold for 3 seconds (no flapping); tackle, leave and unknown act at once.
+        var urgent = want is Verdict.Leave or Verdict.Tackled or Verdict.Unknown;
+        var previous = _verdict;
+        if (urgent || now - _pendingSince >= TimeSpan.FromSeconds(3))
+            _verdict = want;
+
         // Scrambled with the tank running out: the one thing left to say is what to do about it
         if (want == Verdict.Tackled && !_tackledLosingSaid && TimeToHull(now) is { } ttl && ttl < 30
             && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
@@ -669,22 +729,17 @@ public sealed partial class FightState
             return new Call(2, $"Tank fading while tackled: about {ttl:0} seconds. Kill {tackler.Source} or overheat.",
                 $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why) { Rule = "fight.tackled_fading" };
         }
-        if (want != _pending) { _pending = want; _pendingSince = now; }
-        // A change must hold for 3 seconds (no flapping); tackle and leave act at once
-        var urgent = want is Verdict.Leave or Verdict.Tackled;
-        if (want == _verdict || (!urgent && now - _pendingSince < TimeSpan.FromSeconds(3))) return null;
-        var worse = Rank(want) > Rank(_verdict);
-        _verdict = want;
-        if (!worse) return null; // getting better is shown, not spoken
+        var warpAvailable = previous == Verdict.Tackled && _verdict == Verdict.Leave;
+        if (!warpAvailable && Rank(_verdict) <= Rank(previous)) return null;
         return want switch
         {
-            Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
+            Verdict.Thinning => new Call(2, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
             Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why) { Rule = "fight.leave" },
             _ => null // tackle has its own call
         };
     }
 
-    private static int Rank(Verdict v) => v switch { Verdict.Idle => 0, Verdict.Holding => 1, Verdict.Thinning => 2, Verdict.Leave => 3, _ => 4 };
+    private static int Rank(Verdict v) => v switch { Verdict.Holding => 1, Verdict.Thinning => 2, Verdict.Leave => 3, Verdict.Tackled => 4, _ => 0 };
 
     private Verdict Classify(DateTime now, out string why)
     {
@@ -693,7 +748,8 @@ public sealed partial class FightState
         var exit = ExitSeconds;
         var dps = IncomingDps(now);
         var reps = Ship is { } s ? s.ArmorRepPerSecond + s.ShieldRepPerSecond : 0;
-        why = ttl is { } t
+        var tankKnown = Ship is not null && _anchorTime is not null;
+        why = !tankKnown ? "Tank unknown." : ttl is { } t
             ? $"Incoming about {dps:0} per second against repairs of {reps:0}: shield and armor gone in about {t:0} seconds at worst. Getting out takes about {exit:0} (align plus reaction)."
             : $"Incoming about {dps:0} per second, repairs {reps:0}: holding.";
         if (tackled)
@@ -701,6 +757,7 @@ public sealed partial class FightState
             why = "You are scrambled or pointed: warping out is not possible until the tackler dies or loses you. " + why;
             return Verdict.Tackled;
         }
+        if (!tankKnown) return Verdict.Unknown;
         if (dps < 1) return Verdict.Idle;
         if (ttl is null) return Verdict.Holding;
         if (ttl < 1.5 * exit) return Verdict.Leave;
@@ -719,12 +776,12 @@ public sealed partial class FightState
         var s = Ship;
         string Pct(double v, double max) => max <= 0 ? "unknown" : $"near {Math.Round(v / max * 10) * 10:0}";
         var hedge = e.Source.StartsWith("assumed") ? "probably" : "likely";
-        var armor = s is null ? "armor unknown" : e.ShieldMid > 1 ? $"shield {Pct(e.ShieldMid, s.Shield)}" : $"armor {Pct(e.ArmorMid, s.Armor)}, {hedge}";
-        var verdict = _verdict switch { Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackled", _ => "Holding" };
+        var armor = s is null || _anchorTime is null ? "Tank unknown" : e.ShieldMid > 1 ? $"shield {Pct(e.ShieldMid, s.Shield)}" : $"armor {Pct(e.ArmorMid, s.Armor)}, {hedge}";
+        var verdict = _verdict switch { Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackled", Verdict.Unknown => null, _ => "Holding" };
         // Names on you, each counted as its confident cadence count (one when unsure)
         var counts = Attackers(now).Select(a => a.Player ? 1 : CountOrOne(a.Name, now)).ToList();
         var on = counts.Sum();
-        return $"{verdict}. {armor}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
+        return $"{(verdict is null ? "" : verdict + ". ")}{armor}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
     }
 
     /// <summary>For the phone: everything the fight screen shows.</summary>
@@ -752,7 +809,7 @@ public sealed partial class FightState
                 armor = new { low = Pct(e.ArmorLow, s.Armor), mid = Pct(e.ArmorMid, s.Armor), high = Pct(e.ArmorHigh, s.Armor) },
                 hull = new { low = Pct(e.HullLow, s.Hull), mid = Pct(e.HullMid, s.Hull), high = Pct(e.HullHigh, s.Hull) },
                 source = e.Source,
-                since_s = Started is null ? (double?)null : Math.Round((now - _anchorTime).TotalSeconds)
+                since_s = Started is not null && _anchorTime is { } anchor ? Math.Round((now - anchor).TotalSeconds) : (double?)null
             },
             repairer = _repRunning switch { true => "on", false => "off", _ => "unknown" },
             tackle = TacklesOn(now).Select(t => new { t.Kind, t.Source }).ToList(),

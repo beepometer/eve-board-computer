@@ -45,29 +45,50 @@ public sealed class DataSetup
     };
 
     /// <summary>Download address of a voice file at the pinned revision.</summary>
-    internal static string VoiceUrl(string voice, string extension) => $"{VoiceBaseUrl}{Voices[voice].Path}{voice}{extension}";
+    internal static string VoiceUrl(string voice, string extension) => VoiceUrl(voice, extension, Voices[voice]);
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
+    private static string VoiceUrl(string voice, string extension, PiperVoiceFiles pins) => $"{VoiceBaseUrl}{pins.Path}{voice}{extension}";
 
-    /// <summary>
-    /// True when a known voice in <paramref name="folder"/> (piper folder with voices\) has the pinned config
-    /// (a voice from another revision, such as an earlier download from "main", may crash the pinned Piper).
-    /// Hashes the small config only, once per file version.
-    /// </summary>
-    public static bool VoiceCurrent(string folder, string voice)
+    private readonly record struct VoiceFileStamp(long Length, DateTime Written, DateTime Created)
     {
-        if (!Voices.TryGetValue(voice, out var v)) return false;
-        var model = System.IO.Path.Combine(folder, "voices", voice + ".onnx");
+        public static VoiceFileStamp Read(string path)
+        {
+            var file = new FileInfo(path);
+            return new(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,
+        (PiperVoiceFiles Pins, VoiceFileStamp Model, VoiceFileStamp Config, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True when the model and its config both match the pinned release.</summary>
+    public static bool VoiceCurrent(string folder, string voice)
+        => Voices.TryGetValue(voice, out var pins) && VoiceCurrent(folder, voice, pins);
+
+    internal static bool VoiceCurrent(string folder, string voice, PiperVoiceFiles pins)
+    {
+        var model = Path.Combine(folder, "voices", voice + ".onnx");
         var config = model + ".json";
-        if (!File.Exists(model) || !File.Exists(config)) return false;
-        var info = new FileInfo(config);
-        if (VoiceChecks.TryGetValue(config, out var seen) && seen.Length == info.Length && seen.Written == info.LastWriteTimeUtc)
-            return seen.Current;
-        bool current;
-        try { current = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(config))) == v.ConfigSha; }
+        try
+        {
+            var modelStamp = VoiceFileStamp.Read(model);
+            var configStamp = VoiceFileStamp.Read(config);
+            if (VoiceChecks.TryGetValue(config, out var seen)
+                && seen.Pins == pins && seen.Model == modelStamp && seen.Config == configStamp)
+                return seen.Current;
+
+            var current = HasHash(config, pins.ConfigSha) && HasHash(model, pins.ModelSha);
+            if (VoiceFileStamp.Read(model) != modelStamp || VoiceFileStamp.Read(config) != configStamp) return false;
+            VoiceChecks[config] = (pins, modelStamp, configStamp, current);
+            return current;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
-        VoiceChecks[config] = (info.Length, info.LastWriteTimeUtc, current);
-        return current;
+
+        static bool HasHash(string path, string expected)
+        {
+            using var file = File.OpenRead(path);
+            return Convert.ToHexStringLower(SHA256.HashData(file)) == expected;
+        }
     }
 
     private readonly SdeService _sde;
@@ -109,8 +130,11 @@ public sealed class DataSetup
 
     /// <summary>Human-readable progress of the current download, if any.</summary>
     public string? Progress { get; private set; }
+    public string? DownloadProblem { get; private set; }
+    internal TimeSpan BodyInactivityTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    public bool SdeInstalled => File.Exists(_sde.ZipPath);
+    public bool SdeInstalled => _sde.HasArchive;
+    internal int? SdeBuild => _sde.LoadedBuild;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
     public bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
@@ -120,20 +144,26 @@ public sealed class DataSetup
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
     /// <summary>Download whatever required data is missing (SDE, wormhole statics). Safe to call repeatedly.</summary>
-    public async Task EnsureRequiredAsync(CancellationToken ct)
+    public Task EnsureRequiredAsync(CancellationToken ct) => LockedAsync(async c =>
     {
-        await _lock.WaitAsync(ct);
+        if (!await SdeReadyAsync(c))
+            await DownloadSdeCoreAsync(c);
+        if (!StaticsInstalled)
+            await DownloadStaticsCoreAsync(c);
+    }, ct);
+
+    private async Task<bool> SdeReadyAsync(CancellationToken ct)
+    {
+        if (!SdeInstalled) return false;
         try
         {
-            if (!SdeInstalled)
-                await DownloadSdeCoreAsync(ct);
-            if (!StaticsInstalled)
-                await DownloadStaticsCoreAsync(ct);
+            SdeService.VerifyCore(await _sde.GetCurrentAsync(ct));
+            return true;
         }
-        finally
+        catch (Exception ex) when (SdeService.IsInvalidArchive(ex))
         {
-            Progress = null;
-            _lock.Release();
+            _logger.LogWarning(ex, "Installed SDE is unusable; downloading a replacement");
+            return false;
         }
     }
 
@@ -172,11 +202,16 @@ public sealed class DataSetup
     private async Task DownloadSdeCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
-        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct);
-        _sde.Invalidate();
+        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct, async (archive, stop) =>
+        {
+            Progress = "Validating static data…";
+            try { await _sde.InstallStagedAsync(archive, stop); }
+            catch (Exception ex) when (SdeService.IsInvalidArchive(ex))
+            {
+                throw new InvalidDataException("CCP static data is invalid. Retry the update.", ex);
+            }
+        });
         RaiseUpdated(StaticDataKind.Sde);
-        Progress = "Building static data cache…";
-        await _sde.GetAsync(ct);
     }
 
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
@@ -257,17 +292,18 @@ public sealed class DataSetup
     /// crashes the pinned Piper). Runs without the pilot: only for a voice they already installed.
     /// True when the voice was downloaded again.
     /// </summary>
-    public async Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
+    public Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
+        => Voices.TryGetValue(voice, out var pins) ? RepairVoiceAsync(voice, pins, ct) : Task.FromResult(false);
+
+    internal async Task<bool> RepairVoiceAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
     {
-        if (!Voices.TryGetValue(voice, out var v) || !PiperInstalled
-            || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx")) || VoiceCurrent(_paths.Piper, voice))
-            return false;
+        if (!PiperInstalled || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx"))) return false;
         await _lock.WaitAsync(ct);
         try
         {
-            if (VoiceCurrent(_paths.Piper, voice)) return false;
-            _logger.LogInformation("Piper voice {Voice} is not the pinned version; downloading it again", voice);
-            await DownloadVoiceCoreAsync(voice, v, ct);
+            if (VoiceCurrent(_paths.Piper, voice, pins)) return false;
+            _logger.LogInformation("Piper voice {Voice} failed verification; downloading it again", voice);
+            await DownloadVoiceCoreAsync(voice, pins, ct);
             return true;
         }
         finally
@@ -277,64 +313,93 @@ public sealed class DataSetup
         }
     }
 
-    /// <summary>Model, then config: the config last, so a voice never looks current with a model from elsewhere.</summary>
-    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles v, CancellationToken ct)
+    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
     {
-        if (VoiceCurrent(_paths.Piper, voice)) return;
+        if (VoiceCurrent(_paths.Piper, voice, pins)) return;
         var model = Path.Combine(_paths.Piper, "voices", voice + ".onnx");
-        await DownloadAsync(VoiceUrl(voice, ".onnx"), model, $"voice {voice}", v.ModelSha, ct);
-        await DownloadAsync(VoiceUrl(voice, ".onnx.json"), model + ".json", $"voice {voice} config", v.ConfigSha, ct);
+        await DownloadAsync(VoiceUrl(voice, ".onnx", pins), model, $"voice {voice}", pins.ModelSha, ct);
+        await DownloadAsync(VoiceUrl(voice, ".onnx.json", pins), model + ".json", $"voice {voice} config", pins.ConfigSha, ct);
     }
 
     /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
-    private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct)
+    private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct,
+        Func<string, CancellationToken, Task>? install = null)
     {
-        // Unique per process: the tray and Claude's instance may both be downloading
-        var tmp = $"{target}.{Environment.ProcessId}.download";
+        // The tray and Claude's instance may both be downloading.
+        var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
+        DownloadProblem = null;
+        Progress = $"Downloading {label}…";
         try
         {
-        using (var response = await Client().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            using var client = Client();
+            using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            {
+                response.EnsureSuccessStatusCode();
+                await DownloadBodyAsync(response.Content, tmp, label, ct);
+            }
+            if (sha256 is not null)
+            {
+                await using var f = File.OpenRead(tmp);
+                var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
+                if (hash != sha256)
+                    throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
+            }
+            if (install is not null)
+            {
+                await install(tmp, ct);
+            }
+            else
+            {
+                for (var attempt = 1; ; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        File.Move(tmp, target, overwrite: true);
+                        break;
+                    }
+                    catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+                    {
+                        await Task.Delay(500 * attempt, ct); // target briefly open by a reader
+                    }
+                }
+            }
+            _logger.LogInformation("Downloaded {Label} to {Target}", label, target);
+        }
+        finally
         {
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength;
-            await using var src = await response.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(tmp);
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private async Task DownloadBodyAsync(HttpContent content, string path, string label, CancellationToken ct)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            idle.CancelAfter(BodyInactivityTimeout);
+            await using var src = await content.ReadAsStreamAsync(idle.Token);
+            idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            await using var dst = File.Create(path);
+            var total = content.Headers.ContentLength;
             var buffer = new byte[1 << 16];
             long done = 0;
-            int read;
-            while ((read = await src.ReadAsync(buffer, ct)) > 0)
+            while (true)
             {
+                idle.CancelAfter(BodyInactivityTimeout);
+                var read = await src.ReadAsync(buffer.AsMemory(), idle.Token);
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (read == 0) return;
                 await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                 done += read;
                 Progress = total is > 0 ? $"Downloading {label}: {done * 100 / total}%" : $"Downloading {label}: {done / 1_048_576} MB";
             }
         }
-        if (sha256 is not null)
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && idle.IsCancellationRequested)
         {
-            await using var f = File.OpenRead(tmp);
-            var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
-            if (hash != sha256)
-            {
-                throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
-            }
-        }
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(tmp, target, overwrite: true);
-                break;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
-            {
-                await Task.Delay(500 * attempt, ct); // target briefly open by a reader
-            }
-        }
-        _logger.LogInformation("Downloaded {Label} to {Target}", label, target);
-        }
-        finally
-        {
-            try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            var problem = $"Download stalled for {label}. Retry from Data.";
+            DownloadProblem = problem;
+            throw new TimeoutException(problem, ex);
         }
     }
 }

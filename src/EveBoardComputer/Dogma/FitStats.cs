@@ -16,6 +16,10 @@ public static class FitStats
     private const int SpeedFactor = 20, SpeedBoostFactor = 567, MassAddition = 796, SignatureBonus = 554;
     private const int DroneBandwidth = 1271, DroneBandwidthUsed = 1272, MaxActiveDrones = 352;
     private const int ArmorRepairAmount = 84, ShieldBoostAmount = 68, HullRepairAmount = 83;
+    private const long TargetManagement = 3429, AdvancedTargetManagement = 3430;
+    private const int SkillLevel = 280;
+    private const int ChargesPerCycle = 56, LoadedArmorRepairMultiplier = 1886;
+    private const long NaniteRepairPaste = 28668;
 
     private static readonly (string Layer, int Hp, int[] Res)[] Layers =
     [
@@ -63,8 +67,31 @@ public static class FitStats
         }).ToList();
 
         double Factor(string layer) => layers.First(x => x.Layer == layer) is var l && l.Hp > 0 ? l.Ehp / l.Hp : 1;
-        var armorRep = active.Where(m => e.HasEffect(m, "armorRepair") || e.HasEffect(m, "fueledArmorRepair"))
-            .Sum(m => G(m, ArmorRepairAmount) / Seconds(e, m, Duration));
+        double armorRep = 0, armorBurst = 0;
+        var hasLoadedArmorRepairer = false;
+        foreach (var m in active)
+        {
+            var ancillary = e.HasEffect(m, "fueledArmorRepair");
+            if (!ancillary && !e.HasEffect(m, "armorRepair")) continue;
+            var cycle = Seconds(e, m, Duration);
+            var amount = G(m, ArmorRepairAmount);
+            if (ancillary && m.Charge is { TypeId: NaniteRepairPaste } paste && G(paste, ChargeVolume) is > 0 and var volume)
+            {
+                var perCycle = Math.Max(1, G(m, ChargesPerCycle));
+                var clip = Math.Floor(G(m, ModuleCapacity) / (volume * perCycle) + 1e-9);
+                if (clip >= 1)
+                {
+                    var loaded = amount * G(m, LoadedArmorRepairMultiplier);
+                    var reload = G(m, ReloadTime) / 1000;
+                    armorBurst += loaded / cycle;
+                    armorRep += loaded * clip / (cycle * clip + reload);
+                    hasLoadedArmorRepairer = true;
+                    continue;
+                }
+            }
+            armorBurst += amount / cycle;
+            armorRep += amount / cycle;
+        }
         var shieldRep = active.Where(m => e.HasEffect(m, "shieldBoosting") || e.HasEffect(m, "fueledShieldBoosting"))
             .Sum(m => G(m, ShieldBoostAmount) / Seconds(e, m, Duration));
         var hullRep = active.Where(m => e.HasEffect(m, "structureRepair")).Sum(m => G(m, HullRepairAmount) / Seconds(e, m, Duration));
@@ -127,27 +154,24 @@ public static class FitStats
             });
         }
 
-        // Drones: as many as bandwidth and the character's drone control allow
-        var bandwidth = G(ship, DroneBandwidth);
-        var slots = (int)Math.Max(0, G(e.Character, MaxActiveDrones));
+        // Optimize the evaluated DPS over the ship's bandwidth and the pilot's control slots.
+        var drones = e.Drones.Select(d =>
+        {
+            var mult = G(d, DamageMultiplier);
+            double[] damage = [G(d, Em) * mult, G(d, Thermal) * mult, G(d, Kinetic) * mult, G(d, Explosive) * mult];
+            return new DroneCandidate(d, G(d, DroneBandwidthUsed), G(d, RateOfFire) / 1000, damage);
+        });
+        var flight = BestDroneFlight(drones, G(ship, DroneBandwidth), (int)Math.Max(0, G(e.Character, MaxActiveDrones)));
         double droneDps = 0, droneVolley = 0;
         var launched = new List<string>();
-        foreach (var d in e.Drones.OrderByDescending(d => G(d, Em) + G(d, Thermal) + G(d, Kinetic) + G(d, Explosive)))
-            for (var q = 0; q < d.Quantity && slots > 0 && bandwidth >= G(d, DroneBandwidthUsed); q++)
-            {
-                var cycle = G(d, RateOfFire) / 1000;
-                var mult = G(d, DamageMultiplier);
-                double[] dmg = [G(d, Em) * mult, G(d, Thermal) * mult, G(d, Kinetic) * mult, G(d, Explosive) * mult];
-                droneVolley += dmg.Sum();
-                if (cycle > 0)
-                {
-                    droneDps += dmg.Sum() / cycle;
-                    for (var i = 0; i < 4; i++) byType[i] += dmg[i] / cycle;
-                }
-                bandwidth -= G(d, DroneBandwidthUsed);
-                slots--;
-                launched.Add(d.Name);
-            }
+        foreach (var (drone, count) in flight)
+        {
+            droneVolley += drone.Volley * count;
+            droneDps += drone.Dps * count;
+            if (drone.Cycle > 0)
+                for (var i = 0; i < 4; i++) byType[i] += drone.Damage[i] / drone.Cycle * count;
+            launched.AddRange(Enumerable.Repeat(drone.Item.Name, count));
+        }
 
         // --- navigation (propulsion modules are hard-coded in the client) ---
         var mass = G(ship, Mass);
@@ -180,7 +204,13 @@ public static class FitStats
                 ActiveRepEhpPerSecond: Math.Round(armorRep * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1),
                 ArmorRepHpPerSecond: armorRep > 0 ? Math.Round(armorRep, 1) : null,
                 ShieldBoostHpPerSecond: shieldRep > 0 ? Math.Round(shieldRep, 1) : null,
-                PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1)),
+                PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1))
+            {
+                BurstRepEhpPerSecond = hasLoadedArmorRepairer
+                    ? Math.Round(armorBurst * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1)
+                    : null,
+                ArmorBurstRepHpPerSecond = hasLoadedArmorRepairer ? Math.Round(armorBurst, 1) : null
+            },
             Capacitor: cap,
             Damage: new DamageReport(
                 Dps: Math.Round(dps + droneDps, 1),
@@ -207,7 +237,46 @@ public static class FitStats
             Targeting: new TargetingReport(
                 LockRangeKm: Math.Round(G(ship, LockRange) / 1000, 1),
                 ScanResolutionMm: Math.Round(G(ship, ScanRes)),
-                MaxTargets: Math.Round(G(ship, MaxTargets))));
+                MaxTargets: Math.Round(Math.Min(G(ship, MaxTargets),
+                    2 + e.Skills.Where(s => s.TypeId is TargetManagement or AdvancedTargetManagement).Sum(s => G(s, SkillLevel))))));
+    }
+
+    private sealed record DroneCandidate(DogmaItem Item, double Bandwidth, double Cycle, double[] Damage)
+    {
+        public double Volley { get; } = Damage.Sum();
+        public double Dps => Cycle > 0 ? Volley / Cycle : 0;
+    }
+
+    private sealed record DroneFlight(DroneCandidate Drone, int Count, double Dps, DroneFlight? Previous);
+
+    private static List<(DroneCandidate Drone, int Count)> BestDroneFlight(IEnumerable<DroneCandidate> drones, double bandwidth, int slots)
+    {
+        // For each resource total, only the highest-DPS way of reaching it can improve a later flight.
+        var best = new Dictionary<(int Slots, double Bandwidth), DroneFlight?> { [(0, 0)] = null };
+        foreach (var drone in drones)
+        {
+            var next = new Dictionary<(int Slots, double Bandwidth), DroneFlight?>(best);
+            foreach (var (used, prior) in best)
+            {
+                var available = Math.Min(drone.Item.Quantity, slots - used.Slots);
+                for (var count = 1; count <= available; count++)
+                {
+                    var usedBandwidth = used.Bandwidth + count * drone.Bandwidth;
+                    if (usedBandwidth > bandwidth) break;
+                    var key = (used.Slots + count, usedBandwidth);
+                    var dps = (prior?.Dps ?? 0) + drone.Dps * count;
+                    if (!next.TryGetValue(key, out var existing) || dps > (existing?.Dps ?? 0))
+                        next[key] = new DroneFlight(drone, count, dps, prior);
+                }
+            }
+            best = next;
+        }
+
+        var selected = new List<(DroneCandidate, int)>();
+        for (var pick = best.MaxBy(kv => (kv.Value?.Dps ?? 0, kv.Key.Slots)).Value; pick is not null; pick = pick.Previous)
+            selected.Add((pick.Drone, pick.Count));
+        selected.Reverse();
+        return selected;
     }
 
     private static double Seconds(FitEngine e, DogmaItem m, int attr)

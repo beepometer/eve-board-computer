@@ -27,7 +27,7 @@ internal static class Theme
     public static void Apply(Control root)
     {
         root.BackColor = root is TextBoxBase or ListView or ComboBox or NumericUpDown ? Panel : root.BackColor == SystemColors.Control || root is Form ? Back : root.BackColor;
-        root.ForeColor = Text;
+        if (root.ForeColor.IsSystemColor) root.ForeColor = Text;
         if (root.Font == Control.DefaultFont) root.Font = Body;
         switch (root)
         {
@@ -37,6 +37,8 @@ internal static class Theme
                 b.FlatAppearance.MouseOverBackColor = Color.FromArgb(34, 44, 58);
                 b.BackColor = Panel;
                 b.Cursor = Cursors.Hand;
+                b.Paint -= PaintDisabledButton;
+                b.Paint += PaintDisabledButton;
                 break;
             case TextBox t:
                 t.BorderStyle = BorderStyle.FixedSingle;
@@ -95,19 +97,69 @@ internal static class Theme
         };
     }
 
-    private static void DarkCombo(ComboBox cb)
+    private static void DarkCombo(ComboBox combo)
     {
-        if (cb.DrawMode != DrawMode.Normal) return;
-        cb.FlatStyle = FlatStyle.Flat;
-        cb.DrawMode = DrawMode.OwnerDrawFixed;
-        cb.DrawItem += (_, e) =>
+        combo.FlatStyle = FlatStyle.Flat;
+        if (combo.DrawMode != DrawMode.Normal) return;
+        combo.DrawMode = DrawMode.OwnerDrawFixed;
+        combo.DrawItem += (_, e) =>
         {
-            if (e.Index < 0) return;
-            var selected = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
-            using var back = new SolidBrush(selected ? Border : Panel);
-            e.Graphics.FillRectangle(back, e.Bounds);
-            TextRenderer.DrawText(e.Graphics, cb.Items[e.Index]?.ToString(), cb.Font, e.Bounds, Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+            var index = e.Index < 0 ? combo.SelectedIndex : e.Index;
+            if (index < 0) return;
+            var inList = (e.State & DrawItemState.ComboBoxEdit) == 0;
+            var background = inList && (e.State & DrawItemState.Selected) != 0 ? Border : Panel;
+            PaintComboText(e.Graphics, combo, e.Bounds, combo.GetItemText(combo.Items[index]), background);
+            if (inList) e.DrawFocusRectangle();
         };
+    }
+
+    internal static void DrawComboSelections(Form window, Bitmap bitmap)
+    {
+        // WM_PRINT can paint the native border and arrow without drawing the closed selection.
+        using var graphics = Graphics.FromImage(bitmap);
+        DrawChildren(window, new Rectangle(Point.Empty, bitmap.Size));
+
+        void DrawChildren(Control parent, Rectangle clip)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                if (!child.Visible) continue;
+                var origin = child.PointToScreen(Point.Empty) - (Size)window.Location;
+                var bounds = new Rectangle(origin, child.ClientSize);
+                var visible = Rectangle.Intersect(clip, bounds);
+                if (visible.IsEmpty) continue;
+                if (child is ComboBox { SelectedItem: { } item } combo)
+                {
+                    var border = Math.Max(1, combo.DeviceDpi / 96);
+                    var edit = Rectangle.FromLTRB(bounds.Left + border, bounds.Top + border,
+                        bounds.Right - SystemInformation.VerticalScrollBarWidth - border, bounds.Bottom - border);
+                    if (edit.Width <= 0 || edit.Height <= 0) continue;
+                    graphics.SetClip(visible);
+                    PaintComboText(graphics, combo, edit, combo.GetItemText(item), Panel);
+                    graphics.ResetClip();
+                }
+                else DrawChildren(child, visible);
+            }
+        }
+    }
+
+    private static void PaintComboText(Graphics graphics, ComboBox combo, Rectangle bounds, string? text, Color background)
+    {
+        using var brush = new SolidBrush(background);
+        graphics.FillRectangle(brush, bounds);
+        bounds.Inflate(-3, 0);
+        TextRenderer.DrawText(graphics, text, combo.Font, bounds, combo.Enabled ? Text : Dim,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
+    }
+
+    private static void PaintDisabledButton(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Button { Enabled: false } button) return;
+        e.Graphics.Clear(Panel);
+        using var border = new Pen(Border);
+        e.Graphics.DrawRectangle(border, 0, 0, button.Width - 1, button.Height - 1);
+        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     /// <summary>Width a button needs for its text, in 96-DPI pixels.</summary>

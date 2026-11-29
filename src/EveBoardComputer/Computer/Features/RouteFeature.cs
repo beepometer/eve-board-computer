@@ -1,9 +1,10 @@
+using System.Threading.Channels;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>What to do with the remembered route (from eve_set_destination, also on the phone page).</summary>
+/// <summary>What to do with the remembered route from eve_set_destination.</summary>
 /// <param name="DestinationSystemId">The destination's solar system (a station's or structure's system).</param>
 /// <param name="Systems">The planned systems, origin first, when the caller has them; else the engine plans over the stargate map.</param>
 /// <param name="Clear">Forget the route.</param>
@@ -19,7 +20,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 /// </summary>
 public sealed class RouteFeature : IBoardFeature
 {
-    public const string Limit = "ESI does not expose the in-game autopilot route: only a destination set through EVE Board Computer (eve_set_destination or the phone page) is known, planned over the stargate map and re-planned from the pilot's jumps (the client's safer/shorter preference is inferred).";
+    public const string Limit = "Live warnings cover routes set with eve_set_destination while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
 
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
@@ -28,32 +29,48 @@ public sealed class RouteFeature : IBoardFeature
     private readonly HazardPriorFeature? _hazardFeature;
     private readonly HazardPriorStore? _hazard;
     private readonly TimeProvider _time;
-    private long _lastSystem;
+    private readonly ChannelReader<PilotTracker.Movement> _moves;
+    private readonly object _routeGate = new();
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public RouteFeature(SettingsStore settings, AlertBus alerts, IPilotContext pilot, KillfeedFeature killfeed,
+    public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null)
     {
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
+        _moves = pilot.ObserveMoves().Reader;
         _killfeed = killfeed;
         _hazardFeature = hazardFeature;
         _hazard = hazard;
         _time = time ?? TimeProvider.System;
-        // A camp this route check will announce is not announced a second time as a plain camp
-        killfeed.RouteCovers = Covers;
+        killfeed.WarnRouteCamp = WarnCampOnRoute;
     }
 
     public string Name => "route";
 
     public RouteWatch Watch { get; } = new();
 
-    private List<long>? Plan(long from, long to, bool secure) => _pilot.Now.Sde is { } sde ? Galaxy.Route(sde, from, to, secure) : null;
+    private List<long>? Plan(long from, long to, bool secure)
+    {
+        var fix = _pilot.Now;
+        return fix.Sde is { } sde
+            ? Galaxy.Route(sde, from, to, secure, from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null)
+            : null;
+    }
 
     /// <summary>Remember (or forget) the route; returns what is known now.</summary>
     public object Apply(RouteRequest request)
+    {
+        lock (_routeGate)
+        {
+            FollowMoves(Now, _settings.Current.Enabled);
+            return ApplyRoute(request);
+        }
+    }
+
+    private object ApplyRoute(RouteRequest request)
     {
         if (request.Clear) Watch.Clear();
         else if (request.DestinationSystemId != 0)
@@ -61,14 +78,17 @@ public sealed class RouteFeature : IBoardFeature
             var fix = _pilot.Now;
             if (fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId))
                 throw new ArgumentException($"Unknown solar system {request.DestinationSystemId}.");
-            _lastSystem = fix.SystemId;
-            Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, request.Systems, Plan, Now);
+            var path = request.Systems;
+            if (path is { Count: > 1 } && (path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
+                || (path[0] == Galaxy.Zarzakh && fix.ZarzakhLock is { } gate && path[1] != gate.ExitSystem)))
+                path = null;
+            Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint, request.First, path, Plan, Now);
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
         return Status();
     }
 
-    /// <summary>The remembered route for the tools and the phone.</summary>
+    /// <summary>The remembered route for the tools.</summary>
     public object Status()
     {
         var now = Now;
@@ -107,14 +127,10 @@ public sealed class RouteFeature : IBoardFeature
     {
         var config = _settings.Current;
         var fix = _pilot.Now;
-        if (!config.Enabled || fix.Sde is not { } sde) return;
         var now = Now;
-        if (fix.SystemId != 0 && fix.SystemId != _lastSystem)
-        {
-            _lastSystem = fix.SystemId;
-            if (Watch.Moved(fix.SystemId, Plan, now) is not RouteWatch.Change.None)
-                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
-        }
+        lock (_routeGate)
+            FollowMoves(now, config.Enabled && fix.Sde is not null);
+        if (!config.Enabled || fix.Sde is not { } sde) return;
         if (Watch.Current is not { Following: true } || !config.Killfeed) return;
         var legs = Watch.Ahead(3);
         if (legs.Count == 0) return;
@@ -131,23 +147,16 @@ public sealed class RouteFeature : IBoardFeature
             // Warned once when first seen ahead, and again just before the jump into it
             var stage = leg.Jumps == 1 ? "next" : "ahead";
 
-            if (camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && OnPath(c.GateId)).MaxBy(c => c.Probability) is { } camp)
-            {
-                var gate = _killfeed.GateName(camp.GateId);
-                _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
-                    $"Camp likely on {gate} in {system}, {ahead} ahead on your route ({camp.Probability:P0}, your {Side(camp.GateId)} gate): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
-                    $"Camp likely on {gate} in {system}, {ahead} ahead.",
-                    key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
-                    facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
-                        new { gate_id = camp.GateId, jumps = leg.Jumps, side = Side(camp.GateId), kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
-                            smartbombs = camp.Smartbombs, route = Watch.Current?.Source }));
-                continue;
-            }
+            var legCamps = camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && OnPath(c.GateId)).ToList();
+            foreach (var camp in legCamps)
+                WarnCamp(camp, leg, sde);
 
-            var onGate = kills.Where(k => k.SystemId == leg.System && !k.Pod && k.GateId is { } g && OnPath(g)).ToList();
-            if (onGate.Count > 0)
+            var gateKills = kills.Where(k => k.SystemId == leg.System && !k.Pod && k.GateId is { } g && OnPath(g))
+                .GroupBy(k => k.GateId!.Value);
+            foreach (var onGate in gateKills)
             {
-                var last = onGate[^1];
+                if (legCamps.Any(c => c.GateId == onGate.Key)) continue;
+                var last = onGate.Last();
                 var gate = _killfeed.GateName(last.GateId!.Value);
                 var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
                 var p = camps.FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
@@ -156,15 +165,49 @@ public sealed class RouteFeature : IBoardFeature
                     $"Gate kill on {gate} in {system}, {ahead} ahead.",
                     key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
                     facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
-                        new { gate_id = last.GateId, jumps = leg.Jumps, side = Side(last.GateId.Value), kills = onGate.Count, minutes_ago = minutes, route = Watch.Current?.Source }));
+                        new { gate_id = last.GateId, jumps = leg.Jumps, side = Side(last.GateId.Value), kills = onGate.Count(), minutes_ago = minutes, route = Watch.Current?.Source }));
             }
         }
     }
 
-    /// <summary>Whether a gate is one this check watches (on the path within the next three jumps, while following).</summary>
-    internal bool Covers(long systemId, long gateId)
+    private void FollowMoves(DateTime now, bool enabled)
     {
-        if (Watch.Current is not { Following: true } || _pilot.Now.Sde is not { } sde || !sde.GateDestinations.TryGetValue(gateId, out var to)) return false;
-        return Watch.Ahead(3).Any(l => l.System == systemId && (to == l.Prev || to == l.Next));
+        while (_moves.TryRead(out var move))
+            if (enabled && Watch.Moved(move.To, Plan, move.At ?? now) is not RouteWatch.Change.None)
+                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+        if (enabled && _pilot.Now.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
+            _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+    }
+
+    private bool WarnCampOnRoute(ThreatField.Camp camp)
+    {
+        var config = _settings.Current;
+        if (!config.Enabled || !config.Killfeed) return false;
+        lock (_routeGate)
+        {
+            FollowMoves(Now, enabled: true);
+            var fix = _pilot.Now;
+            if (Watch.Current is not { Following: true } route || route.Here != fix.SystemId || fix.Sde is not { } sde
+                || !sde.GateDestinations.TryGetValue(camp.GateId, out var to))
+                return false;
+            var leg = Watch.Ahead(3).Find(l => l.System == camp.SystemId && (to == l.Prev || to == l.Next));
+            return leg is not null && WarnCamp(camp, leg, sde);
+        }
+    }
+
+    private bool WarnCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde)
+    {
+        var gate = _killfeed.GateName(camp.GateId);
+        var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
+        var side = sde.GateDestinations.GetValueOrDefault(camp.GateId) == leg.Prev ? "arrival" : "exit";
+        var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
+        var stage = leg.Jumps == 1 ? "next" : "ahead";
+        return _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
+            $"Camp likely on {gate} in {system}, {ahead} ahead on your route ({camp.Probability:P0}, your {side} gate): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
+            $"Camp likely on {gate} in {system}, {ahead} ahead.",
+            key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
+            facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
+                new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
+                    smartbombs = camp.Smartbombs, route = Watch.Current?.Source })) is not null;
     }
 }

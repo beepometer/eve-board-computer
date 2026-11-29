@@ -30,7 +30,7 @@ public static class HistoryTools
             var sde = await sdeService.GetAsync(ct);
 
             var daily = snaps.GroupBy(s => s.Time.Date).OrderBy(g => g.Key).Select(g => g.Last()).ToList();
-            double? Worth(Snapshot s) => s.Wallet is null && s.AssetValue is null ? null : (s.Wallet ?? 0) + (s.AssetValue ?? 0);
+            var trend = NetWorthTrend(snaps);
             var first = daily.FirstOrDefault();
             var latest = daily.LastOrDefault();
             var spanDays = first is not null && latest is not null ? Math.Max(1, (latest.Time - first.Time).TotalDays) : 1;
@@ -44,11 +44,12 @@ public static class HistoryTools
                 journal_entries = journal.Count,
                 net_worth = latest is null ? null : new
                 {
-                    now = Worth(latest),
+                    now = latest.NetWorth,
+                    partial = latest.NetWorth is null,
                     wallet = latest.Wallet,
                     assets = latest.AssetValue,
-                    change = first is not null && Worth(first) is { } a && Worth(latest) is { } b ? Math.Round(b - a) : (double?)null,
-                    per_day = first is not null && Worth(first) is { } a2 && Worth(latest) is { } b2 ? Math.Round((b2 - a2) / spanDays) : (double?)null
+                    change = trend.Change,
+                    per_day = trend.PerDay
                 },
                 skills = latest is null ? null : new
                 {
@@ -67,8 +68,18 @@ public static class HistoryTools
                 time_spent = snaps.Where(s => s.SystemId is not null).GroupBy(s => s.SystemId!.Value)
                     .Select(g => new { system = sde.Systems.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(), snapshots = g.Count() })
                     .OrderByDescending(x => x.snapshots).Take(5).ToList(),
-                worth_by_day = daily.Select(d => new { day = d.Time.ToString("yyyy-MM-dd"), worth = Worth(d), wallet = d.Wallet, sp = d.TotalSp }).TakeLast(60).ToList(),
+                worth_by_day = daily.Select(d => new { day = d.Time.ToString("yyyy-MM-dd"), worth = d.NetWorth, partial = d.NetWorth is null, wallet = d.Wallet, assets = d.AssetValue, sp = d.TotalSp }).TakeLast(60).ToList(),
                 note = "Net worth uses CCP average prices for assets. Snapshots are taken hourly while the board computer runs (and whenever this tool is called)."
             };
         });
+
+    internal static (double? Change, double? PerDay) NetWorthTrend(IEnumerable<Snapshot> snapshots)
+    {
+        var comparable = snapshots.Where(s => s.NetWorth.HasValue).OrderBy(s => s.Time).ToList();
+        if (comparable.Count < 2) return (null, null);
+        var first = comparable[0];
+        var last = comparable[^1];
+        var change = last.NetWorth!.Value - first.NetWorth!.Value;
+        return (Math.Round(change), Math.Round(change / Math.Max(1, (last.Time - first.Time).TotalDays)));
+    }
 }

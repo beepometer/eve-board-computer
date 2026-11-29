@@ -14,7 +14,7 @@ public interface IBoardComputerView
     Task<object> StatusAsync(CancellationToken ct);
     Task<List<Alert>> RecentAsync(int count, CancellationToken ct);
     /// <summary>The followed pilot right now, from the game log.</summary>
-    Task<PilotNow> PilotAsync(CancellationToken ct);
+    Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null);
     Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct);
     Task<object> FightAsync(CancellationToken ct);
     Task<object> ThreatsAsync(CancellationToken ct);
@@ -27,65 +27,54 @@ public interface IBoardComputerView
     Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct);
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightRepairerAsync(bool running, CancellationToken ct);
-    Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct);
+    Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null);
     /// <summary>The route the board computer watches ahead (null request: just read it); see <see cref="RouteFeature"/>.</summary>
-    Task<object> RouteAsync(RouteRequest? request, CancellationToken ct);
-    /// <summary>The intel reporters' learned reliability (<see cref="ReporterReliability"/>).</summary>
+    Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null);
+    /// <summary>Intel reporter observations (<see cref="ReporterReliability"/>).</summary>
     Task<object> IntelAsync(CancellationToken ct);
     /// <summary>The Trust page (flight assistant phase E): <paramref name="part"/> is trust (calibration, proposals), debriefs, autopsies or all.</summary>
     Task<object> TrustAsync(string part, int count, CancellationToken ct)
         => throw new InvalidOperationException("This board computer keeps no trust ledger (an older engine host?).");
 }
 
+/// <summary>The command addressed a different character than the engine follows.</summary>
+public sealed class EngineCharacterMismatchException(string message) : InvalidOperationException(message) { }
+
 /// <summary>The followed pilot's live state (from the game log; nulls before any log line).</summary>
 public sealed record PilotNow(
     string? Character, string? Where, string? System, string? Station, bool? Autopilot, bool? InCombat,
-    DateTime? LastLogLine, PilotSession.Report? Session);
+    DateTime? LastLogLine, PilotSession.Report? Session, long? CharacterId = null);
 
 /// <summary>The engine host's own view: straight calls into the running engine.</summary>
 public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature? route = null, ReporterReliability? reporters = null) : IBoardComputerView
 {
     public Task<object> IntelAsync(CancellationToken ct)
     {
-        if (reporters is null) throw new InvalidOperationException("This board computer keeps no reporter reliability.");
-        var now = DateTime.UtcNow;
+        if (reporters is null) throw new InvalidOperationException("Reporter observations unavailable.");
         return Task.FromResult<object>(new
         {
-            mean = Math.Round(reporters.Mean(now), 2),
             open_reports = reporters.Open,
-            reporters = reporters.Rows(now).Select(r => new
+            reporters = reporters.Rows().Select(r => new
             {
-                reporter = r.Reporter, reports = r.Reports, confirmed = r.Confirmed, missed = r.Missed, reliability = r.Reliability, last_report = r.LastReport
-            }).ToList(),
-            note = $"A report of hostiles counts as confirmed by a player kill in that system (from {ReporterReliability.Before.TotalMinutes:0} minutes before to {ReporterReliability.Window.TotalMinutes:0} after) or by another reporter naming it in that time; otherwise half a miss. Reliability = (confirmed + {ReporterReliability.PriorStrength:0} x mean) / (resolved + {ReporterReliability.PriorStrength:0}), evidence halving every {ReporterReliability.HalfLifeDays:0} days. Names are kept on this PC only (intel-reporters.json)."
+                reporter = r.Reporter, reports = r.Reports, repeats = r.Repeats, kill_matches = r.KillMatches,
+                unverified = r.Unverified, no_coverage = r.NoCoverage, last_report = r.LastReport
+            }).ToList()
         });
     }
 
-    public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
+    public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null)
     {
         if (route is null) throw new InvalidOperationException("This board computer has no route watch.");
-        return Task.FromResult(request is null ? route.Status() : route.Apply(request));
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(computer.ForCharacter(characterId, _ => request is null ? route.Status() : route.Apply(request)));
     }
 
     public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult(computer.Status());
 
     public Task<List<Alert>> RecentAsync(int count, CancellationToken ct) => Task.FromResult(computer.Recent(Math.Clamp(count, 1, 300)));
 
-    public Task<PilotNow> PilotAsync(CancellationToken ct)
-    {
-        var s = computer.Session;
-        var summary = computer.Summary;
-        var now = DateTime.UtcNow;
-        return Task.FromResult(new PilotNow(
-            summary.Character,
-            s?.State.ToString(),
-            s?.System ?? summary.System,
-            s?.Station,
-            s?.Autopilot,
-            s?.InCombat(now),
-            s is null || s.LastLine == default ? null : s.LastLine,
-            s?.Current(now)));
-    }
+    public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null)
+        => Task.FromResult(computer.PilotState(characterId));
 
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct) => computer.BriefingAsync(characterId, ct);
 
@@ -118,9 +107,14 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
         return Task.CompletedTask;
     }
 
-    public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
+    public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
     {
-        computer.FightMission(title, waves);
+        ct.ThrowIfCancellationRequested();
+        computer.ForCharacter(characterId, _ =>
+        {
+            computer.FightMission(title, waves);
+            return true;
+        });
         return Task.CompletedTask;
     }
 

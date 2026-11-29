@@ -408,9 +408,16 @@ public static class MeTools
         {
             var who = me.ResolveCharacter(character);
             var orders = await me.GetAsync<List<CharOrder>>(who, "orders", ct) ?? [];
-            var books = new Dictionary<(long, long), List<Models.MarketOrder>>();
+            var books = new Dictionary<(long, long), (List<Models.MarketOrder> Orders, string Coverage)>();
             foreach (var key in orders.Select(o => (o.RegionId, o.TypeId)).Distinct().Take(25))
-                books[key] = (await me.Market.GetAllOrdersForTypeAsync(key.RegionId, key.TypeId, 3, ct)).Orders;
+            {
+                try
+                {
+                    var (book, pages, partial) = await me.Market.GetAllOrdersForTypeAsync(key.RegionId, key.TypeId, 3, ct, keepPartial: true);
+                    books[key] = (book, pages == 0 ? "unavailable" : partial ? "partial" : "complete");
+                }
+                catch (EsiApiException) { books[key] = ([], "unavailable"); }
+            }
             var names = await me.GetLocationNamesAsync(who, orders.Select(o => o.TypeId).Concat(orders.Select(o => o.LocationId)), ct);
 
             return new
@@ -423,9 +430,11 @@ public static class MeTools
                 {
                     var isBuy = o.IsBuyOrder == true;
                     double? best = null;
+                    var coverage = "unchecked";
                     if (books.TryGetValue((o.RegionId, o.TypeId), out var book))
                     {
-                        var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
+                        coverage = book.Coverage;
+                        var rivals = book.Orders.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
                         if (rivals.Count > 0)
                             best = isBuy ? rivals.Max(r => r.Price) : rivals.Min(r => r.Price);
                     }
@@ -437,7 +446,9 @@ public static class MeTools
                         price = o.Price,
                         remaining = $"{o.VolumeRemain}/{o.VolumeTotal}",
                         location = names.GetValueOrDefault(o.LocationId, o.LocationId.ToString()),
-                        status = best is null ? "only order here" : beaten ? (isBuy ? "outbid" : "undercut") : "best price",
+                        coverage,
+                        status = beaten ? (isBuy ? "outbid" : "undercut")
+                            : coverage != "complete" ? "unknown" : best is null ? "only order here" : "best price",
                         best_rival_price = best,
                         expires = o.Issued.AddDays(o.Duration)
                     };
@@ -502,7 +513,9 @@ public static class MeTools
         {
             var who = me.ResolveCharacter(character);
             var result = new Dictionary<string, object?>();
-            var ids = new List<long>();
+            const int cap = 40;
+            List<StrategyTools.Standing>? standings = null;
+            List<MarketAdvisorTools.LpBalance>? loyalty = null;
 
             foreach (var (key, suffix) in new[]
                      {
@@ -517,8 +530,13 @@ public static class MeTools
                 try
                 {
                     var data = (await me.GetPageAsync<JsonElement>(who, suffix, ct)).Data;
-                    result[key] = Trim(data, 40);
-                    CollectIds(data, ids, "corporation_id", "from_id", "agent_id");
+                    if (key == "standings" && data.ValueKind == JsonValueKind.Array)
+                        standings = data.Deserialize<List<StrategyTools.Standing>>();
+                    else if (key == "loyalty_points" && data.ValueKind == JsonValueKind.Array)
+                        loyalty = data.Deserialize<List<MarketAdvisorTools.LpBalance>>();
+                    else
+                        result[key] = Trim(data, cap);
+
                 }
                 catch (EsiApiException ex)
                 {
@@ -526,29 +544,30 @@ public static class MeTools
                 }
             }
 
-            var names = await me.Search.TryGetNamesAsync(ids, ct);
-            result["names"] = names.Count > 0 ? names.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value) : null;
+            var topStandings = standings?.OrderBy(s => s.FromType).ThenByDescending(s => s.Value).Take(cap).ToList() ?? [];
+            var topLoyalty = loyalty?.OrderByDescending(l => l.LoyaltyPoints).Take(cap).ToList() ?? [];
+            var names = await me.Search.TryGetNamesAsync(topStandings.Select(s => s.FromId).Concat(topLoyalty.Select(l => l.CorporationId)), ct);
 
-            // Readable views of the two lists people actually act on
-            if (result["standings"] is JsonElement st && st.ValueKind == JsonValueKind.Array)
-                result["standings"] = st.EnumerateArray()
-                    .Select(s => new
-                    {
-                        from = names.GetValueOrDefault(s.GetProperty("from_id").GetInt64(), s.GetProperty("from_id").GetInt64().ToString()),
-                        type = s.GetProperty("from_type").GetString(),
-                        standing = Math.Round(s.GetProperty("standing").GetDouble(), 2)
-                    })
-                    .OrderBy(s => s.type).ThenByDescending(s => s.standing).ToList();
-            if (result["loyalty_points"] is JsonElement lp && lp.ValueKind == JsonValueKind.Array)
-                result["loyalty_points"] = lp.EnumerateArray()
-                    .Select(l => new
-                    {
-                        corporation = names.GetValueOrDefault(l.GetProperty("corporation_id").GetInt64()),
-                        corporation_id = l.GetProperty("corporation_id").GetInt64(),
-                        lp = l.GetProperty("loyalty_points").GetInt64()
-                    })
-                    .OrderByDescending(l => l.lp).ToList();
-            result.Remove("names");
+            if (standings is not null)
+            {
+                var rows = topStandings.Select(s => new
+                {
+                    from = names.GetValueOrDefault(s.FromId, s.FromId.ToString()),
+                    type = s.FromType,
+                    standing = Math.Round(s.Value, 2)
+                }).ToList();
+                result["standings"] = standings.Count > cap ? (object)new { count = standings.Count, first = rows } : rows;
+            }
+            if (loyalty is not null)
+            {
+                var rows = topLoyalty.Select(l => new
+                {
+                    corporation = names.GetValueOrDefault(l.CorporationId),
+                    corporation_id = l.CorporationId,
+                    lp = l.LoyaltyPoints
+                }).ToList();
+                result["loyalty_points"] = loyalty.Count > cap ? (object)new { count = loyalty.Count, first = rows } : rows;
+            }
             result["character"] = who.Name;
             return result;
         });
@@ -620,24 +639,4 @@ public static class MeTools
         => el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > maxItems
             ? new { count = el.GetArrayLength(), first = el.EnumerateArray().Take(maxItems).ToList() }
             : el.ValueKind == JsonValueKind.Undefined ? null : el;
-
-    private static void CollectIds(JsonElement el, List<long> ids, params string[] keys)
-    {
-        switch (el.ValueKind)
-        {
-            case JsonValueKind.Array:
-                foreach (var item in el.EnumerateArray().Take(200))
-                    CollectIds(item, ids, keys);
-                break;
-            case JsonValueKind.Object:
-                foreach (var prop in el.EnumerateObject())
-                {
-                    if (keys.Contains(prop.Name) && prop.Value.TryGetInt64(out var id))
-                        ids.Add(id);
-                    else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                        CollectIds(prop.Value, ids, keys);
-                }
-                break;
-        }
-    }
 }

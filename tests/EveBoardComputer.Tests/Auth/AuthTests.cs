@@ -1,14 +1,19 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Auth;
 
 public sealed class AuthTests : IDisposable
 {
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromMinutes(1);
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "eve-auth-test-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -80,6 +85,188 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefreshCannotRestoreARevokedOrReplacedGrant(bool signInAgain)
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var first = new TokenStore(options);
+        var second = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        first.Upsert(original);
+
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestCount = 0;
+        var next = new TokenHandler(async (_, ct) =>
+        {
+            if (Interlocked.Increment(ref requestCount) != 1)
+                throw new HttpRequestException("Next refresh reached the endpoint.");
+            waiting.SetResult();
+            return await response.Task.WaitAsync(ct);
+        });
+        using var http = new HttpClient(next) { Timeout = Timeout.InfiniteTimeSpan };
+        var sso = new EveSsoService(options, first, http, NullLogger<EveSsoService>.Instance);
+        using var stop = new CancellationTokenSource();
+        var pending = sso.GetAuthAsync(1, stop.Token);
+        try
+        {
+            await waiting.Task.WaitAsync(TestTimeout);
+            var replacement = original with { GrantId = Guid.NewGuid() };
+            if (signInAgain) second.Upsert(replacement);
+            else Assert.True(second.Remove(1));
+            response.SetResult(TokenResponse("late-rotation"));
+
+            var error = await Assert.ThrowsAsync<SsoException>(() => pending.WaitAsync(TestTimeout));
+            Assert.Contains("changed during refresh", error.Message);
+            if (signInAgain)
+            {
+                var current = Assert.Single(first.Load());
+                Assert.Equal(replacement.GrantId, current.GrantId);
+                Assert.Equal(replacement.RefreshToken, current.RefreshToken);
+                await Assert.ThrowsAsync<HttpRequestException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+            }
+            else
+            {
+                Assert.Empty(first.Load());
+                await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+                Assert.Equal(1, requestCount);
+            }
+        }
+        finally { await stop.CancelAsync(); }
+    }
+
+    [Theory]
+    [InlineData(false, "Windows could not decrypt")]
+    [InlineData(true, "login file is invalid")]
+    public async Task FreshSignInPreservesUnreadableTokenFile(bool decryptable, string recovery)
+    {
+        Directory.CreateDirectory(_dir);
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var malformed = Encoding.UTF8.GetBytes("{not a token store}");
+        var raw = decryptable
+            ? ProtectedData.Protect(malformed, Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1"), DataProtectionScope.CurrentUser)
+            : malformed;
+        File.WriteAllBytes(store.FilePath, raw);
+
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh"))));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        Assert.Empty(sso.Characters);
+        using var status = JsonDocument.Parse(await AuthTools.Status(sso));
+        Assert.Contains(recovery, status.RootElement.GetProperty("token_store_recovery").GetString());
+        Assert.Equal(raw, File.ReadAllBytes(store.FilePath));
+
+        var fresh = await sso.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
+
+        var backup = Assert.Single(Directory.GetFiles(_dir, "tokens.bin.unreadable-*"));
+        Assert.Equal(raw, File.ReadAllBytes(backup));
+        var restarted = new TokenStore(options);
+        Assert.Null(restarted.Read().Recovery);
+        Assert.Equal(fresh.GrantId, Assert.Single(restarted.Load()).GrantId);
+        Assert.Equal("fresh", Assert.Single(sso.Characters).RefreshToken);
+    }
+
+    [Fact]
+    public async Task TokenCooldownBlocksQueuedRefreshAndLoginUntilDeadline()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow));
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var http = new HttpClient(new TokenHandler((_, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return Task.FromResult(TokenResponse("fresh"));
+            sent.SetResult();
+            return firstResponse.Task.WaitAsync(ct);
+        })) { Timeout = Timeout.InfiniteTimeSpan };
+        var time = new TestClock(new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance, time);
+        using var stop = new CancellationTokenSource();
+
+        var first = sso.GetAuthAsync(1, stop.Token);
+        try
+        {
+            await sent.Task.WaitAsync(TestTimeout);
+            var refresh = sso.GetAuthAsync(1, stop.Token);
+            var login = sso.ExchangeCodeAsync("code", "verifier", stop.Token);
+            firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120)) }
+            });
+
+            var result = await Assert.ThrowsAsync<SsoException>(() => first.WaitAsync(TestTimeout));
+            Assert.Contains("10:02:00Z", result.Message);
+            await Assert.ThrowsAsync<SsoException>(() => refresh.WaitAsync(TestTimeout));
+            await Assert.ThrowsAsync<SsoException>(() => login.WaitAsync(TestTimeout));
+            time.Now = time.Now.AddSeconds(119);
+            await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token).WaitAsync(TestTimeout));
+            Assert.Equal(1, calls);
+            time.Now = time.Now.AddSeconds(1);
+            var fresh = await sso.ExchangeCodeAsync("new-code", "verifier", stop.Token).WaitAsync(TestTimeout);
+            Assert.Equal("fresh", fresh.RefreshToken);
+            Assert.Equal(2, calls);
+        }
+        finally { await stop.CancelAsync(); }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("publicData esi-skills.read_skills.v1")]
+    public async Task LoginGuidanceListsConfiguredPermissions(string? scopes)
+    {
+        var options = new SsoOptions { ClientId = "client-123", Scopes = scopes, TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var completion = Task.FromResult(new EveSsoService.LoginResult(true, "Signed in.", null));
+        using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
+        var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
+        Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
+        var writes = scopes is null ? SsoOptions.ActionScopes.ToArray() : [];
+        Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
+    }
+
+    [Fact]
+    public async Task AuthStatusListsExactGrantedScopes()
+    {
+        var options = new SsoOptions { ClientId = "client-123", Scopes = "publicData missing", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        string[] scopes = ["publicData", "esi-skills.read_skills.v1"];
+        store.Upsert(new StoredCharacter(1, "Pilot", "token", scopes.ToList(), DateTimeOffset.UtcNow));
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        using var result = JsonDocument.Parse(await AuthTools.Status(sso));
+        var character = result.RootElement.GetProperty("characters")[0];
+        Assert.Equal(scopes, character.GetProperty("scopes_granted").Deserialize<string[]>());
+        Assert.Equal(new[] { "missing" }, character.GetProperty("scopes_missing").Deserialize<string[]>());
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static HttpResponseMessage TokenResponse(string refreshToken) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = "CHARACTER:EVE:1", name = "Pilot", scp = "publicData" }),
+            refresh_token = refreshToken,
+            expires_in = 1200
+        }))
+    };
+
+    private sealed class TokenHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => send(request, cancellationToken);
     }
 
     [Fact]

@@ -50,6 +50,7 @@ public static class LogTools
             var lines = GameLines(logs, file, hours, character)
                 .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
                 .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(l => l.Line.Time)
                 .ToList();
             var take = Math.Clamp(last, 1, 500);
             return Task.FromResult<object?>(new
@@ -206,15 +207,14 @@ public static class LogTools
                 }).ToList()
             };
 
+            var spread = sells.Count > 0 && buys.Count > 0 ? (1 - buys[0].Price / sells[0].Price) * 100 : double.NaN;
             return Task.FromResult<object?>(new
             {
                 file = info.File,
                 market = info.Channel,
                 exported = info.SessionStarted,
                 type_id = rows.FirstOrDefault()?.TypeId,
-                spread_pct = sells.Count > 0 && buys.Count > 0
-                    ? Math.Round((sells[0].Price - buys[0].Price) / sells[0].Price * 100, 2)
-                    : (double?)null,
+                spread_pct = double.IsFinite(spread) ? Math.Round(spread, 2) : (double?)null,
                 sell = Side(sells),
                 buy = Side(buys)
             });
@@ -241,7 +241,7 @@ public static class LogTools
         if (!string.IsNullOrWhiteSpace(character))
             files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
 
-        // Oldest session first so output reads chronologically
+        // Keep file order deterministic when event times tie
         foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc))
             foreach (var line in logs.ReadEntries(logs.Resolve(LogKind.Game, f.File), LogKind.Game))
                 if (cutoff is null || line.Time >= cutoff)

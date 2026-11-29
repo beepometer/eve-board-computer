@@ -64,22 +64,23 @@ public static class PriceTrendTools
                 var quarter = has ? Num(m, "vwap_quarter") ?? Num(m, "avg_price_quarter") : null;
                 var low = has ? Num(m, "_52w_low") : null;
                 var high = has ? Num(m, "_52w_high") : null;
-                var now = bestSell ?? (has ? Num(m, "avg_price_yesterday") : null);
-                string? verdict = null;
-                if (now is { } p && quarter is > 0)
-                {
-                    var diff = (p - quarter.Value) / quarter.Value * 100;
-                    verdict = Math.Abs(diff) < 3 ? "about its 3-month average"
-                        : diff > 0 ? $"{diff:0}% above its 3-month average (a better time to sell)"
-                        : $"{-diff:0}% below its 3-month average (a better time to buy)";
-                }
+                var dataDate = has && m.TryGetProperty("last_data", out var ld) ? ld.GetString() : null;
+                var previous = has ? Num(m, "avg_price_yesterday") : null;
+                var buy = Compare(bestSell, quarter, forSale: false);
+                var sell = Compare(bestBuy, quarter, forSale: true);
+                var historical = bestSell is null && bestBuy is null && dataDate is not null
+                    ? Compare(previous, quarter, forSale: null)
+                    : null;
+                var now = bestSell ?? bestBuy;
                 results.Add(new
                 {
                     item = sde.Types[id].Name,
                     market = region == MarketService.GlobalPlexRegion ? "global PLEX market" : h.Name,
                     best_sell = bestSell,
                     best_buy = bestBuy,
-                    verdict,
+                    buy_now = buy,
+                    instant_sell = sell,
+                    historical_comparison = historical is null ? null : new { data_date = dataDate, previous_daily_average = previous, comparison = historical },
                     position_in_52w_range_pct = now is { } q && low is { } l && high is { } hi && hi > l ? Math.Clamp(Math.Round(100 * (q - l) / (hi - l)), 0, 100) : (double?)null,
                     extreme = now is { } e && low is { } l2 && e <= l2 ? "at or below its 52-week low" : now is { } e2 && high is { } h2 && e2 >= h2 ? "at or above its 52-week high" : null,
                     average = has ? new
@@ -94,7 +95,7 @@ public static class PriceTrendTools
                     high_52w = high,
                     daily_volume_week = has ? Num(m, "vol_week") : null,
                     volatility_month = has && Num(m, "std_dev_month") is { } sd && Num(m, "avg_price_month") is > 0 and var am ? $"{100 * sd / am:0.#}%" : null,
-                    data_date = has && m.TryGetProperty("last_data", out var ld) ? ld.GetString() : null
+                    data_date = dataDate
                 });
             }
             return new
@@ -105,6 +106,19 @@ public static class PriceTrendTools
                 sources = "Live prices: EVE Tycoon. History: Mokaam (daily, from 12:05 UTC). Both are free community services."
             };
         });
+
+    internal sealed record Comparison(double vs_quarter_pct, string? verdict);
+
+    internal static Comparison? Compare(double? price, double? quarter, bool? forSale)
+    {
+        if (price is not { } p || quarter is not > 0) return null;
+        var diff = (p - quarter.Value) / quarter.Value * 100;
+        var verdict = Math.Abs(diff) < 3 ? "near quarterly average"
+            : forSale is true ? (diff > 0 ? "favorable sell bid" : "low sell bid")
+            : forSale is false ? (diff < 0 ? "favorable buy price" : "high buy price")
+            : null;
+        return new Comparison(Math.Round(diff, 1), verdict);
+    }
 
     private static double? Num(JsonElement e, string name)
         => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;

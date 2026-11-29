@@ -42,15 +42,14 @@ public static class StrategyTools
             var unknown = new List<string>();
             foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                var (text, level) = SplitLevel(raw);
-                var hit = sde.TryResolveType(text, fuzzy: true);
+                var hit = SkillTarget.Resolve(sde, raw);
                 if (hit is null)
                 {
                     unknown.Add(raw);
                     continue;
                 }
-                var isSkill = sde.Skills.ContainsKey(hit.Value.Id);
-                var req = planner.RequiredSkills(hit.Value.Id, isSkill ? level ?? 5 : null);
+                var level = hit.Value.Level;
+                var req = planner.RequiredSkills(hit.Value.Id, level);
                 foreach (var (skill, lvl) in req)
                     needed[skill] = Math.Max(lvl, needed.GetValueOrDefault(skill));
 
@@ -59,7 +58,7 @@ public static class StrategyTools
                 var alphaPossible = req.All(kv => planner.AlphaCap(kv.Key) >= kv.Value);
                 resolved.Add(new
                 {
-                    target = isSkill ? $"{hit.Value.Name} {Format.Roman(level ?? 5)}" : hit.Value.Name,
+                    target = level is { } skillLevel ? $"{hit.Value.Name} {Format.Roman(skillLevel)}" : hit.Value.Name,
                     can_use_now = missing.Count == 0,
                     usable_as_alpha = alphaPossible,
                     blocked_only_by_alpha_cap = missing.Count > 0 && cappedOnly ? true : (bool?)null,
@@ -271,39 +270,31 @@ public static class StrategyTools
             var window = Math.Clamp(hours, 1, 24);
 
             var hourly = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
-            // zKillboard is a community service: query only systems worth checking, one at a time
-            var toCheck = route.Where(id => !Galaxy.IsHighSec(sde, id) || hourly.GetValueOrDefault(id)?.ShipKills > 0)
-                .Distinct().Take(20).ToList();
-            var kills = new Dictionary<long, List<ZkillKill>>();
-            var zkillErrors = 0;
-            foreach (var id in toCheck)
+            var coverage = await CheckRouteKillsAsync(zkill, route,
+                id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly.GetValueOrDefault(id)), window, ct);
+            // Weekly hour-of-week profiles share the REST cooldown.
+            var throttled = coverage.Values.Any(result => result.Coverage == "throttled");
+            if (!throttled)
             {
-                try { kills[id] = await zkill.RecentKillsAsync(id, window * 3600, ct); }
-                catch (HttpRequestException) { zkillErrors++; }
+                var checkedIds = coverage.Where(kv => kv.Value.Coverage is "complete" or "partial").Select(kv => kv.Key);
+                try { await hazard.EnsureAsync(checkedIds, 6, ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or OperationCanceledException) { }
             }
-            // The hour-of-week prior for the same systems: cached for a week, a few new lookups per call at most
-            try { await hazard.EnsureAsync(toCheck, 6, ct); }
-            catch (Exception ex) when (ex is HttpRequestException or ZkillBusyException or TaskCanceledException && !ct.IsCancellationRequested) { zkillErrors++; }
             var now = DateTime.UtcNow;
 
-            var shipTypes = kills.Values.SelectMany(k => k).SelectMany(k => k.Attackers.Select(a => a.ShipTypeId ?? 0))
-                .Where(t => t > 0).ToList();
-            var groupIds = kills.Values.SelectMany(k => k).SelectMany(k => k.Attackers.Select(a => a.AllianceId ?? a.CorporationId ?? 0))
-                .Where(i => i > 0).ToList();
+            var groupIds = coverage.Values.SelectMany(r => r.Page?.Kills ?? []).SelectMany(k => k.Attackers)
+                .Select(a => a.AllianceId ?? a.CorporationId ?? 0).Where(id => id > 0);
             var names = await search.TryGetNamesAsync(groupIds.GroupBy(i => i).OrderByDescending(g => g.Count()).Take(50).Select(g => g.Key), ct);
 
             var systems = route.Select((id, i) =>
             {
                 var s = sde.Systems.GetValueOrDefault(id);
-                var list = kills.GetValueOrDefault(id) ?? [];
-                var pvp = list.Where(k => k.Zkb?.Npc != true).ToList();
+                var row = coverage[id];
+                var hour = hourly.GetValueOrDefault(id);
+                var pvp = row.PlayerKills;
                 var onGates = pvp.Where(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000).ToList();
-                var campGate = onGates.GroupBy(k => k.Zkb!.LocationId).OrderByDescending(g => g.Count()).FirstOrDefault();
                 var recent = pvp.Count > 0 ? pvp.Max(k => k.KillmailTime) : (DateTime?)null;
-                var risk = pvp.Count == 0 && (hourly.GetValueOrDefault(id)?.ShipKills ?? 0) == 0 ? "quiet"
-                    : campGate is { } g && g.Count() >= 2 && recent > DateTime.UtcNow.AddMinutes(-60) ? "likely gate camp"
-                    : pvp.Count >= 5 ? "high"
-                    : "some activity";
+                var risk = RouteRisk(pvp.Count, onGates, row.Coverage == "complete", hour, now);
                 var prior = hazard.Store.Get(id);
                 return new
                 {
@@ -313,12 +304,14 @@ public static class StrategyTools
                     risk,
                     usually = prior?.Usually(now),
                     usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
-                    ship_kills_last_hour = hourly.GetValueOrDefault(id)?.ShipKills,
-                    pod_kills_last_hour = hourly.GetValueOrDefault(id)?.PodKills,
-                    pvp_kills_window = kills.ContainsKey(id) ? pvp.Count : (int?)null,
-                    kills_on_stargates = onGates.Count > 0 ? onGates.Count : (int?)null,
+                    ship_kills_last_hour = hour?.ShipKills,
+                    pod_kills_last_hour = hour?.PodKills,
+                    window_coverage = row.Coverage,
+                    totals_are_lower_bounds = row.TotalsAreLowerBounds,
+                    pvp_kills_window = row.KillCount,
+                    kills_on_stargates = row.Page is null ? (int?)null : onGates.Count,
                     last_kill = recent,
-                    isk_lost = pvp.Count > 0 ? Math.Round(pvp.Sum(k => k.Zkb?.TotalValue ?? 0)) : (double?)null,
+                    isk_lost = row.IskLost,
                     attackers = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers)
                         .GroupBy(a => a.AllianceId ?? a.CorporationId ?? 0).Where(g => g.Key > 0)
                         .OrderByDescending(g => g.Count()).Take(3)
@@ -339,11 +332,61 @@ public static class StrategyTools
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
                 usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
                 systems,
-                note = (zkillErrors > 0 ? $"{zkillErrors} zKillboard lookups failed. " : "")
-                       + "High-sec systems are only checked on zKillboard when ESI saw ship kills there in the last hour. Data is recent history, not a guarantee. "
-                       + "'usually' compares this hour of the week (UTC) with zKillboard's kill heatmap for the system (about the last 90 days)."
+                window_coverage = systems.All(s => s.window_coverage == "complete") ? "complete" : "partial"
             };
         });
+
+    internal sealed record RouteKills(string Coverage, ZkillRecentKills? Page = null)
+    {
+        public List<ZkillKill> PlayerKills { get; } = (Page?.Kills ?? []).Where(k => k.Zkb?.Npc != true).ToList();
+        public bool TotalsAreLowerBounds => Page?.IsPartial == true;
+        public int? KillCount => Page is null ? null : PlayerKills.Count;
+        public double? IskLost => Page is null ? null : Math.Round(PlayerKills.Sum(k => k.Zkb?.TotalValue ?? 0));
+    }
+
+    internal static async Task<Dictionary<long, RouteKills>> CheckRouteKillsAsync(ZkillClient zkill, IEnumerable<long> route,
+        Func<long, bool> eligible, int window, CancellationToken ct)
+    {
+        var results = new Dictionary<long, RouteKills>();
+        var selected = 0;
+        var throttled = false;
+        foreach (var id in route.Distinct())
+        {
+            if (!eligible(id)) results[id] = new("skipped");
+            else if (selected++ >= 20) results[id] = new("capped");
+            else if (throttled) results[id] = new("throttled");
+            else
+            {
+                try
+                {
+                    var page = await zkill.RecentKillsAsync(id, window * 3600, ct);
+                    results[id] = new(page.IsPartial ? "partial" : "complete", page);
+                }
+                catch (ZkillBusyException)
+                {
+                    throttled = true;
+                    results[id] = new("throttled");
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
+                {
+                    results[id] = new("failed");
+                }
+            }
+        }
+        return results;
+    }
+
+    private static bool HasHourlyKills(SystemKills? hour) => hour is { ShipKills: > 0 } or { PodKills: > 0 };
+
+    internal static string RouteRisk(int pvp, IReadOnlyList<ZkillKill> onGates, bool complete, SystemKills? hour, DateTime now)
+    {
+        var freshSince = now.AddHours(-1);
+        if (onGates.GroupBy(k => k.Zkb!.LocationId).Any(g => g.Count() >= 2 && g.Any(k => k.KillmailTime >= freshSince)))
+            return "likely gate camp";
+        if (pvp >= 5) return "high";
+        if (pvp > 0 || HasHourlyKills(hour)) return "some activity";
+        return complete ? "quiet" : "unknown";
+    }
 
     // ---- helpers ----
 

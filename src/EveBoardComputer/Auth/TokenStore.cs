@@ -1,11 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace EveBoardComputer.Auth;
 
 /// <summary>A logged-in character. RefreshToken never leaves this process except to the SSO token endpoint.</summary>
-public sealed record StoredCharacter(long CharacterId, string Name, string RefreshToken, List<string> Scopes, DateTimeOffset LoggedInAt);
+public sealed record StoredCharacter(long CharacterId, string Name, string RefreshToken, List<string> Scopes, DateTimeOffset LoggedInAt)
+{
+    [JsonRequired]
+    public Guid GrantId { get; init; } = Guid.NewGuid();
+}
 
 /// <summary>
 /// Refresh tokens on disk, encrypted with Windows DPAPI for the current user
@@ -47,39 +52,89 @@ public sealed class TokenStore
 
     public string FilePath => _path;
 
-    public List<StoredCharacter> Load() => Locked(LoadUnlocked);
+    internal sealed record Snapshot(List<StoredCharacter> Characters, string? Recovery = null);
 
-    private List<StoredCharacter> LoadUnlocked()
+    public List<StoredCharacter> Load() => Read().Characters;
+
+    internal Snapshot Read() => Locked(ReadUnlocked);
+
+    private Snapshot ReadUnlocked()
     {
-        if (!File.Exists(_path))
-            return [];
-        var json = Unprotect(File.ReadAllBytes(_path));
-        return JsonSerializer.Deserialize<List<StoredCharacter>>(json) ?? [];
+        byte[] encrypted;
+        try { encrypted = File.ReadAllBytes(_path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new Snapshot([]); }
+
+        try
+        {
+            var characters = JsonSerializer.Deserialize<List<StoredCharacter>>(Unprotect(encrypted));
+            if (characters is null || characters.Any(c => c is null || c.CharacterId <= 0 || c.GrantId == Guid.Empty
+                    || string.IsNullOrWhiteSpace(c.RefreshToken) || c.Name is null || c.Scopes is null)
+                || characters.Select(c => c.CharacterId).Distinct().Count() != characters.Count)
+                throw new JsonException("Invalid EVE grants.");
+            return new Snapshot(characters);
+        }
+        catch (CryptographicException)
+        {
+            return new Snapshot([], "Windows could not decrypt the EVE logins. Sign in again.");
+        }
+        catch (JsonException)
+        {
+            return new Snapshot([], "The EVE login file is invalid. Sign in again.");
+        }
     }
 
-    public void Upsert(StoredCharacter character) => Locked(() =>
+    public void Upsert(StoredCharacter character) => SaveLogin(character, () => { });
+
+    internal void SaveLogin(StoredCharacter character, Action cacheAccess) => Locked(() =>
     {
-        Write(LoadUnlocked().Where(c => c.CharacterId != character.CharacterId).Append(character).ToList());
+        var snapshot = ReadUnlocked();
+        Write(snapshot.Characters.Where(c => c.CharacterId != character.CharacterId).Append(character).ToList(),
+            preserveUnreadable: snapshot.Recovery is not null);
+        cacheAccess();
         return true;
     });
 
-    /// <summary>Forget a character; with <paramref name="onlyIfRefreshToken"/>, only if that is still its token
-    /// (another instance may have just rotated it).</summary>
-    public bool Remove(long characterId, string? onlyIfRefreshToken = null) => Locked(() =>
+    internal bool TrySaveRefresh(StoredCharacter original, StoredCharacter refreshed, Action cacheAccess) => Locked(() =>
     {
-        var all = LoadUnlocked();
-        var removed = all.RemoveAll(c => c.CharacterId == characterId && (onlyIfRefreshToken is null || c.RefreshToken == onlyIfRefreshToken)) > 0;
-        if (removed)
-            Write(all);
+        var all = ReadUnlocked().Characters;
+        var index = all.FindIndex(c => IsSameGrant(c, original));
+        if (index < 0) return false;
+        all[index] = refreshed;
+        Write(all);
+        cacheAccess();
+        return true;
+    });
+
+    public bool Remove(long characterId) => Remove(characterId, () => { });
+
+    internal bool Remove(long characterId, Action clearAccess, StoredCharacter? original = null) => Locked(() =>
+    {
+        var all = ReadUnlocked().Characters;
+        var removed = all.RemoveAll(c => c.CharacterId == characterId && (original is null || IsSameGrant(c, original))) > 0;
+        if (removed) Write(all);
+        if (removed || original is null) clearAccess();
         return removed;
     });
 
-    private void Write(List<StoredCharacter> characters)
+    private static bool IsSameGrant(StoredCharacter current, StoredCharacter original)
+        => current.CharacterId == original.CharacterId && current.GrantId == original.GrantId
+            && current.RefreshToken == original.RefreshToken;
+
+    private void Write(List<StoredCharacter> characters, bool preserveUnreadable = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var tmp = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllBytes(tmp, Protect(JsonSerializer.SerializeToUtf8Bytes(characters)));
-        File.Move(tmp, _path, overwrite: true);
+        try
+        {
+            File.WriteAllBytes(tmp, Protect(JsonSerializer.SerializeToUtf8Bytes(characters)));
+            if (preserveUnreadable)
+                File.Copy(_path, $"{_path}.unreadable-{Guid.NewGuid():N}");
+            File.Move(tmp, _path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private static byte[] Protect(byte[] data)

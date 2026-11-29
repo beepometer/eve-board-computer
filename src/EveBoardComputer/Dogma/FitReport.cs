@@ -50,6 +50,8 @@ public sealed record SlotsReport(
     [property: JsonPropertyName("turrets")] string Turrets,
     [property: JsonPropertyName("launchers")] string Launchers);
 
+/// <param name="ActiveRepEhpPerSecond">Sustained active tank, including reloads for paste-loaded armor repairers.</param>
+/// <param name="ArmorRepHpPerSecond">Sustained raw armor repair, including reloads for paste-loaded repairers.</param>
 public sealed record TankReport(
     [property: JsonPropertyName("ehp")] double Ehp,
     [property: JsonPropertyName("hp")] double Hp,
@@ -61,6 +63,16 @@ public sealed record TankReport(
     [property: JsonPropertyName("shield_boost_hp_per_s")] double? ShieldBoostHpPerSecond,
     [property: JsonPropertyName("passive_shield_regen_ehp_per_s")] double PassiveShieldRegenEhpPerSecond)
 {
+    /// <summary>Active tank while paste is loaded.</summary>
+    [JsonPropertyName("burst_rep_ehp_per_s")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? BurstRepEhpPerSecond { get; init; }
+
+    /// <summary>Raw armor repair while paste is loaded.</summary>
+    [JsonPropertyName("armor_burst_rep_hp_per_s")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ArmorBurstRepHpPerSecond { get; init; }
+
     /// <summary>The layer "shield", "armor" or "hull".</summary>
     public LayerReport Layer(string name) => Layers.First(l => l.Layer == name);
 }

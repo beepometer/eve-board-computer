@@ -38,7 +38,7 @@ public sealed class AlertJournal
 
     public string? Path => _folder is null ? null : System.IO.Path.Combine(_folder, FileName);
 
-    /// <summary>Add an entry: to memory and to the file (best effort).</summary>
+    /// <summary>Add an entry to memory, then write it to the file.</summary>
     public void Append(Alert alert)
     {
         lock (_lock)
@@ -123,14 +123,10 @@ public sealed class AlertJournal
     private void Write(Alert alert)
     {
         if (_folder is null || Path is not { } path) return;
-        try
-        {
-            Directory.CreateDirectory(_folder);
-            var info = new FileInfo(path);
-            if (info.Exists && info.Length > RotateAt)
-                File.Move(path, System.IO.Path.Combine(_folder, "events.1.jsonl"), overwrite: true);
-            File.AppendAllText(path, ToLine(alert) + "\n");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the journal is best effort, like alerts.log */ }
+        Directory.CreateDirectory(_folder);
+        var info = new FileInfo(path);
+        if (info.Exists && info.Length > RotateAt)
+            File.Move(path, System.IO.Path.Combine(_folder, "events.1.jsonl"), overwrite: true);
+        File.AppendAllText(path, ToLine(alert) + "\n");
     }
 }

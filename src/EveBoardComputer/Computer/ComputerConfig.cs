@@ -7,51 +7,45 @@ public sealed class EventRule
     public bool Enabled { get; set; } = true;
     /// <summary>Raised and logged, but never spoken.</summary>
     public bool Speak { get; set; } = true;
-    /// <summary>Override: 0 info (briefings only), 1 notable, 2 urgent (interrupts).</summary>
+    /// <summary>Override: 1 notable or 2 urgent.</summary>
     public int? Priority { get; set; }
 
     /// <summary>Alert types the board computer raises, with a plain-language label.</summary>
     public static readonly (string Kind, string Label)[] Kinds =
     [
-        ("combat", "Tackle and combat warnings"),
-        ("kill", "Kills near me"),
-        ("intel", "Intel channel reports"),
+        ("combat", "Combat"),
+        ("kill", "Nearby kills"),
+        ("intel", "Intel reports"),
         ("system", "Jump reports"),
-        ("notification", "Wars, attacks and important notifications"),
-        ("session", "Session reports (ISK/hour, damage)"),
-        ("debrief", "Debriefs after fights and loss autopsies"),
-        ("instructor", "Instructor: why each fight call was made"),
+        ("notification", "Wars and notifications"),
+        ("session", "Session reports"),
+        ("debrief", "Fight reviews"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),
         ("market", "Market orders"),
         ("planets", "Planetary extractors"),
-        ("status", "Board computer status")
+        ("status", "App status")
     ];
 
     /// <summary>Modes offered for each type, in display order.</summary>
-    public static readonly string[] Modes = ["normal", "urgent", "notable", "briefing", "silent", "off"];
+    public static readonly string[] Modes = ["default", "urgent", "notable", "off"];
 
-    public static EventRule? FromMode(string mode) => mode.Trim().ToLowerInvariant() switch
+    public static EventRule? FromMode(string mode, bool speak = true) => mode.Trim().ToLowerInvariant() switch
     {
-        "normal" or "default" => null,
-        "urgent" => new EventRule { Priority = 2 },
-        "notable" => new EventRule { Priority = 1 },
-        "briefing" or "info" => new EventRule { Priority = 0 },
-        "silent" or "log" => new EventRule { Speak = false },
-        "off" => new EventRule { Enabled = false },
+        "default" => speak ? null : new EventRule { Speak = false },
+        "urgent" => new EventRule { Priority = 2, Speak = speak },
+        "notable" => new EventRule { Priority = 1, Speak = speak },
+        "off" => new EventRule { Enabled = false, Speak = speak },
         _ => throw new ArgumentException($"Unknown mode '{mode}'. Use: {string.Join(", ", Modes)}.")
     };
 
     public static string ModeOf(EventRule? rule) => rule switch
     {
-        null => "normal",
         { Enabled: false } => "off",
-        { Speak: false } => "silent",
         { Priority: 2 } => "urgent",
         { Priority: 1 } => "notable",
-        { Priority: 0 } => "briefing",
-        _ => "normal"
+        _ => "default"
     };
 }
 
@@ -63,7 +57,7 @@ public sealed class ComputerConfig
 {
     /// <summary>Alert type (kill, intel, combat, system, skills, industry, notification, market, planets, status) → rule.</summary>
     public Dictionary<string, EventRule> Events { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Read out Local, d-scan and probe-scanner copies made in EVE (opt-in; tray app only).</summary>
+    /// <summary>Automatically analyze Local and scanner copies owned by the foreground EVE client (tray only).</summary>
     public bool ClipboardIntel { get; set; }
     /// <summary>Keep a monthly "how dangerous is this system normally" baseline from CCP's economic report.</summary>
     public bool DangerBaseline { get; set; } = true;
@@ -71,7 +65,7 @@ public sealed class ComputerConfig
     public bool VoiceCommands { get; set; }
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
     /// <summary>Turn EVE's own sound down while the computer speaks.</summary>
-    public bool DuckEve { get; set; } = true;
+    public bool DuckEve { get; set; }
     /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
     public double DuckLevel { get; set; } = 0.35;
     /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https). Saved in computer-private.json.</summary>
@@ -84,7 +78,7 @@ public sealed class ComputerConfig
     public string HueGroup { get; set; } = "0";
 
     public bool Enabled { get; set; } = true;
-    public bool Voice { get; set; } = true;
+    public bool Voice { get; set; }
     /// <summary>-10 (slow) … 10 (fast).</summary>
     public int VoiceRate { get; set; } = 0;
     /// <summary>Windows voice name (null = best installed).</summary>
@@ -95,13 +89,13 @@ public sealed class ComputerConfig
     /// <summary>Piper folder (piper\piper.exe + voices\*.onnx). Null = <see cref="DataPaths.Piper"/>.</summary>
     public string? PiperPath { get; set; }
     /// <summary>Soft chime before each spoken alert (tone depends on priority).</summary>
-    public bool Chimes { get; set; } = true;
+    public bool Chimes { get; set; }
     /// <summary>Windows notifications (tray balloons) for urgent alerts.</summary>
     public bool Notifications { get; set; } = true;
     /// <summary>0.05 … 1.0</summary>
     public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
-    public int SpeakPriority { get; set; } = 1;
+    public int SpeakPriority { get; set; } = 2;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
     /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded). Saved in computer-private.json.</summary>
@@ -120,7 +114,8 @@ public sealed class ComputerConfig
     public int ContractJumps { get; set; } = 10;
 
     /// <summary>Jumps around the character that count as "near".</summary>
-    public int Radius { get; set; } = 5;
+    public const int DefaultRadius = 5;
+    public int Radius { get; set; } = DefaultRadius;
     /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>
     public List<string> IntelChannels { get; set; } = ["intel"];
     public bool Killfeed { get; set; } = true;
@@ -135,8 +130,6 @@ public sealed class ComputerConfig
     /// Learned from debriefs and only ever changed when the pilot accepts the Trust page's proposal.
     /// </summary>
     public double? ReactionSeconds { get; set; }
-    /// <summary>Instructor mode: a short spoken "why" after each fight call, retiring rule by rule as the pilot follows them.</summary>
-    public bool Instructor { get; set; }
     /// <summary>Your own KOS list: pilot, corporation or alliance names (case-insensitive).</summary>
     public List<string> RedList { get; set; } = [];
 }

@@ -37,6 +37,8 @@ public static class EconomyTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (yield is { } supplied && (!double.IsFinite(supplied) || supplied is < 0 or > 1))
+                throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var (lines, unknown, _) = MarketAdvisorTools.ParseItems(items, sde);
@@ -57,8 +59,11 @@ public static class EconomyTools
                 var portions = m.Qty / portion;
                 var mats = (sde.TypeMaterials.GetValueOrDefault(m.Id) ?? [])
                     .Select(x => (x.TypeId, Qty: (long)Math.Floor(x.Quantity * portions * y))).Where(x => x.Qty > 0).ToList();
-                var reprocessed = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Qty);
-                var asIs = (quotes.GetValueOrDefault(m.Id)?.BestBuy ?? 0) * m.Qty;
+                var leftover = m.Qty % portion;
+                var mineralValue = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Qty);
+                var rawPrice = quotes[m.Id].BestBuy ?? 0;
+                var asIs = rawPrice * m.Qty;
+                var reprocessed = mineralValue + rawPrice * leftover;
                 return new
                 {
                     item = m.Name,
@@ -67,7 +72,8 @@ public static class EconomyTools
                     reprocessed_value = Math.Round(reprocessed),
                     better = mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
-                    leftover = m.Qty % portion > 0 ? m.Qty % portion : (long?)null,
+                    leftover = leftover > 0 ? leftover : (long?)null,
+                    leftover_proceeds = leftover > 0 ? Math.Round(rawPrice * leftover) : (double?)null,
                     minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Qty)}").ToList()
                 };
             }).ToList();
@@ -77,7 +83,7 @@ public static class EconomyTools
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),
                 total_sell_as_is = rows.Sum(r => r.sell_as_is),
-                total_best = rows.Sum(r => Math.Max(r.sell_as_is, r.reprocessed_value)),
+                total_best = rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is),
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = rows,
                 note = "Instant-sell (buy order) prices. Ore yield includes Reprocessing and Reprocessing Efficiency, not ore-specific processing skills or implants; station tax not included."
@@ -159,15 +165,34 @@ public static class EconomyTools
             var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
                 .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
 
-            var materialCost = mats.Sum(m => (quotes.GetValueOrDefault(m.TypeId)?.BestSell ?? 0) * m.Qty);
+            var materials = mats.Select(m =>
+            {
+                var quote = quotes[m.TypeId];
+                var fill = quote.BuyNow(m.Qty);
+                return new
+                {
+                    item = sde.TypeName(m.TypeId),
+                    qty = m.Qty,
+                    fillable = fill.Quantity,
+                    status = quote.SellStatus(m.Qty, fill),
+                    cost = fill.QuotedTotal
+                };
+            }).OrderByDescending(m => m.cost).ToList();
+            var missingMaterials = materials.Where(m => m.status != "available").Select(m => m.item).ToList();
+            double? materialCost = missingMaterials.Count == 0 ? materials.Sum(m => m.cost) : null;
             var eiv = bp.Materials.Sum(m => adjusted.GetValueOrDefault(m.TypeId) * m.Quantity) * runs;
             var jobCost = eiv * (index + 0.04 + facilityTax / 100);
             var units = bp.ProductQuantity * runs;
-            var sellOrder = (quotes.GetValueOrDefault(product.Id)?.BestSell ?? 0) * units;
-            var instant = (quotes.GetValueOrDefault(product.Id)?.BestBuy ?? 0) * units;
+            var productQuote = quotes[product.Id];
+            var sellOrder = productQuote.Coverage == "complete" ? productQuote.BestSell * units : null;
+            var sale = productQuote.InstantSell(units);
+            var instant = productQuote.Coverage == "complete" && sale.Quantity == units ? sale.QuotedTotal : null;
             var seconds = bp.Seconds * runs * (1 - teLevel / 100.0) * (1 - 0.04 * (skills?.Active.GetValueOrDefault(Industry) ?? 0))
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
+            var sellOrderProfit = sellOrder - total;
+            var instantProfit = instant - total;
+            double? Round(double? amount, int digits = 0) => amount is { } value ? Math.Round(value, digits) : null;
 
             var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
             return new
@@ -180,24 +205,20 @@ public static class EconomyTools
                 te = teLevel,
                 build_system = sde.Systems[systemId].Name,
                 cost_index = Math.Round(index, 4),
-                material_cost = Math.Round(materialCost),
+                material_cost = Round(materialCost),
                 job_cost = Math.Round(jobCost),
-                total_cost = Math.Round(total),
-                cost_per_unit = Math.Round(total / units, 2),
-                sell_order_value = Math.Round(sellOrder),
-                instant_sell_value = Math.Round(instant),
-                profit_sell_order = Math.Round(sellOrder - total),
-                profit_instant = Math.Round(instant - total),
-                margin_pct = total > 0 ? Math.Round((sellOrder - total) / total * 100, 1) : (double?)null,
+                total_cost = Round(total),
+                cost_per_unit = Round(total / units, 2),
+                sell_order_value = Round(sellOrder),
+                instant_sell_value = instant,
+                profit_sell_order = Round(sellOrderProfit),
+                profit_instant = Round(instantProfit),
+                margin_pct = total is > 0 ? Round(sellOrderProfit / total * 100, 1) : null,
                 build_time = Format.Duration(seconds / 60),
-                isk_per_hour_sell_order = seconds > 0 ? Math.Round((sellOrder - total) / (seconds / 3600)) : (double?)null,
+                isk_per_hour_sell_order = seconds > 0 ? Round(sellOrderProfit / (seconds / 3600)) : null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
-                materials = mats.Select(m => new
-                {
-                    item = sde.Types.GetValueOrDefault(m.TypeId)?.Name,
-                    qty = m.Qty,
-                    cost = Math.Round((quotes.GetValueOrDefault(m.TypeId)?.BestSell ?? 0) * m.Qty)
-                }).OrderByDescending(m => m.cost).ToList(),
+                unavailable_materials = missingMaterials.Count > 0 ? missingMaterials : null,
+                materials,
                 note = "Materials bought at hub sell orders; job cost = EIV × (cost index + 4% SCC + facility tax). Profit excludes broker fees/sales tax and blueprint cost."
             };
         });
@@ -271,7 +292,7 @@ public static class EconomyTools
                 var buys = g.Where(t => t.IsBuy).ToList();
                 var sells = g.Where(t => !t.IsBuy).ToList();
                 double Avg(List<Transaction> l) => l.Sum(t => t.Quantity) == 0 ? 0 : l.Sum(t => t.UnitPrice * t.Quantity) / l.Sum(t => t.Quantity);
-                var matched = Math.Min(buys.Sum(t => t.Quantity), sells.Sum(t => t.Quantity));
+                var realized = MatchSales(g);
                 var avgBuy = Avg(buys);
                 var avgSell = Avg(sells);
                 return new
@@ -281,8 +302,10 @@ public static class EconomyTools
                     sold = sells.Sum(t => t.Quantity),
                     avg_buy = buys.Count > 0 ? Math.Round(avgBuy, 2) : (double?)null,
                     avg_sell = sells.Count > 0 ? Math.Round(avgSell, 2) : (double?)null,
-                    margin_pct = buys.Count > 0 && sells.Count > 0 && avgBuy > 0 ? Math.Round((avgSell - avgBuy) / avgBuy * 100, 1) : (double?)null,
-                    realized_profit = buys.Count > 0 && sells.Count > 0 ? Math.Round(matched * (avgSell - avgBuy)) : (double?)null,
+                    period_price_spread_pct = buys.Count > 0 && sells.Count > 0 && avgBuy > 0 ? Math.Round((avgSell - avgBuy) / avgBuy * 100, 1) : (double?)null,
+                    matched_quantity = realized.Matched,
+                    unmatched_sale_quantity = realized.Unmatched,
+                    realized_profit = realized.Matched > 0 ? Math.Round(realized.Profit) : (double?)null,
                     isk_spent = Math.Round(buys.Sum(t => t.UnitPrice * t.Quantity)),
                     isk_earned = Math.Round(sells.Sum(t => t.UnitPrice * t.Quantity))
                 };
@@ -293,14 +316,44 @@ public static class EconomyTools
                 transactions = tx.Count,
                 total_spent = rows.Sum(r => r.isk_spent),
                 total_earned = rows.Sum(r => r.isk_earned),
-                realized_profit = rows.Sum(r => r.realized_profit ?? 0),
+                unmatched_sale_quantity = rows.Sum(r => r.unmatched_sale_quantity),
+                realized_profit = rows.Any(r => r.matched_quantity > 0) ? rows.Sum(r => r.realized_profit) : null,
                 items = rows.Take(40).ToList(),
-                note = "Realized profit = matched units × (avg sell − avg buy), before broker fees and sales tax. Items bought before the 30-day window show as sells without a buy price."
+                note = "Realized profit uses prior purchases in first-in, first-out order, before fees and tax."
             };
         });
 
-    private sealed class Transaction
+    internal static (long Matched, long Unmatched, double Profit) MatchSales(IEnumerable<Transaction> transactions)
     {
+        var lots = new LinkedList<(long Quantity, double Cost)>();
+        long matched = 0, unmatched = 0;
+        double profit = 0;
+        foreach (var transaction in transactions.OrderBy(t => t.Date).ThenBy(t => t.Id).ThenBy(t => t.IsBuy))
+        {
+            if (transaction.IsBuy)
+            {
+                lots.AddLast((transaction.Quantity, transaction.UnitPrice));
+                continue;
+            }
+            var remaining = transaction.Quantity;
+            while (remaining > 0 && lots.First is { } lot)
+            {
+                var (quantity, cost) = lot.Value;
+                var sold = Math.Min(quantity, remaining);
+                matched += sold;
+                remaining -= sold;
+                profit += sold * (transaction.UnitPrice - cost);
+                if (sold == quantity) lots.RemoveFirst();
+                else lot.Value = (quantity - sold, cost);
+            }
+            unmatched += remaining;
+        }
+        return (matched, unmatched, profit);
+    }
+
+    internal sealed class Transaction
+    {
+        [JsonPropertyName("transaction_id")] public long Id { get; set; }
         [JsonPropertyName("type_id")] public long TypeId { get; set; }
         [JsonPropertyName("quantity")] public long Quantity { get; set; }
         [JsonPropertyName("unit_price")] public double UnitPrice { get; set; }

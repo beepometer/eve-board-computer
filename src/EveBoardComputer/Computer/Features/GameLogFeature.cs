@@ -66,24 +66,29 @@ public sealed partial class GameLogFeature : IBoardFeature
     public string Name => "gamelog";
 
     /// <summary>The followed pilot's state from the game log, as of the last line (null before any log line). Safe from any thread.</summary>
-    public PilotSession.Snapshot? Session
+    public PilotSession.Snapshot? Session => SessionFor(_pilot.Now.Who?.CharacterId);
+
+    internal PilotSession.Snapshot? SessionFor(long? characterId)
     {
-        get
-        {
-            var who = _pilot.Now.Who;
-            lock (_sessions)
-                return who is { } w && _sessions.TryGetValue(w.CharacterId, out var s) ? s.Latest
-                    : _sessions.Values.Select(x => x.Latest).OrderByDescending(x => x.LastLine).FirstOrDefault();
-        }
+        lock (_sessions)
+            return characterId is { } id
+                ? _sessions.GetValueOrDefault(id)?.Latest
+                : _sessions.Values.Select(x => x.Latest).MaxBy(x => x.LastLine);
     }
 
     /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update; loaded on first combat).</summary>
     private void PrepareNpcs(CancellationToken stop)
     {
         if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
-        lock (_fight) _fight.Npcs = _npcs.Find;
+        lock (_fight) _fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
         // The catalog itself loads in the background on the first combat line (HandleCombat), so start-up does not pay for it
     }
+
+    private bool ScheduleCatalog(Action load) => _settings.TryStartEngineWork(_ =>
+    {
+        load();
+        return Task.CompletedTask;
+    }, _logger);
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -99,20 +104,21 @@ public sealed partial class GameLogFeature : IBoardFeature
     }
 
     /// <summary>One round: read the game logs (with a client running), end idle sessions, note combat for the speech.</summary>
-    internal async Task StepAsync(bool clientRunning, CancellationToken stop)
+    internal Task StepAsync(bool clientRunning, CancellationToken stop)
     {
         if (_settings.Current.Enabled && clientRunning)
-            await ReadGamelogs(stop);
+            ReadGamelogs(stop);
         List<(long, List<PilotSession.Event>)> idle;
         lock (_sessions)
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
         foreach (var (id, events) in idle)
-            await HandleSessionEvents(id, events, stop);
+            HandleSessionEvents(id, events, stop);
         if (Session is { } current && current.InCombat(Now))
             _speech.NoteCombat(current.LastCombat);
+        return Task.CompletedTask;
     }
 
-    private async Task ReadGamelogs(CancellationToken stop)
+    private void ReadGamelogs(CancellationToken stop)
     {
         _source ??= _sources.Open(LogKind.Game);
         var read = _source.Read(Now);
@@ -135,7 +141,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                     events.AddRange(SessionOf(characterId.Value).Feed(raw));
             }
             if (characterId is { } id && events.Count > 0)
-                await HandleSessionEvents(id, events, stop);
+                HandleSessionEvents(id, events, stop);
         }
         // Advice held back by the throttle (kill order, capacitor) is due now even without a new line
         if (_settings.Current.CombatAlerts)
@@ -160,12 +166,12 @@ public sealed partial class GameLogFeature : IBoardFeature
         return i > 0 && stem.Count(c => c == '_') >= 2 && long.TryParse(stem[(i + 1)..], out var id) ? id : null;
     }
 
-    private async Task HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
+    private void HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
     {
         var who = _pilot.Now.Who;
         var followed = who is null || who.CharacterId == characterId;
         foreach (var e in events)
-            try { await HandleSessionEvent(characterId, e, followed, stop); }
+            try { HandleSessionEvent(characterId, e, followed, stop); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
                 // ESI or zKillboard having a bad moment must not stop the log loop (it would drop lines)
@@ -173,22 +179,20 @@ public sealed partial class GameLogFeature : IBoardFeature
             }
     }
 
-    private async Task HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
+    private void HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
     {
         switch (e.Kind)
         {
-            case "jumped" or "undocked" when followed && _pilot.Now.Sde is { } sde:
-                // Instant system change from the log (the ESI location poll confirms later)
-                if (SessionOf(characterId).System is { } name && sde.SystemByName.TryGetValue(name, out var systemId)
-                    && _position.MovedByLog(systemId) is { Changed: true } moved)
+            case "jumped" or "undocked" when followed && e.Move is { } move && _pilot.Now.Sde is { } sde:
+                if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {
-                    if (!moved.First || e.Kind == "undocked")
-                        await _position.ReportSystem(stop);
+                    var from = move.From is { } name && sde.SystemByName.TryGetValue(name, out var source) ? source : (long?)null;
+                    _position.MovedByLog(systemId, from, move.At, undocked: e.Kind == "undocked");
                 }
                 if (e.Kind == "undocked")
                 {
                     _briefing.Undocked(characterId);
-                    _ = RefreshShipProfileAsync(stop, force: true); // the ship may have been refitted while docked
+                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true), _logger);
                 }
                 break;
             case "arrived" when followed:

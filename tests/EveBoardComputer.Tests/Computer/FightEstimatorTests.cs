@@ -149,7 +149,7 @@ public sealed class FightEstimatorTests
         var e = f.Estimate(T0.AddSeconds(22.5));
         Assert.Equal(0, e.ShieldMid);
         Assert.InRange(e.ArmorLow, 1000 - 4 * 80 - 1, 1000 - 4 * 80 + 1); // the four armor-sized hits
-        Assert.StartsWith("shield likely gone", e.Source);
+        Assert.Equal("Shield loss estimated from hits", e.Source);
         Assert.NotNull(f.ShieldGoneAt);
     }
 

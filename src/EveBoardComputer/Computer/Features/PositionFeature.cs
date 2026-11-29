@@ -30,6 +30,7 @@ public sealed class PositionFeature : IBoardFeature
     private volatile bool _onlineCheckNow;
     private DateTime _systemFromLogAt;
     private DateTime _sdeTried;
+    private PilotFix? _pendingReport;
     private (long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
 
@@ -78,14 +79,17 @@ public sealed class PositionFeature : IBoardFeature
     }
 
     /// <summary>The game log saw a jump or an undock into this system (the ESI poll confirms later).</summary>
-    /// <returns>Whether that was a change (and whether it was the first known system).</returns>
-    public (bool Changed, bool First) MovedByLog(long systemId)
+    internal void MovedByLog(long systemId, long? from, DateTime at, bool undocked)
     {
-        var fix = _pilot.Now;
-        if (systemId == fix.SystemId) return (false, false);
+        var old = _pilot.Now.SystemId;
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, _settings.Current.Radius);
-        return (true, fix.SystemId == 0);
+        _pilot.MoveTo(systemId, () => _settings.Current.Radius, at, from);
+        if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
+        {
+            // The position loop reports the latest system independently of combat and travel log processing.
+            if (Interlocked.Exchange(ref _pendingReport, _pilot.Now) is null)
+                _wake.Release();
+        }
     }
 
     /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>
@@ -122,9 +126,16 @@ public sealed class PositionFeature : IBoardFeature
                 }
             }
             var config = _settings.Current;
-            if (config.Enabled && _pilot.Now.Sde is not null && PickCharacter() is { } who)
+            var pollPosition = config.Enabled && _pilot.Now.Sde is not null;
+            var who = pollPosition ? PickCharacter() : _pilot.Now.Who;
+            if (_pilot.Now.Who?.CharacterId != who?.CharacterId)
             {
-                _pilot.SetWho(who);
+                lastOnlineCheck = DateTime.MinValue;
+                _systemFromLogAt = DateTime.MinValue;
+            }
+            _pilot.SetWho(who);
+            if (pollPosition && who is not null)
+            {
                 var checkedOnline = false;
                 try
                 {
@@ -152,7 +163,7 @@ public sealed class PositionFeature : IBoardFeature
                         if (loc is not null && loc.SolarSystemId != fix.SystemId && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
                             var first = fix.SystemId == 0;
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                             if (!first)
                                 await ReportSystem(stop);
                         }
@@ -163,7 +174,7 @@ public sealed class PositionFeature : IBoardFeature
                         // around their undock system is ready before they log in (tracked silently)
                         var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
                         if (loc is not null && loc.SolarSystemId != 0)
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                     }
                 }
                 catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
@@ -174,14 +185,23 @@ public sealed class PositionFeature : IBoardFeature
                     lastOnlineCheck = Now;
                 }
             }
+            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && config.Enabled)
+            {
+                try { await ReportSystem(report, stop); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "System report failed");
+                }
+            }
             await Cadence.WaitOrWake(_wake, Cadence.PositionPause(_pilot.Now.Online, failures), stop, _time);
         }
     }
 
     /// <summary>"Entered Amamake (low-sec 0.4). 14 player kills in the last hour…"</summary>
-    public async Task ReportSystem(CancellationToken stop)
+    public Task ReportSystem(CancellationToken stop) => ReportSystem(_pilot.Now, stop);
+
+    private async Task ReportSystem(PilotFix fix, CancellationToken stop)
     {
-        var fix = _pilot.Now;
         var systemId = fix.SystemId;
         if (!_settings.Current.SystemReports || fix.Sde is not { } sde || !sde.Systems.TryGetValue(systemId, out var sys))
             return;
@@ -198,13 +218,16 @@ public sealed class PositionFeature : IBoardFeature
 
         // Real player-vs-player kills from zKillboard; ESI's hourly count includes gankers killed by CONCORD
         int? pvp = null, gateKills = null;
+        var partial = false;
         try
         {
-            var recent = (await _zkill.RecentKillsAsync(systemId, 3600, stop)).Where(k => k.Zkb?.Npc != true).ToList();
+            var result = await _zkill.RecentKillsAsync(systemId, 3600, stop);
+            var recent = result.Kills.Where(k => k.Zkb?.Npc != true).ToList();
+            partial = result.IsPartial;
             pvp = recent.Count;
             gateKills = recent.Count(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
+        catch (Exception ex) when (!stop.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or System.Text.Json.JsonException or OperationCanceledException)
         {
             _logger.LogDebug(ex, "zKillboard lookup for system report failed");
         }
@@ -213,12 +236,13 @@ public sealed class PositionFeature : IBoardFeature
         int priority;
         if (pvp is { } p)
         {
-            var gates = gateKills > 0 ? $", {gateKills} on stargates" : "";
-            text = $"Entered {sys.Name} ({band} {sec:0.0}). {p} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
+            var count = partial ? $"at least {p}" : p.ToString();
+            var gates = gateKills > 0 ? $", {(partial ? "at least " : "")}{gateKills} on stargates" : "";
+            text = $"Entered {sys.Name} ({band} {sec:0.0}). {count} player kills in the last hour{gates} (zKillboard); ESI hourly: {esi?.ShipKills ?? 0} ship / {esi?.PodKills ?? 0} pod kills.";
             priority = sys.Security < 0.45 || p >= 3 || gateKills >= 2 ? 1 : 0;
-            speech = p == 0
+            speech = p == 0 && !partial
                 ? $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}. Quiet."
-                : $"{sys.Name}. {band}, {sec:0.0}. {p} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
+                : $"{sys.Name}. {band}, {sec:0.0}. {count} player {(p == 1 ? "kill" : "kills")} in the last hour{(gateKills >= 2 ? ", on the gates" : "")}.";
         }
         else
         {
@@ -236,6 +260,6 @@ public sealed class PositionFeature : IBoardFeature
             priority = Math.Max(priority, unusual.Contains("times") ? 2 : 1);
         }
         _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
-            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
+            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, totals_are_lower_bounds = partial, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
     }
 }

@@ -1,20 +1,34 @@
 {
   "_about": "Sample answers for --render-web (README screenshots of the phone pages). Made up: no real pilots, nothing personal. Shapes follow the live endpoints.",
-  "status": {
-    "systems_watched": 96,
-    "radius": 5,
-    "killfeed": "on (1284 kills processed)",
-    "chat_intel": "Intel"
-  },
   "config": {
     "ContractWatch": "Confessor, Imperial Navy Heat Sink",
     "ContractMinDiscount": 15,
-    "ContractJumps": 10
+    "ContractJumps": 10,
+    "Enabled": true,
+    "Killfeed": true,
+    "ChatIntel": true,
+    "CombatAlerts": true,
+    "SystemReports": true,
+    "Watchers": true,
+    "DangerBaseline": true,
+    "Radius": 5,
+    "IntelChannels": ["Intel"],
+    "Notifications": true,
+    "PushIdleMinutes": 5,
+    "_web": {
+      "push": "Off",
+      "modes": ["default", "urgent", "notable", "off"],
+      "events": [
+        { "kind": "combat", "label": "Combat", "mode": "default" },
+        { "kind": "kill", "label": "Nearby kills", "mode": "default" },
+        { "kind": "market", "label": "Market", "mode": "notable" }
+      ]
+    }
   },
   "fight": {
     "active": true,
-    "verdict": "thinning",
-    "why": "Armor falls about 160 a second against 95 repaired; at this rate the armor is gone in about 45 s and your exit takes about 30 s. The two Pithi Arrogators hold the web and scram: kill them first or warp out while you can.",
+    "verdict": "tackled",
+    "why": "Armor falls about 160 a second after repairs. At this rate armor is gone in about 46 s and your exit takes about 31 s. Kill the Pithi Arrogators to remove tackle.",
     "ship": "Myrmidon",
     "incoming_dps": 412,
     "outgoing_dps": 538,
@@ -25,7 +39,7 @@
       "shield": { "low": 0, "mid": 0, "high": 4 },
       "armor": { "low": 38, "mid": 47, "high": 58 },
       "hull": { "low": 100, "mid": 100, "high": 100 },
-      "source": "pilot set armor 60 (voice)",
+      "source": "Armor set to 60%",
       "since_s": 14
     },
     "repairer": "on",
@@ -50,7 +64,7 @@
       { "name": "Pith Destructor", "reason": "next most damage" }
     ],
     "target": "Pithi Arrogator",
-    "mission": { "title": "The Blockade (Guristas)", "next_wave": "Second group (trigger: Pith Destructor)" },
+    "mission": { "title": "The Blockade (Guristas), Level 4", "next_wave": "Second group (trigger: Pith Destructor)" },
     "capacitor": { "pct": 61, "empty_in_s": 210, "neutralized_gj": 0 },
     "log_delay_s": 1.2
   },
@@ -106,7 +120,7 @@
       }
     ],
     "most_likely_trouble": "Bunker group (Pocket 2): dangerous: your tank breaks before the wave dies (pull range, take groups one at a time, or overheat).",
-    "note": "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully. Waves and NPCs from the EVE University wiki (CC BY-SA)."
+    "note": "Estimates assume all ships fire and hit fully. Spawn ranges use their midpoint. Source: EVE University (CC BY-SA)."
   },
   "tools": {
     "eve_briefing": {
@@ -115,7 +129,6 @@
       "clone": "Omega",
       "location": { "system": "Amamake", "docked": true },
       "ship": "Myrmidon \"Demo\"",
-      "attention": ["Skill queue runs out tomorrow 18:20 UTC: add skills.", "1 market order(s) undercut/outbid: see eve_me_orders."],
       "wallet": {
         "balance": 1284500000,
         "last_24h_net": 86400000,
@@ -126,8 +139,14 @@
           { "source": "transaction_tax", "isk": -5200000 }
         ]
       },
-      "training": { "now": "Drones V", "queue_length": 4, "total_sp": 48210000 },
+      "training": { "now": "Drones V", "queue_length": 4, "total_sp": 48210000, "unallocated_sp": 54000 },
       "market": { "open_orders": 6, "undercut_or_outbid": 1 }
+    },
+    "eve_me_orders": {
+      "character": "Demo Pilot",
+      "orders": [
+        { "item": "Small Focused Pulse Laser II", "price": 1249000, "location": "Amamake", "status": "Undercut" }
+      ]
     },
     "eve_hot_systems": {
       "centre": "Amamake",
@@ -171,274 +190,5 @@
       ],
       "notes": ["Always read the contract window before accepting: check every line, the price's digits and the location."]
     }
-  },
-  "trust": {
-    "trust": {
-      "summary": [
-        "When I said 'likely', I was right 84% of the time (61 calls).",
-        "When I said 'probably', I was right 71% of the time (24 calls).",
-        "When I said 'maybe', I was right 47% of the time (17 calls)."
-      ],
-      "settled": 131,
-      "scored": 102,
-      "pending": 3,
-      "losses_seen_from": "your ESI killmails and the killfeed",
-      "bands": [],
-      "rules": [
-        {
-          "rule": "threat.camp",
-          "claim": "the gate is camped: more kills on it, or a player on you when you pass, within 30 minutes",
-          "said": 38,
-          "scored": 31,
-          "right": 27,
-          "wrong": 4,
-          "untested": 0,
-          "unresolved": 7,
-          "hit_rate": 0.871,
-          "low": 0.79,
-          "high": 0.92,
-          "stated": 0.88,
-          "band": "likely",
-          "brier": 0.1,
-          "demoted": 0,
-          "spoken_as": null,
-          "note": null
-        },
-        {
-          "rule": "fight.losing",
-          "claim": "staying loses the ship",
-          "said": 22,
-          "scored": 12,
-          "right": 6,
-          "wrong": 6,
-          "untested": 9,
-          "unresolved": 1,
-          "hit_rate": 0.5,
-          "low": 0.36,
-          "high": 0.64,
-          "stated": 0.7,
-          "band": "probably",
-          "implied": true,
-          "brier": 0.29,
-          "demoted": 1,
-          "spoken_as": "maybe",
-          "note": "says 'probably' but is right 50%: spoken as 'maybe' until it recovers"
-        },
-        {
-          "rule": "fight.leave",
-          "claim": "staying loses the ship",
-          "said": 9,
-          "scored": 4,
-          "right": 3,
-          "wrong": 1,
-          "untested": 5,
-          "unresolved": 0,
-          "hit_rate": 0.75,
-          "low": 0.5,
-          "high": 0.9,
-          "stated": 0.85,
-          "band": "likely",
-          "implied": true,
-          "brier": 0.17,
-          "demoted": 0,
-          "spoken_as": null,
-          "note": "6 more scored calls before its wording can change"
-        },
-        {
-          "rule": "intel.report",
-          "claim": "hostiles in the system: a kill there or a player on you there within 20 minutes",
-          "said": 41,
-          "scored": 29,
-          "right": 19,
-          "wrong": 10,
-          "untested": 0,
-          "unresolved": 12,
-          "hit_rate": 0.655,
-          "low": 0.56,
-          "high": 0.74,
-          "stated": null,
-          "band": "unrated",
-          "brier": null,
-          "demoted": 0,
-          "spoken_as": null,
-          "note": null
-        },
-        {
-          "rule": "fight.duel",
-          "claim": "the win chance: you kill that ship, or it kills you",
-          "said": 7,
-          "scored": 4,
-          "right": 3,
-          "wrong": 1,
-          "untested": 0,
-          "unresolved": 3,
-          "hit_rate": 0.75,
-          "low": 0.5,
-          "high": 0.9,
-          "stated": 0.41,
-          "band": "probably",
-          "brier": 0.19,
-          "demoted": 0,
-          "spoken_as": null,
-          "note": "6 more scored calls before its wording can change"
-        }
-      ],
-      "reporters": [
-        {
-          "source": "Scout Alpha",
-          "scored": 14,
-          "right": 12,
-          "hit_rate": 0.857
-        },
-        {
-          "source": "Scout Bravo",
-          "scored": 9,
-          "right": 4,
-          "hit_rate": 0.444
-        }
-      ],
-      "not_scored": [
-        {
-          "rule": "fight.range",
-          "why": "the range estimate: the logs never say the real distance"
-        }
-      ],
-      "recent": [
-        {
-          "at": "2026-11-28T21:13:40Z",
-          "rule": "fight.leave",
-          "band": "likely",
-          "said": "Leave now: your tank will not hold long enough to warp later.",
-          "outcome": "untested",
-          "evidence": "you warped out (inferred: the hits stopped while losing) 6 s after the call and kept the ship: the call was heeded, not tested"
-        },
-        {
-          "at": "2026-11-28T21:02:06Z",
-          "rule": "intel.report",
-          "band": "unrated",
-          "said": "Tama Intel: Tama (in your system) — Scout Alpha: Nourvukaiken gate in tama +4 red",
-          "outcome": "right",
-          "evidence": "a kill in Tama at 21:01:40"
-        },
-        {
-          "at": "2026-11-28T20:58:46Z",
-          "rule": "threat.camp",
-          "band": "likely",
-          "said": "Probable gate camp on the Nourvukaiken gate in Tama (95%)",
-          "outcome": "right",
-          "evidence": "another kill on the Nourvukaiken gate at 21:01:40"
-        }
-      ],
-      "reaction": {"setting_s": 3, "learned_s": 5, "samples": 7, "needed": 5, "recent": [{"at": "2026-11-28T21:12:51Z", "after": "fight.losing", "seconds": 5.5, "how": "warped out"}, {"at": "2026-11-27T20:02:10Z", "after": "fight.leave", "seconds": 4.5, "how": "jumped out"}]},
-      "proposals": [
-        {
-          "id": "reaction:5",
-          "title": "Leave call: your reaction time is about 5 s, not 3 s",
-          "why": "Median of your last 7 reactions to “Warp out now” and “Losing”: you left 4.5–6 s after the call. The leave call would come about 2 s earlier.",
-          "setting": "ReactionSeconds",
-          "from": 3,
-          "to": 5
-        }
-      ],
-      "instructor": {
-        "on": true,
-        "status": "Instructor on: explains each call until you have followed it five times.",
-        "rules": [
-          {
-            "rule": "fight.leave",
-            "followed": 3,
-            "needed": 5,
-            "retired": false
-          },
-          {
-            "rule": "fight.kill_order",
-            "followed": 5,
-            "needed": 5,
-            "retired": true
-          }
-        ]
-      }
-    },
-    "debriefs": [
-      {
-        "id": "20261128211314",
-        "start": "2026-11-28T21:11:02Z",
-        "end": "2026-11-28T21:13:14Z",
-        "duration": "2 min 12 s",
-        "system": "Kedama",
-        "ship": "Myrmidon",
-        "damage_in": 18240,
-        "damage_out": 26410,
-        "closest_call": "armor about 22% (band 12–35%) at 21:12:58",
-        "ending": "warped out",
-        "lost": false,
-        "calls": [
-          {
-            "at": "2026-11-28T21:11:40Z",
-            "rule": "fight.kill_order",
-            "said": "Primary Pithi Arrogator. Scrambler.",
-            "outcome": "fact",
-            "why": "followed in 6 s"
-          },
-          {
-            "at": "2026-11-28T21:12:51Z",
-            "rule": "fight.losing",
-            "said": "Losing. Plan exit.",
-            "outcome": "pending",
-            "why": "checked for a loss until 21:19"
-          },
-          {
-            "at": "2026-11-28T21:13:08Z",
-            "rule": "fight.leave",
-            "said": "Warp out now.",
-            "outcome": "pending",
-            "why": "you left 6 s after it"
-          }
-        ],
-        "change": [
-          "You left 6 s after “Warp out now”: with a 7 s align that leaves no margin. Align out at “Losing”."
-        ]
-      }
-    ],
-    "autopsies": [
-      {
-        "id": "131000999",
-        "at": "2026-11-27T19:40:12Z",
-        "ship": "Vexor",
-        "system": "Okkamon",
-        "verdict": [
-          "Lost 74 s into the fight to 3 attackers (Thrasher, Atron).",
-          "“Losing. Plan exit.” came 41 s before the loss, “Warp out now.” 23 s before it."
-        ],
-        "counterfactual": "Estimate: leaving at the “Losing” call (41 s before the loss, not tackled yet; getting out takes about 13 s) would probably have saved the ship. You were committed from 19:39:34, when the scram landed.",
-        "timeline": [
-          {
-            "t": "19:38:58",
-            "text": "Fight starts: Atron, 112 damage"
-          },
-          {
-            "t": "19:39:31",
-            "text": "Call: Losing. Plan exit."
-          },
-          {
-            "t": "19:39:34",
-            "text": "Warp scrambled by an Atron"
-          },
-          {
-            "t": "19:39:49",
-            "text": "Call: Warp out now."
-          },
-          {
-            "t": "19:39:58",
-            "text": "Armor gone (estimate)"
-          },
-          {
-            "t": "19:40:12",
-            "text": "Vexor destroyed"
-          }
-        ],
-        "note": "Times from the game log; HP and exit time are the board computer's estimates."
-      }
-    ]
   }
 }
