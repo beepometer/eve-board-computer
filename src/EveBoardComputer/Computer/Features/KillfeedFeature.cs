@@ -62,7 +62,7 @@ public sealed class KillfeedFeature : IBoardFeature
     /// Follow zKillboard's live feed (R2Z2): one small file per kill, numbered in sequence. Be a
     /// polite client: wait 6 s when caught up (30 s while the pilot is offline), and when the
     /// service says "too many requests" or fails, back off (its Retry-After, else 1 minute doubling
-    /// to 15) without skipping ahead, then rejoin at the live head.
+    /// to 15), then resume from the same sequence.
     /// </summary>
     public async Task RunAsync(CancellationToken stop)
     {
@@ -83,6 +83,7 @@ public sealed class KillfeedFeature : IBoardFeature
         if (!config.Enabled || !config.Killfeed || _pilot.Now.Near.Count == 0)
         {
             _killSequence = 0;
+            _misses = 0;
             return TimeSpan.FromSeconds(10);
         }
         try
@@ -92,23 +93,32 @@ public sealed class KillfeedFeature : IBoardFeature
                 _killSequence = await _feed.LiveSequenceAsync(stop) + 1;
                 _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _pilot.Now.Near.Count);
             }
-            var kill = await _feed.LiveKillAsync(_killSequence, stop);
+            var online = _pilot.Now.Online;
+            // A sequence can disappear after a long gap. Resync after ~3 minutes of 404s.
+            // Try the head query again if it was throttled, keeping the current sequence meanwhile.
+            if (_misses >= (online ? 30 : 6))
+            {
+                _killSequence = await _feed.LiveSequenceAsync(stop) + 1;
+                _misses = 0;
+            }
+
+            LiveKill? kill;
+            try { kill = await _feed.LiveKillAsync(_killSequence, stop); }
+            catch (JsonException ex)
+            {
+                _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
+                _killSequence++;
+                return TimeSpan.Zero;
+            }
+
             if (_backoff > TimeSpan.Zero)
             {
                 _logger.LogInformation("Killfeed: zKillboard answers again");
                 _backoff = TimeSpan.Zero;
             }
-            var online = _pilot.Now.Online;
             if (kill is null)
             {
-                // Caught up: wait for the next kill. Every ~3 minutes check where the feed is,
-                // both ways (the sequence can also be ahead of it after a gap)
-                if (++_misses >= (online ? 30 : 6))
-                {
-                    var latest = await _feed.LiveSequenceAsync(stop);
-                    if (latest + 1 > _killSequence || _killSequence > latest + 1) _killSequence = latest + 1;
-                    _misses = 0;
-                }
+                _misses++;
                 return TimeSpan.FromSeconds(online ? 6 : 30);
             }
             _misses = 0;
@@ -120,25 +130,16 @@ public sealed class KillfeedFeature : IBoardFeature
         }
         catch (ZkillBusyException busy) when (!stop.IsCancellationRequested)
         {
-            // Never skip ahead here: wait as told (or back off), then rejoin at the live head
             _backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
                 : _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, _backoff.TotalMinutes);
-            _killSequence = 0; // rejoin at the head after the pause: kills from it are old news
             return _backoff;
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (!stop.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
-            _killSequence++; // a broken entry: never get stuck on it
-            return TimeSpan.Zero;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
-        {
-            // The network or the service is down: wait (1 min doubling to 15), never skip ahead
+            // Network or unreadable sequence response. Keep the current cursor.
             _backoff = _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, _backoff.TotalMinutes);
-            _killSequence = 0; // rejoin at the live head after the pause
             return _backoff;
         }
     }
