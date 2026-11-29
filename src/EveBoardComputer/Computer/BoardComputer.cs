@@ -312,8 +312,9 @@ public sealed partial class BoardComputer : BackgroundService
         // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
         {
-            Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
-                "First start. Downloading EVE static data.");
+            if (!_setup.SdeInstalled)
+                Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
+                    "First start. Downloading EVE static data.");
             try { await _setup.EnsureRequiredAsync(stop); }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException)
             {
@@ -326,6 +327,17 @@ public sealed partial class BoardComputer : BackgroundService
         {
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
+
+        // Monthly danger baseline from CCP's economic report (background; ~70 MB download, ~2 MB kept)
+        if (_config.DangerBaseline)
+            _ = Task.Run(async () =>
+            {
+                try { await _setup.RefreshDangerBaselineAsync(stop); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
+                {
+                    _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
+                }
+            }, stop);
 
         var tasks = new List<Task>
         {
@@ -545,6 +557,14 @@ public sealed partial class BoardComputer : BackgroundService
             text = $"Entered {sys.Name} ({band} {sec:0.0}). {shipKills} ship kills and {esi?.PodKills ?? 0} pod kills in the last hour (ESI; includes CONCORD kills).";
             priority = sys.Security < 0.45 ? 1 : 0;
             speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}.";
+        }
+        // Against this system's usual level for this hour (CCP's monthly kill dump)
+        if (DangerBaseline.Load() is { } baseline && esi is not null
+            && baseline.Compare(_systemId, esi.ShipKills, DateTime.UtcNow.Hour) is { } unusual)
+        {
+            text += $" That is {unusual} ({baseline.Month} baseline).";
+            speech += $" That's {unusual}.";
+            priority = Math.Max(priority, unusual.Contains("times") ? 2 : 1);
         }
         Raise(priority, "system", text, speech);
     }

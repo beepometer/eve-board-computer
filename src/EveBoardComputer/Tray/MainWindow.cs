@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
 
 namespace EveBoardComputer.Tray;
@@ -477,6 +478,10 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Action("Update static data", () => Download("EVE static data", ct => _setup.UpdateAllAsync(ct))),
             Action("Open data folder", () => Open(DataPaths.Root))));
         page.Controls.Add(P("After a big EVE patch, update the static data so new ships and changed modules are known.").Also(l => l.Margin = new Padding(0, 6, 0, 10)));
+
+        var baseline = DangerBaseline.Load();
+        page.Controls.Add(Toggle("Danger baseline from CCP's monthly economic report (about 70 MB once a month, about 2 MB kept)", _computer.Config.DangerBaseline, v => Set(x => x.DangerBaseline = v)));
+        page.Controls.Add(P(baseline is null ? "Not downloaded yet." : $"Using {baseline.Month[..4]}-{baseline.Month[4..]}: jump reports say when a system is busier than usual for the hour.").Also(l => l.Margin = new Padding(24, 0, 0, 10)));
 
         page.Controls.Add(H("Windows"));
         page.Controls.Add(Toggle("Start with Windows", Autostart.Enabled, v => Autostart.Enabled = v));

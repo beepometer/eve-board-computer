@@ -128,6 +128,42 @@ public sealed class DataSetup
         await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(DataPaths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", null, ct);
     }
 
+    /// <summary>
+    /// The danger baseline from CCP's latest Monthly Economic Report (published mid-month for the
+    /// previous month). Skips the 70 MB download when the newest report is already in use.
+    /// </summary>
+    public async Task<string?> RefreshDangerBaselineAsync(CancellationToken ct)
+    {
+        var current = DangerBaseline.Load();
+        foreach (var back in new[] { 1, 2 })
+        {
+            var month = DateTime.UtcNow.AddMonths(-back).ToString("yyyyMM");
+            if (current?.Month == month) return month;
+            var url = $"https://web.ccpgamescdn.com/aws/community/EVEOnline_MER_{month}.zip";
+            using (var head = new HttpRequestMessage(HttpMethod.Head, url))
+            using (var response = await Client().SendAsync(head, ct))
+                if (!response.IsSuccessStatusCode) continue;
+            await _lock.WaitAsync(ct);
+            var zip = Path.Combine(DataPaths.Root, "mer.zip");
+            try
+            {
+                await DownloadAsync(url, zip, $"CCP economic report {month}", null, ct);
+                Progress = "Building the danger baseline…";
+                var baseline = await Task.Run(() => DangerBaseline.FromMerZip(zip, month), ct);
+                baseline.Save();
+                _logger.LogInformation("Danger baseline {Month}: {Systems} systems", month, baseline.Systems.Count);
+                return month;
+            }
+            finally
+            {
+                try { File.Delete(zip); } catch (IOException) { }
+                Progress = null;
+                _lock.Release();
+            }
+        }
+        return current?.Month;
+    }
+
     /// <summary>Install the Piper engine and one voice (user-initiated; hashes verified).</summary>
     public async Task InstallPiperAsync(string voice, CancellationToken ct)
     {

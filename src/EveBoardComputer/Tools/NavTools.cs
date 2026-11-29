@@ -159,6 +159,48 @@ public static class NavTools
             return Task.FromResult<object?>(new { results, source = "WormholeSystems signature data (MIT)" });
         });
 
+    [McpServerTool(Name = "eve_danger"), Description("How dangerous systems are right now compared with their normal level: for each system, ship kills in the last hour (ESI) against what is usual for this UTC hour (from CCP's monthly economic report kill dump), plus last month's total and the quietest and busiest hours of the day. Use before a trip, a ratting session or picking where to run sites.")]
+    public static Task<string> Danger(
+        SdeService sdeService,
+        UniverseService universe,
+        [Description("Comma-separated system names")] string systems,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var sde = await sdeService.GetAsync(ct);
+            var baseline = DangerBaseline.Load();
+            var live = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
+            var hour = DateTime.UtcNow.Hour;
+            var names = systems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();
+            if (names.Count == 0) throw new ArgumentException("Give at least one system name.");
+            return new
+            {
+                baseline_month = baseline?.Month,
+                hour_utc = hour,
+                systems = names.Select(n =>
+                {
+                    if (!sde.SystemByName.TryGetValue(n, out var id))
+                        return (object)new { system = n, error = "unknown system" };
+                    var sys = sde.Systems[id];
+                    var kills = live.TryGetValue(id, out var k) ? k.ShipKills : 0;
+                    var hours = baseline?.Hours(id);
+                    return new
+                    {
+                        system = sys.Name,
+                        security = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
+                        ship_kills_last_hour = kills,
+                        pod_kills_last_hour = live.TryGetValue(id, out var pk) ? pk.PodKills : 0,
+                        usual_for_this_hour = baseline is null ? (double?)null : Math.Round(baseline.Expected(id, hour), 2),
+                        verdict = baseline?.Compare(id, kills, hour) ?? (kills >= 3 ? "active" : "normal"),
+                        losses_last_month = baseline?.MonthTotal(id),
+                        quietest_hours_utc = hours is { } h ? $"{h.Quietest:00}:00-{(h.Quietest + 2) % 24:00}:00" : null,
+                        busiest_hours_utc = hours is { } b ? $"{b.Busiest:00}:00-{(b.Busiest + 2) % 24:00}:00" : null
+                    };
+                }).ToList(),
+                note = baseline is null ? "No baseline yet (it downloads in the background from CCP's monthly economic report)." : "ESI's hourly ship kills include ships killed by NPCs and CONCORD."
+            };
+        });
+
     // ---- multi-stop route ----
 
     [McpServerTool(Name = "eve_route_multi"), Description("Best order to visit several systems (shopping run, pickups, agent hops): computes jump distances over the stargate map and finds the shortest visiting order (exact up to 9 stops, heuristic beyond), optionally high-sec only and returning to the start. Start defaults to the character's location.")]

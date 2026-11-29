@@ -60,6 +60,8 @@ public sealed class ComputerConfig
     public Dictionary<string, EventRule> Events { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Read out Local, d-scan and probe-scanner copies made in EVE (opt-in; tray app only).</summary>
     public bool ClipboardIntel { get; set; }
+    /// <summary>Keep a monthly "how dangerous is this system normally" baseline from CCP's economic report.</summary>
+    public bool DangerBaseline { get; set; } = true;
 
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; } = true;
