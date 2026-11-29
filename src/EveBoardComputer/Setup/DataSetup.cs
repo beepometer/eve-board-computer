@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using EveBoardComputer.Sde;
@@ -8,8 +7,8 @@ namespace EveBoardComputer.Setup;
 
 /// <summary>
 /// First-run and update downloads: CCP's static data export, the wormhole
-/// statics table, and (optional, user-initiated) the Piper neural voice.
-/// Third-party binaries and voices are checked against pinned SHA-256 hashes.
+/// statics table, and replacement models for manually installed Piper voices.
+/// Replacement voice files are checked against pinned SHA-256 hashes.
 /// </summary>
 public sealed class DataSetup
 {
@@ -19,9 +18,6 @@ public sealed class DataSetup
     private const string StaticsLicenseUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/LICENSE";
     // WormholeSystems (MIT): wormhole systems, types, effects and signature sites, maintained in 2026
     private const string WormholeSystemsBase = "https://raw.githubusercontent.com/wormholesystems/wormholesystems/main/";
-
-    private const string PiperZipUrl = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
-    private const string PiperZipSha256 = "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea";
 
     /// <summary>
     /// The rhasspy/piper-voices commit the voices are downloaded from (the v1.0.0 tag), never "main":
@@ -130,6 +126,7 @@ public sealed class DataSetup
 
     /// <summary>Human-readable progress of the current download, if any.</summary>
     public string? Progress { get; private set; }
+    internal int? DownloadPercent { get; private set; }
     public string? DownloadProblem { get; private set; }
     internal TimeSpan BodyInactivityTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -137,9 +134,7 @@ public sealed class DataSetup
     internal int? SdeBuild => _sde.LoadedBuild;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
-    public bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
-    /// <summary>Known voices installed at the pinned revision (one from another revision counts as not installed: it is downloaded again).</summary>
-    public IEnumerable<string> InstalledVoices => Voices.Keys.Where(v => VoiceCurrent(_paths.Piper, v));
+    private bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
 
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
@@ -191,9 +186,17 @@ public sealed class DataSetup
     private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
+        DownloadProblem = null;
+        Progress = "Checking static data…";
         try { await work(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DownloadProblem = ex.Message;
+            throw;
+        }
         finally
         {
+            DownloadPercent = null;
             Progress = null;
             _lock.Release();
         }
@@ -204,6 +207,7 @@ public sealed class DataSetup
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
         await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct, async (archive, stop) =>
         {
+            DownloadPercent = null;
             Progress = "Validating static data…";
             try { await _sde.InstallStagedAsync(archive, stop); }
             catch (Exception ex) when (SdeService.IsInvalidArchive(ex))
@@ -262,31 +266,6 @@ public sealed class DataSetup
         return current?.Month;
     }
 
-    /// <summary>Install the Piper engine and one voice (user-initiated; hashes verified).</summary>
-    public async Task InstallPiperAsync(string voice, CancellationToken ct)
-    {
-        if (!Voices.TryGetValue(voice, out var v))
-            throw new ArgumentException($"Unknown voice '{voice}'. Known: {string.Join(", ", Voices.Keys)}.");
-        await _lock.WaitAsync(ct);
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(_paths.Piper, "voices"));
-            if (!PiperInstalled)
-            {
-                var zip = Path.Combine(_paths.Piper, "piper.zip");
-                await DownloadAsync(PiperZipUrl, zip, "Piper voice engine", PiperZipSha256, ct);
-                ZipFile.ExtractToDirectory(zip, _paths.Piper, overwriteFiles: true);
-                File.Delete(zip);
-            }
-            await DownloadVoiceCoreAsync(voice, v, ct);
-        }
-        finally
-        {
-            Progress = null;
-            _lock.Release();
-        }
-    }
-
     /// <summary>
     /// Replace an installed voice that is not the pinned revision (an earlier download from "main"
     /// crashes the pinned Piper). Runs without the pilot: only for a voice they already installed.
@@ -327,7 +306,7 @@ public sealed class DataSetup
     {
         // The tray and Claude's instance may both be downloading.
         var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
-        DownloadProblem = null;
+        DownloadPercent = null;
         Progress = $"Downloading {label}…";
         try
         {
@@ -392,14 +371,13 @@ public sealed class DataSetup
                 if (read == 0) return;
                 await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                 done += read;
-                Progress = total is > 0 ? $"Downloading {label}: {done * 100 / total}%" : $"Downloading {label}: {done / 1_048_576} MB";
+                DownloadPercent = total is > 0 ? (int)Math.Clamp(done * 100 / total.Value, 0, 100) : null;
+                Progress = DownloadPercent is { } percent ? $"Downloading {label}: {percent}%" : $"Downloading {label}: {done / 1_048_576} MB";
             }
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && idle.IsCancellationRequested)
         {
-            var problem = $"Download stalled for {label}. Retry from Data.";
-            DownloadProblem = problem;
-            throw new TimeoutException(problem, ex);
+            throw new TimeoutException($"Download stalled for {label}.", ex);
         }
     }
 }

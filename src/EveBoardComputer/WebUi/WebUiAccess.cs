@@ -41,6 +41,20 @@ public static class WebUiAccess
 
     internal static bool SameSecret(string a, string b) => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
+    internal static bool IsCurrentPin(string pin)
+    {
+        lock (Gate)
+            return _pin is { } current && SameSecret(pin, current.Value)
+                && current.Clock.GetElapsedTime(current.IssuedAt) < PinLifetime;
+    }
+
+    internal static void CancelPin(string? pin)
+    {
+        if (pin is null) return;
+        lock (Gate)
+            if (_pin is { } current && SameSecret(pin, current.Value)) _pin = null;
+    }
+
     private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 
     /// <summary>A PIN is consumed by a successful pairing, five wrong guesses, or expiry.</summary>

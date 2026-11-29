@@ -7,6 +7,29 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class SpeechServiceTests
 {
     [Fact]
+    public void TrayMuteExpiresWithoutChangingSpeechPreferences()
+    {
+        using var settings = new SettingsStore(null);
+        settings.Update(c => c.Voice = true);
+        var time = new FakeTimeProvider();
+        var speech = new SpeechService(settings, new ComputerOptions(), NullLogger<SpeechService>.Instance, time);
+
+        speech.MuteAlertsFor(TimeSpan.FromMinutes(30));
+        Assert.Equal(time.GetUtcNow().UtcDateTime.AddMinutes(30), speech.AlertsMutedUntil);
+        Assert.True(speech.IsMuted);
+        speech.ResumeSpeech();
+        Assert.True(speech.IsMuted);
+
+        time.Advance(TimeSpan.FromMinutes(30));
+        Assert.Null(speech.AlertsMutedUntil);
+        Assert.False(speech.IsMuted);
+        speech.MuteAlertsFor(TimeSpan.FromMinutes(30));
+        speech.ResumeAlerts();
+        Assert.Null(speech.AlertsMutedUntil);
+        Assert.True(settings.Current.Voice);
+    }
+
+    [Fact]
     public void TemporaryMute_ExpiresOrClearsWithoutChangingOptIn()
     {
         using var settings = new SettingsStore(null);

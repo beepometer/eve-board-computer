@@ -2,45 +2,54 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center"><b>Live intel and combat alerts for EVE Online.</b> See nearby threats, track tackle and your estimated tank, and check what needs attention from a phone or second screen.</p>
+<p align="center"><b>Live intel and combat alerts for EVE Online.</b> Check watched gates, see fresh combat cues, and catch pilot deadlines from a phone or second screen.</p>
 
 <p align="center"><i>Fan-made, unofficial. Not affiliated with or endorsed by CCP Games.</i></p>
 
 ## Quick start
 
 1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases). Unzip it and run `eve-board-computer.exe` on Windows.
-2. Open **Characters**, select **Log in to EVE**, and approve in your browser. The app downloads EVE's static data on first start.
-3. In EVE, enable combat and chat logging for Fight and intel channels. Set your intel channels and watch radius from **Alerts** on the PC.
-4. On the PC, open **Settings → Phone** and select **Enable dashboard**. Scan the QR code from a device on the same network or Tailscale. The tray icon opens the PC window.
+2. Select **Connect EVE** and sign in with CCP in your browser. The static data download runs alongside sign-in.
+3. Start EVE and check **Combat logs** in **Home**. When static data is ready, select **Check route** and enter a destination.
+4. To add a phone, select **Pair phone** from the tray or **Settings → Devices**. Scan the Tailscale or LAN QR code, or open the address and enter the four-digit PIN.
+
+## On your PC
+
+**Home** shows the followed pilot, data and combat log readiness, and the top current warning. Open **Check route**, **Inbox**, or **Review last fight** directly.
+
+<p align="center">
+  <img src="docs/images/window-home.png" width="440" alt="Desktop Home with the followed pilot, data readiness, and a gate warning">
+  <img src="docs/images/window-settings-devices-pairing.png" width="440" alt="Devices showing a Tailscale pairing QR code and four-digit PIN">
+</p>
+
+The tray has **Open**, **Analyze clipboard**, **Review last fight**, **Mute 30 min** or **Resume**, **Pair phone**, and **Quit**. Copy Local, d-scan, or probe results from EVE before selecting **Analyze clipboard**. Results go to Inbox.
+
+Windows alerts surface player contact, tackle attempts, and likely camps at the next gate. Mute pauses Windows alerts, speech, and away push while events continue to appear in Inbox.
+
+Use **Settings** to add or follow a character, manage devices, or connect Claude. **Notifications** has separate opt-ins for away alerts and speech. **Diagnostics** holds raw logs, data updates, and optional intel channels and clipboard monitoring.
 
 ## On your phone or second screen
 
 | View | What you can do |
 |---|---|
-| **Now** | See urgent alerts, orders that need attention, and contract watch notices. |
-| **Fight** | See the live verdict, tackle and estimated tank. Set armor or repairer state under **Tank estimate**. Open **Mission planner** and select **Track mission** to arm the wave tracker. Mission links fill in the form. |
-| **Alerts** | Browse and filter alert history by type and priority. |
-| **Intel** | Check nearby camps and gangs, analyse Local or d-scan, or check a route. |
-| **Contracts** | Search for deals, review what is included and how it was valued, and save a watch. Select **Open in EVE**, then **Confirm** while logged into the game. |
-| **Pilot** | Check your skills, wallet, orders, industry, planets, ships, opportunities and history. |
-| **Settings** | Change monitoring, alert priorities and delivery. Pairing, optional audio and data downloads are managed on the PC. |
+| **Now** | See your pilot, system, combat-log coverage, and fresh combat cues alongside the armed mission trigger or watched gate. |
+| **Intel** | Check the watched route, nearby threats, and timestamped scans analyzed on the PC. Tap a report for evidence or expand **Killfeed** for coverage. |
+| **Inbox** | Check deadlines, contract watch matches, the last fight, and event history. |
 
 <p align="center">
-  <img src="docs/images/web-now.png" width="200" alt="Now with urgent alerts, attention items and contract watch notices">
-  <img src="docs/images/web-fight.png" width="200" alt="Fight with verdict, tackle, tank estimate and tracked mission">
-  <img src="docs/images/web-alerts.png" width="200" alt="Alert history and filters">
-  <img src="docs/images/web-intel.png" width="200" alt="Intel with nearby camps and an approaching gang">
-  <img src="docs/images/web-contracts.png" width="200" alt="Contract search, watch and valuation">
+  <img src="docs/images/web-now.png" width="200" alt="Now showing the pilot, a fresh scram attempt, and the next watched gate">
+  <img src="docs/images/web-intel.png" width="200" alt="Intel showing a watched route, nearby threats, and PC scans">
+  <img src="docs/images/web-inbox.png" width="200" alt="Inbox showing pilot deadlines, contract matches, and the last fight">
 </p>
 <p align="center"><i>Phone pages with sample data.</i></p>
 
 ### Routes
 
-**Intel → Route check** assesses a route on demand. Live gate warnings follow a route whose destination was set through EVE Board Computer's Claude integration. The app checks the next three systems while your jumps follow that route. Routes set directly in EVE are outside the route watch. Nearby kill and intel alerts continue to display separately.
+Use **Check route** on Home to preview the trip. Set your destination through the Claude integration to start a live route watch. The phone's **Intel** tab shows gate reports for the next three systems as you travel.
 
 ## Optional Claude integration
 
-Use Claude Code or Claude Desktop to ask about fits, training, markets, missions, or the route ahead. Open **Settings → Connect Claude** on the PC for the setup command and configuration.
+Use Claude Code or Claude Desktop to ask about fits, training, markets, missions, or the route ahead. Open **Settings → Integrations** to copy the setup command or get the Claude Desktop extension.
 
 Add the server for Claude Code from a terminal.
 
@@ -50,13 +59,13 @@ claude mcp add eve-board-computer -s user -- "C:\path\to\eve-board-computer.exe"
 
 For Claude Desktop, install `eve-board-computer.mcpb` from Releases. The bundle supplies the MCP server. Run the tray app for the visual interface.
 
-Try *“Give me a sitrep”*, *“Check this fit for Abyssal T2”*, or *“Set my destination to Amamake”*. The last request uses CCP's API and starts the live route watch. See the [strategist prompt](docs/strategist-prompt.md) for more.
+Try *“Give me a sitrep”*, *“Check this fit for Abyssal T2”*, or *“Set my destination to Amamake”*. See the [strategist prompt](docs/strategist-prompt.md) for more.
 
 The tray app hosts the engine. Claude uses a local named pipe restricted to your Windows account. If the tray is closed, the MCP server can start the engine in the background. EVE Board Computer uses CCP's API, game logs and public data. It does not automate game input or read game memory or the screen.
 
 ## Optional audio settings
 
-Audio is off by default. To opt in, turn on **Speak alerts** in **Settings → Audio** on the PC. Windows voices are available locally. Installing a Piper voice explicitly downloads the offline engine and model.
+Turn on **Speak urgent alerts** in **Settings → Notifications** to use local Windows speech. Adjust **Volume (%)** and select **Play sample** to hear it.
 
 ## Privacy and data
 

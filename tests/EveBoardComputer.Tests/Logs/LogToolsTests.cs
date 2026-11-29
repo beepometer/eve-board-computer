@@ -38,6 +38,23 @@ public sealed class LogToolsTests : IDisposable
     }
 
     [Fact]
+    public void GameLogReadinessSkipsOtherPilotsAndReportsUnreadableLogs()
+    {
+        WriteGamelog("20261128_193506_90000002.txt", "Other Pilot");
+        Assert.Equal(EveLogService.GameLogState.Waiting, _logs.GameLogReadiness(90000001, "Test Pilot").State);
+
+        const string log = "20261128_193507_90000001.txt";
+        WriteGamelog(log, "Test Pilot");
+        var (state, lastWrite) = _logs.GameLogReadiness(90000001, "Test Pilot");
+        Assert.Equal(EveLogService.GameLogState.Detected, state);
+        Assert.NotNull(lastWrite);
+
+        using var locked = File.Open(Path.Combine(_root, "Gamelogs", log), FileMode.Open, FileAccess.Read, FileShare.None);
+        Assert.Equal(EveLogService.GameLogState.Unreadable, _logs.GameLogReadiness(90000001, "Test Pilot").State);
+        Assert.Equal(EveLogService.GameLogState.Detected, _logs.GameLogReadiness(90000002, "Other Pilot").State);
+    }
+
+    [Fact]
     public async Task GamelogSummary_ParsesBountiesCombatAndMining()
     {
         WriteGamelog("20261128_193506_90000001.txt", "Test Pilot",

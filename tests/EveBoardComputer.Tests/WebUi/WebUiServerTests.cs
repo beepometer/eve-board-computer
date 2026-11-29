@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -36,7 +35,7 @@ public sealed class WebUiServerTests : IDisposable
     public async Task RevokingADeviceClosesItsOpenStreamAndKeepsTheOtherConnected()
     {
         using var services = CreateServices();
-        var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), services, NullLogger<WebUiServer>.Instance);
+        var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance);
         await using var app = CreateStreamApp(server);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await app.StartAsync(stop.Token);
@@ -55,7 +54,7 @@ public sealed class WebUiServerTests : IDisposable
         using var status = JsonDocument.Parse(await ReadEvent(secondStream, "status", stop.Token));
         Assert.False(status.RootElement.GetProperty("Active").GetBoolean());
         Assert.True(status.RootElement.GetProperty("Enabled").GetBoolean());
-        Assert.True(status.RootElement.TryGetProperty("Setup", out _));
+        Assert.Equal("unavailable", status.RootElement.GetProperty("Combat").GetString());
         Assert.False(status.RootElement.TryGetProperty("muted", out _));
 
         WebUiAccess.SignOut(WebUiAccess.Sessions().Single(s => s.Device == "First").Hash);
@@ -73,45 +72,10 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
-    public async Task FightStreamSendsTheCurrentFightThenIdleThenTheNextFight()
-    {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
-        using var services = CreateServices(clock);
-        var computer = services.GetRequiredService<BoardComputer>();
-        var server = new WebUiServer(computer, services, NullLogger<WebUiServer>.Instance);
-        await using var app = CreateStreamApp(server);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
-        FeedFight();
-        await app.StartAsync(stop.Token);
-        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        using var response = await Connect(client, session, stop.Token);
-        using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(stop.Token));
-
-        Assert.True(await ReadActive());
-        clock.Advance(TimeSpan.FromMinutes(2));
-        Assert.False(await ReadActive());
-        FeedFight();
-        Assert.True(await ReadActive());
-
-        void FeedFight()
-        {
-            var now = clock.GetUtcNow().UtcDateTime;
-            computer.Fight.Feed($"[ {now:yyyy.MM.dd HH:mm:ss} ] (combat) 20 from Corpii Herald - Hits", now);
-        }
-
-        async Task<bool> ReadActive()
-        {
-            using var doc = JsonDocument.Parse(await ReadEvent(stream, "fight", stop.Token));
-            return doc.RootElement.GetProperty("active").GetBoolean();
-        }
-    }
-
-    [Fact]
     public async Task ListenerRestartsWhenAnOccupiedPortChangeIsReverted()
     {
         using var services = CreateServices();
-        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), services, NullLogger<WebUiServer>.Instance);
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         occupied.Start();
@@ -147,7 +111,7 @@ public sealed class WebUiServerTests : IDisposable
         }
     }
 
-    private ServiceProvider CreateServices(TimeProvider? time = null)
+    private ServiceProvider CreateServices()
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -156,7 +120,6 @@ public sealed class WebUiServerTests : IDisposable
         b.Configuration["DataPath"] = _folder;
         b.Configuration["Computer:DataPath"] = _folder;
         b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
-        if (time is not null) b.Services.AddSingleton(time);
         return b.Services.BuildServiceProvider();
     }
 

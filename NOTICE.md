@@ -32,7 +32,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 ## Optional audio download
 
-Piper and its voice model are downloaded only when you choose a Piper voice in the PC settings.
+Piper is an optional manual installation. When configured, the app can refresh a locally installed model against the pinned voice revision.
 
 - **Piper** text-to-speech engine — [rhasspy/piper](https://github.com/rhasspy/piper), MIT, including espeak-ng data (GPL-3.0, used as a separate program).
 - **Voice models** (`en_GB-jenny_dioco-medium`, `en_GB-alan-medium`, `en_US-amy-medium`, `en_US-lessac-medium`) — from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices); each voice has its own dataset license, listed in its model card there. Downloaded from a pinned commit of that repository (the v1.0.0 release files) and verified against pinned SHA-256 hashes.

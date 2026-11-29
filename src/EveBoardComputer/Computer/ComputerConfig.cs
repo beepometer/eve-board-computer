@@ -121,7 +121,7 @@ public sealed class ComputerConfig
     public bool Killfeed { get; set; } = true;
     public bool ChatIntel { get; set; } = true;
     public bool CombatAlerts { get; set; } = true;
-    public bool SystemReports { get; set; } = true;
+    public bool SystemReports { get; set; }
     public bool Watchers { get; set; } = true;
     /// <summary>Character to follow (name); default the only logged-in one.</summary>
     public string? Character { get; set; }

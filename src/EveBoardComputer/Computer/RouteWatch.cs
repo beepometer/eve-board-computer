@@ -5,7 +5,7 @@ namespace EveBoardComputer.Computer;
 /// <summary>
 /// The route the pilot is flying, as far as the board computer can know it. ESI does not expose
 /// the in-game autopilot route, so the only routes known are the ones set through our own tools
-/// (eve_set_destination, also from the phone page): the destination and waypoints, and the system
+/// (eve_set_destination): the destination and waypoints, and the system
 /// list planned for them. While the pilot's jumps follow the list it stays as it is; a jump off it
 /// is explained when possible (the client prefers safer routes: the other preference's plan from
 /// the last system went this way) and the rest is planned again from there; three unexplained
@@ -131,11 +131,12 @@ public sealed class RouteWatch
     }
 
     /// <summary>The next systems on the plan (up to <paramref name="count"/>), nearest first.</summary>
-    public List<Leg> Ahead(int count)
+    public List<Leg> Ahead(int count) => Ahead(Current, count);
+
+    internal static List<Leg> Ahead(State? state, int count)
     {
-        var s = Current;
         var legs = new List<Leg>();
-        if (s is null || s.Systems.Count == 0) return legs;
+        if (state is not { } s || s.Systems.Count == 0) return legs;
         for (var k = 1; k <= count && s.Index + k < s.Systems.Count; k++)
         {
             var i = s.Index + k;

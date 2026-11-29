@@ -6,8 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace EveBoardComputer.WebUi;
 
 /// <summary>
-/// The web control center's endpoints, one file per area: pairing and the request guard (here),
-/// fight, intel (alerts, threats, mission), config (status and settings) and tools.
+/// Pairing and the common request guard for the phone dashboard.
 /// </summary>
 internal static partial class WebUiEndpoints
 {
