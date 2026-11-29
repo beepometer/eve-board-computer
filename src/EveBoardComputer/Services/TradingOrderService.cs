@@ -62,13 +62,13 @@ public sealed record TradingReview(IReadOnlyList<TradingOrderReview> Orders, dec
 public sealed class TradingOrderService(CharacterDataService me, EveSsoService sso, HistoryStore history, TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private const string OrdersScope = "esi-markets.read_character_orders.v1";
+    internal const string OrdersScope = "esi-markets.read_character_orders.v1";
     private const int BookLimit = 25;
     private const int MaxBookPages = 3;
     private readonly TradingLedger _ledger = new(me, history);
     private readonly TradingFeeService _feeService = new(me);
 
-    private sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders);
+    internal sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders);
 
     public IReadOnlyList<StoredCharacter> TradingCharacters =>
         sso.Characters.Where(c => c.Scopes.Contains(OrdersScope)).ToArray();
@@ -78,8 +78,17 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
     {
         if (pilots.Count == 0) return new([], null, []);
         var roster = TradingCharacters.Concat(pilots).DistinctBy(c => c.CharacterId).ToArray();
-        var all = await Task.WhenAll(roster.Select(async pilot =>
-            new PilotOrders(pilot, await TryReadAsync(() => me.GetOpenOrdersAsync(pilot, ct), ct))));
+        var all = await Task.WhenAll(roster.Select(pilot => ReadOrdersAsync(pilot, ct)));
+        return await ReviewOrdersAsync(pilots, all, ct, includeSummary, includePricing, focusOrderId, days);
+    }
+
+    internal async Task<PilotOrders> ReadOrdersAsync(StoredCharacter pilot, CancellationToken ct)
+        => new(pilot, await TryReadAsync(() => me.GetOpenOrdersAsync(pilot, ct), ct));
+
+    internal async Task<TradingReview> ReviewOrdersAsync(IReadOnlyList<StoredCharacter> pilots,
+        IReadOnlyList<PilotOrders> all, CancellationToken ct, bool includeSummary = false,
+        bool includePricing = true, long? focusOrderId = null, int days = 30)
+    {
         var selectedIds = pilots.Select(p => p.CharacterId).ToHashSet();
         var selected = all.Where(p => selectedIds.Contains(p.Pilot.CharacterId)).ToArray();
         var missing = selected.Where(p => p.Orders is null).Select(p => p.Pilot.CharacterId).ToArray();

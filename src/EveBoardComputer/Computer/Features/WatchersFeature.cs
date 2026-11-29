@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
@@ -8,8 +10,7 @@ using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>Periodic checks of the character: skills, industry, notifications, market orders, PI, history snapshots, ESI's changelog.</summary>
-public sealed class WatchersFeature : IBoardFeature
+public sealed partial class WatchersFeature : IBoardFeature
 {
     private readonly CharacterDataService _me;
     private readonly HistoryStore _history;
@@ -22,49 +23,55 @@ public sealed class WatchersFeature : IBoardFeature
     private readonly EveClientProbe _client;
     private readonly ComputerOptions _options;
     private readonly ILogger _logger;
-
-    // Wakes the watchers for a round now (the pilot just came online)
-    private readonly SemaphoreSlim _wake = new(0);
-    private readonly HashSet<long> _seenJobs = [];
-    private readonly HashSet<long> _seenNotifications = [];
-    private volatile TradingInboxOrder[] _orderExceptions = [];
-
-    internal sealed record TradingInboxOrder(long PilotId, string Pilot, long OrderId, string Item, string Station,
-        string Status, decimal Price, decimal? RivalPrice, DateTimeOffset At, DateTimeOffset ExpiresAt);
-
-    internal TradingInboxOrder[] OrderExceptions()
-    {
-        if (_settings.Current is not { Enabled: true, Watchers: true }) return [];
-        var ids = _trading.TradingCharacters.Select(c => c.CharacterId).ToHashSet();
-        var now = new DateTimeOffset(Now);
-        return _orderExceptions.Where(o => o.ExpiresAt > now && o.At > now.AddHours(-1) && ids.Contains(o.PilotId)).ToArray();
-    }
-    private DateTime _queueWarned = DateTime.MinValue;
-    private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue;
-    private DateTime _changelogChecked = DateTime.MinValue;
-
     private readonly TimeProvider _time;
+    private readonly SemaphoreSlim _wake = new(0);
+    private DateTime _changelogChecked;
 
-    internal sealed record Deadline(string Kind, DateTime? At, int? Count = null);
-    internal sealed record DeadlineCheck(long PilotId, DateTime At, IReadOnlyList<Deadline> Items, bool Partial = false);
-    private volatile DeadlineCheck? _deadlines;
-    private volatile DeadlineCheck? _extractors;
+    internal sealed record Deadline(string Kind, DateTime? At = null, int? Count = null, string? Subject = null);
+    internal sealed record DeadlineCheck(string Source, [property: JsonIgnore] DateTime Attempted, DateTime? LastSuccess, string State,
+        IReadOnlyList<Deadline> Items);
+    internal sealed record PilotDeadlines(long PilotId, string Pilot, IReadOnlyList<DeadlineCheck> Checks);
+    private readonly ConcurrentDictionary<(Guid Grant, string Source), DeadlineCheck> _deadlines = new();
+    private readonly Dictionary<Guid, HashSet<long>> _seenNotifications = new();
 
-    internal object PhoneDeadlines(long? pilotId)
+    private static readonly string[] Sources = ["Skills", "Industry", "PI", "Contracts", "War notices"];
+
+    internal PilotDeadlines[] Deadlines()
     {
-        var deadlines = _deadlines is { } d && d.PilotId == pilotId ? d : null;
-        var extractors = _extractors is { } e && e.PilotId == pilotId ? e : null;
-        return new
+        var watching = _settings.Current is { Enabled: true, Watchers: true };
+        var now = Now;
+        return _me.Characters.Select(who => new PilotDeadlines(who.CharacterId, who.Name, watching
+            ? Sources.Select(source => DeadlineView(who, source, now)).ToArray() : [])).ToArray();
+    }
+
+    private DeadlineCheck DeadlineView(StoredCharacter who, string source, DateTime now)
+    {
+        var check = _deadlines.GetValueOrDefault((who.GrantId, source));
+        if (check is null) return new(source, default, null, "pending", []);
+        var state = check.State;
+        if (state is "ready" or "partial" && now - check.Attempted > Interval(source) + Cadence.WatchRound(false))
+            state = "stale";
+        var items = state == "stale" ? [] : check.Items.Select(item => AtTime(item, now)).OfType<Deadline>().ToList();
+        if (source == "Industry" && items.Any(x => x.Kind == "job_ready"))
+            items.RemoveAll(x => x.Kind == "jobs_ready");
+        return check with { State = state, Items = items };
+    }
+
+    private static Deadline? AtTime(Deadline item, DateTime now)
+    {
+        if (item.At is null || item.At > now) return item;
+        return item.Kind switch
         {
-            Checked = deadlines?.At, Partial = deadlines?.Partial == true,
-            Items = (deadlines?.Items ?? []).Concat(extractors?.Items ?? [])
-                .Where(x => x.Kind != "extractor" || x.At > Now)
-                .OrderBy(x => x.At ?? DateTime.MinValue).ToList()
+            "job_due" => item with { Kind = "job_ready", At = null },
+            "contract_due" => item with { Kind = "courier_overdue" },
+            "courier_overdue" => item,
+            "war_starts" => item with { Kind = "war_active", At = null },
+            _ => null
         };
     }
 
-    /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
+    private bool InGame => _pilot.Now.Online || _client.Running(Now);
 
     public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
         PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger,
@@ -82,7 +89,7 @@ public sealed class WatchersFeature : IBoardFeature
         _client = client;
         _options = options;
         _logger = logger;
-        position.CameOnline += () => _wake.Release(); // back to the in-game pace now, with the ship profile
+        position.CameOnline += () => _wake.Release();
     }
 
     public string Name => "watchers";
@@ -90,26 +97,53 @@ public sealed class WatchersFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
-        var first = true;
+        await Task.WhenAll(PollDeadlinesAsync(stop), PollTradingAsync(stop), MaintainFollowedAsync(stop));
+    }
+
+    private async Task PollDeadlinesAsync(CancellationToken stop)
+    {
+        var due = new Dictionary<Guid, DateTime>();
+        while (!stop.IsCancellationRequested)
+        {
+            var roster = _me.Characters;
+            var grants = roster.Select(c => c.GrantId).ToHashSet();
+            foreach (var key in _deadlines.Keys.Where(k => !grants.Contains(k.Grant))) _deadlines.TryRemove(key, out _);
+            foreach (var key in due.Keys.Where(k => !grants.Contains(k)).ToArray()) due.Remove(key);
+            foreach (var key in _seenNotifications.Keys.Where(k => !grants.Contains(k)).ToArray()) _seenNotifications.Remove(key);
+            if (_settings.Current is { Enabled: true, Watchers: true } &&
+                roster.MinBy(c => due.GetValueOrDefault(c.GrantId)) is { } who && due.GetValueOrDefault(who.GrantId) <= Now)
+            {
+                due[who.GrantId] = Now + Cadence.WatchRound(InGame);
+                await CheckDeadlinesAsync(who, stop);
+            }
+            await Task.Delay(Cadence.PilotPollSpacing, _time, stop);
+        }
+    }
+
+    private async Task MaintainFollowedAsync(CancellationToken stop)
+    {
         while (!stop.IsCancellationRequested)
         {
             var config = _settings.Current;
-            if (config.Enabled && config.Watchers && _position.PickCharacter() is { } who)
+            if (config.Enabled)
             {
                 try
                 {
-                    await Watch(who, first, stop);
-                    first = false; // only now is everything already there known as "seen"
+                    if (config.Watchers && _position.PickCharacter() is { } who)
+                    {
+                        var online = _pilot.Now.Online && _pilot.Now.Who?.CharacterId == who.CharacterId;
+                        if (Cadence.ProfileWanted(online)) await _gamelog.RefreshShipProfileAsync(stop);
+                        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), Now, online))
+                            await HistoryStore.CaptureAsync(_history, _me, who, stop);
+                    }
+                    await CheckEsiChangelogAsync(stop);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
                 {
-                    _logger.LogDebug(ex, "Watchers failed");
+                    _logger.LogDebug(ex, "Followed pilot watcher failed");
                 }
             }
-            if (_settings.Current.Enabled)
-                await CheckEsiChangelogAsync(stop);
-            // Every 5 minutes in game (or with a client open), every 20 otherwise; logging in wakes it at once
-            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(Now)), stop, _time);
+            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(InGame), stop, _time);
         }
     }
 
@@ -155,122 +189,187 @@ public sealed class WatchersFeature : IBoardFeature
         }
     }
 
-    private async Task Watch(StoredCharacter who, bool first, CancellationToken stop)
+    private TimeSpan Interval(string source) => source switch
     {
+        "PI" => Cadence.PlanetsEvery,
+        "Contracts" => Cadence.ContractsEvery,
+        "War notices" => Cadence.NotificationsEvery,
+        _ => Cadence.WatchRound(InGame)
+    };
+
+    internal async Task CheckDeadlinesAsync(StoredCharacter who, CancellationToken stop)
+    {
+        await Check("Skills", () => SkillsAsync(who, stop));
+        await Check("Industry", () => IndustryAsync(who, stop));
+        await Check("PI", () => PlanetsAsync(who, stop));
+        await Check("Contracts", () => ContractsAsync(who, stop));
+        await Check("War notices", () => WarsAsync(who, stop));
+
+        async Task Check(string source, Func<Task<(IReadOnlyList<Deadline> Items, bool Complete)?>> read)
+        {
+            var key = (who.GrantId, source);
+            var previous = _deadlines.GetValueOrDefault(key);
+            var now = Now;
+            if (previous is not null && !Cadence.JobDue(previous.Attempted, now, Interval(source))) return;
+            try
+            {
+                if (await read() is { } result)
+                {
+                    _deadlines[key] = new(source, now, result.Complete ? Now : previous?.LastSuccess,
+                        result.Complete ? "ready" : "partial", result.Items);
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+            {
+                _logger.LogDebug(ex, "{Source} check for {Pilot} failed", source, who.CharacterId);
+            }
+            _deadlines[key] = new(source, now, previous?.LastSuccess,
+                previous?.LastSuccess is null ? "unavailable" : "stale", []);
+        }
+    }
+
+    private async Task<(IReadOnlyList<Deadline>, bool)?> SkillsAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop);
+        if (queue is null) return null;
+        if (queue.Count == 0)
+        {
+            _alerts.Raise(1, "skills", $"{who.Name} · Skill queue empty", key: "skills.empty", cooldown: TimeSpan.FromHours(12),
+                facts: new AlertFacts("skills.empty", Subject: who.Name, CharacterId: who.CharacterId));
+            return ([new("queue_empty")], true);
+        }
+        var timed = queue.Where(q => q.FinishDate.HasValue).ToArray();
+        if (timed.Length == 0) return ([new("training_paused")], true);
+        if (timed.Length != queue.Count) return ([], false);
+        var end = timed.Max(q => q.FinishDate!.Value);
         var now = Now;
-        var online = _pilot.Now.Online;
-        // The flown ship's profile for the fight estimate (every 15 minutes, only in game: the fit cannot change otherwise)
-        if (Cadence.ProfileWanted(online))
-            await _gamelog.RefreshShipProfileAsync(stop);
+        if (end <= now) return ([new("queue_empty")], true);
+        if (end > now.AddHours(24)) return ([], true);
+        _alerts.Raise(1, "skills", $"{who.Name} · Training ends", facts: new AlertFacts("skills.ending",
+            Subject: who.Name, Payload: new { ends = end }, CharacterId: who.CharacterId),
+            delivery: DeadlineDelivery(who, "training", "Training ends", end, now));
+        return ([new("training", end)], true);
+    }
 
-        // Long-term history: hourly snapshot + journal merge in game, every 6 hours otherwise
-        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), now, online))
-            await HistoryStore.CaptureAsync(_history, _me, who, stop);
+    private async Task<(IReadOnlyList<Deadline>, bool)?> IndustryAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var jobs = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop);
+        if (jobs is null) return null;
+        var now = Now;
+        var active = jobs.Where(j => j.Status is "active" or "ready" or "paused").DistinctBy(j => j.JobId).ToArray();
+        var ready = active.Count(j => j.Status == "ready" || j.Status == "active" && j.EndDate <= now);
+        var items = active.Where(j => j.Status == "active" && j.EndDate > now).OrderBy(j => j.EndDate)
+            .Select(j => new Deadline("job_due", j.EndDate, Subject: _pilot.Now.Sde?.Types.GetValueOrDefault(j.ProductTypeId ?? j.BlueprintTypeId)?.Name))
+            .ToList();
+        if (ready > 0) items.Insert(0, new("jobs_ready", Count: ready));
+        if (active.Any(j => j.Status == "paused")) items.Insert(0, new("jobs_paused"));
+        return (items, true);
+    }
 
-        var sde = _pilot.Now.Sde;
-        string Name(long id) => sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
-
-        // Skill queue
-        var queueRead = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop);
-        var queue = queueRead ?? [];
-        var timed = queue.Where(q => q.FinishDate is not null).ToList();
-        var queuePartial = timed.Count > 0 && timed.Count != queue.Count;
-        var end = queuePartial ? null : timed.Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
-        if (Now - _queueWarned > TimeSpan.FromHours(12))
+    private async Task<(IReadOnlyList<Deadline>, bool)?> PlanetsAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var planets = await _me.GetAsync<List<PlanetRow>>(who, "planets", stop);
+        if (planets is null) return null;
+        var complete = true;
+        var items = new List<Deadline>();
+        foreach (var planet in planets.DistinctBy(p => p.PlanetId))
         {
-            if (queueRead is { Count: 0 })
+            PlanetDetail? detail;
+            try { detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{planet.PlanetId}", stop); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
-                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name, CharacterId: who.CharacterId));
-                _queueWarned = Now;
+                _logger.LogDebug(ex, "PI check for {Pilot}/{Planet} failed", who.CharacterId, planet.PlanetId);
+                detail = null;
             }
+            if (detail is null) { complete = false; continue; }
+            var place = _pilot.Now.Sde?.Systems.GetValueOrDefault(planet.SolarSystemId)?.Name;
+            foreach (var pin in detail.Pins.DistinctBy(p => p.PinId))
+                if (pin.ExpiryTime is { } end && end > Now && end < Now.AddHours(2))
+                {
+                    var now = Now;
+                    items.Add(new("extractor", end, Subject: place));
+                    _alerts.Raise(1, "planets", $"{who.Name} · Extractor expires", facts: new AlertFacts("planets.extractor",
+                        Subject: place, Payload: new { planet_id = planet.PlanetId, pin_id = pin.PinId, expires = end }, CharacterId: who.CharacterId),
+                        delivery: DeadlineDelivery(who, $"extractor:{planet.PlanetId}:{pin.PinId}", "Extractor expires", end, now, place));
+                }
         }
-        if (end is { } e && e <= now.AddHours(24) && e > Now)
-            _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC.",
-                facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }, CharacterId: who.CharacterId),
-                delivery: DeadlineDelivery(who, "training", "Training ends", e, now));
+        return (items, complete);
+    }
 
-        // Industry jobs finished
-        var jobsRead = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop);
-        var jobs = jobsRead ?? [];
-        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= Now))
-            if (_seenJobs.Add(j.JobId) && !first)
-                _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
-                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
-                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }, CharacterId: who.CharacterId));
-
-        var deadlines = new List<Deadline>();
-        if (queueRead is not null && !queuePartial)
+    private async Task<(IReadOnlyList<Deadline>, bool)?> ContractsAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var (contracts, complete) = await _me.GetBoundedPagesAsync<ContractRow>(who, "contracts", 20, stop);
+        if (contracts is null) return null;
+        var now = Now;
+        var items = new List<Deadline>();
+        foreach (var contract in contracts.DistinctBy(c => c.ContractId))
         {
-            if (queue.Count == 0) deadlines.Add(new("queue_empty", null));
-            else if (end is null) deadlines.Add(new("training_paused", null));
-            else if (end <= Now.AddHours(24)) deadlines.Add(new("training", end));
-        }
-        var activeJobs = jobs.Where(j => j.Status == "active").ToList();
-        var ready = activeJobs.Count(j => j.EndDate <= now);
-        if (ready > 0) deadlines.Add(new("jobs_ready", null, ready));
-        if (activeJobs.Where(j => j.EndDate > now).MinBy(j => j.EndDate) is { } next)
-            deadlines.Add(new("job_due", next.EndDate));
-        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || queuePartial || jobsRead is null);
-
-        // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
-        List<NotificationRow> notes = [];
-        if (Cadence.JobDue(_notificationsAt, now, Cadence.NotificationsEvery))
-        {
-            _notificationsAt = now;
-            notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [];
-        }
-        foreach (var n in notes.OrderBy(n => n.Timestamp))
-            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > Now.AddHours(-2))
+            var (kind, due) = contract switch
             {
-                var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
-                if (important)
-                    _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.",
-                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }, CharacterId: who.CharacterId));
-            }
-
-        // Market orders undercut (every 15 minutes)
-        if (Cadence.JobDue(_ordersAt, now, Cadence.OrdersEvery))
-        {
-            _ordersAt = now;
-            var report = await _trading.ReviewAsync(_trading.TradingCharacters, stop, includePricing: false);
-            var previous = _orderExceptions.Select(o => (o.PilotId, o.OrderId)).ToHashSet();
-            var exceptions = report.Orders.Where(o => o.Beaten).Select(o =>
-                new TradingInboxOrder(o.PilotId, o.Pilot, o.OrderId, o.Item, o.Station, o.Buy ? "Outbid" : "Undercut",
-                    o.Price, o.RivalPrice, o.BookAt ?? new DateTimeOffset(now), o.ExpiresAt)).ToArray();
-            _orderExceptions = exceptions;
-            foreach (var order in exceptions.Where(o => !previous.Contains((o.PilotId, o.OrderId))))
-            {
-                _alerts.Raise(1, "market", $"{order.Pilot} · {order.Item} · {order.Status}",
-                    facts: new AlertFacts(order.Status == "Outbid" ? "market.outbid" : "market.undercut",
-                        Subject: order.Item, Payload: new { pilot_id = order.PilotId, order_id = order.OrderId },
-                        CharacterId: order.PilotId));
-            }
+                { Status: "outstanding", DateExpired: { } expiry } => ("contract_expires", expiry),
+                { Status: "in_progress", Type: "courier", DateAccepted: { } accepted, DaysToComplete: > 0 and <= 365 }
+                    => ("contract_due", accepted.AddDays(contract.DaysToComplete)),
+                _ => ("", default(DateTime))
+            };
+            if (kind.Length == 0 || kind == "contract_expires" && due <= now) continue;
+            items.Add(new(kind, due, Subject: string.IsNullOrWhiteSpace(contract.Title) ? $"#{contract.ContractId}" : contract.Title));
         }
+        return (items, complete && contracts.Select(c => c.ContractId).Distinct().Count() == contracts.Count);
+    }
 
-        // Planetary extractors expiring within 2 hours (every 30 minutes)
-        if (Cadence.JobDue(_planetsAt, now, Cadence.PlanetsEvery))
+    private static readonly Regex WarId = new(@"^\s*warID:\s*(\d+)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+
+    private async Task<(IReadOnlyList<Deadline>, bool)?> WarsAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop);
+        if (notes is null) return null;
+        var first = !_seenNotifications.TryGetValue(who.GrantId, out var seen);
+        seen ??= _seenNotifications[who.GrantId] = [];
+        var now = Now;
+        seen.IntersectWith(notes.Select(n => n.NotificationId));
+        foreach (var note in notes.Where(n => n.Timestamp > now.AddHours(-2)).OrderBy(n => n.Timestamp))
+            if (seen.Add(note.NotificationId) && !first && _pilot.Now.Who?.CharacterId == who.CharacterId
+                && (note.Type.Contains("War") || note.Type.Contains("Attack") || note.Type.Contains("Kill") || note.Type.Contains("Structure")))
+                _alerts.Raise(2, "notification", $"{note.Type} · {note.Timestamp:HH:mm} UTC",
+                    facts: new AlertFacts("notification.important", Subject: note.Type,
+                        Payload: new { notification_id = note.NotificationId, at = note.Timestamp }, CharacterId: who.CharacterId));
+
+        var notices = notes.Where(n => n.Type.Contains("War", StringComparison.Ordinal))
+            .OrderByDescending(n => n.Timestamp).ToArray();
+        var withIds = notices.Select(n =>
+            long.TryParse(WarId.Match(n.Text ?? "").Groups[1].Value, out var id) ? id : 0).ToArray();
+        var ids = withIds.Where(id => id > 0).Distinct().Take(33).ToArray();
+        var complete = ids.Length <= 32 && !notices.Zip(withIds).Any(pair => pair.Second <= 0
+            && pair.First.Timestamp > now.AddDays(-7) &&
+            (pair.First.Type.Contains("Declared", StringComparison.Ordinal) || pair.First.Type == "DeclareWar"));
+        if (ids.Length == 0) return ([], complete);
+        var membership = await _me.Client.GetAsync<CharacterPublicInfo>($"/characters/{who.CharacterId}/", stop);
+        if (membership is null) return null;
+        bool Covers(WarParty? party) => party is not null &&
+            (party.CorporationId == membership.CorporationId || party.AllianceId is { } alliance && alliance == membership.AllianceId);
+
+        var items = new List<Deadline>();
+        var gameplay = new GameplayService(_me.Client);
+        foreach (var id in ids.Take(32))
         {
-            _planetsAt = now;
-            var extractors = new List<Deadline>();
-            foreach (var p in await _me.GetAsync<List<PlanetRow>>(who, "planets", stop) ?? [])
+            War? war;
+            try { war = await gameplay.GetWarAsync(id, stop); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
-                var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
-                foreach (var pin in detail?.Pins ?? [])
-                    if (pin.ExpiryTime is { } exp && exp > Now && exp < Now.AddHours(2))
-                    {
-                        extractors.Add(new("extractor", exp));
-                        _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
-                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }, CharacterId: who.CharacterId),
-                            delivery: DeadlineDelivery(who, $"extractor:{pin.PinId}", "Extractor expires", exp, now, Name(p.PlanetId)));
-                    }
+                _logger.LogDebug(ex, "War {War} check failed", id);
+                war = null;
             }
-            _extractors = new DeadlineCheck(who.CharacterId, now, extractors);
+            if (war is null) { complete = false; continue; }
+            if (war.Finished <= now || !(Covers(war.Aggressor) || Covers(war.Defender) || war.Allies.Any(Covers))) continue;
+            if (war.Started > now) items.Add(new("war_starts", war.Started, Subject: $"#{id}"));
+            else if (war.Finished > now) items.Add(new("war_ends", war.Finished, Subject: $"#{id}"));
+            else if (war.Started is not null) items.Add(new("war_active", Subject: $"#{id}"));
         }
+        return (items, complete);
     }
 
     private static AlertDelivery DeadlineDelivery(StoredCharacter who, string key, string title, DateTime due, DateTime observed, string? place = null)
         => new($"deadline:{who.CharacterId}:{key}:{due.Ticks}", 1, title, who.CharacterId, who.Name,
             place, observed, due, due, AwayAlerts.Deadlines, Deadline: due);
-
-    private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");
 }

@@ -77,11 +77,7 @@ public sealed class BoardComputer : BackgroundService
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
         _pilot.Resize(() => Settings.Current.Radius);
-        _pilot.CharacterChanged += () =>
-        {
-            _gamelog.FightMission("", null);
-            _bus.ClearLive();
-        };
+        _pilot.CharacterChanged += _bus.ClearLive;
         _bus.OfferPush += alert =>
         {
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
@@ -172,7 +168,7 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-22), 1, "intel", "Intel 2 jumps out (Tama): \"Tama +4 neuts on gate\"."),
             new(now.AddMinutes(-17), 0, "system", "Jumped to Amamake (0.4): 14 ship kills in the last hour, busy low-sec hub."),
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
-            new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
+            new(now.AddMinutes(-9), 1, "market", "Demo Pilot · Large Skill Injector · Undercut", RuleId: "market.undercut"),
             new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
             new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Svipul).", RuleId: "fight.tackle",
                 Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scram attempt", 1,

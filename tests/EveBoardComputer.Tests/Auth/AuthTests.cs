@@ -88,6 +88,33 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentBackgroundRefreshKeepsEachPilotsGrantAndAccessToken()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        foreach (var id in new[] { 1, 2 })
+            store.Upsert(new StoredCharacter(id, $"Pilot {id}", $"refresh-{id}", [], DateTimeOffset.UtcNow));
+        var calls = new List<int>();
+        using var http = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            var form = await request.Content!.ReadAsStringAsync(ct);
+            var id = form.Contains("refresh_token=refresh-1") ? 1 : 2;
+            calls.Add(id);
+            return TokenResponse($"rotated-{id}", id);
+        }));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+
+        var result = await WaitForRefresh(1, 2, 1, 2).WaitAsync(TestTimeout);
+        Assert.Equal(new long[] { 1, 2, 1, 2 },
+            result.Select(auth => JwtClaims.Parse(auth.AccessToken, "client-123").CharacterId));
+        Assert.Equal(new[] { 1, 2 }, calls.Order());
+        Assert.Equal(new[] { "rotated-1", "rotated-2" }, store.Load().OrderBy(c => c.CharacterId).Select(c => c.RefreshToken));
+
+        Task<EsiAuth[]> WaitForRefresh(params long[] ids)
+            => Task.WhenAll(ids.Select(id => Task.Run(() => sso.GetAuthAsync(id, CancellationToken.None))));
+    }
+
+    [Fact]
     public async Task LoginPersistsGrantIdAcrossRestart()
     {
         var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
@@ -309,11 +336,11 @@ public sealed class AuthTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static HttpResponseMessage TokenResponse(string refreshToken) => new(HttpStatusCode.OK)
+    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(new
         {
-            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = "CHARACTER:EVE:1", name = "Pilot", scp = "publicData" }),
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = "publicData" }),
             refresh_token = refreshToken,
             expires_in = 1200
         }))

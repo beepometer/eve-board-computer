@@ -16,14 +16,9 @@ internal static partial class WebUiEndpoints
         return new
         {
             CharacterId = pilot?.CharacterId, Character = pilot?.Name, Watching = watched,
-            Deadlines = computer.Feature<WatchersFeature>()?.PhoneDeadlines(pilot?.CharacterId),
-            Orders = computer.Feature<WatchersFeature>()?.OrderExceptions().GroupBy(o => (o.PilotId, o.Pilot))
-                .Select(g => new
-                {
-                    g.Key.PilotId, g.Key.Pilot,
-                    Items = g.Select(o => new { o.OrderId, o.Item, o.Station, o.Status, o.Price, o.RivalPrice, o.At })
-                }),
-            Matches = computer.Feature<ContractWatchFeature>()?.PhoneMatches(pilot?.CharacterId),
+            Deadlines = computer.Feature<WatchersFeature>()?.Deadlines() ?? [],
+            Orders = computer.Feature<WatchersFeature>()?.TradingChecks() ?? [],
+            Matches = computer.Feature<ContractWatchFeature>()?.Matches() ?? [],
             Fight = fight is null ? null : new
             {
                 fight.Ship, fight.System, fight.End, fight.Lost, fight.Ending,

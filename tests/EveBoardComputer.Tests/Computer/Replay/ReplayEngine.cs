@@ -44,7 +44,7 @@ internal sealed class ReplayEngine : IDisposable
     /// <summary>How long after its timestamp a line is read (the client writes, the engine polls).</summary>
     public TimeSpan ReadLag { get; init; } = TimeSpan.FromSeconds(1);
 
-    public ReplayEngine(DateTime start, ComputerConfig config)
+    public ReplayEngine(DateTime start, ComputerConfig config, EveBoardComputer.Esi.EsiClient? esi = null)
     {
         Directory.CreateDirectory(GameLogs);
         Directory.CreateDirectory(ChatLogs);
@@ -57,6 +57,11 @@ internal sealed class ReplayEngine : IDisposable
         b.AddEveCore().AddBoardComputerEngine("computer", exitIfPassive: false);
         b.Services.RemoveAll<EveBoardComputer.Dogma.DogmaService>();
         b.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(Time));
+        if (esi is not null)
+        {
+            b.Services.Replace(ServiceDescriptor.Singleton(esi));
+            b.Services.Replace(ServiceDescriptor.Singleton(new EveBoardComputer.Services.UniverseService(esi)));
+        }
         b.Services.Replace(ServiceDescriptor.Singleton<IKillFeed>(Feed));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
         b.Services.AddSingleton<IAlertSink>(Alerts);

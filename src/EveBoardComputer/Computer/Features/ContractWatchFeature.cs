@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
@@ -6,8 +7,7 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The contract wishlist: new public contracts holding a watched ship or item at a good price, near
-/// the pilot or at the hubs. Checked every 30 minutes (when ESI refreshes public contracts) on the
-/// watchers' pace, the first time about four minutes after start. The first check reports what is
+/// the pilot or at the hubs. Checked every 30 minutes per trading pilot, starting about four minutes after launch. The first check reports what is
 /// already up in one line; later ones each new find.
 /// </summary>
 public sealed class ContractWatchFeature : IBoardFeature
@@ -18,32 +18,37 @@ public sealed class ContractWatchFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly PositionFeature _position;
-    private readonly EveClientProbe _client;
     private readonly ContractService? _contracts;
     private readonly IHttpClientFactory? _httpFactory;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _wake = new(0);
-    private readonly HashSet<long> _seen = [];
-    private bool _primed;
-    private DateTime _checkedAt = DateTime.MinValue;
-    private sealed record MatchCheck(long PilotId, ComputerConfig Config, DateTime At, bool Complete, List<ContractFinder.Deal> Deals);
-    private volatile MatchCheck? _matches;
+    private readonly ConcurrentDictionary<Guid, MatchCheck> _matches = new();
+    private readonly Dictionary<Guid, HashSet<long>> _seen = new();
 
-    internal object? PhoneMatches(long? pilotId)
+    private sealed record MatchCheck(WatchQuery Query, DateTime Attempted, DateTime? LastSuccess, string State,
+        IReadOnlyList<ContractFinder.Deal> Deals);
+    private sealed record WatchQuery(string Want, int Jumps, double MinDiscount, double? MaxPrice);
+
+    internal sealed record ContractMatch(string Name, string Location, double Price, double? DiscountPct, DateTime Expires);
+    internal sealed record PilotMatches(long PilotId, string Pilot, DateTime? LastSuccess, string State, ContractMatch[] Items);
+
+    private static WatchQuery? Query(ComputerConfig config)
+        => config is { Enabled: true, Watchers: true, ContractWatch: { Length: > 0 } want }
+            ? new(want, config.ContractJumps, config.ContractMinDiscount, config.ContractMaxPrice) : null;
+
+    internal PilotMatches[] Matches()
     {
-        var config = _settings.Current;
-        if (string.IsNullOrWhiteSpace(config.ContractWatch)) return null;
-        var match = _matches is { } m && m.PilotId == pilotId && m.Config.ContractWatch == config.ContractWatch
-            && m.Config.ContractJumps == config.ContractJumps && m.Config.ContractMinDiscount == config.ContractMinDiscount
-            && m.Config.ContractMaxPrice == config.ContractMaxPrice ? m : null;
-        return new
+        if (Query(_settings.Current) is not { } query) return [];
+        var now = Now;
+        return _position.TradingPilots(requireOrdersScope: false).Select(who =>
         {
-            Want = config.ContractWatch, Checked = match?.At, Partial = match?.Complete == false,
-            Items = match?.Deals.Where(d => d.Contract.DateExpired > Now).Select(d => new
-            {
-                Name = MatchName(d), d.Location, d.Appraisal.Price, d.Appraisal.DiscountPct, Expires = d.Contract.DateExpired
-            }).ToList()
-        };
+            var match = _matches.GetValueOrDefault(who.GrantId);
+            if (match?.Query != query) return new PilotMatches(who.CharacterId, who.Name, null, "pending", []);
+            var stale = now - match.Attempted > Cadence.ContractsEvery + Cadence.WatchRound(false);
+            return new PilotMatches(who.CharacterId, who.Name, match.LastSuccess, stale ? "stale" : match.State,
+                stale ? [] : match.Deals.Where(d => d.Contract.DateExpired > now).Select(d => new ContractMatch(
+                    MatchName(d), d.Location, d.Appraisal.Price, d.Appraisal.Unvalued ? null : d.Appraisal.DiscountPct,
+                    d.Contract.DateExpired)).ToArray());
+        }).ToArray();
     }
 
     private readonly TimeProvider _time;
@@ -52,7 +57,7 @@ public sealed class ContractWatchFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public ContractWatchFeature(UniverseService universe, CharacterDataService me, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, EveClientProbe client, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, TimeProvider? time = null)
+        PositionFeature position, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _universe = universe;
@@ -61,53 +66,64 @@ public sealed class ContractWatchFeature : IBoardFeature
         _alerts = alerts;
         _pilot = pilot;
         _position = position;
-        _client = client;
         _logger = logger;
         _contracts = contracts;
         _httpFactory = httpFactory;
-        position.CameOnline += () => _wake.Release();
     }
 
     public string Name => "contracts";
 
     public async Task RunAsync(CancellationToken stop)
     {
-        // The watchers' rhythm: first round after 20 s, the first contract check a round after four minutes
-        await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
-        var started = Now;
+        await Task.Delay(TimeSpan.FromMinutes(4), _time, stop);
         while (!stop.IsCancellationRequested)
         {
-            var config = _settings.Current;
-            var now = Now;
-            if (config.Enabled && config.Watchers && _position.PickCharacter() is { } who
-                && now - started >= TimeSpan.FromMinutes(4) && Cadence.JobDue(_checkedAt, now, Cadence.ContractsEvery))
+            if (Query(_settings.Current) is { } query)
             {
-                _checkedAt = now;
-                await CheckAsync(who, stop);
+                var roster = _position.TradingPilots(requireOrdersScope: false);
+                var grants = roster.Select(c => c.GrantId).ToHashSet();
+                foreach (var grant in _matches.Keys.Where(k => !grants.Contains(k))) _matches.TryRemove(grant, out _);
+                foreach (var grant in _seen.Keys.Where(k => !grants.Contains(k)).ToArray()) _seen.Remove(grant);
+                var who = roster.MinBy(c => LastAttempt(c, query));
+                if (who is not null && Cadence.JobDue(LastAttempt(who, query), Now, Cadence.ContractsEvery))
+                    await CheckAsync(who, query, stop);
             }
-            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(Now)), stop, _time);
+            await Task.Delay(Cadence.PilotPollSpacing, _time, stop);
         }
     }
 
-    internal async Task CheckAsync(StoredCharacter who, CancellationToken stop)
+    private DateTime LastAttempt(StoredCharacter who, WatchQuery query)
+        => _matches.GetValueOrDefault(who.GrantId) is { } previous && previous.Query == query ? previous.Attempted : default;
+
+    private async Task CheckAsync(StoredCharacter who, WatchQuery query, CancellationToken stop)
     {
-        var config = _settings.Current;
-        if (_contracts is null || _httpFactory is null || _pilot.Now.Sde is not { } sde || string.IsNullOrWhiteSpace(config.ContractWatch)) return;
+        if (_contracts is null || _httpFactory is null || _pilot.Now.Sde is not { } sde) return;
+        var now = Now;
+        var previous = _matches.GetValueOrDefault(who.GrantId);
+        if (previous?.Query != query) { previous = null; _seen.Remove(who.GrantId); }
         try
         {
-            var o = new ContractFinder.Options(config.ContractWatch, Math.Clamp(config.ContractJumps, 0, 30), "jita,amarr", 0, 0,
-                config.ContractMaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
-            var r = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory, o, who.Name, stop);
-            var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
-                    && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
-                .ToList();
-            _matches = new MatchCheck(who.CharacterId, config, Now, r.Complete, good);
-            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed, who.CharacterId);
-            _primed = true;
+            var options = new ContractFinder.Options(query.Want, query.Jumps, "jita,amarr", 0, 0,
+                query.MaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
+            var result = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory,
+                options, who.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture), stop);
+            var good = result.Deals.Where(d => d.Appraisal.Included.Count > 0
+                && !d.Appraisal.Warnings.Any(w => w.StartsWith("You must also") || w.StartsWith("The title"))
+                && ((!d.Appraisal.Unvalued && d.Appraisal.DiscountPct >= query.MinDiscount)
+                    || (query.MaxPrice is { } max && d.Appraisal.Price <= max))).ToList();
+            _matches[who.GrantId] = new(query, now, result.Complete ? Now : previous?.LastSuccess,
+                result.Complete ? "ready" : "partial", good);
+
+            if (!_seen.TryGetValue(who.GrantId, out var seen))
+                _seen[who.GrantId] = seen = [];
+            PublishMatches(_alerts, sde, query.Want, good.Where(d => !d.Appraisal.Unvalued), seen,
+                firstCheck: previous is null && result.Complete, who.CharacterId);
         }
-        catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
-            _logger.LogDebug(ex, "Contract watch failed");
+            _matches[who.GrantId] = new(query, now, previous?.LastSuccess,
+                previous?.LastSuccess is null ? "unavailable" : "stale", []);
+            _logger.LogDebug(ex, "Contract watch for {Pilot} failed", who.CharacterId);
         }
     }
 

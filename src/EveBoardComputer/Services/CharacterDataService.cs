@@ -32,6 +32,7 @@ public sealed class CharacterDataService
     public EsiClient Client => _client;
     public SearchService Search => _search;
     public MarketService Market => _market;
+    internal IReadOnlyList<StoredCharacter> Characters => _sso.Characters;
 
     /// <summary>Re-read the login for an already selected pilot. Never fall back to another login.</summary>
     internal StoredCharacter RequireCharacter(long characterId)
@@ -101,20 +102,36 @@ public sealed class CharacterDataService
     internal async Task<EsiPage<List<T>>?> GetCompletePagesAsync<T>(StoredCharacter who, string suffix,
         Func<T, long> id, CancellationToken ct)
     {
-        const int maxPages = 20;
-        var first = await GetPageAsync<List<T>>(who, $"{suffix}?page=1", ct);
-        if (first.Data is not { } rows || first.TotalPages is < 1 or > maxPages || !IsFresh(first))
-            return null;
-        var all = new List<T>(rows);
-        for (var page = 2; page <= first.TotalPages; page++)
+        var (result, complete) = await ReadPagesAsync<T>(who, suffix, 20, keepPartial: false, ct);
+        return complete && result?.Data is { } rows && HasUniqueIds(rows, id) ? result : null;
+    }
+
+    internal async Task<(List<T>? Items, bool Complete)> GetBoundedPagesAsync<T>(
+        StoredCharacter who, string suffix, int maxPages, CancellationToken ct)
+    {
+        var (result, complete) = await ReadPagesAsync<T>(who, suffix, maxPages, keepPartial: true, ct);
+        return (result?.Data, complete);
+    }
+
+    private async Task<(EsiPage<List<T>>? Result, bool Complete)> ReadPagesAsync<T>(
+        StoredCharacter who, string suffix, int maxPages, bool keepPartial, CancellationToken ct)
+    {
+        var sep = suffix.Contains('?') ? '&' : '?';
+        var first = await GetPageAsync<List<T>>(who, $"{suffix}{sep}page=1", ct);
+        if (first.Data is not { } initial || first.TotalPages < 1 || !IsFresh(first)) return (null, false);
+        var complete = first.TotalPages <= maxPages;
+        if (!complete && !keepPartial) return (null, false);
+
+        var rows = new List<T>(initial);
+        for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
         {
-            var next = await GetPageAsync<List<T>>(who, $"{suffix}?page={page}", ct);
-            if (next.Data is not { Count: > 0 } items || next.TotalPages != first.TotalPages || !IsFresh(next)
+            var next = await TryReadAsync(() => GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct), ct);
+            if (next?.Data is not { Count: > 0 } items || next.TotalPages != first.TotalPages || !IsFresh(next)
                 || first.ModifiedAt is { } modified && next.ModifiedAt is { } other && modified != other)
-                return null;
-            all.AddRange(items);
+                return (keepPartial ? first with { Data = rows } : null, false);
+            rows.AddRange(items);
         }
-        return HasUniqueIds(all, id) ? first with { Data = all } : null;
+        return (first with { Data = rows }, complete);
     }
 
     internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)

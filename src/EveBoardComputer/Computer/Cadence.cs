@@ -25,7 +25,7 @@ internal static class Cadence
     public static bool OnlineCheckDue(DateTime lastCheck, DateTime now, bool online, bool clientRunning, bool clientAppeared)
         => clientAppeared || now - lastCheck >= OnlinePoll(online, clientRunning);
 
-    /// <summary>One watcher round (skills, industry, notifications, orders): 5 minutes in game, 20 minutes otherwise.</summary>
+    /// <summary>Deadline and followed-pilot watcher rounds: 5 minutes in game, 20 minutes otherwise.</summary>
     public static TimeSpan WatchRound(bool online) => online ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(20);
 
     /// <summary>History snapshot (wallet, SP, assets): hourly in game, every 6 hours otherwise.</summary>
@@ -33,15 +33,14 @@ internal static class Cadence
 
     public static bool SnapshotDue(DateTime? last, DateTime now, bool online) => last is not { } l || now - l >= SnapshotInterval(online);
 
-    /// <summary>
-    /// A watcher job with its own interval (notifications, orders, PI): due when the interval has
-    /// passed, less a minute of slack so a 5-minute round lands on a 10-minute job every other round.
-    /// </summary>
-    public static bool JobDue(DateTime last, DateTime now, TimeSpan interval) => now - last >= interval - TimeSpan.FromMinutes(1);
+    /// <summary>Use the full route interval before polling a pilot again.</summary>
+    public static bool JobDue(DateTime last, DateTime now, TimeSpan interval) => now - last >= interval;
 
     /// <summary>Watcher jobs with their own pace (ESI caches notifications 10 minutes; orders and PI change slowly).</summary>
     public static readonly TimeSpan NotificationsEvery = TimeSpan.FromMinutes(10), OrdersEvery = TimeSpan.FromMinutes(15),
         PlanetsEvery = TimeSpan.FromMinutes(30), ContractsEvery = TimeSpan.FromMinutes(30);
+
+    public static readonly TimeSpan PilotPollSpacing = TimeSpan.FromSeconds(15);
 
     /// <summary>The fit only changes in game: the periodic ship profile runs only while online (undock forces one).</summary>
     public static bool ProfileWanted(bool online) => online;

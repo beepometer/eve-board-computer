@@ -71,12 +71,23 @@ public sealed class ContractService
         {
             Load();
             var listed = new List<PublicContract>();
+            var listingsComplete = true;
             foreach (var region in regionIds.Distinct())
             {
                 var first = await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page=1", ct);
                 listed.AddRange(first.Data ?? []);
+                listingsComplete &= first.Data is not null && first.TotalPages <= 60;
                 for (var p = 2; p <= Math.Min(first.TotalPages, 60); p++)
-                    listed.AddRange((await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page={p}", ct)).Data ?? []);
+                {
+                    var next = await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page={p}", ct);
+                    if (next.Data is null || next.TotalPages != first.TotalPages ||
+                        first.ModifiedAt is { } at && next.ModifiedAt is { } modified && at != modified)
+                    {
+                        listingsComplete = false;
+                        break;
+                    }
+                    listed.AddRange(next.Data);
+                }
             }
             var wanted = listed
                 .Where(c => c.Type == "item_exchange" || (c.Type == "auction" && c.Buyout is > 0))
@@ -123,7 +134,7 @@ public sealed class ContractService
             var result = wanted.Where(c => _items.TryGetValue(c.ContractId, out var x) && x.Items.Count > 0)
                 .Select(c => (c, _items[c.ContractId].Items)).ToList();
             var known = wanted.Count(c => _items.ContainsKey(c.ContractId));
-            return new Scan(result, wanted.Count, known, known == wanted.Count);
+            return new Scan(result, wanted.Count, known, listingsComplete && known == wanted.Count);
         }
         finally
         {

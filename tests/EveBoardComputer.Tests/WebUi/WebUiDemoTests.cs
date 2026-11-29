@@ -16,8 +16,8 @@ public sealed class WebUiDemoTests
         Assert.Equal("Scram attempt", (string?)Demo["tackle"]!["Delivery"]!["Title"]);
         Assert.NotEmpty(Demo["intel"]!["Route"]!["Reports"]!.AsArray());
         Assert.NotEmpty(Demo["intel"]!["Scans"]!.AsArray());
-        Assert.NotEmpty(Demo["inbox"]!["Deadlines"]!["Items"]!.AsArray());
-        Assert.NotEmpty(Demo["inbox"]!["Matches"]!["Items"]!.AsArray());
+        Assert.NotEmpty(Demo["inbox"]!["Deadlines"]![1]!["Checks"]![0]!["Items"]!.AsArray());
+        Assert.NotEmpty(Demo["inbox"]!["Matches"]![1]!["Items"]!.AsArray());
         Assert.NotNull(Demo["inbox"]!["Fight"]);
     }
 
@@ -25,7 +25,7 @@ public sealed class WebUiDemoTests
     public void Shots_CoverTheTabsAndPairing()
     {
         Assert.Equal(["web-now", "web-intel", "web-intel-off-route", "web-intel-partial", "web-inbox",
-            "web-gate-alert", "web-muted", "web-notification-event", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+            "web-inbox-orders", "web-inbox-matches", "web-gate-alert", "web-muted", "web-notification-event", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.Equal("web-pair", Assert.Single(WebUiDemo.Shots, s => s.Pairing).Name);
         Assert.True(WebUiDemo.Width < 500);
     }

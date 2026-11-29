@@ -98,6 +98,8 @@ public static class TrayApp
             Capture("trading-buy");
             window.ShowTradingDemo("all");
             Capture("trading-all");
+            window.ShowTradingDemo("alt");
+            Capture("trading-alt");
             window.ShowTradingDemo("empty");
             Capture("trading-empty");
             window.ShowTradingDemo("performance");

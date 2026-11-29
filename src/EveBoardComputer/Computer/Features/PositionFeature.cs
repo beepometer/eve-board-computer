@@ -63,12 +63,20 @@ public sealed class PositionFeature : IBoardFeature
     public event Action? CameOnline;
 
     /// <summary>The followed character: the configured one, else the only (or first) logged-in one.</summary>
-    public StoredCharacter? PickCharacter()
+    public StoredCharacter? PickCharacter() => PickCharacter(_sso.Characters, _settings.Current);
+
+    private static StoredCharacter? PickCharacter(IReadOnlyList<StoredCharacter> all, ComputerConfig config)
+        => config.Character is { } name
+            ? all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            : all.FirstOrDefault();
+
+    internal StoredCharacter[] TradingPilots(bool requireOrdersScope = true)
     {
         var all = _sso.Characters;
-        if (_settings.Current.Character is { } name)
-            return all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        return all.Count == 1 ? all[0] : all.FirstOrDefault();
+        var config = _settings.Current;
+        var followed = PickCharacter(all, config);
+        return all.Where(c => (!requireOrdersScope || c.Scopes.Contains(TradingOrderService.OrdersScope)) &&
+            (c.CharacterId == followed?.CharacterId || config.TradingAlts.Contains(c.CharacterId))).ToArray();
     }
 
     /// <summary>Someone is logging in (a new game log appeared): check ESI's online status now.</summary>
@@ -127,7 +135,7 @@ public sealed class PositionFeature : IBoardFeature
             }
             var config = _settings.Current;
             var pollPosition = config.Enabled && _pilot.Now.Sde is not null;
-            var who = pollPosition ? PickCharacter() : _pilot.Now.Who;
+            var who = config.Enabled ? PickCharacter() : _pilot.Now.Who;
             if (_pilot.Now.Who?.CharacterId != who?.CharacterId)
             {
                 lastOnlineCheck = DateTime.MinValue;
@@ -185,7 +193,8 @@ public sealed class PositionFeature : IBoardFeature
                     lastOnlineCheck = Now;
                 }
             }
-            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && config.Enabled)
+            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && config.Enabled
+                && report.Who?.CharacterId == _pilot.Now.Who?.CharacterId)
             {
                 try { await ReportSystem(report, stop); }
                 catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)

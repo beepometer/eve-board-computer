@@ -59,8 +59,18 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         _source ??= _sources.Open(LogKind.Chat);
         var read = _source.Read(Now, f => f.Channel is { } ch && channels.Any(c => ch.Contains(c, StringComparison.OrdinalIgnoreCase)));
         foreach (var file in read.Lines)
+        {
+            var who = _pilot.Now.Who;
+            if (who is null && config.Character is not null) continue;
+            var logPilot = EveLogService.GameLogCharacterId(file.File.Name);
+            if (who is not null && (logPilot is { } id ? id != who.CharacterId
+                : !string.Equals(file.File.Listener, who.Name, StringComparison.OrdinalIgnoreCase))) continue;
             foreach (var line in file.Lines)
+            {
+                if (_pilot.Now.Who?.CharacterId != who?.CharacterId) break;
                 HandleIntel(file.File.Channel!, line);
+            }
+        }
     }
 
     /// <summary>One chat line ("[ 2026.11.29 12:00:00 ] Pilot > Tama +5 on gate") from an intel channel.</summary>
