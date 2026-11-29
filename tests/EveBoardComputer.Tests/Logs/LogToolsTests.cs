@@ -83,6 +83,23 @@ public sealed class LogToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task NamedGamelog_IgnoresImpossibleDatesInSummary()
+    {
+        const string file = "invalid-date.txt";
+        WriteGamelog(file, "Pilot",
+            "[ 2026.02.30 09:00:00 ] (bounty) 9,000 ISK added",
+            "[ 2026.03.01 09:00:00 ] (bounty) 1,000 ISK added",
+            "[ 2026.03.01 10:00:00 ] (combat) 42 to Target - Hits");
+
+        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs, file));
+        var result = summary.RootElement;
+        Assert.Equal(new DateTime(2026, 3, 1, 9, 0, 0, DateTimeKind.Utc), result.GetProperty("from").GetDateTime());
+        Assert.Equal(2, result.GetProperty("lines").GetInt32());
+        Assert.Equal(42, result.GetProperty("damage_dealt").GetProperty("Total").GetInt64());
+        Assert.Equal(1000, result.GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
+    }
+
+    [Fact]
     public async Task Gamelog_FiltersByCategoryAndStripsTags()
     {
         WriteGamelog("20261128_193506_90000001.txt", "Test Pilot",

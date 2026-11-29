@@ -140,7 +140,9 @@ public sealed partial class EveLogService
             if (current is not null)
                 yield return current;
 
-            var time = ParseTime(m.Groups[1].Value) ?? DateTime.MinValue;
+            current = null;
+            if (ParseTime(m.Groups[1].Value) is not { } time)
+                continue;
             var rest = m.Groups[2].Value;
             if (kind == LogKind.Game)
             {
