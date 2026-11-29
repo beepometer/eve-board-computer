@@ -87,7 +87,7 @@ public sealed class ContractWatchFeature : IBoardFeature
             {
                 _primed = true;
                 if (fresh.Count > 0)
-                    _alerts.Raise(1, "market", $"Contract watch: {fresh.Count} good contract(s) up for {config.ContractWatch}. Ask Claude for eve_contract_deals to see them.",
+                    _alerts.Raise(1, "market", $"{fresh.Count} matching {(fresh.Count == 1 ? "contract" : "contracts")} for {config.ContractWatch}.",
                         $"{fresh.Count} good contracts are up for your watch list.",
                         facts: new AlertFacts("contract.first", Subject: config.ContractWatch, Payload: new { count = fresh.Count }));
                 return;

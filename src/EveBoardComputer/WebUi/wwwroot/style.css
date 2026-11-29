@@ -29,8 +29,6 @@ h1 { font-size: 1.35rem; } h2 { font-size: 1.05rem; color: var(--accent2); } h3 
 .pill { margin-left: auto; display: flex; align-items: center; gap: 7px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); font-size: .85rem; max-width: 60vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
 .dot.on { background: var(--good); box-shadow: 0 0 8px var(--good); } .dot.off { background: var(--bad); }
-.icon-btn { background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 10px; width: 40px; height: 36px; font-size: 1.05rem; cursor: pointer; }
-.icon-btn.muted { border-color: var(--bad); }
 
 /* ---- navigation: bottom bar on phones, side bar on wide screens ---- */
 .nav { position: fixed; z-index: 15; display: flex; background: rgba(10, 14, 19, .96); border-top: 1px solid var(--line); left: 0; right: 0; bottom: 0; padding-bottom: var(--safe-b); height: calc(var(--nav-h) + var(--safe-b)); }
@@ -52,15 +50,11 @@ main { overflow-x: clip; padding: 14px 14px calc(var(--nav-h) + var(--safe-b) + 
 
 /* ---- building blocks ---- */
 .grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 700px) { .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 700px) { .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .card { background: linear-gradient(180deg, var(--panel2), var(--panel)); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; min-width: 0; }
 .card.flat { background: var(--panel); }
 .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .card-head h2 { margin: 0; flex: 1; }
-.stat { display: flex; flex-direction: column; gap: 2px; }
-.stat .k { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); }
-.stat .v { font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .row > input, .row > select { flex: 1; min-width: 120px; }
 .spacer { flex: 1; }
@@ -81,10 +75,11 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: .82rem
 .btn.small { padding: 5px 10px; font-size: .82rem; }
 .btn:disabled { opacity: .5; cursor: default; }
 
+.settings-fields { display: grid; gap: 8px; margin-top: 8px; }
+
 /* switches */
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .switch:last-child { border-bottom: none; }
-.switch .t { display: flex; flex-direction: column; } .switch .t small { color: var(--dim); }
 .toggle { position: relative; width: 46px; height: 26px; flex: none; }
 .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
 .toggle span { position: absolute; inset: 0; background: #243140; border-radius: 99px; transition: .2s; cursor: pointer; }
@@ -118,7 +113,7 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 /* contracts */
 .deal { display: flex; flex-direction: column; gap: 8px; }
 .deal .price { font-size: 1.3rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.deal .verdict.good { color: var(--good); } .deal .verdict.bad { color: var(--bad); }
+.deal [aria-live]:empty { display: none; }
 .deal ul { margin: 0; padding-left: 18px; }
 .warns { margin: 0; padding-left: 18px; color: var(--warn); font-size: .88rem; }
 
@@ -139,7 +134,8 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .tool-list { max-height: 60vh; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .tool-list button { text-align: left; }
 .empty { color: var(--dim); padding: 14px 0; text-align: center; }
-.briefing li { margin-bottom: 4px; }
+.briefing { margin: 0; padding-left: 20px; }
+.briefing li + li { margin-top: 4px; }
 
 /* narrow phones: the status pill gets the room */
 @media (max-width: 540px) {

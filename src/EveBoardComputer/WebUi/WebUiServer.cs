@@ -200,7 +200,7 @@ public sealed class WebUiServer : BackgroundService
                             queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n"); // one snapshot a second for all streams
                         wasFighting = fighting;
                         if (n++ % 10 == 0)
-                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");
                     }
                 }, ct);
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
@@ -228,6 +228,8 @@ public sealed class WebUiServer : BackgroundService
     {
         app.MapGet("/{**path}", (string? path) =>
         {
+            if (path is "api" || path?.StartsWith("api/", StringComparison.OrdinalIgnoreCase) == true)
+                return Results.NotFound();
             var file = string.IsNullOrEmpty(path) || !path.Contains('.') ? "index.html" : path;
             var stream = typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file)
                          ?? typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file.Replace('/', '\\'));

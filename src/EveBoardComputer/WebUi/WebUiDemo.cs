@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
@@ -38,7 +37,7 @@ internal static class WebUiDemo
 
     internal static readonly Shot[] Shots =
     [
-        new("web-bridge", "dash"),
+        new("web-now", "now"),
         new("web-fight", "fight"),
         new("web-mission", "fight?mission=The%20Blockade&level=4"),
         new("web-intel", "intel"),
@@ -58,16 +57,10 @@ internal static class WebUiDemo
         IResult Demo(string key) => Results.Text(demo[key]!.ToJsonString(), "application/json");
         var json = WebUiEndpoints.Json;
 
-        app.MapGet("/api/status", () =>
-        {
-            var s = computer.Summary;
-            return Results.Json(new { summary = new { s.Active, s.Character, s.Online, s.System, s.KillsSeen, s.Setup }, muted = false, status = demo["status"] }, json);
-        });
+        app.MapGet("/api/status", () => Results.Json(WebUiEndpoints.StatusForPage(computer), json));
         app.MapGet("/api/alerts", (int? count) => Results.Json(computer.Recent(Math.Clamp(count ?? 100, 1, 500)), json));
         app.MapGet("/api/config", () => Demo("config"));
         app.MapPost("/api/config", () => Demo("config"));
-        app.MapPost("/api/say", () => Results.Ok());
-        app.MapPost("/api/mute", () => Results.Ok(new { muted = false }));
         app.MapGet("/api/fight", () => Demo("fight"));
         app.MapPost("/api/fight/anchor", () => Demo("fight"));
         app.MapPost("/api/fight/repairer", () => Demo("fight"));
@@ -99,7 +92,7 @@ internal static class WebUiDemo
         // The page at exactly phone size, for the pictures (see Width)
         app.MapGet("/demo-frame", (string? page) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive#{WebUtility.HtmlEncode(page ?? "dash")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive#{WebUtility.HtmlEncode(page ?? "now")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }
@@ -121,7 +114,7 @@ internal static class WebUiDemo
     internal static int Serve(IServiceProvider services, int minutes)
     {
         var app = Start(services);
-        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive#dash");
+        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive#now");
         Console.Out.Flush();
         Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
         app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();

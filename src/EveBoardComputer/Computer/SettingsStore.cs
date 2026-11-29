@@ -114,9 +114,8 @@ public sealed class SettingsStore : IDisposable
     /// server itself, voice-command hotkey, followed character) stays in the tray window.</summary>
     public static readonly string[] WebKeys =
     [
-        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
-        "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
-        "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
+        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline",
+        "Radius", "IntelChannels", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
         "ReactionSeconds", "_events"
     ];
 
@@ -157,6 +156,11 @@ public sealed class SettingsStore : IDisposable
                         {
                             var known = EventRule.Kinds.FirstOrDefault(k => k.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase)).Kind;
                             var m = mode is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim().ToLowerInvariant() : null;
+                            if (scope == SettingsScope.Web && (known == "instructor" || m is "silent" or "log"))
+                            {
+                                problems.Add($"'{kind}={mode}' cannot be changed from here.");
+                                continue;
+                            }
                             if (known is null || m is null || !(EventRule.Modes.Contains(m) || m is "default" or "info" or "log"))
                             {
                                 problems.Add($"'{kind}={mode}': use type=mode with a type from {string.Join(", ", EventRule.Kinds.Select(k => k.Kind))} and a mode from {string.Join(", ", EventRule.Modes)}.");

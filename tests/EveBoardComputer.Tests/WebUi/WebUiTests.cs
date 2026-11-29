@@ -50,21 +50,24 @@ public sealed class WebUiTests
     [Fact]
     public void Settings_OnlyTheAllowlistIsChangedFromThePage()
     {
-        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine" };
+        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine", Voice = false };
         WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
-            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "silent"},
+            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "urgent", "instructor": "notable", "combat": "silent"},
              "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
-             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "something", "Nope": 1}
+             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "piper", "Voice": true, "Nope": 1}
             """)!.AsObject());
         Assert.Equal(30, c.Radius);                       // clamped
         Assert.Equal(["a", "b"], c.IntelChannels);
-        Assert.Equal("silent", EventRule.ModeOf(c.Events["market"]));
+        Assert.Equal("urgent", EventRule.ModeOf(c.Events["market"]));
+        Assert.False(c.Events.ContainsKey("instructor"));
+        Assert.False(c.Events.ContainsKey("combat"));
         Assert.Null(c.PiperPath);                         // never from the web
         Assert.False(c.OptionalModules);
         Assert.Equal("https://ntfy.sh/mine", c.PushUrl);
         Assert.Null(c.HueBridge);
         Assert.Equal("secret", c.HueKey);
         Assert.Equal("windows", c.VoiceEngine);
+        Assert.False(c.Voice);
         WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }

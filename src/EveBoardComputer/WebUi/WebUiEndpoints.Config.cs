@@ -8,16 +8,11 @@ namespace EveBoardComputer.WebUi;
 
 internal static partial class WebUiEndpoints
 {
-    /// <summary>Status, the page's settings, speaking and muting.</summary>
+    /// <summary>Status and the page's settings.</summary>
     /// <param name="problem">The web server's current start-up problem, shown on the settings page.</param>
     internal static WebApplication MapConfigEndpoints(this WebApplication app, BoardComputer computer, Func<string?> problem)
     {
-        app.MapGet("/api/status", () => Results.Json(new
-        {
-            summary = new { computer.Summary.Active, computer.Summary.Character, computer.Summary.Online, computer.Summary.System, computer.Summary.KillsSeen, computer.Summary.Setup },
-            muted = !computer.Config.Voice,
-            status = computer.Status()
-        }, Json));
+        app.MapGet("/api/status", () => Results.Json(StatusForPage(computer), Json));
 
         app.MapGet("/api/config", () => Results.Json(ConfigForPage(computer, problem()), Json));
         app.MapPost("/api/config", async (HttpContext http) =>
@@ -28,21 +23,13 @@ internal static partial class WebUiEndpoints
             return Results.Json(ConfigForPage(computer, problem()), Json);
         });
 
-        app.MapPost("/api/say", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            if (body.TryGetProperty("text", out var t) && t.GetString() is { Length: > 0 } text)
-                computer.Say(text.Length > 300 ? text[..300] : text);
-            return Results.Ok();
-        });
-        app.MapPost("/api/mute", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var on = body.TryGetProperty("muted", out var m) && m.GetBoolean();
-            computer.Configure(c => c.Voice = !on);
-            return Results.Ok(new { muted = on });
-        });
         return app;
+    }
+
+    internal static object StatusForPage(BoardComputer computer)
+    {
+        var s = computer.Summary;
+        return new { s.Active, s.Character, s.Online, s.System, s.Setup, computer.Config.Enabled };
     }
 
     private static JsonObject ConfigForPage(BoardComputer computer, string? problem)
@@ -53,12 +40,10 @@ internal static partial class WebUiEndpoints
             node[key] = all[key]?.DeepClone();
         node["_web"] = new JsonObject
         {
-            ["push"] = string.IsNullOrEmpty(computer.Config.PushUrl) ? "not set" : "set (change it in the board computer window)",
-            ["hue"] = string.IsNullOrEmpty(computer.Config.HueKey) ? "not paired" : "paired",
+            ["push"] = string.IsNullOrEmpty(computer.Config.PushUrl) ? "Off" : "On",
             ["addresses"] = new JsonArray(WebUiServer.Addresses(computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
-            ["voices"] = JsonSerializer.SerializeToNode(BoardComputer.WindowsVoiceNames()),
-            ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
-            ["events"] = new JsonArray(EventRule.Kinds.Select(k => (JsonNode)new JsonObject
+            ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes.Where(m => m != "silent")),
+            ["events"] = new JsonArray(EventRule.Kinds.Where(k => k.Kind != "instructor").Select(k => (JsonNode)new JsonObject
             {
                 ["kind"] = k.Kind, ["label"] = k.Label, ["mode"] = EventRule.ModeOf(computer.Config.Events.GetValueOrDefault(k.Kind))
             }).ToArray()),

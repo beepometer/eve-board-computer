@@ -1,7 +1,7 @@
 {
   "name": "EVE Board Computer",
   "short_name": "Board Computer",
-  "start_url": "/#dash",
+  "start_url": "/#now",
   "display": "standalone",
   "background_color": "#07090d",
   "theme_color": "#07090d",

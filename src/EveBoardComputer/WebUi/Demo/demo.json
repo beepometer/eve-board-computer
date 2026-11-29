@@ -1,15 +1,29 @@
 {
   "_about": "Sample answers for --render-web (README screenshots of the phone pages). Made up: no real pilots, nothing personal. Shapes follow the live endpoints.",
-  "status": {
-    "systems_watched": 96,
-    "radius": 5,
-    "killfeed": "on (1284 kills processed)",
-    "chat_intel": "Intel"
-  },
   "config": {
     "ContractWatch": "Confessor, Imperial Navy Heat Sink",
     "ContractMinDiscount": 15,
-    "ContractJumps": 10
+    "ContractJumps": 10,
+    "Enabled": true,
+    "Killfeed": true,
+    "ChatIntel": true,
+    "CombatAlerts": true,
+    "SystemReports": true,
+    "Watchers": true,
+    "DangerBaseline": true,
+    "Radius": 5,
+    "IntelChannels": ["Intel"],
+    "Notifications": true,
+    "PushIdleMinutes": 5,
+    "_web": {
+      "push": "Off",
+      "modes": ["normal", "urgent", "notable", "briefing", "off"],
+      "events": [
+        { "kind": "combat", "label": "Combat", "mode": "normal" },
+        { "kind": "kill", "label": "Nearby kills", "mode": "normal" },
+        { "kind": "market", "label": "Market", "mode": "notable" }
+      ]
+    }
   },
   "fight": {
     "active": true,
@@ -115,7 +129,6 @@
       "clone": "Omega",
       "location": { "system": "Amamake", "docked": true },
       "ship": "Myrmidon \"Demo\"",
-      "attention": ["Skill queue runs out tomorrow 18:20 UTC: add skills.", "1 market order(s) undercut/outbid: see eve_me_orders."],
       "wallet": {
         "balance": 1284500000,
         "last_24h_net": 86400000,
@@ -126,8 +139,14 @@
           { "source": "transaction_tax", "isk": -5200000 }
         ]
       },
-      "training": { "now": "Drones V", "queue_length": 4, "total_sp": 48210000 },
+      "training": { "now": "Drones V", "queue_length": 4, "total_sp": 48210000, "unallocated_sp": 54000 },
       "market": { "open_orders": 6, "undercut_or_outbid": 1 }
+    },
+    "eve_me_orders": {
+      "character": "Demo Pilot",
+      "orders": [
+        { "item": "Small Focused Pulse Laser II", "price": 1249000, "location": "Amamake", "status": "Undercut" }
+      ]
     },
     "eve_hot_systems": {
       "centre": "Amamake",

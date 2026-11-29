@@ -88,7 +88,7 @@ public static class AdvisorTools
                 }
                 catch (EsiApiException) { /* skip */ }
             }
-            if (undercut > 0) attention.Add($"{undercut} market order(s) undercut/outbid: see eve_me_orders.");
+            if (undercut > 0) attention.Add($"{undercut} market order(s) undercut or outbid.");
 
             var waiting = contracts.Where(c => c.Status is "outstanding" or "in_progress").ToList();
             var assignedToMe = waiting.Count(c => c.AssigneeId == who.CharacterId && c.IssuerId != who.CharacterId);
@@ -125,6 +125,8 @@ public static class AdvisorTools
                     finishes = training?.FinishDate,
                     queue_length = queue.Count,
                     queue_ends = queueEnd,
+                    paused = paused ? true : (bool?)null,
+                    unallocated_sp = skills?.UnallocatedSp,
                     total_sp = skills?.TotalSp
                 },
                 industry = jobs.Count == 0 ? null : new
@@ -135,6 +137,7 @@ public static class AdvisorTools
                 },
                 market = orders.Count == 0 ? null : new { open_orders = orders.Count, undercut_or_outbid = undercut },
                 contracts = waiting.Count == 0 ? null : new { open = waiting.Count, assigned_to_you = assignedToMe },
+                important_notifications = important.Count == 0 ? null : important.Select(n => n.Type).Distinct().Take(5).ToList(),
                 notifications_24h = recentNotes.Count == 0 ? null : recentNotes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).Take(8).ToDictionary(g => g.Key, g => g.Count()),
                 unavailable = problems.Count > 0 ? problems : null
             };
