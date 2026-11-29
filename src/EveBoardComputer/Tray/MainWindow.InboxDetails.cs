@@ -201,16 +201,11 @@ internal sealed partial class MainWindow
             { CharacterId = match.PilotId };
     }
 
-    internal void ShowContractDemo(bool partial = false, bool confirm = false, bool expired = false)
+    internal void ShowContractDemo(bool expired)
     {
-        if (!partial && !confirm && !expired)
-        {
-            OpenEvent(DemoContractEvent());
-            return;
-        }
-        _contract = Demo<ContractMatch>(partial ? "contract-partial" : "contract");
+        _contract = Demo<ContractMatch>("contract");
         if (expired) _contract = _contract with { Expires = _computer.UtcNow.AddMinutes(-3) };
-        _confirmContract = confirm;
+        _confirmContract = !expired;
         ShowPage("Contract");
     }
 

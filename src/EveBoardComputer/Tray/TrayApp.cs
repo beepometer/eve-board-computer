@@ -126,6 +126,11 @@ public static class TrayApp
             Capture("route-partial");
             window.ShowInbox();
             Capture("inbox");
+            ActivateInboxRow("inbox-order-1-1");
+            Capture("inbox-order");
+            window.ShowInbox();
+            ActivateInboxRow("inbox-order-2-6");
+            Capture("inbox-order-alt");
             window.ShowInbox(history: true);
             Capture("inbox-history");
             window.OpenEvent(computer.Recent(1)[0]);
@@ -134,11 +139,13 @@ public static class TrayApp
             Capture("review");
             window.ShowLossDemo();
             Capture("review-killmail");
-            window.ShowContractDemo();
+            window.ShowInbox();
+            ActivateInboxRow("inbox-contract-1-710001");
             Capture("inbox-contract");
-            window.ShowContractDemo(confirm: true);
+            window.ShowContractDemo(expired: false);
             Capture("inbox-contract-confirm");
-            window.ShowContractDemo(partial: true);
+            window.ShowInbox();
+            ActivateInboxRow("inbox-contract-2-710002");
             Capture("inbox-contract-partial");
             window.ShowContractDemo(expired: true);
             Capture("inbox-contract-expired");
@@ -173,6 +180,8 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
+            void ActivateInboxRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
+
             void Capture(string name)
             {
                 Application.DoEvents();

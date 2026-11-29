@@ -56,68 +56,73 @@ internal sealed partial class MainWindow
         var key = _computer.IsDemo ? "demo" : JsonSerializer.Serialize(new { deadlines, orders, matches, Minute = now.Ticks / TimeSpan.TicksPerMinute });
         if (key == previous) return;
         previous = key;
+        var focused = into.ContainsFocus ? FindFocusedRow(into)?.Name : null;
         into.SuspendLayout();
         foreach (Control child in into.Controls.Cast<Control>().ToArray()) child.Dispose();
-        if (deadlines.Any(g => g.Checks.Count > 0)) into.Controls.Add(Heading("Deadlines"));
-        foreach (var group in deadlines.Where(g => g.Checks.Count > 0))
+        if (deadlines.Any(g => g.Checks.Count > 0))
         {
-            var card = Column(card: true);
-            card.Controls.Add(Caption(group.Pilot, color: Theme.Gold));
-            var checks = group.Checks.Where(c => c.State != "ready").ToArray();
-            if (checks.Length == group.Checks.Count && checks.All(c => c.State == "pending"))
-                card.Controls.Add(Caption("Pending"));
-            else
+            var card = InboxSection("Deadlines");
+            foreach (var group in deadlines.Where(g => g.Checks.Count > 0))
             {
-                var items = group.Checks.SelectMany(c => c.Items).OrderBy(d => d.At).ToArray();
-                foreach (var item in items)
-                    card.Controls.Add(Caption(string.Join("  ·  ", new[] { DeadlineLabel(item), item.Subject,
-                        item.At?.ToString("MMM d, HH:mm 'UTC'") }.OfType<string>()), color: Theme.Text));
+                var checks = group.Checks.Where(c => c.State != "ready").ToArray();
+                var pending = checks.Length == group.Checks.Count && checks.All(c => c.State == "pending");
+                card.Controls.Add(InboxPilot(group.Pilot, pending ? "pending" : "ready", null, now));
+                if (pending) continue;
+                var items = group.Checks
+                    .SelectMany(c => c.Items.Select(item => (Item: item, Complete: c.State == "ready")))
+                    .OrderBy(d => d.Item.At).ToArray();
+                foreach (var (item, complete) in items)
+                    card.Controls.Add(InboxRow(DeadlineLabel(item, complete), item.Subject, InboxTime(item.At)));
                 foreach (var check in checks)
-                    card.Controls.Add(Caption($"{check.Source}  ·  {InboxCheckLabel(check.State, check.LastSuccess)}", color: Theme.Warn));
-                if (items.Length == 0 && checks.Length == 0) card.Controls.Add(Caption("No deadlines"));
+                {
+                    var (status, time) = InboxCheck(check.State, check.LastSuccess, now);
+                    card.Controls.Add(InboxRow(check.Source, time: time, status: status));
+                }
+                if (items.Length == 0 && checks.Length == 0)
+                    card.Controls.Add(InboxRow("No deadlines", color: Theme.Dim));
             }
             into.Controls.Add(card);
         }
 
         if (orders.Length > 0)
         {
-            into.Controls.Add(Heading("Order exceptions"));
+            var card = InboxSection("Order exceptions");
             foreach (var group in orders)
             {
-                var card = Column(card: true);
-                card.Controls.Add(Caption($"{group.Pilot}  ·  {InboxCheckLabel(group.State, group.LastSuccess, "Partial check")}", color: Theme.Gold));
+                card.Controls.Add(InboxPilot(group.Pilot, group.State, group.LastSuccess, now, "Partial check"));
                 foreach (var order in group.Items)
                 {
-                    var state = order.Coverage == "ready" ? order.Status
-                        : InboxCheckLabel(order.Coverage, (order.BookAt ?? order.EvidenceAt).UtcDateTime, "Partial book");
-                    card.Controls.Add(Row(Action(order.Item, () =>
-                    {
-                        if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
-                        else OpenTradingOrder(group.PilotId, order.OrderId);
-                    }), Caption(state, color: order.Coverage == "ready" ? Theme.Bad : Theme.Warn)));
-                    card.Controls.Add(Caption($"{order.Station}  ·  {Price(order.Price)} / {Price(order.RivalPrice)} ISK  ·  {Age(now - order.At.UtcDateTime)} ago"));
+                    var (status, _) = InboxCheck(order.Coverage, null, now, "Partial book");
+                    var meta = order.Coverage == "ready" ? order.RivalPrice is { } rival
+                        ? $"{order.Station} · {Price(order.Price)} / {Price(rival)} ISK"
+                        : $"{order.Station} · {Price(order.Price)} ISK"
+                        : order.Station;
+                    card.Controls.Add(InboxRow(order.Item, meta, $"{Age(now - order.At.UtcDateTime)} ago",
+                        status ?? new(order.Status, Theme.Bad), open: () =>
+                        {
+                            if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
+                            else OpenTradingOrder(group.PilotId, order.OrderId);
+                        }).Also(row => row.Name = $"inbox-order-{group.PilotId}-{order.OrderId}"));
                 }
-                if (group.Items.Length == 0 && group.State == "ready") card.Controls.Add(Caption("No exceptions"));
-                into.Controls.Add(card);
+                if (group.Items.Length == 0 && group.State == "ready")
+                    card.Controls.Add(InboxRow("No exceptions", color: Theme.Dim));
             }
+            into.Controls.Add(card);
         }
 
         if (matches.Length > 0)
         {
-            into.Controls.Add(Heading("Watch matches"));
+            var card = InboxSection("Watch matches");
             foreach (var group in matches)
             {
-                var card = Column(card: true);
-                card.Controls.Add(Caption($"{group.Pilot}  ·  {InboxCheckLabel(group.State, group.LastSuccess, "Partial scan")}", color: Theme.Gold));
+                card.Controls.Add(InboxPilot(group.Pilot, group.State, group.LastSuccess, now, "Partial scan"));
                 foreach (var item in group.Items)
-                {
-                    card.Controls.Add(Row(Action(item.Name, () => ShowContract(item), width: 180),
-                        Caption($"{Price(item.Price)} · {item.Location}", 380, Theme.Text)
-                            .Also(l => l.Margin = new Padding(0, 12, 0, 0))));
-                }
-                if (group.Items.Length == 0 && group.State == "ready") card.Controls.Add(Caption("No matches"));
-                into.Controls.Add(card);
+                    card.Controls.Add(InboxRow(item.Name, $"{Price(item.Price)} · {item.Location}", $"Expires {InboxTime(item.Expires)}",
+                        open: () => ShowContract(item)).Also(row => row.Name = $"inbox-contract-{group.PilotId}-{item.ContractId}"));
+                if (group.Items.Length == 0 && group.State == "ready")
+                    card.Controls.Add(InboxRow("No matches", color: Theme.Dim));
             }
+            into.Controls.Add(card);
         }
         if (!_updating)
         {
@@ -125,14 +130,22 @@ internal sealed partial class MainWindow
             Theme.Apply(into);
         }
         into.ResumeLayout();
+        if (focused is not null) into.Controls.Find(focused, true).FirstOrDefault()?.Focus();
     }
 
-    private static string DeadlineLabel(WatchersFeature.Deadline item) => item.Kind switch
+    private static Control? FindFocusedRow(Control parent)
+    {
+        while (!parent.Focused && parent.Controls.Cast<Control>().FirstOrDefault(c => c.ContainsFocus) is { } child)
+            parent = child;
+        return parent.Focused ? parent : null;
+    }
+
+    internal static string DeadlineLabel(WatchersFeature.Deadline item, bool complete) => item.Kind switch
     {
         "training" => "Training ends",
         "queue_empty" => "Skill queue empty",
         "training_paused" => "Training paused",
-        "jobs_ready" => item.Count is { } n ? $"{n} {(n == 1 ? "job" : "jobs")} ready" : "Jobs ready",
+        "jobs_ready" => complete && item.Count is { } n ? $"{n} {(n == 1 ? "job" : "jobs")} ready" : "Jobs ready",
         "job_ready" => "Industry job ready",
         "job_due" => "Industry job due",
         "jobs_paused" => "Jobs paused",
@@ -146,12 +159,29 @@ internal sealed partial class MainWindow
         _ => item.Kind
     };
 
-    private string InboxCheckLabel(string state, DateTime? checkedAt, string partial = "Partial") => state switch
+    private Control InboxPilot(string pilot, string state, DateTime? checkedAt, DateTime now, string partial = "Partial")
     {
-        "ready" => checkedAt?.ToString("HH:mm 'UTC'") ?? "—",
-        "stale" => checkedAt is { } at ? $"Stale · {Age(_computer.UtcNow - at)}" : "Stale",
-        "partial" => partial,
-        "unavailable" => "Unavailable",
-        _ => "Pending"
+        var (status, time) = InboxCheck(state, checkedAt, now, partial);
+        return InboxRow(pilot, time: time, status: status, color: Theme.Gold, separator: false)
+            .Also(row => row.Margin = new Padding(0, 4, 0, 0));
+    }
+
+    private static (InboxBadge? Status, string? Time) InboxCheck(string state, DateTime? checkedAt, DateTime now,
+        string partial = "Partial") => state switch
+    {
+        "ready" => (null, checkedAt?.ToString("HH:mm 'UTC'")),
+        "stale" => (new("Stale", Theme.Warn), checkedAt is { } at ? Age(now - at) : null),
+        "partial" => (new(partial, Theme.Warn), null),
+        "unavailable" => (new("Unavailable", Theme.Warn), null),
+        _ => (new("Pending", Theme.Dim), null)
     };
+
+    private string InboxCheckLabel(string state, DateTime? checkedAt, string partial)
+    {
+        var (status, time) = InboxCheck(state, checkedAt, _computer.UtcNow, partial);
+        if (status is null) return time ?? "—";
+        return time is null ? status.Text : $"{status.Text} · {time}";
+    }
+
+    private static string? InboxTime(DateTime? time) => time?.ToString("MMM d, HH:mm 'UTC'");
 }
