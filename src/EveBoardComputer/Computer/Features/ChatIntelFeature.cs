@@ -75,20 +75,65 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         if (speaker == "EVE System")
             return;
         var near = fix.Near;
-        var systems = FindSystems(sde, message).Where(near.ContainsKey).Distinct().ToList();
-        if (systems.Count == 0)
-            return;
-        var nearest = systems.OrderBy(s => near[s]).First();
-        var jumps = near[nearest];
-        var name = sde.Systems[nearest].Name;
-        var clear = ClearWords().IsMatch(message);
+        var mentions = FindSystems(sde, message).Distinct().ToList();
+        if (!mentions.Any(near.ContainsKey)) return;
+
+        // A gate destination in "Nourvukaiken gate in Tama" is not the sighting's system.
+        var reports = new Dictionary<long, IntelStatus>();
+        var reportSystems = new HashSet<long>();
+        var ambiguous = false;
+        foreach (var part in message.Split([',', ';', '|', '.']))
+        {
+            var clause = part.Trim();
+            var gate = GateIn().Match(clause);
+            if (gate.Success && sde.SystemByName.ContainsKey(gate.Groups[1].Value))
+                clause = clause[gate.Length..];
+            var systems = FindSystems(sde, clause).Distinct().ToList();
+            reportSystems.UnionWith(systems);
+            if (systems.Count != 1)
+            {
+                ambiguous |= systems.Count > 1;
+                continue;
+            }
+            var hasClear = ClearWords().IsMatch(clause);
+            var hasHostiles = HostileWords().IsMatch(clause);
+            var status = hasHostiles ? IntelStatus.Hostile
+                : hasClear && !UncertainClear().IsMatch(clause) ? IntelStatus.Clear
+                : !hasClear && mentions.Count == 1 ? IntelStatus.Hostile
+                : IntelStatus.Raw;
+            var id = systems[0];
+            if ((int)status > (int)reports.GetValueOrDefault(id)) reports[id] = status;
+        }
+        var nearby = reportSystems.Where(near.ContainsKey).OrderBy(id => near[id]).ToList();
+        if (nearby.Count == 0) return;
+
+        // A list such as "Kedama, Tama clear" does not establish which systems are clear.
+        if (ambiguous || reportSystems.Any(id => !reports.ContainsKey(id)))
+            foreach (var id in reports.Where(kv => kv.Value == IntelStatus.Clear).Select(kv => kv.Key).ToList())
+                reports.Remove(id);
+
+        foreach (var id in nearby)
+            if (reports.TryGetValue(id, out var status))
+                RaiseIntel(channel, speaker, message, id, sde.Systems[id].Name, near[id], status);
+        if (!reports.ContainsKey(nearby[0]))
+        {
+            var nearest = nearby[0];
+            RaiseIntel(channel, speaker, message, nearest, sde.Systems[nearest].Name, near[nearest], IntelStatus.Raw);
+        }
+    }
+
+    private enum IntelStatus { Raw, Clear, Hostile }
+
+    private void RaiseIntel(string channel, string speaker, string message, long nearest, string name, int jumps, IntelStatus status)
+    {
+        var clear = status == IntelStatus.Clear;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
         var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
         var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
         var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         // How far this reporter's reports usually hold (clears are not scored)
         double? confidence = null, evidence = null;
-        if (!clear && _reporters is { } reporters)
+        if (status == IntelStatus.Hostile && _reporters is { } reporters)
         {
             var now = Now;
             evidence = Math.Round(reporters.Evidence(speaker, now), 1);
@@ -99,8 +144,8 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             if (evidence >= 6 && confidence < 0.3)
                 priority = Math.Max(0, priority - 1);
         }
-        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45),
-            facts: new AlertFacts(clear ? "intel.clear" : "intel.report", confidence, nearest, name,
+        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{status}", cooldown: TimeSpan.FromSeconds(45),
+            facts: new AlertFacts(status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" }, confidence, nearest, name,
                 new { channel, speaker, jumps, reporter_evidence = evidence }));
     }
 
@@ -126,6 +171,15 @@ public sealed partial class ChatIntelFeature : IBoardFeature
 
     [GeneratedRegex(@"\b(clr|clear|cleared|nv|no visual)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ClearWords();
+
+    [GeneratedRegex(@"^(.+?)\s+gate\s+in\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex GateIn();
+
+    [GeneratedRegex(@"\+\s*\d|\b(red[s]?|hostile[s]?|camp(?:ed)?|neut[s]?)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HostileWords();
+
+    [GeneratedRegex(@"[?]|\b(?:not|maybe)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex UncertainClear();
 
     [GeneratedRegex(@"[A-Za-z0-9][A-Za-z0-9\-]*")]
     private static partial Regex Word();

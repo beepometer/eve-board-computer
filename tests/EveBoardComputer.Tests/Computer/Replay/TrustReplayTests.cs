@@ -14,7 +14,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
 
     internal static ReplayEngine Evening()
     {
-        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false };
+        var config = new ComputerConfig { Radius = 5, Voice = true, IntelChannels = ["intel"], SystemReports = false, Watchers = false };
         var replay = new ReplayEngine(Start, config);
         replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
         replay.Pilot.SetOnline(true);
@@ -46,8 +46,8 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal(PredictionOutcome.Wrong, Of("fight.leave"));
         Assert.Equal(PredictionOutcome.Wrong, Of("fight.tackled_fading"));
         Assert.Contains("the tank held", outcomes.First(o => o.Prediction.RuleId == "fight.leave").Evidence);
-        // "sabre left tama": nothing seen there, and the pilot never went back
-        Assert.Equal(PredictionOutcome.Unresolved, Of("intel.report", 1));
+        // The ambiguous "sabre left tama, now kedama" remains raw intel.
+        Assert.Single(outcomes, o => o.Prediction.RuleId == "intel.report");
         // The Atron gang is still being watched (30 minutes)
         Assert.Contains(replay.Trust.Ledger.Pending(), p => p.RuleId == "threat.gang");
         // ESI was asked (no character logged in: the killfeed alone checks for losses)
