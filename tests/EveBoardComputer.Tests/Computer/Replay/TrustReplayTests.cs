@@ -82,6 +82,11 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         var alert = replay.Alerts.All.Single(a => a.RuleId == "debrief.fight");
         Assert.Equal("Debrief. 9 seconds. Took 1,200, dealt 280. Closest call: hull about 37 percent. Details on the phone.", alert.Speech);
         Assert.Contains(replay.Speech.All, s => s.Text == alert.Speech);
+        Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "instructor.why");
+        Assert.DoesNotContain(EventRule.Kinds, k => k.Kind == "instructor");
+        Assert.DoesNotContain("\"instructor\"", System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("trust")));
+        var state = Path.Combine(Path.GetDirectoryName(replay.Trust.Debriefs.FilePath!)!, TrustState.FileName);
+        Assert.False(File.Exists(state));
     }
 
     [Fact]

@@ -12,7 +12,7 @@ public sealed record Dismissed(string Id, int Samples);
 
 /// <summary>
 /// What the trust feature learns about the pilot, kept in trust-state.json in the data folder:
-/// reaction times, dismissed proposals, and the Instructor's count of calls followed per rule.
+/// reaction times and dismissed proposals.
 /// </summary>
 public sealed class TrustState
 {
@@ -21,8 +21,6 @@ public sealed class TrustState
 
     public List<ReactionSample> Reactions { get; set; } = [];
     public List<Dismissed> Dismissed { get; set; } = [];
-    /// <summary>Instructor: rule → times the pilot followed it (the rule's explanation retires at <see cref="TrustFeature.InstructorRetireAfter"/>).</summary>
-    public Dictionary<string, int> Followed { get; set; } = [];
 
     private static readonly JsonSerializerOptions Json = new(AlertJournal.LineJson) { WriteIndented = true };
 

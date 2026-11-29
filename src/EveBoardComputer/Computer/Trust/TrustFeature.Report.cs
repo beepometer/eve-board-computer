@@ -80,15 +80,13 @@ public sealed partial class TrustFeature
                 at = o.Prediction.At, rule = o.Prediction.RuleId, band = o.Prediction.Band, said = o.Prediction.Text, outcome = o.Outcome, evidence = o.Evidence
             }).ToList(),
             reaction = ReactionSnapshot(),
-            proposals = Proposals().Select(p => new { id = p.Id, title = p.Title, why = p.Why, setting = p.Setting, from = p.From, to = p.To }).ToList(),
-            instructor = InstructorSnapshot()
+            proposals = Proposals().Select(p => new { id = p.Id, title = p.Title, why = p.Why, setting = p.Setting, from = p.From, to = p.To }).ToList()
         };
     }
 
     // Filled in by the debrief, autopsy and learning parts
     private partial object DebriefsSnapshot(int count);
     private partial object AutopsiesSnapshot(int count);
-    private partial object? InstructorSnapshot();
 
     /// <summary>A settings change the trust feature proposes; applied only when the pilot accepts it.</summary>
     public sealed record Proposal(string Id, string Title, string Why, string Setting, object? From, object To);

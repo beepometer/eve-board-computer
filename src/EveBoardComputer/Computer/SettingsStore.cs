@@ -117,7 +117,7 @@ public sealed class SettingsStore : IDisposable
         "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
         "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
         "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
-        "ReactionSeconds", "Instructor", "_events"
+        "ReactionSeconds", "_events"
     ];
 
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
@@ -125,7 +125,7 @@ public sealed class SettingsStore : IDisposable
     [
         "Radius", "IntelChannels", "SpeakPriority", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
         "SystemReports", "Watchers", "Character", "VoiceEngine", "PiperVoice", "Chimes", "Volume", "Voice",
-        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds", "Instructor",
+        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
 

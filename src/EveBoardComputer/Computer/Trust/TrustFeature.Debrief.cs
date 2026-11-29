@@ -79,7 +79,6 @@ public sealed partial class TrustFeature
             samples, calls, left, how, leftAt));
         Debriefs.Put(d);
         ReactionsFrom(d, track);
-        CountFollowed(d, samples);
         _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d), key: "debrief", cooldown: TimeSpan.FromSeconds(20),
             facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
             {
