@@ -225,7 +225,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             await _setup.RepairVoiceAsync(config.PiperVoice, stop);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TimeoutException or TaskCanceledException or UnauthorizedAccessException)
         {
             _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
         }

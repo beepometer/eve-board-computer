@@ -16,7 +16,7 @@ public sealed class ModuleHostFeature : IBoardFeature
     private readonly IPilotContext _pilot;
     private readonly GameLogFeature _gamelog;
     private readonly ILogger _logger;
-    private List<ModuleLoader.Loaded> _modules = [];
+    private volatile List<ModuleLoader.Loaded> _modules = [];
     private volatile ShipStateReading? _shipState;
     private int _started;
 
@@ -37,7 +37,7 @@ public sealed class ModuleHostFeature : IBoardFeature
 
     public string Name => "modules";
 
-    /// <summary>Optional modules running in this instance (only an engine host loads them).</summary>
+    /// <summary>Optional modules loaded in this instance and their task status.</summary>
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
@@ -59,13 +59,14 @@ public sealed class ModuleHostFeature : IBoardFeature
                 facts: new AlertFacts("module.not_approved", Subject: f.Name));
         foreach (var f in result.Failed)
             _alerts.Raise(1, "status", $"Optional module {f.Module.Name} was not loaded: {f.Reason}.", facts: new AlertFacts("module.failed", Subject: f.Module.Name));
-        var running = new List<(ModuleLoadContext Context, Task Run)>();
+        var running = new List<Task>(_modules.Count);
         foreach (var loaded in _modules)
         {
             var m = loaded.Module;
             _logger.LogInformation("Optional module: {Name}{Grey} (module API {Api})", m.Name, m.GreyArea ? " (grey area)" : "", ModuleApi.Version);
-            var host = new Host(this, m.Name, loaded.Context.Folder);
-            running.Add((loaded.Context, Task.Run(async () =>
+            var host = new Host(this, m.Name, Path.GetDirectoryName(loaded.Path)!);
+            loaded.Running = true;
+            running.Add(Task.Run(async () =>
             {
                 try { await m.RunAsync(host, stop); }
                 catch (OperationCanceledException) { }
@@ -75,18 +76,13 @@ public sealed class ModuleHostFeature : IBoardFeature
                     _logger.LogWarning(ex, "Optional module {Name} stopped", m.Name);
                     _alerts.Raise(1, "status", $"Optional module {m.Name} stopped: {ex.Message}", facts: new AlertFacts("module.stopped", Subject: m.Name));
                 }
-            }, CancellationToken.None)));
+                finally { loaded.Running = false; }
+            }, CancellationToken.None));
         }
-        // Once every module of a DLL has stopped, let its load context go
-        var contexts = running.GroupBy(r => r.Context).Select(async group =>
-        {
-            try { await Task.WhenAll(group.Select(g => g.Run)); }
-            finally { group.Key.Unload(); }
-        }).ToArray();
         if (_modules.Count > 0)
             _alerts.Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.",
                 facts: new AlertFacts("module.loaded", Payload: new { modules = _modules.Select(x => x.Module.Name).ToList() }));
-        await Task.WhenAll(contexts);
+        await Task.WhenAll(running);
     }
 
     /// <summary>The pilot as a module sees it.</summary>

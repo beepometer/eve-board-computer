@@ -142,7 +142,7 @@ internal sealed class MainWindow : Form
             _computer.Configure(change);
             return true;
         }
-        catch (EngineInactiveException ex)
+        catch (Exception ex) when (ex is EngineInactiveException or IOException)
         {
             BeginInvoke(() =>
             {
@@ -531,8 +531,11 @@ internal sealed class MainWindow : Form
     {
         var page = Page();
         page.Controls.Add(H("Characters"));
-        var chars = Characters();
-        if (chars.Count == 0)
+        var logins = _computer.IsDemo ? null : _sso.ReadLogins();
+        IReadOnlyList<StoredCharacter> chars = logins?.Characters ?? Characters();
+        if (logins?.Recovery is { } recovery)
+            page.Controls.Add(P(recovery));
+        else if (chars.Count == 0)
             page.Controls.Add(P("No characters signed in."));
         foreach (var ch in chars)
         {
@@ -723,6 +726,7 @@ internal sealed class MainWindow : Form
     private Control DataPage()
     {
         var page = Page();
+        if (_setup.DownloadProblem is { } problem) page.Controls.Add(P(problem));
         page.Controls.Add(P($"EVE static data · {(_setup.SdeInstalled ? "Installed" : "Missing")}"));
         page.Controls.Add(P($"Wormhole statics · {(_setup.StaticsInstalled ? "Installed" : "Missing")}"));
         page.Controls.Add(Row(Action("Update static data", () =>
@@ -748,14 +752,18 @@ internal sealed class MainWindow : Form
         page.Controls.Add(P(@"Install in modules\<name>\. Approve only code you trust. Restart to apply."));
         foreach (var f in EveBoardComputer.Modules.ModuleLoader.Scan())
         {
-            var approved = _computer.Config.ApprovedModules.TryGetValue(f.Name, out var hash) && hash.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase);
-            var running = _computer.Modules.Any(m => m.Path == f.Path);
-            var state = running ? "Running" : approved ? "Approved" : "Needs approval";
+            var approved = _computer.Config.ApprovedModules.TryGetValue(f.Name, out var hash)
+                && string.Equals(hash, f.Sha256, StringComparison.OrdinalIgnoreCase);
+            var loaded = _computer.Modules.Where(m => m.Path.Equals(f.Path, StringComparison.OrdinalIgnoreCase)).ToList();
+            var running = loaded.Any(m => m.Running);
+            var state = running ? "Running" : loaded.Count > 0 ? "Stopped" : approved ? "Approved" : "Needs approval";
             page.Controls.Add(Row(Theme.Label($"{f.Name} · {state} · SHA-256 {f.Sha256[..12]}…").Also(l => l.Margin = new Padding(0, 9, 8, 0)),
                 approved
                     ? Action("Revoke", () =>
                     {
-                        if (Set(x => x.ApprovedModules.Remove(f.Name))) ShowSetting("Optional modules");
+                        if (!Set(x => x.ApprovedModules.Remove(f.Name))) return;
+                        ShowSetting("Optional modules");
+                        Toast(running ? "Revoked. Restart to stop." : "Revoked.");
                     })
                     : Action("Approve", () =>
                     {

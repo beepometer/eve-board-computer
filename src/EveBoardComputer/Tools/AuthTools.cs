@@ -8,13 +8,18 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Log an EVE character in through EVE SSO (read-only scopes). Opens the browser on this PC; the user picks the character and approves. Waits up to ~2 minutes; if the login is not finished by then, call eve_auth_status afterwards. Run once per character; the login is remembered.")]
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Default permissions allow sending and organizing mail, editing contacts, fleets and fittings, responding to calendar events, setting waypoints and opening windows. Review the configured scopes before approving.")]
     public static Task<string> Login(EveSsoService sso, CancellationToken ct = default)
+        => Login(sso, sso.BeginLogin, ct);
+
+    internal static Task<string> Login(EveSsoService sso, Func<(string Url, Task<EveSsoService.LoginResult> Completion, bool BrowserOpened)> begin, CancellationToken ct)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!sso.Configured)
-                throw new ArgumentException("SSO is not configured: set EveSso__ClientId for the MCP server.");
-            var (url, completion, opened) = sso.BeginLogin();
+                throw new ArgumentException("Set EveSso__ClientId for the MCP server, then sign in again.");
+            var requested = sso.Options.RequestedScopes;
+            var writeScopes = requested.Intersect(SsoOptions.ActionScopes, StringComparer.Ordinal).ToArray();
+            var (url, completion, opened) = begin();
             var finished = await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(110), ct));
             if (finished == completion)
             {
@@ -24,15 +29,20 @@ public static class AuthTools
                     status = result.Success ? "logged_in" : "failed",
                     message = result.Message,
                     character = result.Character?.Name,
-                    character_id = result.Character?.CharacterId
+                    character_id = result.Character?.CharacterId,
+                    requested_scopes = requested,
+                    write_scopes = writeScopes
                 };
             }
+            ct.ThrowIfCancellationRequested();
             return new
             {
                 status = "waiting",
-                message = (opened ? "The browser was opened on this PC. " : "Open this URL in a browser on this PC. ")
-                          + "Finish the EVE login there, then call eve_auth_status. The login link stays valid for 5 minutes.",
-                url
+                message = (opened ? "Finish sign-in in your browser." : "Open this link on this PC to sign in.")
+                          + " The link expires after 5 minutes. Check eve_auth_status.",
+                url,
+                requested_scopes = requested,
+                write_scopes = writeScopes
             };
         });
 
@@ -41,16 +51,18 @@ public static class AuthTools
         => ToolRunner.RunAsync<object>(() =>
         {
             var requested = sso.Options.RequestedScopes;
+            var logins = sso.ReadLogins();
             return Task.FromResult<object?>(new
             {
                 configured = sso.Configured,
                 callback_url = sso.Options.CallbackUrl,
-                characters = sso.Characters.Select(c => new
+                token_store_recovery = logins.Recovery,
+                characters = logins.Characters.Select(c => new
                 {
                     name = c.Name,
                     character_id = c.CharacterId,
                     logged_in_at = c.LoggedInAt,
-                    scopes_granted = c.Scopes.Count,
+                    scopes_granted = c.Scopes,
                     scopes_missing = requested.Except(c.Scopes).ToList()
                 }).ToList()
             });

@@ -25,7 +25,7 @@ public sealed class WebUiServer : BackgroundService
     private readonly IServiceProvider _services;
     private readonly ILogger<WebUiServer> _logger;
     private WebApplication? _app;
-    private (bool On, int Port, string Addresses) _running;
+    private (int Port, string Addresses)? _running;
     private ToolInvoker? _tools;
 
     public WebUiServer(BoardComputer computer, IServiceProvider services, ILogger<WebUiServer> logger)
@@ -78,14 +78,7 @@ public sealed class WebUiServer : BackgroundService
             {
                 var c = _computer.Config;
                 var port = Math.Clamp(c.WebUiPort, 1024, 65535);
-                var want = (c.WebUi && _computer.Summary.Active, port, string.Join(",", Addresses(port).Select(a => a.Url)));
-                if (want != _running)
-                {
-                    await StopAppAsync();
-                    // Only remember the state once it worked: a failed bind is retried next round
-                    if (!want.Item1 || await StartAppAsync(want.Item2, stop))
-                        _running = want;
-                }
+                await UpdateListenerAsync(c.WebUi && _computer.Summary.Active, port, stop);
                 await Task.Delay(TimeSpan.FromSeconds(3), stop);
             }
         }
@@ -96,12 +89,30 @@ public sealed class WebUiServer : BackgroundService
         }
     }
 
-    private async Task StopAppAsync()
+    internal async Task UpdateListenerAsync(bool enabled, int port, CancellationToken stop)
     {
-        if (_app is null) return;
-        try { await _app.StopAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) { _logger.LogDebug(ex, "Web UI stop"); }
-        await _app.DisposeAsync();
+        if (!enabled)
+        {
+            await StopAppAsync();
+            Problem = null;
+            return;
+        }
+
+        var wanted = (port, string.Join(",", Addresses(port).Select(a => a.Url)));
+        if (_running is { } running && wanted == running) return;
+        await StopAppAsync();
+        if (await StartAppAsync(port, stop))
+            _running = wanted;
+    }
+
+    internal async Task StopAppAsync()
+    {
+        _running = null;
+        var app = _app;
         _app = null;
+        if (app is null) return;
+        try { await app.StopAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) { _logger.LogDebug(ex, "Web UI stop"); }
+        await app.DisposeAsync();
     }
 
     /// <summary>Can this address and port be bound right now? (An address can be listed before it is usable.)</summary>
@@ -122,6 +133,7 @@ public sealed class WebUiServer : BackgroundService
 
     private async Task<bool> StartAppAsync(int port, CancellationToken stop)
     {
+        WebApplication? candidate = null;
         try
         {
             _tools ??= new ToolInvoker(_services);
@@ -137,10 +149,11 @@ public sealed class WebUiServer : BackgroundService
                 k.Limits.MaxRequestBodySize = 64 * 1024;
                 k.Limits.MaxConcurrentConnections = 64;
             });
-            var app = builder.Build();
-            Map(app);
-            await app.StartAsync(stop);
-            _app = app;
+            candidate = builder.Build();
+            Map(candidate, port);
+            await candidate.StartAsync(stop);
+            _app = candidate;
+            candidate = null;
             Problem = null;
             _logger.LogInformation("Web control center on port {Port}", port);
             return true;
@@ -151,6 +164,10 @@ public sealed class WebUiServer : BackgroundService
             _logger.LogWarning(ex, "Web UI failed to start");
             return false;
         }
+        finally
+        {
+            if (candidate is not null) await candidate.DisposeAsync();
+        }
     }
 
     // ---- HTTP ----
@@ -158,10 +175,10 @@ public sealed class WebUiServer : BackgroundService
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
 
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
-    private void Map(WebApplication app)
+    private void Map(WebApplication app, int port)
     {
         // Security headers; everything under /api needs the token
-        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(_computer.Config.WebUiPort).Select(a => new Uri(a.Url).Host)));
+        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapConfigEndpoints(_computer, () => Problem);
         app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
@@ -169,9 +186,22 @@ public sealed class WebUiServer : BackgroundService
         if (_computer.Feature<TrustFeature>() is { } trust) app.MapTrustEndpoints(_computer, trust);
         app.MapToolEndpoints(_tools!, _toolGate);
 
-        // Live: alerts as they happen, status every 10 s (Server-Sent Events)
+        MapEvents(app);
+        MapPage(app);
+    }
+
+    // Live alerts and status (Server-Sent Events).
+    internal void MapEvents(WebApplication app)
+    {
         app.MapGet("/api/events", async (HttpContext http) =>
         {
+            if (WebUiAccess.StreamLifetime(WebUiEndpoints.SessionSecret(http)) is not { } session)
+            {
+                http.Response.StatusCode = 401;
+                return;
+            }
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, session, app.Lifetime.ApplicationStopping);
+            var ct = lifetime.Token;
             if (Interlocked.Increment(ref _streams) > 8)
             {
                 Interlocked.Decrement(ref _streams);
@@ -185,40 +215,53 @@ public sealed class WebUiServer : BackgroundService
             void OnConfig() => queue.Writer.TryWrite("event: config\ndata: {}\n\n");
             _computer.AlertRaised += OnAlert;
             _computer.ConfigChanged += OnConfig;
+            var ticking = TickAsync();
             try
             {
-                var ct = http.RequestAborted;
-                using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
-                var ticking = Task.Run(async () =>
-                {
-                    var n = 0;
-                    while (await tick.WaitForNextTickAsync(ct))
-                    {
-                        // Fight state every second while fighting; status every 10 seconds
-                        if (_computer.Fight.Active(DateTime.UtcNow))
-                            queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n"); // one snapshot a second for all streams
-                        if (n++ % 10 == 0)
-                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
-                    }
-                }, ct);
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
                 await http.Response.Body.FlushAsync(ct);
                 await foreach (var msg in queue.Reader.ReadAllAsync(ct))
                 {
+                    ct.ThrowIfCancellationRequested();
                     await http.Response.WriteAsync(msg, ct);
                     await http.Response.Body.FlushAsync(ct);
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             finally
             {
                 _computer.AlertRaised -= OnAlert;
                 _computer.ConfigChanged -= OnConfig;
                 Interlocked.Decrement(ref _streams);
+                await lifetime.CancelAsync();
+                await ticking;
+            }
+
+            async Task TickAsync()
+            {
+                try
+                {
+                    using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                    var n = 0;
+                    var wasFighting = SendFight(includeIdle: true);
+                    while (await tick.WaitForNextTickAsync(ct))
+                    {
+                        wasFighting = SendFight(includeIdle: wasFighting);
+                        if (n++ % 10 == 0)
+                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                    }
+
+                    bool SendFight(bool includeIdle)
+                    {
+                        var (active, snapshot) = _computer.SharedFightSnapshot(includeIdle);
+                        if (snapshot is not null) queue.Writer.TryWrite("event: fight\ndata: " + snapshot + "\n\n");
+                        return active;
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                finally { queue.Writer.TryComplete(); }
             }
         });
-
-        MapPage(app);
     }
 
     /// <summary>The page itself (embedded files); also served by the screenshot demo (<see cref="WebUiDemo"/>).</summary>

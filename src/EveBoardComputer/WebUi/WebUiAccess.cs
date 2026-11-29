@@ -18,6 +18,7 @@ public static class WebUiAccess
 
     private static readonly object Gate = new();
     private static List<Session>? _sessions;
+    private static readonly Dictionary<string, CancellationTokenSource> StreamRevocations = new();
 
     public static string CodePath => Path.Combine(DataPaths.Root, "webui-token.txt");
     public static string SessionsPath => Path.Combine(DataPaths.Root, "webui-sessions.json");
@@ -54,9 +55,8 @@ public static class WebUiAccess
             if (CurrentCode() is not { } current || !SameSecret(code.Trim(), current)) return null;
             File.Delete(CodePath); // one device per code
             var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-            var list = Load();
-            list.Add(new Session(Hash(secret), device.Length > 80 ? device[..80] : device, DateTime.UtcNow, DateTime.UtcNow));
-            Save(list);
+            var session = new Session(Hash(secret), device.Length > 80 ? device[..80] : device, DateTime.UtcNow, DateTime.UtcNow);
+            Save([.. Load(), session]);
             return secret;
         }
     }
@@ -64,20 +64,37 @@ public static class WebUiAccess
     /// <summary>Is this a live session? (Constant-time over hashes.)</summary>
     public static bool Valid(string? secret)
     {
-        if (string.IsNullOrEmpty(secret) || secret.Length > 100) return false;
-        var h = Hash(secret);
+        lock (Gate) return FindSession(secret, touch: true) is not null;
+    }
+
+    // Validation and registration share a lock with revocation so a request racing sign-out
+    // either receives a cancellable token or is rejected.
+    internal static CancellationToken? StreamLifetime(string? secret)
+    {
         lock (Gate)
         {
-            var list = Load();
-            var i = list.FindIndex(s => SameSecret(s.Hash, h));
-            if (i < 0) return false;
-            if (DateTime.UtcNow - list[i].LastSeen > TimeSpan.FromHours(1))
-            {
-                list[i] = list[i] with { LastSeen = DateTime.UtcNow };
-                Save(list);
-            }
-            return true;
+            if (FindSession(secret, touch: false) is not { } session) return null;
+            if (!StreamRevocations.TryGetValue(session.Hash, out var revocation))
+                StreamRevocations[session.Hash] = revocation = new CancellationTokenSource();
+            return revocation.Token;
         }
+    }
+
+    private static Session? FindSession(string? secret, bool touch)
+    {
+        if (string.IsNullOrEmpty(secret) || secret.Length > 100) return null;
+        var hash = Hash(secret);
+        var list = Load();
+        var i = list.FindIndex(s => SameSecret(s.Hash, hash));
+        if (i < 0) return null;
+        var session = list[i];
+        if (touch && DateTime.UtcNow - session.LastSeen > TimeSpan.FromHours(1))
+        {
+            var updated = list.ToList();
+            updated[i] = session = session with { LastSeen = DateTime.UtcNow };
+            Save(updated);
+        }
+        return session;
     }
 
     public static List<Session> Sessions()
@@ -87,12 +104,25 @@ public static class WebUiAccess
 
     public static void SignOut(string hash)
     {
-        lock (Gate) Save(Load().Where(s => s.Hash != hash).ToList());
+        CancellationTokenSource? revocation;
+        lock (Gate)
+        {
+            Save(Load().Where(s => s.Hash != hash).ToList());
+            StreamRevocations.Remove(hash, out revocation);
+        }
+        revocation?.Cancel();
     }
 
     public static void SignOutAll()
     {
-        lock (Gate) Save([]);
+        List<CancellationTokenSource> revocations;
+        lock (Gate)
+        {
+            Save([]);
+            revocations = StreamRevocations.Values.ToList();
+            StreamRevocations.Clear();
+        }
+        foreach (var revocation in revocations) revocation.Cancel();
     }
 
     private static List<Session> Load()
@@ -111,12 +141,12 @@ public static class WebUiAccess
 
     private static void Save(List<Session> list)
     {
-        _sessions = list;
         Directory.CreateDirectory(DataPaths.Root);
         // Write-then-rename: a crash mid-write must not sign every device out
         var tmp = $"{SessionsPath}.{Environment.ProcessId}.tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(list));
         File.Move(tmp, SessionsPath, overwrite: true);
+        _sessions = list;
     }
 
     /// <summary>A short device label from the browser's user agent ("Android phone", "iPhone", "Windows PC").</summary>

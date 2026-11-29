@@ -1,4 +1,5 @@
 using EveBoardComputer.Modules;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -66,6 +67,11 @@ public sealed class BoardComputer : BackgroundService
         Scans = scans;
         _options = options;
         _setup = setup;
+        _setup.Updated += kind =>
+        {
+            if ((kind & (StaticDataKind.Sde | StaticDataKind.Wormholes)) != 0 && _setup.SdeInstalled && _setup.StaticsInstalled)
+                _setupStatus = null;
+        };
         _logger = logger;
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
@@ -112,9 +118,7 @@ public sealed class BoardComputer : BackgroundService
         {
             if (_demo) return (true, "Demo Pilot", true, "Amamake", 1284, null);
             var fix = _pilot.Now;
-            var setup = _setup.Progress ?? _setupStatus;
-            if (setup == "Download failed. Retry in Data" && _setup.SdeInstalled && _setup.StaticsInstalled)
-                setup = null;
+            var setup = _setup.Progress ?? _setup.DownloadProblem ?? _setupStatus;
             return (Active, fix.Who?.Name, fix.Online, fix.SystemName, _killfeed.KillsSeen, setup);
         }
     }
@@ -265,7 +269,7 @@ public sealed class BoardComputer : BackgroundService
     public object FightSnapshot() => _gamelog.FightSnapshot();
 
     /// <summary>The fight snapshot as JSON, built at most about once a second and shared by every live web stream.</summary>
-    public string SharedFightJson() => _gamelog.SharedFightJson();
+    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle) => _gamelog.SharedFightSnapshot(includeIdle);
 
     /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
     internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => GameLogFeature.FightSnapshotStale(builtAt, now);
@@ -276,7 +280,7 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>For tools: the briefing for the followed (or given) character.</summary>
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken stop) => _briefing.BriefingAsync(characterId, stop);
 
-    /// <summary>Optional modules running in this instance (only an engine host loads them).</summary>
+    /// <summary>Optional modules loaded in this instance and their task status.</summary>
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules.Modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
@@ -328,26 +332,23 @@ public sealed class BoardComputer : BackgroundService
         if (OperatingSystem.IsWindows()) _voice.Ambient.RestoreAfterCrash();
         _activated.TrySetResult();
 
-        // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
+        // Check installed data before the features start, including archives that exist but cannot be rebuilt.
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
-        {
             _setupStatus = "Downloading data…";
-            try
-            {
-                await _setup.EnsureRequiredAsync(stop);
-                _setupStatus = null;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-            {
-                _logger.LogWarning(ex, "Static data download failed");
-                _setupStatus = "Download failed. Retry in Data";
-            }
+        try
+        {
+            await _setup.EnsureRequiredAsync(stop);
+            _setupStatus = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Static data download failed");
+            _setupStatus = "Download failed. Retry in Data";
         }
 
         // Retried every minute by the position feature when it fails (e.g. after "Update static data" in the tray)
         await _position.LoadSdeAsync(stop);
 
-        // Monthly danger baseline from CCP's economic report (background; ~70 MB download, ~2 MB kept)
         var baseline = Settings.Current.DangerBaseline ? RefreshBaselineAsync(stop) : Task.CompletedTask;
         await Task.WhenAll(_features.Select(f => Guard(f.Name, f.RunAsync, stop)).Append(baseline));
     }
@@ -355,7 +356,7 @@ public sealed class BoardComputer : BackgroundService
     private async Task RefreshBaselineAsync(CancellationToken stop)
     {
         try { await _setup.RefreshDangerBaselineAsync(stop); }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TimeoutException or TaskCanceledException)
         {
             _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
         }

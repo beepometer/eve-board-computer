@@ -16,6 +16,14 @@ public sealed class ProbeModule : IOptionalModule
         host.Log(ModuleLogLevel.Information, "probe running");
         host.Announce(0, $"probe run {runs + 1} for {host.Pilot.Character ?? "nobody"}");
         host.Report(new ShipStateReading(DateTime.UtcNow, 0.5, 1, 1, null));
-        return Task.CompletedTask;
+        return host.Settings.Get("hold") == "yes" ? Task.Delay(Timeout.InfiniteTimeSpan, stop) : Task.CompletedTask;
     }
+}
+
+public sealed class GenericProbeModule<T> : IOptionalModule
+{
+    public string Name => "Generic";
+    public string Description => "Open generic test module";
+    public bool GreyArea => false;
+    public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
 }
