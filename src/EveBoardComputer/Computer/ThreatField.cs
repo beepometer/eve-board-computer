@@ -42,7 +42,7 @@ public sealed class ThreatField
     public const long CapsuleGroup = 29;
 
     private readonly List<Kill> _kills = [];
-    private static readonly TimeSpan Memory = TimeSpan.FromMinutes(60);
+    internal static readonly TimeSpan Memory = TimeSpan.FromMinutes(60);
 
     public int Count => _kills.Count;
 

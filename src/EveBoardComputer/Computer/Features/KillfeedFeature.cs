@@ -17,6 +17,8 @@ public sealed class KillfeedFeature : IBoardFeature
     private readonly IPilotContext _pilot;
     private readonly ILogger _logger;
     private readonly ThreatField _threats;
+    private readonly HashSet<long> _seenKillIds = [];
+    private readonly Queue<(long Id, DateTime SeenAt)> _killReceipts = new();
     private long _killSequence;
     private int _killsSeen;
     private int _misses;
@@ -235,12 +237,28 @@ public sealed class KillfeedFeature : IBoardFeature
 
     private bool Fresh(LiveKillEsi esi) => Now - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
 
+    private bool FirstReceipt(long id, DateTime now)
+    {
+        lock (_seenKillIds)
+        {
+            while (_killReceipts.TryPeek(out var old) && now - old.SeenAt > ThreatField.Memory)
+            {
+                _killReceipts.Dequeue();
+                _seenKillIds.Remove(old.Id);
+            }
+            if (!_seenKillIds.Add(id)) return false;
+            _killReceipts.Enqueue((id, now));
+            return true;
+        }
+    }
+
     /// <summary>One kill from the feed: threats within 10 jumps, an alert when it is near and fresh.</summary>
     internal void ProcessKill(LiveKill kill)
     {
+        if (kill.Esi is not { } wideEsi || !FirstReceipt(kill.KillmailId, Now)) return;
         KillSeen?.Invoke(kill);
         var fix = _pilot.Now;
-        if (fix.Sde is not { } sde || kill.Esi is not { } wideEsi) return;
+        if (fix.Sde is not { } sde) return;
         // A player kill confirms the intel reports on its system
         if (kill.Zkb?.Npc != true)
             _reporters?.Kill(wideEsi.SolarSystemId, wideEsi.KillmailTime.ToUniversalTime(), Now);

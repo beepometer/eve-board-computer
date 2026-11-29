@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
 using Xunit.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
@@ -119,6 +120,41 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal((ReplayEngine.TamaNourvukaikenGate, 1, 1), (camp.GateId, camp.Kills, camp.Pods));
         Assert.Equal(2, replay.Killfeed.KillsSeen); // the third feed entry arrives at 21:12:41
         Assert.Contains(alerts, a => a.RuleId == "intel.report");
+    }
+
+    [Fact]
+    public async Task RepublishingAKillUnderANewSequenceDoesNotCreateACamp()
+    {
+        var config = Config();
+        using var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetOnline(true);
+        await replay.Killfeed.StepAsync(default);
+
+        LiveKill GateKill(long id, DateTime at) => new()
+        {
+            KillmailId = id,
+            Esi = new()
+            {
+                KillmailTime = at, SolarSystemId = ReplayEngine.Tama, Victim = new() { ShipTypeId = 587 },
+                Attackers = [new() { CharacterId = 1, AllianceId = 99, ShipTypeId = 16240 }]
+            },
+            Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }
+        };
+
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+        replay.Feed.Publish(GateKill(1, Start));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Single(replay.Killfeed.Threats.Recent(Start));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "threat.camp");
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Feed.Publish(GateKill(2, Start.AddMinutes(1)));
+        await replay.Killfeed.StepAsync(default);
+
+        Assert.Equal(2, replay.Killfeed.Threats.Recent(Start).Count);
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.camp");
     }
 
     [Fact]
