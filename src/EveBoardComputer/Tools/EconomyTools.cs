@@ -27,6 +27,17 @@ public static class EconomyTools
 
     // ---- reprocess ----
 
+    internal static (long Leftover, List<(long TypeId, long Quantity)> Outputs) Refine(SdeLite sde, long typeId,
+        long quantity, double yield)
+    {
+        var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(typeId, 1));
+        var portions = quantity / portion;
+        var outputs = (sde.TypeMaterials.GetValueOrDefault(typeId) ?? [])
+            .Select(x => (x.TypeId, Quantity: checked((long)Math.Floor((double)x.Quantity * portions * yield))))
+            .Where(x => x.Quantity > 0).ToList();
+        return (quantity % portion, outputs);
+    }
+
     [McpServerTool(Name = "eve_reprocess"), Description("Reprocess or sell? For items/ore/loot by name: value if sold as-is vs value of the reprocessed minerals at a hub (instant-sell prices), with the yield from the character's skills at an NPC station (or a yield you give).")]
     public static Task<string> Reprocess(
         SdeService sdeService, MarketService market, CharacterDataService me,
@@ -55,12 +66,8 @@ public static class EconomyTools
             {
                 var isOre = sde.Types.TryGetValue(m.Id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 25;
                 var y = isOre ? oreYield : scrapYield;
-                var portion = sde.PortionSizes.GetValueOrDefault(m.Id, 1);
-                var portions = m.Qty / portion;
-                var mats = (sde.TypeMaterials.GetValueOrDefault(m.Id) ?? [])
-                    .Select(x => (x.TypeId, Qty: (long)Math.Floor(x.Quantity * portions * y))).Where(x => x.Qty > 0).ToList();
-                var leftover = m.Qty % portion;
-                var mineralValue = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Qty);
+                var (leftover, mats) = Refine(sde, m.Id, m.Qty, y);
+                var mineralValue = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Quantity);
                 var rawPrice = quotes[m.Id].BestBuy ?? 0;
                 var asIs = rawPrice * m.Qty;
                 var reprocessed = mineralValue + rawPrice * leftover;
@@ -74,7 +81,7 @@ public static class EconomyTools
                     yield_used = Math.Round(y, 3),
                     leftover = leftover > 0 ? leftover : (long?)null,
                     leftover_proceeds = leftover > 0 ? Math.Round(rawPrice * leftover) : (double?)null,
-                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Qty)}").ToList()
+                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Quantity)}").ToList()
                 };
             }).ToList();
             return new

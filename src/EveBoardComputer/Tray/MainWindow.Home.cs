@@ -256,9 +256,13 @@ internal sealed partial class MainWindow
         _ => "Watch unavailable"
     };
 
+    private bool _checkRouteOnOpen;
+
     private Control RoutePage()
     {
         var page = Page();
+        var checkOnOpen = _checkRouteOnOpen;
+        _checkRouteOnOpen = false;
         page.Controls.Add(Heading("Check route"));
         var pilot = Followed(Characters());
         if (pilot is null)
@@ -303,6 +307,13 @@ internal sealed partial class MainWindow
             }
         };
         _refreshPage = Update;
+        if (checkOnOpen)
+        {
+            page.HandleCreated += (_, _) => page.BeginInvoke(() =>
+            {
+                if (!page.IsDisposed && !_computer.IsDemo) check.PerformClick();
+            });
+        }
 
         void Edited()
         {

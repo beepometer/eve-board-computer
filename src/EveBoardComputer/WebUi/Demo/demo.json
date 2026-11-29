@@ -99,10 +99,10 @@
     ],
     "Matches": [
       { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-600", "State": "ready", "Items": [
-        { "ContractId": 710001, "PilotId": 1, "Name": "Confessor", "Location": "Amarr", "Price": 82000000 }
+        { "ContractId": 710001, "PilotId": 1, "Name": "Confessor", "Location": "Amarr", "Price": 82000000, "DiscountPct": 14.0, "Expires": "@126100" }
       ] },
       { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": null, "State": "partial", "Items": [
-        { "ContractId": 710002, "PilotId": 2, "Name": "Imperial Navy Heat Sink", "Location": "Jita", "Price": 45000000 }
+        { "ContractId": 710002, "PilotId": 2, "Name": "Imperial Navy Heat Sink", "Location": "Jita", "Price": 45000000, "Expires": "@194200" }
       ] }
     ],
     "Fight": {
@@ -111,7 +111,7 @@
     }
   },
   "contract": {
-    "ContractId": 710001, "PilotId": 1, "Name": "Confessor", "Location": "Amarr VIII (Oris) – Emperor Family Academy",
+    "ContractId": 710001, "PilotId": 1, "SystemId": 30002187, "Name": "Confessor", "Location": "Amarr VIII (Oris) – Emperor Family Academy",
     "Security": 1.0, "PickupRisk": "High-sec pickup", "Jumps": 9,
     "Price": 82000000, "Buyout": false, "PartsValue": 95400000, "DiscountPct": 14.0,
     "Checked": "@-360", "Expires": "@126100",
@@ -122,7 +122,7 @@
     ]
   },
   "contract-partial": {
-    "ContractId": 710002, "PilotId": 2, "Name": "Imperial Navy Heat Sink", "Location": "Jita IV – Moon 4 – Caldari Navy Assembly Plant",
+    "ContractId": 710002, "PilotId": 2, "SystemId": 30000142, "Name": "Imperial Navy Heat Sink", "Location": "Jita IV – Moon 4 – Caldari Navy Assembly Plant",
     "Security": 0.9, "PickupRisk": "High-sec pickup", "Jumps": 15,
     "Price": 45000000, "Buyout": true, "Checked": "@-360", "Expires": "@194200",
     "Included": [

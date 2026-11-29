@@ -102,6 +102,27 @@ public sealed class MarketService
     public Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
         => _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);
 
+    internal async Task<double?> GetDailyVolumeAsync(long regionId, long typeId, CancellationToken ct)
+    {
+        var history = await CharacterDataService.TryReadAsync(() =>
+            _client.GetPageAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct), ct);
+        if (history?.Data is not { Count: > 0 } data || !CharacterDataService.IsFresh(history)) return null;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // The last full UTC day may still be awaiting ESI publication.
+        var end = DateOnly.FromDateTime((history.ModifiedAt ?? history.ObservedAt)!.Value.UtcDateTime);
+        var start = end.AddDays(-30);
+        if (end < today.AddDays(-1) || end > today) return null;
+        var volumes = new Dictionary<DateOnly, long>();
+        foreach (var day in data)
+        {
+            if (!DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", out var date)
+                || day.Volume < 0 || !volumes.TryAdd(date, day.Volume)) return null;
+        }
+        return volumes.Keys.Min() <= start
+            ? volumes.Where(d => d.Key >= start && d.Key < end).Sum(d => (double)d.Value) / 30
+            : null;
+    }
+
     public Task<List<long>?> GetMarketGroupsAsync(CancellationToken ct = default)
         => _client.GetAsync<List<long>>("/markets/groups/", ct);
 

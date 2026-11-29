@@ -114,6 +114,13 @@ public static class TrayApp
             Capture("trading-partial");
             window.ShowTradingDemo("closed");
             Capture("trading-closed");
+            foreach (var mode in new[] { "hubs", "haul", "contracts" })
+            {
+                window.ShowOpportunityDemo(mode);
+                Capture($"trading-{mode}");
+            }
+            window.ShowOpportunityMatchDemo();
+            Capture("trading-contract-match");
             window.ShowRouteDemo();
             Capture("route");
             window.ShowRouteDemo("confirm");
@@ -234,7 +241,9 @@ public static class TrayApp
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
-            _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested += OnTradingOrderRequested;
+            var web = _services.GetRequiredService<WebUi.WebUiServer>();
+            web.TradingOrderRequested += OnTradingOrderRequested;
+            web.TradingContractRequested += OnTradingContractRequested;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -253,6 +262,11 @@ public static class TrayApp
         private void OnTradingOrderRequested(long pilotId, long orderId) => _ui.Post(_ =>
         {
             if (!_disposed) ShowWindow().OpenTradingOrder(pilotId, orderId);
+        }, null);
+
+        private void OnTradingContractRequested(ContractWatchFeature.ContractMatch match) => _ui.Post(_ =>
+        {
+            if (!_disposed) ShowWindow().OpenTradingContract(match);
         }, null);
 
         private void UpdateVoiceCommands()
@@ -334,7 +348,9 @@ public static class TrayApp
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
                 _computer.Interrupt -= OnAlert;
-                _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested -= OnTradingOrderRequested;
+                var web = _services.GetRequiredService<WebUi.WebUiServer>();
+                web.TradingOrderRequested -= OnTradingOrderRequested;
+                web.TradingContractRequested -= OnTradingContractRequested;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
                 _voiceCommands?.Dispose();
