@@ -22,9 +22,10 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     /// <summary>Plan the mission and arm the engine's fight with it (when an engine is reachable).</summary>
     public async Task<Result> ArmAsync(string name, int level, string? faction, string? character, CancellationToken ct)
     {
+        var who = me.ResolveCharacter(character);
         var plan = await MissionTools.FetchAsync(httpFactory, name, level, faction, ct);
-        var analysis = await MissionTools.AnalyzeAsync(plan, dogma, sde, me, character, ct, services.GetService(typeof(Sde.NpcCatalogStore)) as Sde.NpcCatalogStore);
-        var (armed, problem) = await TryArmAsync(plan.Title, Waves(plan), ct);
+        var analysis = await MissionTools.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService(typeof(Sde.NpcCatalogStore)) as Sde.NpcCatalogStore);
+        var (armed, problem) = await TryArmAsync(plan.Title, Waves(plan), ct, who.CharacterId);
         return new Result(plan, analysis, armed, problem);
     }
 
@@ -45,13 +46,13 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
                 .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
         }).ToList();
 
-    private async Task<(bool Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
+    internal async Task<(bool Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
     {
         if (services.GetService<IBoardComputerView>() is not { } view)
             return (false, "no board computer in this process");
         try
         {
-            await view.FightMissionAsync(title, waves, ct);
+            await view.FightMissionAsync(title, waves, ct, characterId);
             return (true, null);
         }
         catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or IOException or TimeoutException or ArgumentException)

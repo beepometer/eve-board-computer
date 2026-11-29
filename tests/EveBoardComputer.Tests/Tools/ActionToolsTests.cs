@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -17,6 +19,7 @@ public sealed class ActionToolsTests : IDisposable
     private readonly MockHttpMessageHandler _handler;
     private readonly CharacterDataService _me;
     private readonly EveSsoService _sso;
+    private readonly TokenStore _tokens;
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
@@ -28,9 +31,9 @@ public sealed class ActionToolsTests : IDisposable
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options);
-        store.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
-        _sso = new EveSsoService(options, store, new HttpClient(), NullLogger<EveSsoService>.Instance);
+        _tokens = new TokenStore(options);
+        _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
+        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
         _search = new SearchService(client);
         _me = new CharacterDataService(client, _sso, new UniverseService(client), _search, new MarketService(client));
@@ -198,6 +201,66 @@ public sealed class ActionToolsTests : IDisposable
         using var payload = JsonDocument.Parse(_handler.RequestBodies[^1]!);
         Assert.Equal(new[] { "MedSlot0", "MedSlot2" }, payload.RootElement.GetProperty("items").EnumerateArray()
             .Select(item => item.GetProperty("flag").GetString()));
+    }
+
+    public class PilotView : DispatchProxy
+    {
+        public RouteRequest? Route { get; private set; }
+        private static readonly DateTime Now = new(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        public static PilotSession.Report SessionReport(string system) => new(Now.AddHours(-1), Now,
+            system, 1000, 1, 10, 20, "NPC", 1, 0, 10);
+
+        protected override object Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name == nameof(IBoardComputerView.BriefingAsync))
+                return Task.FromResult(new List<string> { $"Briefing for {args![0]}" });
+            if (args![^1] is not 90000001L)
+                throw new EngineCharacterMismatchException("The board computer follows another pilot.");
+
+            if (method?.Name == nameof(IBoardComputerView.PilotAsync))
+                return Task.FromResult(new PilotNow("Test Pilot", "InSpace", "Alice System", null, false,
+                    true, Now, SessionReport("Alice System"), 90000001));
+            if (method?.Name == nameof(IBoardComputerView.RouteAsync))
+            {
+                Route = (RouteRequest?)args[0];
+                return Task.FromResult<object>(new { watching = true });
+            }
+            throw new NotSupportedException(method?.Name);
+        }
+    }
+
+    [Fact]
+    public async Task RequestedPilotGetsOwnSessionAndWaypointWithoutChangingFollowedRoute()
+    {
+        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        _tokens.Upsert(bob);
+        _sso.SeedAccessToken(bob.CharacterId, "bob-access", TimeSpan.FromMinutes(20));
+        var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
+        using var data = new FakeSde();
+        var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        history.AddSession(bob.CharacterId, PilotView.SessionReport("Bob System"));
+
+        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Bob"));
+        Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
+        Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
+        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
+        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Test Pilot"));
+        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
+
+        _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
+        var pilotView = (PilotView)(object)view;
+        var aliceDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30002813",
+            character: "Test Pilot", computer: view);
+        Assert.Contains("\"watching\":true", aliceDestination);
+        Assert.Equal(30002813, pilotView.Route!.DestinationSystemId);
+
+        var bobDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30000142",
+            character: "Bob", computer: view);
+        Assert.Contains("destination set", bobDestination);
+        Assert.Contains("\"watching\":false", bobDestination);
+        Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
+        Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
+        Assert.Equal(30002813, pilotView.Route.DestinationSystemId);
     }
 
     [Theory]

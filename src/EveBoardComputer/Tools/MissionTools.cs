@@ -131,8 +131,8 @@ public static partial class MissionTools
             var result = await missions.ArmAsync(name, level, faction, character, ct);
             var node = JsonSerializer.SerializeToNode(result.Analysis, ToolRunner.OutputOptions)!.AsObject();
             node["flight_assistant"] = result.Armed
-                ? "armed: the board computer calls each wave and its trigger in the fight"
-                : $"not armed ({result.Problem}); the plan above still holds";
+                ? "Armed"
+                : $"Tracking declined. {result.Problem}";
             return node;
         });
 
@@ -159,18 +159,17 @@ public static partial class MissionTools
     }
 
     /// <param name="npcs">The NPC catalog (the engine's own); null = the registered one.</param>
-    internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, string? character, CancellationToken ct,
+    internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, Auth.StoredCharacter who, CancellationToken ct,
         NpcCatalogStore? npcs = null)
     {
         var catalog = await Task.Run(() => (npcs ?? NpcCatalogStore.Shared).Catalog, ct) ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
-        var who = me.ResolveCharacter(character);
         // The mission's overall damage mix, to fit your tank numbers against it
         var factions = NpcCatalog.FactionsIn(plan.Title);
         var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();
         var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * (x.r.Expected ?? 0))).ToArray();
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
-        var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.Name, weights, ct)).Stats;
+        var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.CharacterId.ToString(), weights, ct)).Stats;
         var ehp = stats.Tank.Ehp;
         var reps = stats.Tank.ActiveRepEhpPerSecond;
         var myDps = stats.Damage.Dps;

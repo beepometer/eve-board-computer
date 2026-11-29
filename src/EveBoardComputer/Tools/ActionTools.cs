@@ -108,11 +108,11 @@ public static class ActionTools
                 $"/ui/autopilot/waypoint?destination_id={hit.Id}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(clear ? "true" : "false")}",
                 null, "esi-ui.write_waypoint.v1", ct);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name,
-                route_watch = await WatchRoute(computer, sde, hit, addWaypoint, first, ct) };
+                route_watch = await WatchRoute(computer, sde, hit, addWaypoint, first, who.CharacterId, ct) };
         });
 
     /// <summary>Tell the board computer the route, so it checks the gates ahead (best effort: the destination is set either way).</summary>
-    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit, bool addWaypoint, bool first, CancellationToken ct)
+    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit, bool addWaypoint, bool first, long characterId, CancellationToken ct)
     {
         if (computer is null || sde is null) return null;
         long? system = sde.Systems.ContainsKey(hit.Id) ? hit.Id : sde.StationSystem.TryGetValue(hit.Id, out var s) ? s : null;
@@ -120,11 +120,11 @@ public static class ActionTools
             return new { watching = false, note = "Route checks need a solar system or an NPC station; a structure's system is not known here." };
         try
         {
-            return await computer.RouteAsync(new Computer.RouteRequest(system.Value, addWaypoint, first), ct);
+            return await computer.RouteAsync(new Computer.RouteRequest(system.Value, addWaypoint, first), ct, characterId);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TimeoutException or IOException)
         {
-            return new { watching = false, note = $"The board computer did not take the route: {ex.Message}" };
+            return new { watching = false, note = ex.Message };
         }
     }
 
