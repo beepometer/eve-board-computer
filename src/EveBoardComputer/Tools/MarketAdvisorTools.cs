@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
+using Hub = EveBoardComputer.Services.TradeHub;
 
 namespace EveBoardComputer.Tools;
 
@@ -14,20 +15,9 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class MarketAdvisorTools
 {
-    internal sealed record Hub(string Key, string Name, long RegionId, long StationId);
+    internal static readonly Hub[] Hubs = TradeHubs.All;
 
-    internal static readonly Hub[] Hubs =
-    [
-        new("jita", "Jita IV-4 (Caldari Navy Assembly Plant)", 10000002, 60003760),
-        new("amarr", "Amarr VIII (Oris) Emperor Family Academy", 10000043, 60008494),
-        new("dodixie", "Dodixie IX-20 (Federation Navy Assembly Plant)", 10000032, 60011866),
-        new("rens", "Rens VI-8 (Brutor Tribe Treasury)", 10000030, 60004588),
-        new("hek", "Hek VIII-12 (Boundless Creation Factory)", 10000042, 60005686),
-    ];
-
-    internal static Hub ResolveHub(string? hub)
-        => Hubs.FirstOrDefault(h => h.Key.Equals((hub ?? "jita").Trim(), StringComparison.OrdinalIgnoreCase))
-           ?? throw new ArgumentException($"hub must be one of: {string.Join(", ", Hubs.Select(h => h.Key))}.", nameof(hub));
+    internal static Hub ResolveHub(string? hub) => TradeHubs.Resolve(hub);
 
     // ---- item list parsing ----
 
@@ -253,7 +243,7 @@ public static partial class MarketAdvisorTools
             try
             {
                 var who = me.ResolveCharacter(character);
-                var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+                var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
                 var planner = new SkillPlanner(sde);
                 var blocked = merged.Select(m => (m.Name, Missing: planner.MissingFor(m.Id, levels))).Where(x => x.Missing.Count > 0).ToList();
                 var needed = new Dictionary<long, int>();

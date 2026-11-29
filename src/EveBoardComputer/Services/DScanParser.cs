@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Services;
 
 /// <summary>
 /// Reads a Directional Scanner copy-paste: "ID&lt;TAB&gt;Name&lt;TAB&gt;Type&lt;TAB&gt;Distance" (current client)

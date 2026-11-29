@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using EveBoardComputer.Esi;
 using ModelContextProtocol.Protocol;
 
@@ -17,10 +16,7 @@ namespace EveBoardComputer.Tools;
 internal static class ToolRunner
 {
     // Compact output: every byte returned here lands in the model's context window
-    internal static readonly JsonSerializerOptions OutputOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
+    internal static readonly JsonSerializerOptions OutputOptions = Services.CompactJson.Options;
 
     /// <summary>Parse a comma-separated list of numeric IDs (deduplicated, order kept).</summary>
     public static List<long> ParseIds(string? csv, string paramName, int max = 1000)
@@ -93,11 +89,4 @@ internal static class ToolRunner
         IOException or UnauthorizedAccessException => $"Could not read local file: {ex.Message}",
         _ => null
     };
-
-    /// <summary>
-    /// The JSON of another tool's output, for tools built on top of tools. Its error text (anything that
-    /// is not a JSON object) is passed on unchanged as this tool's error.
-    /// </summary>
-    internal static JsonDocument ParseOutput(string output)
-        => output.StartsWith('{') ? JsonDocument.Parse(output) : throw new ToolUserException(output);
 }

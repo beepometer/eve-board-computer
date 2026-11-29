@@ -5,9 +5,9 @@ using System.Threading.Channels;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -136,11 +136,11 @@ public sealed partial class BoardComputer
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
-        List<AdvisorTools.NotificationRow> notes = [];
+        List<NotificationRow> notes = [];
         if (Cadence.JobDue(_notificationsAt, now, Cadence.NotificationsEvery))
         {
             _notificationsAt = now;
-            notes = await _me.GetAsync<List<AdvisorTools.NotificationRow>>(who, "notifications", stop) ?? [];
+            notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [];
         }
         foreach (var n in notes.OrderBy(n => n.Timestamp))
             if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
@@ -176,9 +176,9 @@ public sealed partial class BoardComputer
         if (Cadence.JobDue(_planetsAt, now, Cadence.PlanetsEvery))
         {
             _planetsAt = now;
-            foreach (var p in await _me.GetAsync<List<EconomyTools.PlanetRow>>(who, "planets", stop) ?? [])
+            foreach (var p in await _me.GetAsync<List<PlanetRow>>(who, "planets", stop) ?? [])
             {
-                var detail = await _me.GetAsync<EconomyTools.PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
+                var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
                 foreach (var pin in detail?.Pins ?? [])
                     if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
                         Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",

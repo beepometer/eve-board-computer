@@ -21,7 +21,7 @@ public static class EngineChannel
     public const int Protocol = 1;
 
     /// <summary>Requests, responses and results on the wire (nulls left out, names as in the C# types).</summary>
-    internal static readonly JsonSerializerOptions Wire = new(Tools.ToolRunner.OutputOptions);
+    internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
 
     private const int MaxLine = 1 << 20;
 

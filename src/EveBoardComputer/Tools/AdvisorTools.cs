@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -159,7 +160,7 @@ public static class AdvisorTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
             var rawAttrs = await me.GetAsync<CharAttributes>(who, "attributes", ct);
             var implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
 
@@ -265,7 +266,7 @@ public static class AdvisorTools
             if (!sde.Masteries.TryGetValue(hit.Id, out var masteryLevels))
                 throw new ArgumentException($"{hit.Name} has no mastery data.");
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
 
             Dictionary<long, int> Needed(int level)
             {
@@ -566,32 +567,4 @@ public static class AdvisorTools
             var fresh = await sdeService.GetAsync(ct);
             return new { status = "updated", from_build = local, to_build = fresh.Build };
         });
-
-    // ---- models ----
-
-    internal sealed class KillmailRef
-    {
-        [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
-        [JsonPropertyName("killmail_hash")] public string KillmailHash { get; set; } = "";
-    }
-
-    internal sealed class NotificationRow
-    {
-        [JsonPropertyName("notification_id")] public long NotificationId { get; set; }
-        [JsonPropertyName("type")] public string Type { get; set; } = "";
-        [JsonPropertyName("sender_id")] public long SenderId { get; set; }
-        [JsonPropertyName("sender_type")] public string SenderType { get; set; } = "";
-        [JsonPropertyName("timestamp")] public DateTime Timestamp { get; set; }
-        [JsonPropertyName("is_read")] public bool? IsRead { get; set; }
-        [JsonPropertyName("text")] public string? Text { get; set; }
-    }
-
-    internal sealed class ContractRow
-    {
-        [JsonPropertyName("contract_id")] public long ContractId { get; set; }
-        [JsonPropertyName("status")] public string Status { get; set; } = "";
-        [JsonPropertyName("type")] public string Type { get; set; } = "";
-        [JsonPropertyName("issuer_id")] public long IssuerId { get; set; }
-        [JsonPropertyName("assignee_id")] public long AssigneeId { get; set; }
-    }
 }

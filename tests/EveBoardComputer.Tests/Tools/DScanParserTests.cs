@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Tools;

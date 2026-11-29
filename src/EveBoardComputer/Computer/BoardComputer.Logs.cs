@@ -7,7 +7,6 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -326,7 +325,7 @@ public sealed partial class BoardComputer
                 if (!_duels.TryGetValue((pilot, ship), out var d) || DateTime.UtcNow - d.At > TimeSpan.FromMinutes(30))
                 {
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                    var r = await Tools.DuelTools.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token);
+                    var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token);
                     if (r.Fits.Count == 0) return;
                     var f = r.Fits[0];
                     d = (DateTime.UtcNow, $"{ship}: {r.Spoken}",
@@ -429,28 +428,16 @@ public sealed partial class BoardComputer
         _profileAt = DateTime.UtcNow;
         try
         {
-            var json = await Tools.FitTools.FitStatsTool(_dogma, _sdeService, _me, "current", "mine", character: _who.Name, ct: stop);
-            if (!json.StartsWith('{')) return;
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            var fit = doc.RootElement.GetProperty("fit");
-            var stats = fit.GetProperty("stats");
-            var tank = stats.GetProperty("tank");
-            double Layer(string name) => tank.GetProperty("layers").EnumerateArray().First(l => l.GetProperty("layer").GetString() == name).GetProperty("hp").GetDouble();
-            double Opt(string name) => tank.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number ? v.GetDouble() : 0;
-            var nav = stats.GetProperty("navigation");
-            var align = nav.TryGetProperty("align_with_prop_s", out var ap) && ap.ValueKind == System.Text.Json.JsonValueKind.Number ? ap.GetDouble() : nav.GetProperty("align_time_s").GetDouble();
-            var name = fit.TryGetProperty("name", out var n) ? n.GetString() ?? "ship" : "ship";
-            var cap = stats.GetProperty("capacitor");
-            double CapOpt(string n2) => cap.TryGetProperty(n2, out var v2) && v2.ValueKind == System.Text.Json.JsonValueKind.Number ? v2.GetDouble() : 0;
-            var byType = stats.GetProperty("damage").GetProperty("by_type_dps");
-            var mixRaw = new[] { "em", "thermal", "kinetic", "explosive" }.Select(t => byType.GetProperty(t).GetDouble()).ToArray();
-            var mix = mixRaw.Sum() > 0 ? mixRaw.Select(x => x / mixRaw.Sum()).ToArray() : null;
-            var profile = new FightState.ShipProfile(name, Layer("shield"), Layer("armor"), Layer("hull"), Opt("armor_rep_hp_per_s"), Opt("shield_boost_hp_per_s"), align,
-                CapOpt("capacity"), CapOpt("recharge_s"), CapOpt("usage_per_s"), mix);
+            var fit = await new FitAnalysisService(_dogma, _sdeService, _me).CurrentShipAsync(_who.Name, null, stop);
+            var s = fit.Stats;
+            var profile = new FightState.ShipProfile(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,
+                s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
+                s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares());
             lock (_fight) _fight.Ship = profile;
             _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
         }
-        catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException)
+        catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException
+                                   or TaskCanceledException or IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Fight profile not refreshed");
         }

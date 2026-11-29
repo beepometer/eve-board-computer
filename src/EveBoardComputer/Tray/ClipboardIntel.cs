@@ -1,13 +1,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Tray;
@@ -85,26 +83,17 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                     }
                     if (diff is not null)
                         text = string.Join("\n", diff.Arrived);
-                    var json = await IntelTools.Pilots(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
+                    var intel = new PilotIntelService(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
                         s.GetRequiredService<CharacterDataService>(), s.GetRequiredService<ZkillClient>(), s.GetRequiredService<SdeService>(),
-                        s.GetRequiredService<EsiClient>(), s.GetRequiredService<IBoardComputerView>(), s.GetRequiredService<IHttpClientFactory>(), text, ct: cts.Token);
-                    if (Parse(json) is not { } doc) return;
-                    var r = doc.RootElement;
-                    var count = r.GetProperty("pilots").GetInt32();
-                    var dangerous = r.GetProperty("pilots_detail").EnumerateArray()
-                        .Where(p => p.TryGetProperty("threat", out var t) && t.GetString() is "dangerous" or "very dangerous")
-                        .Select(p => p.GetProperty("name").GetString()!).ToList();
-                    var red = r.GetProperty("pilots_detail").EnumerateArray()
-                        .Count(p => p.TryGetProperty("flags", out var f) && f.ToString().Contains("RED LIST", StringComparison.Ordinal));
-                    string Who(JsonElement p)
-                    {
-                        // "Kador Zealot (dangerous, Hecate)": the name, the rating and what they fly
-                        var ships = p.TryGetProperty("recent_ships", out var rs) && rs.ValueKind == JsonValueKind.Array
-                            ? rs.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : x.TryGetProperty("ship", out var sh) ? sh.GetString() : null).FirstOrDefault(x => x is not null) : null;
-                        return $"{p.GetProperty("name").GetString()} ({p.GetProperty("threat").GetString()}{(ships is null ? "" : $", {ships}")})";
-                    }
-                    var worst = r.GetProperty("pilots_detail").EnumerateArray()
-                        .Where(p => p.TryGetProperty("threat", out var t) && t.GetString() is "dangerous" or "very dangerous").Take(2).Select(Who).ToList();
+                        s.GetRequiredService<EsiClient>(), s.GetRequiredService<IHttpClientFactory>());
+                    var a = await intel.AssessAsync(text, null, _computer.Config.RedList, cts.Token);
+                    var count = a.Pilots;
+                    var detail = a.Detail.ToList();
+                    var dangerous = detail.Where(p => p.Dangerous).Select(p => p.Name).ToList();
+                    var red = detail.Count(p => p.RedListed);
+                    // "Kador Zealot (dangerous, Hecate)": the name, the rating and what they fly
+                    static string Who(PilotIntel p) => $"{p.Name} ({p.Threat}{(p.RecentShips?.FirstOrDefault() is { } ship ? $", {ship}" : "")})";
+                    var worst = detail.Where(p => p.Dangerous).Take(2).Select(Who).ToList();
                     var summary = diff is not null
                         ? $"Local: plus {diff.Arrived.Count}{(diff.Left.Count > 0 ? $", minus {diff.Left.Count}" : "")}. " +
                           (worst.Count > 0 ? $"Dangerous: {string.Join("; ", worst)}." : $"New: {string.Join(", ", diff.Arrived.Take(3))}{(diff.Arrived.Count > 3 ? " and more" : "")}, nobody dangerous.")
@@ -117,11 +106,9 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 }
                 case Kind.DScan:
                 {
-                    var json = await IntelTools.DScan(s.GetRequiredService<SdeService>(), text, cts.Token);
-                    if (Parse(json) is not { } doc) return;
-                    var r = doc.RootElement;
-                    var read = r.TryGetProperty("read", out var rd) ? rd.GetString() : null;
-                    var urgent = read is not null && (read.Contains("Capitals") || read.Contains("Bubbles") || read.Contains("Cloaky") || read.Contains("Fleet-sized"));
+                    var report = DScanAnalyzer.Analyze(text, await s.GetRequiredService<SdeService>().GetAsync(cts.Token));
+                    var read = report.Read;
+                    var urgent = report.Urgent;
                     // Compared with the last scan: probes, ships closing in warp, new contacts
                     var change = _computer.Scans.Scan(text, DateTime.UtcNow);
                     if (change.CombatProbes)
@@ -149,12 +136,6 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         {
             Debug.WriteLine($"Clipboard intel failed: {ex.Message}");
         }
-    }
-
-    private static JsonDocument? Parse(string json)
-    {
-        try { return json.TrimStart().StartsWith('{') ? JsonDocument.Parse(json) : null; }
-        catch (JsonException) { return null; }
     }
 
     /// <summary>What a copied text is (pure; tested).</summary>

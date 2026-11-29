@@ -1,0 +1,1 @@
+Invalid parameter: mode must be one of: defense, sharpshooter, propulsion.

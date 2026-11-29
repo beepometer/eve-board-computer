@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -19,27 +20,6 @@ public static class StrategyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
 
-    // ---- shared: the character's skills as levels ----
-
-    internal static async Task<(SkillLevels Levels, TrainingAttributes Attrs)> LoadSkillsAsync(
-        CharacterDataService me, StoredCharacter who, CancellationToken ct)
-    {
-        var skills = await me.GetAsync<CharSkills>(who, "skills", ct) ?? new CharSkills();
-        var a = await me.GetAsync<CharAttributes>(who, "attributes", ct) ?? new CharAttributes
-        {
-            Charisma = 17, Intelligence = 17, Memory = 17, Perception = 17, Willpower = 17
-        };
-        var levels = new SkillLevels(
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.TrainedLevel),
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.ActiveLevel),
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.Skillpoints),
-            skills.TotalSp + (skills.UnallocatedSp ?? 0));
-        return (levels, new TrainingAttributes(a.Charisma, a.Intelligence, a.Memory, a.Perception, a.Willpower));
-    }
-
-    /// <summary>True when the character's active levels sit below trained ones, i.e. an Alpha clone.</summary>
-    internal static bool LooksAlpha(SkillLevels l) => l.Trained.Any(kv => l.Active.GetValueOrDefault(kv.Key) < kv.Value);
-
     // ---- skill plan ----
 
     [McpServerTool(Name = "eve_skill_plan"), Description("Skill plan to use ships, modules or reach skill levels: every missing level in training order (prerequisites first) with SP and time at the character's attributes, for Omega and for Alpha (half speed), marking levels Alpha cannot train and skills already trained but capped by the Alpha clone. Targets by name: 'Gnosis', 'Heavy Pulse Laser II', 'Drones 5', 'Amarr Cruiser IV'.")]
@@ -54,8 +34,8 @@ public static class StrategyTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await LoadSkillsAsync(me, who, ct);
-            var isAlpha = LooksAlpha(levels);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
+            var isAlpha = SkillService.LooksAlpha(levels);
 
             var needed = new Dictionary<long, int>();
             var resolved = new List<object>();
@@ -136,7 +116,7 @@ public static class StrategyTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, _) = await LoadSkillsAsync(me, who, ct);
+            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
             var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
@@ -174,7 +154,7 @@ public static class StrategyTools
             return new
             {
                 character = who.Name,
-                alpha_clone = LooksAlpha(levels),
+                alpha_clone = SkillService.LooksAlpha(levels),
                 flyable = rows.Count(r => r.can_fly_now),
                 total = rows.Count,
                 ships = rows
@@ -200,7 +180,7 @@ public static class StrategyTools
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
                            ?? throw new ArgumentException("Could not read the character's location.");
             var standings = await me.GetAsync<List<Standing>>(who, "standings", ct) ?? [];
-            var (levels, _) = await LoadSkillsAsync(me, who, ct);
+            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
 
             const long connections = 3359, diplomacy = 3357;
             double Effective(double raw) => raw >= 0
@@ -376,184 +356,4 @@ public static class StrategyTools
         [JsonPropertyName("from_type")] public string FromType { get; set; } = "";
         [JsonPropertyName("standing")] public double Value { get; set; }
     }
-}
-
-// ---- zKillboard ----
-
-public sealed class LiveKill
-{
-    [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
-    [JsonPropertyName("esi")] public LiveKillEsi? Esi { get; set; }
-    [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }
-}
-
-public sealed class LiveKillEsi
-{
-    [JsonPropertyName("killmail_time")] public DateTime KillmailTime { get; set; }
-    [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
-    [JsonPropertyName("victim")] public LiveVictim? Victim { get; set; }
-    [JsonPropertyName("attackers")] public List<ZkillAttacker> Attackers { get; set; } = [];
-}
-
-public sealed class LiveVictim
-{
-    [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
-    [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
-    [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
-}
-
-public sealed class ZkillKill
-{
-    [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
-    [JsonPropertyName("killmail_time")] public DateTime KillmailTime { get; set; }
-    [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
-    [JsonPropertyName("attackers")] public List<ZkillAttacker> Attackers { get; set; } = [];
-    [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }
-}
-
-public sealed class ZkillAttacker
-{
-    [JsonPropertyName("alliance_id")] public long? AllianceId { get; set; }
-    [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
-    [JsonPropertyName("ship_type_id")] public long? ShipTypeId { get; set; }
-    [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
-    [JsonPropertyName("weapon_type_id")] public long? WeaponTypeId { get; set; }
-}
-
-public sealed class ZkillMeta
-{
-    [JsonPropertyName("locationID")] public long? LocationId { get; set; }
-    [JsonPropertyName("hash")] public string? Hash { get; set; }
-    [JsonPropertyName("totalValue")] public double? TotalValue { get; set; }
-    [JsonPropertyName("npc")] public bool? Npc { get; set; }
-    [JsonPropertyName("solo")] public bool? Solo { get; set; }
-}
-
-/// <summary>zKillboard API client: identifying User-Agent, gzip, a short pause between calls, small in-memory cache.</summary>
-public sealed class ZkillClient
-{
-    private readonly HttpClient _http;
-    private readonly Dictionary<string, (DateTimeOffset At, List<ZkillKill> Kills)> _cache = new();
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private DateTimeOffset _last = DateTimeOffset.MinValue;
-
-    public ZkillClient(HttpClient http) => _http = http;
-
-    private readonly Dictionary<long, (DateTimeOffset At, JsonElement Stats)> _statsCache = new();
-
-    /// <summary>zKillboard character stats (danger/gang ratio, recent ships, 7-day activity). Cached 30 minutes.</summary>
-    public async Task<JsonElement> CharacterStatsAsync(long characterId, CancellationToken ct)
-    {
-        await _gate.WaitAsync(ct);
-        try
-        {
-            if (_statsCache.TryGetValue(characterId, out var hit) && hit.At > DateTimeOffset.UtcNow.AddMinutes(-30))
-                return hit.Stats;
-            var wait = _last.AddMilliseconds(350) - DateTimeOffset.UtcNow;
-            if (wait > TimeSpan.Zero)
-                await Task.Delay(wait, ct);
-            _last = DateTimeOffset.UtcNow;
-            using var response = await _http.GetAsync($"https://zkillboard.com/api/stats/characterID/{characterId}/", ct);
-            response.EnsureSuccessStatusCode();
-            var stats = await JsonSerializer.DeserializeAsync<JsonElement>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            _statsCache[characterId] = (DateTimeOffset.UtcNow, stats);
-            Prune(_statsCache, TimeSpan.FromMinutes(30));
-            return stats;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    /// <summary>R2Z2 live feed: the newest sequence number.</summary>
-    /// <summary>Drop entries older than <paramref name="age"/>, and keep at most 200 (newest first).</summary>
-    private static void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan age) where TKey : notnull
-    {
-        foreach (var old in cache.Where(kv => kv.Value.At < DateTimeOffset.UtcNow - age).Select(kv => kv.Key).ToList())
-            cache.Remove(old);
-        if (cache.Count > 200)
-            foreach (var extra in cache.OrderBy(kv => kv.Value.At).Take(cache.Count - 200).Select(kv => kv.Key).ToList())
-                cache.Remove(extra);
-    }
-
-    public async Task<long> LiveSequenceAsync(CancellationToken ct)
-    {
-        using var doc = JsonDocument.Parse(await _http.GetStringAsync("https://r2z2.zkillboard.com/ephemeral/sequence.json", ct));
-        return doc.RootElement.GetProperty("sequence").GetInt64();
-    }
-
-    /// <summary>R2Z2 live feed: one killmail by sequence, or null if it does not exist yet.</summary>
-    public async Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct)
-    {
-        using var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{sequence}.json", ct);
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-            return null;
-        // Throttled or the service is struggling: the caller must back off, not move on
-        if ((int)response.StatusCode is 403 or 420 or 429 || (int)response.StatusCode >= 500)
-            throw new ZkillBusyException((int)response.StatusCode, response.Headers.RetryAfter?.Delta
-                ?? (response.Headers.RetryAfter?.Date is { } d ? d - DateTimeOffset.UtcNow : null));
-        response.EnsureSuccessStatusCode();
-        return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-    }
-
-    /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
-    public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
-    {
-        var url = $"https://zkillboard.com/api/losses/{filter.Trim('/')}/";
-        await _gate.WaitAsync(ct);
-        try
-        {
-            if (_cache.TryGetValue(url, out var hit) && hit.At > DateTimeOffset.UtcNow.AddMinutes(-30))
-                return hit.Kills;
-            var wait = _last.AddMilliseconds(500) - DateTimeOffset.UtcNow;
-            if (wait > TimeSpan.Zero)
-                await Task.Delay(wait, ct);
-            _last = DateTimeOffset.UtcNow;
-            using var response = await _http.GetAsync(url, ct);
-            response.EnsureSuccessStatusCode();
-            var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
-            _cache[url] = (DateTimeOffset.UtcNow, kills);
-            Prune(_cache, TimeSpan.FromMinutes(30));
-            return kills;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    public async Task<List<ZkillKill>> RecentKillsAsync(long systemId, int pastSeconds, CancellationToken ct)
-    {
-        // zKillboard requires pastSeconds to be a multiple of 3600
-        var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
-        var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
-        await _gate.WaitAsync(ct);
-        try
-        {
-            if (_cache.TryGetValue(url, out var hit) && hit.At > DateTimeOffset.UtcNow.AddMinutes(-5))
-                return hit.Kills;
-            var wait = _last.AddMilliseconds(500) - DateTimeOffset.UtcNow;
-            if (wait > TimeSpan.Zero)
-                await Task.Delay(wait, ct);
-            _last = DateTimeOffset.UtcNow;
-            using var response = await _http.GetAsync(url, ct);
-            response.EnsureSuccessStatusCode();
-            var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
-            _cache[url] = (DateTimeOffset.UtcNow, kills);
-            Prune(_cache, TimeSpan.FromMinutes(30));
-            return kills;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-}
-
-/// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
-public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)
-    : UpstreamUnavailableException("zKillboard", $"zKillboard is busy right now ({status}); try again in a minute.", status, retryAfter)
-{
-    public new int Status => status;
 }

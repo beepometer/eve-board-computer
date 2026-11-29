@@ -36,18 +36,18 @@ public sealed class CharacterDataService
     public StoredCharacter ResolveCharacter(string? character)
     {
         if (!_sso.Configured)
-            throw new Tools.NotLoggedInException("SSO is not configured: set EveSso__ClientId for the MCP server.");
+            throw new NotLoggedInException("SSO is not configured: set EveSso__ClientId for the MCP server.");
         var all = _sso.Characters;
         if (all.Count == 0)
-            throw new Tools.NotLoggedInException("No character is logged in. Run eve_auth_login first.");
+            throw new NotLoggedInException("No character is logged in. Run eve_auth_login first.");
         if (string.IsNullOrWhiteSpace(character))
             return all.Count == 1
                 ? all[0]
-                : throw new Tools.NotLoggedInException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
+                : throw new NotLoggedInException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
         var c = character.Trim();
         return all.FirstOrDefault(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)
                                        || x.CharacterId.ToString() == c)
-               ?? throw new Tools.NotLoggedInException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
+               ?? throw new NotLoggedInException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
     }
 
     /// <summary>GET /characters/{id}/{suffix} with the character's token.</summary>

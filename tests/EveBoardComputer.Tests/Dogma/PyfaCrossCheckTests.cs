@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Dogma;
@@ -23,7 +24,7 @@ public sealed class PyfaCrossCheckTests
     private static JsonElement? Stats(string eft)
     {
         if (Data.Value is not { } d) return null;
-        var fit = FitTools.Parse(eft, d.Sde, d.Dogma);
+        var fit = FitParser.Parse(eft, d.Sde, d.Dogma);
         var e = new FitEngine(d.Dogma, d.Sde, fit.ShipTypeId);
         foreach (var m in fit.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
         foreach (var dr in fit.Drones) e.AddDrone(dr.TypeId, dr.Quantity);
