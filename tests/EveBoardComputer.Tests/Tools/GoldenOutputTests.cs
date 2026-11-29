@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
@@ -49,6 +50,25 @@ public sealed class GoldenOutputTests
     [SdeFact]
     public async Task FitStats_OverheatEnvironmentBoosters()
         => Golden("fit-heat-env", await Fit(Punisher, overheat: true, environment: "Wolf-Rayet C4", boosters: "Standard Exile Booster"));
+
+    [SdeFact]
+    public async Task FitStats_SingleAndComparisonDescribeAppliedEffects()
+    {
+        using var single = JsonDocument.Parse(await Fit(Vexor, enemy: "Guristas", overheat: true, boosters: "Standard Exile Booster"));
+        using var comparison = JsonDocument.Parse(await Fit(Vexor, enemy: "Guristas", compareWith: Punisher,
+            overheat: true, boosters: "Standard Exile Booster"));
+        var a = comparison.RootElement.GetProperty("a").GetProperty("options");
+        var b = comparison.RootElement.GetProperty("b").GetProperty("options");
+        Assert.Equal(a.GetRawText(), single.RootElement.GetProperty("fit").GetProperty("options").GetRawText());
+        Assert.True(a.GetProperty("overheat").GetBoolean());
+        Assert.True(a.GetProperty("reactive_hardener_adaptation").GetBoolean());
+        Assert.False(b.GetProperty("reactive_hardener_adaptation").GetBoolean());
+        Assert.Equal("Standard Exile Booster", a.GetProperty("boosters")[0].GetString());
+        Assert.False(a.GetProperty("booster_side_effects").GetBoolean());
+        var limitations = single.RootElement.GetProperty("limitations").GetString();
+        Assert.Equal(limitations, comparison.RootElement.GetProperty("limitations").GetString());
+        Assert.Contains("Heat damage", limitations);
+    }
 
     [SdeFact]
     public async Task FitStats_CapStable()
