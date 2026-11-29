@@ -42,15 +42,14 @@ public static class StrategyTools
             var unknown = new List<string>();
             foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                var (text, level) = SplitLevel(raw);
-                var hit = sde.TryResolveType(text, fuzzy: true);
+                var hit = SkillTarget.Resolve(sde, raw);
                 if (hit is null)
                 {
                     unknown.Add(raw);
                     continue;
                 }
-                var isSkill = sde.Skills.ContainsKey(hit.Value.Id);
-                var req = planner.RequiredSkills(hit.Value.Id, isSkill ? level ?? 5 : null);
+                var level = hit.Value.Level;
+                var req = planner.RequiredSkills(hit.Value.Id, level);
                 foreach (var (skill, lvl) in req)
                     needed[skill] = Math.Max(lvl, needed.GetValueOrDefault(skill));
 
@@ -59,7 +58,7 @@ public static class StrategyTools
                 var alphaPossible = req.All(kv => planner.AlphaCap(kv.Key) >= kv.Value);
                 resolved.Add(new
                 {
-                    target = isSkill ? $"{hit.Value.Name} {Format.Roman(level ?? 5)}" : hit.Value.Name,
+                    target = level is { } skillLevel ? $"{hit.Value.Name} {Format.Roman(skillLevel)}" : hit.Value.Name,
                     can_use_now = missing.Count == 0,
                     usable_as_alpha = alphaPossible,
                     blocked_only_by_alpha_cap = missing.Count > 0 && cappedOnly ? true : (bool?)null,

@@ -147,7 +147,7 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task RemapPlan_UsesExactTechNamesAndExplicitSkillLevels()
+    public async Task SkillAndRemapPlans_UseExactTechNamesAndExplicitSkillLevels()
     {
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
@@ -170,6 +170,14 @@ public sealed class ActionToolsTests : IDisposable
             "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
         var expected = SkillPlanner.SpForLevel(1, 2) + SkillPlanner.SpForLevel(2, 3) + SkillPlanner.SpForLevel(1, 4);
         Assert.Equal(expected, remap.RootElement.GetProperty("sp").GetInt64());
+
+        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(attributes);
+        using var plan = JsonDocument.Parse(await StrategyTools.SkillPlan(data.Service, _me,
+            "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
+        Assert.Equal(expected, plan.RootElement.GetProperty("training").GetProperty("sp").GetInt64());
+        Assert.Equal(new[] { "Heavy Pulse Laser I", "Heavy Pulse Laser II", "Drones IV" },
+            plan.RootElement.GetProperty("targets").EnumerateArray().Select(target => target.GetProperty("target").GetString()));
+
         Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
         Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
         Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
