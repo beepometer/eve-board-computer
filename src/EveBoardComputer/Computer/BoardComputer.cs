@@ -67,6 +67,7 @@ public sealed class BoardComputer : BackgroundService
         _logger = logger;
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
+        _pilot.Resize(() => Settings.Current.Radius);
         // Urgent alerts also go to the phone and the lights, but only from the active instance
         _bus.Urgent += (alert, key) =>
         {
@@ -80,13 +81,9 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
     public SettingsStore Settings { get; }
 
-    private int _radiusApplied = -1;
-
     private void OnSettingsChanged()
     {
-        var radius = Settings.Current.Radius;
-        if (radius != Interlocked.Exchange(ref _radiusApplied, radius))
-            _pilot.Resize(radius);
+        _pilot.Resize(() => Settings.Current.Radius);
         ConfigChanged?.Invoke();
     }
 
@@ -152,7 +149,7 @@ public sealed class BoardComputer : BackgroundService
             online = fix.Online,
             system = fix.SystemName,
             systems_watched = fix.Near.Count,
-            radius = config.Radius,
+            radius = fix.Radius,
             voice = config.Voice,
             killfeed = config.Killfeed ? $"on ({_killfeed.KillsSeen} kills processed)" : "off",
             chat_intel = config.ChatIntel ? string.Join(", ", config.IntelChannels) : "off",

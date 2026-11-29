@@ -84,7 +84,7 @@ public sealed class PositionFeature : IBoardFeature
         var fix = _pilot.Now;
         if (systemId == fix.SystemId) return (false, false);
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, _settings.Current.Radius);
+        _pilot.MoveTo(systemId, () => _settings.Current.Radius);
         return (true, fix.SystemId == 0);
     }
 
@@ -152,7 +152,7 @@ public sealed class PositionFeature : IBoardFeature
                         if (loc is not null && loc.SolarSystemId != fix.SystemId && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
                             var first = fix.SystemId == 0;
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                             if (!first)
                                 await ReportSystem(stop);
                         }
@@ -163,7 +163,7 @@ public sealed class PositionFeature : IBoardFeature
                         // around their undock system is ready before they log in (tracked silently)
                         var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
                         if (loc is not null && loc.SolarSystemId != 0)
-                            _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
                     }
                 }
                 catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)

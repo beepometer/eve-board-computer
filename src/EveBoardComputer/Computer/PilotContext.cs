@@ -11,6 +11,7 @@ namespace EveBoardComputer.Computer;
 public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, IReadOnlyDictionary<long, int> Near, SdeLite? Sde)
 {
     public static readonly PilotFix Unknown = new(null, 0, false, new Dictionary<long, int>(), null);
+    public int Radius { get; init; } = ComputerConfig.DefaultRadius;
 
     /// <summary>The current system's name (null when unknown).</summary>
     public string? SystemName => Sde?.Systems.GetValueOrDefault(SystemId)?.Name;
@@ -51,7 +52,7 @@ public sealed class PilotTracker : IPilotContext
         return wide.Jumps.TryGetValue(systemId, out var j) ? j : null;
     }
 
-    public void SetSde(SdeLite sde) => Change(f => f with { Sde = sde });
+    public void SetSde(SdeLite sde) => Change(f => WithWatch(f with { Sde = sde }, f.SystemId, f.Radius));
 
     public void SetWho(StoredCharacter? who) => Change(f => ReferenceEquals(f.Who, who) ? f : f with { Who = who });
 
@@ -59,11 +60,25 @@ public sealed class PilotTracker : IPilotContext
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
     public void MoveTo(long systemId, int radius)
-        => Change(f => f.Sde is { } sde ? f with { SystemId = systemId, Near = Galaxy.Distances(sde, systemId, Math.Clamp(radius, 0, 30), false) } : f with { SystemId = systemId });
+        => MoveTo(systemId, () => radius);
+
+    internal void MoveTo(long systemId, Func<int> latestRadius)
+        => Change(f => WithWatch(f, systemId, latestRadius()));
 
     /// <summary>The alert radius changed: the same system, a new set of near systems.</summary>
-    public void Resize(int radius)
-        => Change(f => f.Sde is { } sde && f.SystemId != 0 ? f with { Near = Galaxy.Distances(sde, f.SystemId, radius, false) } : f);
+    internal void Resize(Func<int> latestRadius)
+        => Change(f =>
+        {
+            var radius = latestRadius();
+            return f.Radius == radius ? f : WithWatch(f, f.SystemId, radius);
+        });
+
+    private static PilotFix WithWatch(PilotFix fix, long systemId, int radius)
+    {
+        radius = Math.Clamp(radius, 0, 30);
+        var near = fix.Sde is { } sde && systemId != 0 ? Galaxy.Distances(sde, systemId, radius, false) : PilotFix.Unknown.Near;
+        return fix with { SystemId = systemId, Radius = radius, Near = near };
+    }
 
     private void Change(Func<PilotFix, PilotFix> change)
     {
