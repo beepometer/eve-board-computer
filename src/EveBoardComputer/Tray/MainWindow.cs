@@ -18,6 +18,7 @@ internal sealed class MainWindow : Form
     private readonly BoardComputer _computer;
     private readonly EveSsoService _sso;
     private readonly DataSetup _setup;
+    private readonly ClipboardIntel? _clipboard;
     private readonly Panel _content = new() { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 18) };
     private readonly FlowLayoutPanel _nav = new() { Dock = DockStyle.Left, Width = 170, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 2000 };
@@ -36,11 +37,12 @@ internal sealed class MainWindow : Form
 
     public static readonly string[] PageNames = ["Status", "Alerts", "Delivery", "Phone", "Voice", "Characters", "Claude", "Data"];
 
-    public MainWindow(BoardComputer computer, EveSsoService sso, DataSetup setup, string? startPage = null)
+    public MainWindow(BoardComputer computer, EveSsoService sso, DataSetup setup, string? startPage = null, ClipboardIntel? clipboard = null)
     {
         _computer = computer;
         _sso = sso;
         _setup = setup;
+        _clipboard = clipboard;
         _startPage = startPage;
         Text = "EVE Board Computer";
         // Sizes in this file are 96-DPI pixels, scaled by hand once the window knows its monitor
@@ -345,8 +347,13 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Toggle("Jump reports (security and recent player kills of each new system)", c.SystemReports, v => Set(x => x.SystemReports = v)));
         page.Controls.Add(Toggle("Watchers: skill queue, industry, wars and attacks, undercut orders, PI", c.Watchers, v => Set(x => x.Watchers = v)));
         page.Controls.Add(Toggle("Windows notifications for urgent alerts", c.Notifications, v => Set(x => x.Notifications = v)));
-        page.Controls.Add(Toggle("Clipboard intel: when you copy Local, a d-scan or the probe scanner in EVE, read it out", c.ClipboardIntel, v => Set(x => x.ClipboardIntel = v)));
-        page.Controls.Add(P("In Local or the scanner: click, Ctrl+A, Ctrl+C. Only copies made while EVE is the active window are read; nothing leaves your PC except pilot lookups on zKillboard and ESI.").Also(l => l.Margin = new Padding(24, 0, 0, 8)));
+        page.Controls.Add(Toggle("Auto-analyze EVE copies", c.ClipboardIntel, v => Set(x => x.ClipboardIntel = v)));
+        page.Controls.Add(Row(Action("Analyze clipboard", async () =>
+        {
+            if (_clipboard is null) return;
+            var message = await _clipboard.AnalyzeClipboardAsync();
+            if (!IsDisposed) Toast(message);
+        }).Also(b => b.Enabled = _clipboard is not null)));
 
         page.Controls.Add(H("Range"));
         var radius = new NumericUpDown { Minimum = 0, Maximum = 30, Value = c.Radius, Width = 70 };

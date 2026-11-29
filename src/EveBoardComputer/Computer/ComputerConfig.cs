@@ -58,7 +58,7 @@ public sealed class ComputerConfig
 {
     /// <summary>Alert type (kill, intel, combat, system, skills, industry, notification, market, planets, status) → rule.</summary>
     public Dictionary<string, EventRule> Events { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Read out Local, d-scan and probe-scanner copies made in EVE (opt-in; tray app only).</summary>
+    /// <summary>Automatically analyze Local and scanner copies owned by the foreground EVE client (tray only).</summary>
     public bool ClipboardIntel { get; set; }
     /// <summary>Keep a monthly "how dangerous is this system normally" baseline from CCP's economic report.</summary>
     public bool DangerBaseline { get; set; } = true;

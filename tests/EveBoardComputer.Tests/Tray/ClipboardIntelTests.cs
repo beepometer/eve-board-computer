@@ -4,6 +4,17 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class ClipboardIntelTests
 {
+    [Theory]
+    [InlineData(100u, 100u, true, true)]
+    [InlineData(100u, 200u, true, false)]
+    [InlineData(100u, 0u, true, false)]
+    [InlineData(100u, 100u, false, false)]
+    public void AutomaticAnalysis_RequiresTheForegroundEveProcessToOwnTheClipboard(
+        uint foreground, uint owner, bool isEve, bool automaticallyAnalyze)
+    {
+        Assert.Equal(automaticallyAnalyze, ClipboardIntel.CanReadAutomatically(foreground, owner, pid => pid == 100 && isEve));
+    }
+
     [Fact]
     public void LocalMemberList_IsRecognised()
         => Assert.Equal(ClipboardIntel.Kind.Local, ClipboardIntel.Classify("Test Pilot\r\nSome Pilot\r\nA'kira Ten-Sho\r\nX.Y. Zed"));
