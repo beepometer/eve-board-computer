@@ -71,6 +71,10 @@ public sealed class SdeTables
         return found;
     }
 
+    /// <summary>Every record of a table whose keys are not numbers (e.g. campaign UUIDs). Small tables only.</summary>
+    public List<JsonElement> Rows(string table)
+        => Lines(table).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToList();
+
     /// <summary>Records of any table whose raw line contains <paramref name="text"/> (cheap pre-filter, one pass).</summary>
     public IEnumerable<JsonElement> Containing(string table, string text)
     {

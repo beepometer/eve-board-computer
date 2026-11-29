@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -28,7 +29,8 @@ public static class ComputerTools
         [Description("configure: 'windows' or 'piper' (local neural voice)")] string? voiceEngine = null,
         [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
         [Description("configure: chime before alerts on/off")] bool? chimes = null,
-        [Description("configure: volume 0.05-1.0")] double? volume = null)
+        [Description("configure: volume 0.05-1.0")] double? volume = null,
+        [Description("configure: per alert type, e.g. 'market=silent, kill=urgent, planets=off'. Types: combat, kill, intel, system, notification, skills, industry, market, planets, status. Modes: normal, urgent (interrupts), notable, briefing (never spoken, kept for briefings), silent (logged only), off")] string? events = null)
         => ToolRunner.RunAsync<object>(() =>
         {
             object? result = action.Trim().ToLowerInvariant() switch
@@ -58,6 +60,15 @@ public static class ComputerTools
                     if (piperVoice is not null) c.PiperVoice = piperVoice.Trim();
                     if (chimes is { } ch) c.Chimes = ch;
                     if (volume is { } vol) c.Volume = Math.Clamp(vol, 0.05, 1.0);
+                    if (events is not null)
+                        foreach (var pair in events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var kv = pair.Split('=', 2, StringSplitOptions.TrimEntries);
+                            if (kv.Length != 2 || !EventRule.Kinds.Any(k => k.Kind.Equals(kv[0], StringComparison.OrdinalIgnoreCase)))
+                                throw new ArgumentException($"'{pair}': use type=mode with a type from {string.Join(", ", EventRule.Kinds.Select(k => k.Kind))}.", nameof(events));
+                            if (EventRule.FromMode(kv[1]) is { } rule) c.Events[kv[0].ToLowerInvariant()] = rule;
+                            else c.Events.Remove(kv[0].ToLowerInvariant());
+                        }
                 }),
                 _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute or unmute.", nameof(action))
             };
@@ -85,4 +96,51 @@ public static class ComputerTools
         computer.Configure(change);
         return computer.Config;
     }
+
+    [McpServerTool(Name = "eve_session"), Description("The pilot right now and recent play sessions, from the game log the client writes: docked or in space, current system, autopilot, in combat; the running session (bounty ISK and ISK/hour, damage taken and dealt, top attacker, jumps, ore); the last sessions with the pilot's usual ISK/hour; and the undock briefing (training, wallet since yesterday, best-paying solo work).")]
+    public static Task<string> Session(
+        BoardComputer computer,
+        HistoryStore history,
+        CharacterDataService me,
+        [Description("Optional: character name or ID (needed only when several are logged in)")] string? character = null,
+        [Description("How many past sessions (default 10)")] int sessions = 10,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var live = computer.Session;
+            var now = DateTime.UtcNow;
+            var past = history.Sessions(who.CharacterId).TakeLast(Math.Clamp(sessions, 1, 50)).Reverse().ToList();
+            return new
+            {
+                pilot = live is null ? null : new
+                {
+                    where = live.State.ToString(),
+                    system = live.System,
+                    station = live.Station,
+                    autopilot = live.Autopilot,
+                    in_combat = live.InCombat(now),
+                    last_log_line = live.LastLine == default ? (DateTime?)null : live.LastLine
+                },
+                current_session = live?.Current(now) is { } r ? Describe(r) : null,
+                usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId),
+                recent_sessions = past.Select(Describe).ToList(),
+                briefing = await computer.BriefingAsync(who.CharacterId, ct),
+                note = live is null ? "No game log lines seen yet in this run (the game must be running and logging)." : null
+            };
+        });
+
+    private static object Describe(PilotSession.Report r) => new
+    {
+        start = r.Start,
+        minutes = (int)Math.Round((r.End - r.Start).TotalMinutes),
+        from_system = r.StartSystem,
+        bounty_isk = Math.Round(r.BountyIsk),
+        isk_per_hour = r.IskPerHour is { } h ? Math.Round(h) : (double?)null,
+        damage_taken = r.DamageTaken,
+        damage_dealt = r.DamageDealt,
+        top_attacker = r.TopAttacker,
+        jumps = r.Jumps,
+        ore_units = r.OreUnits
+    };
 }

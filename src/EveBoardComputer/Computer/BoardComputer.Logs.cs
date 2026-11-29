@@ -131,14 +131,26 @@ public sealed partial class BoardComputer
     [GeneratedRegex(@"[A-Za-z0-9][A-Za-z0-9\-]*")]
     private static partial Regex Word();
 
-    // ---- combat log ----
+    // ---- game log: pilot state, session meter, tackle warnings ----
 
-    private async Task CombatLoop(CancellationToken stop)
+    private readonly Dictionary<long, PilotSession> _sessions = [];
+
+    /// <summary>The followed pilot's live state from the game log (null before any log line).</summary>
+    public PilotSession? Session
+    {
+        get
+        {
+            lock (_sessions)
+                return _who is { } w && _sessions.TryGetValue(w.CharacterId, out var s) ? s : _sessions.Values.OrderByDescending(x => x.LastLine).FirstOrDefault();
+        }
+    }
+
+    private async Task GamelogLoop(CancellationToken stop)
     {
         while (!stop.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(1), stop);
-            if (!_config.Enabled || !_config.CombatAlerts || !_logs.Exists)
+            if (!_config.Enabled || !_logs.Exists)
                 continue;
             var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Gamelogs"));
             if (!dir.Exists)
@@ -150,11 +162,81 @@ public sealed partial class BoardComputer
                     _tails[file.FullName] = new Tail { Offset = file.Length };
                     continue;
                 }
-                foreach (var line in ReadNew(file, tail, Encoding.UTF8))
-                    HandleCombat(EveLogService.StripTags(line));
+                var characterId = CharacterOf(file.Name);
+                foreach (var raw in ReadNew(file, tail, Encoding.UTF8))
+                {
+                    if (_config.CombatAlerts)
+                        HandleCombat(EveLogService.StripTags(raw));
+                    if (characterId is { } id)
+                        await HandleSessionEvents(id, SessionOf(id).Feed(raw), stop);
+                }
+            }
+            List<(long, List<PilotSession.Event>)> idle;
+            lock (_sessions)
+                idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(DateTime.UtcNow))).ToList();
+            foreach (var (id, events) in idle)
+                await HandleSessionEvents(id, events, stop);
+            if (Session is { } current && current.InCombat(DateTime.UtcNow))
+                _lastCombat = current.LastCombat > _lastCombat ? current.LastCombat : _lastCombat;
+        }
+    }
+
+    private PilotSession SessionOf(long characterId)
+    {
+        lock (_sessions)
+        {
+            if (!_sessions.TryGetValue(characterId, out var s))
+                _sessions[characterId] = s = new PilotSession();
+            return s;
+        }
+    }
+
+    /// <summary>"20261128_230352_90000001.txt" → 90000001.</summary>
+    internal static long? CharacterOf(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var i = stem.LastIndexOf('_');
+        return i > 0 && stem.Count(c => c == '_') >= 2 && long.TryParse(stem[(i + 1)..], out var id) ? id : null;
+    }
+
+    private async Task HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
+    {
+        var followed = _who is null || _who.CharacterId == characterId;
+        foreach (var e in events)
+        {
+            switch (e.Kind)
+            {
+                case "jumped" or "undocked" when followed && _sde is not null:
+                    // Instant system change from the log (the ESI location poll confirms later)
+                    if (SessionOf(characterId).System is { } name && _sde.SystemByName.TryGetValue(name, out var systemId) && systemId != _systemId)
+                    {
+                        var first = _systemId == 0;
+                        _systemId = systemId;
+                        _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+                        if (!first || e.Kind == "undocked")
+                            await ReportSystem(stop);
+                    }
+                    if (e.Kind == "undocked")
+                        await UndockBriefing(characterId, stop);
+                    break;
+                case "arrived" when followed:
+                    Raise(1, "system", e.Text, "Destination reached.");
+                    break;
+                case "session" when e.Session is { } report:
+                    var usual = _history.UsualIskPerHour(characterId);
+                    _history.AddSession(characterId, report);
+                    if (followed)
+                        Raise(1, "session", SessionText(report), PilotSession.Speak(report, usual));
+                    break;
             }
         }
     }
+
+    private static string SessionText(PilotSession.Report r)
+        => $"Session {r.Start:HH:mm}-{r.End:HH:mm} UTC: {PilotSession.Millions(r.BountyIsk)} bounties" +
+           (r.IskPerHour is { } h ? $" ({PilotSession.Millions(h)}/h)" : "") +
+           $", damage taken {r.DamageTaken:N0}, dealt {r.DamageDealt:N0}, {r.Jumps} jumps" +
+           (r.OreUnits > 0 ? $", {r.OreUnits:N0} ore units" : "") + ".";
 
     private void HandleCombat(string line)
     {

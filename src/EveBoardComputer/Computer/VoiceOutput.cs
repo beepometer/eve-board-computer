@@ -19,8 +19,15 @@ public sealed class VoiceOutput
 
     public void Play(string text, int priority, ComputerConfig config)
     {
+        if (Render(text, priority, config) is { } wav)
+            PlayWav(wav);
+    }
+
+    /// <summary>Chime + speech as one WAV (the slow part: synthesis).</summary>
+    public byte[]? Render(string text, int priority, ComputerConfig config)
+    {
         if (!OperatingSystem.IsWindows())
-            return;
+            return null;
         var speech = config.VoiceEngine == "piper" ? PiperPcm(text, config) : null;
         speech ??= WindowsPcm(text, config);
         var chime = config.Chimes ? Chime(priority) : [];
@@ -29,9 +36,14 @@ public sealed class VoiceOutput
         var volume = Math.Clamp(config.Volume, 0.05, 1.0);
         for (var i = 0; i < pcm.Length; i++)
             pcm[i] = (short)Math.Clamp(pcm[i] * volume, short.MinValue, short.MaxValue);
-        var wav = Wav(pcm);
-        PlaySound(wav, IntPtr.Zero, SndMemory | SndNoDefault); // synchronous
+        return Wav(pcm);
     }
+
+    /// <summary>Play synchronously; returns early if <see cref="Stop"/> is called from another thread.</summary>
+    public void PlayWav(byte[] wav) => PlaySound(wav, IntPtr.Zero, SndMemory | SndNoDefault);
+
+    /// <summary>Cut off whatever is playing (an urgent alert takes over).</summary>
+    public static void Stop() => StopSound(IntPtr.Zero, IntPtr.Zero, 0);
 
     // ---- speech engines ----
 
@@ -249,6 +261,9 @@ public sealed class VoiceOutput
 
     [DllImport("winmm.dll", SetLastError = true)]
     private static extern bool PlaySound(byte[] data, IntPtr module, uint flags);
+
+    [DllImport("winmm.dll", EntryPoint = "PlaySound", SetLastError = true)]
+    private static extern bool StopSound(IntPtr data, IntPtr module, uint flags);
 
     public static List<string> PiperVoices(ComputerConfig config)
     {

@@ -23,6 +23,37 @@ public sealed class HistoryStore
     private string SnapshotPath(long id) => Path.Combine(Dir, $"{id}-snapshots.jsonl");
     private string JournalPath(long id) => Path.Combine(Dir, $"{id}-journal.jsonl");
 
+    private string SessionPath(long id) => Path.Combine(Dir, $"{id}-sessions.jsonl");
+
+    /// <summary>A finished play session (from the game log).</summary>
+    public void AddSession(long characterId, PilotSession.Report report)
+    {
+        lock (_lock)
+        {
+            Directory.CreateDirectory(Dir);
+            File.AppendAllText(SessionPath(characterId), JsonSerializer.Serialize(report) + "\n");
+        }
+    }
+
+    public List<PilotSession.Report> Sessions(long characterId, DateTime? since = null)
+    {
+        lock (_lock)
+        {
+            var path = SessionPath(characterId);
+            if (!File.Exists(path)) return [];
+            return File.ReadLines(path).Where(l => l.Length > 0)
+                .Select(l => JsonSerializer.Deserialize<PilotSession.Report>(l)).OfType<PilotSession.Report>()
+                .Where(r => since is null || r.Start >= since).ToList();
+        }
+    }
+
+    /// <summary>Median bounty ISK/hour over recent sessions that earned bounties (null with fewer than 3).</summary>
+    public double? UsualIskPerHour(long characterId)
+    {
+        var rates = Sessions(characterId, DateTime.UtcNow.AddDays(-60)).Select(r => r.IskPerHour).OfType<double>().Order().ToList();
+        return rates.Count < 3 ? null : rates[rates.Count / 2];
+    }
+
     public void Add(Snapshot s)
     {
         lock (_lock)

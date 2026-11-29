@@ -342,6 +342,24 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(red, Action("Save", () =>
             { Set(x => x.RedList = red.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()); Toast("Saved."); })));
         page.Controls.Add(P("Pilots, corporations or alliances you consider hostile. Pilot checks flag them as RED LIST."));
+
+        page.Controls.Add(H("Each alert type"));
+        page.Controls.Add(P("Urgent alerts cut in immediately; notable ones wait for a quiet moment and never during combat; briefing-only ones are saved for your next briefing."));
+        string[] labels = ["Normal", "Urgent (interrupts)", "Notable", "Briefing only", "Silent (log only)", "Off"];
+        foreach (var (kind, label) in EventRule.Kinds)
+        {
+            var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
+            mode.Items.AddRange(labels);
+            mode.SelectedIndex = Array.IndexOf(EventRule.Modes, EventRule.ModeOf(c.Events.GetValueOrDefault(kind)));
+            var k = kind;
+            mode.SelectedIndexChanged += (_, _) =>
+            {
+                if (_building || mode.SelectedIndex < 0) return;
+                var rule = EventRule.FromMode(EventRule.Modes[mode.SelectedIndex]);
+                Set(x => { if (rule is null) x.Events.Remove(k); else x.Events[k] = rule; });
+            };
+            page.Controls.Add(Row(Theme.Label(label).Also(l => { l.AutoSize = false; l.Width = 330; l.Margin = new Padding(0, 9, 8, 0); }), mode));
+        }
         return page;
     }
 

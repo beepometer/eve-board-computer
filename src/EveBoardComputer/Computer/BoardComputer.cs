@@ -24,6 +24,7 @@ public sealed partial class BoardComputer : BackgroundService
 {
     private readonly EveSsoService _sso;
     private readonly CharacterDataService _me;
+    private readonly SdeTables? _tables;
     private readonly SdeService _sdeService;
     private readonly EveLogService _logs;
     private readonly ZkillClient _zkill;
@@ -52,8 +53,10 @@ public sealed partial class BoardComputer : BackgroundService
     private DateTime _started = DateTime.UtcNow;
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
-        UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger)
+        UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
+        SdeTables? tables = null)
     {
+        _tables = tables;
         _setup = setup;
         _history = history;
         _sso = sso;
@@ -235,6 +238,14 @@ public sealed partial class BoardComputer : BackgroundService
     /// <summary>Record an alert; speak it if loud enough and not a repeat of the same key within the cooldown.</summary>
     private void Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null)
     {
+        // Per-event rules: switch an alert type off, keep it silent, or change its priority
+        var speak = true;
+        if (_config.Events.TryGetValue(kind, out var rule))
+        {
+            if (!rule.Enabled) return;
+            speak = rule.Speak;
+            priority = rule.Priority ?? priority;
+        }
         if (key is not null)
         {
             lock (_lock)
@@ -257,8 +268,9 @@ public sealed partial class BoardComputer : BackgroundService
             File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {kind}: {text}{(url is null ? "" : " " + url)}{Environment.NewLine}");
         }
         catch (IOException) { /* log is best effort */ }
-        if (_config.Voice && priority >= _config.SpeakPriority)
-            _speech.Writer.TryWrite((speech ?? text, priority, kind));
+        if (_config.Voice && speak && priority >= _config.SpeakPriority)
+            // "Everything" also speaks info items, at quiet moments like notable ones
+            _speech.Writer.TryWrite((speech ?? text, Math.Max(priority, _config.SpeakPriority == 0 ? 1 : 0), kind));
         AlertRaised?.Invoke(alert);
     }
 
@@ -318,7 +330,7 @@ public sealed partial class BoardComputer : BackgroundService
             Guard("position", PositionLoop, stop),
             Guard("killfeed", KillfeedLoop, stop),
             Guard("chat", ChatLoop, stop),
-            Guard("combat", CombatLoop, stop),
+            Guard("gamelog", GamelogLoop, stop),
             Guard("watchers", WatchLoop, stop),
         };
         await Task.WhenAll(tasks);
@@ -348,63 +360,67 @@ public sealed partial class BoardComputer : BackgroundService
 
     // ---- speech ----
 
+    private readonly SpeechArbiter _arbiter = new();
+    private volatile int _playingPriority = -1;
+    private readonly SemaphoreSlim _speechSignal = new(0);
+
+    /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
+    public List<SpeechArbiter.Item> Digest(DateTime since) => _arbiter.Digest(since);
+
+    /// <summary>
+    /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
+    /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
+    /// </summary>
     private async Task SpeechLoop(CancellationToken stop)
     {
         if (!OperatingSystem.IsWindows())
             return;
-        var voice = new VoiceOutput(_logger);
+        await Task.WhenAll(IntakeLoop(stop), SpeakLoop(stop));
+    }
+
+    private async Task IntakeLoop(CancellationToken stop)
+    {
         while (await _speech.Reader.WaitToReadAsync(stop))
-        {
-            // Let a burst arrive, then speak it as a whole instead of a long monologue
-            await Task.Delay(400, stop);
-            var batch = new List<(string Text, int Priority, string Kind)>();
             while (_speech.Reader.TryRead(out var item))
-                batch.Add(item);
-            if (!_config.Voice || batch.Count == 0)
-                continue;
-            foreach (var (text, priority) in Compose(batch))
             {
-                try { await Task.Run(() => voice.Play(text, priority, _config), stop); }
+                if (_arbiter.Add(new SpeechArbiter.Item(item.Text, item.Priority, item.Kind, DateTime.UtcNow), _playingPriority))
+                    VoiceOutput.Stop();
+                _speechSignal.Release();
+            }
+    }
+
+    private async Task SpeakLoop(CancellationToken stop)
+    {
+        var voice = new VoiceOutput(_logger);
+        while (!stop.IsCancellationRequested)
+        {
+            await _speechSignal.WaitAsync(TimeSpan.FromSeconds(1), stop);
+            if (!_config.Voice)
+                continue;
+            foreach (var (text, priority) in _arbiter.Take(DateTime.UtcNow, InCombat))
+            {
+                try
+                {
+                    var wav = await Task.Run(() => voice.Render(text, priority, _config), stop);
+                    if (wav is null) continue;
+                    _playingPriority = priority;
+                    await Task.Run(() => voice.PlayWav(wav), stop);
+                }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogWarning(ex, "Speech failed");
+                }
+                finally
+                {
+                    _playingPriority = -1;
                 }
             }
         }
     }
 
-    /// <summary>
-    /// Urgent lines are spoken one by one (up to three); a pile of lesser alerts
-    /// becomes one short summary sentence, so the computer never rambles.
-    /// Test phrases ("say") are always spoken individually.
-    /// </summary>
-    internal static List<(string Text, int Priority)> Compose(List<(string Text, int Priority, string Kind)> batch)
-    {
-        var lines = new List<(string, int)>();
-        lines.AddRange(batch.Where(b => b.Kind == "say").Select(b => (b.Text, b.Priority)));
-        var alerts = batch.Where(b => b.Kind != "say").ToList();
-        var urgent = alerts.Where(b => b.Priority >= 2).ToList();
-        lines.AddRange(urgent.Take(3).Select(u => (u.Text, u.Priority)));
-        var rest = alerts.Where(b => b.Priority < 2).Concat(urgent.Skip(3)).ToList();
-        if (rest.Count <= 2)
-            lines.AddRange(rest.Select(r => (r.Text, r.Priority)));
-        else
-        {
-            var parts = rest.GroupBy(r => r.Kind).Select(g => g.Count() == 1 ? g.First().Text.TrimEnd('.')
-                : $"{g.Count()} {Plural(g.Key)}").ToList();
-            lines.Add((string.Join(". ", parts) + ".", rest.Max(r => r.Priority)));
-        }
-        return lines;
-    }
-
-    private static string Plural(string kind) => kind switch
-    {
-        "kill" => "kills nearby",
-        "intel" => "intel reports",
-        "market" => "market alerts",
-        "industry" => "industry jobs ready",
-        _ => "alerts"
-    };
+    /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
+    private bool InCombat => DateTime.UtcNow - _lastCombat < TimeSpan.FromSeconds(30);
+    private DateTime _lastCombat = DateTime.MinValue;
 
     /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
     public static List<string> WindowsVoiceNames()

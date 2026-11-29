@@ -1,8 +1,64 @@
 namespace EveBoardComputer.Computer;
 
 /// <summary>Board computer settings, saved to computer.json in the data folder.</summary>
+/// <summary>How one alert type behaves (see <see cref="ComputerConfig.Events"/>).</summary>
+public sealed class EventRule
+{
+    /// <summary>Off: the alert is not raised at all.</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>Raised and logged, but never spoken.</summary>
+    public bool Speak { get; set; } = true;
+    /// <summary>Override: 0 info (briefings only), 1 notable, 2 urgent (interrupts).</summary>
+    public int? Priority { get; set; }
+
+    /// <summary>Alert types the board computer raises, with a plain-language label.</summary>
+    public static readonly (string Kind, string Label)[] Kinds =
+    [
+        ("combat", "Tackle and combat warnings"),
+        ("kill", "Kills near me"),
+        ("intel", "Intel channel reports"),
+        ("system", "Jump reports"),
+        ("notification", "Wars, attacks and important notifications"),
+        ("session", "Session reports (ISK/hour, damage)"),
+        ("briefing", "Undock briefing"),
+        ("skills", "Skill queue"),
+        ("industry", "Industry jobs"),
+        ("market", "Market orders"),
+        ("planets", "Planetary extractors"),
+        ("status", "Board computer status")
+    ];
+
+    /// <summary>Modes offered for each type, in display order.</summary>
+    public static readonly string[] Modes = ["normal", "urgent", "notable", "briefing", "silent", "off"];
+
+    public static EventRule? FromMode(string mode) => mode.Trim().ToLowerInvariant() switch
+    {
+        "normal" or "default" => null,
+        "urgent" => new EventRule { Priority = 2 },
+        "notable" => new EventRule { Priority = 1 },
+        "briefing" or "info" => new EventRule { Priority = 0 },
+        "silent" or "log" => new EventRule { Speak = false },
+        "off" => new EventRule { Enabled = false },
+        _ => throw new ArgumentException($"Unknown mode '{mode}'. Use: {string.Join(", ", Modes)}.")
+    };
+
+    public static string ModeOf(EventRule? rule) => rule switch
+    {
+        null => "normal",
+        { Enabled: false } => "off",
+        { Speak: false } => "silent",
+        { Priority: 2 } => "urgent",
+        { Priority: 1 } => "notable",
+        { Priority: 0 } => "briefing",
+        _ => "normal"
+    };
+}
+
 public sealed class ComputerConfig
 {
+    /// <summary>Alert type (kill, intel, combat, system, skills, industry, notification, market, planets, status) → rule.</summary>
+    public Dictionary<string, EventRule> Events { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; } = true;
     /// <summary>-10 (slow) … 10 (fast).</summary>
