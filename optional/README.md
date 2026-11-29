@@ -9,7 +9,7 @@ Two kinds of things live here:
 | Folder | What | Why it is here |
 |---|---|---|
 | `crosscheck/` | Scripts that compare the fitting engine with Pyfa (GPL) and refine (AGPL) | Bulky developer tooling with third-party licences; not needed to run the app |
-| `modules/` | Optional modules the app can load at runtime | Experimental or **grey-area** features that the released app deliberately does not do |
+| `modules/` | The template for optional modules the app can load at runtime | Shows how a module plugs in; nothing grey-area lives in this public repository |
 
 ## The line
 
@@ -19,9 +19,11 @@ key press, and public community data. It never automates input, never reads game
 watches the game window.
 
 A module marked **grey area** goes past that line (for example, reading part of the screen
-continuously). Building and enabling one is **your own decision and your own risk under CCP's
-EULA**. Such modules must still never send input to the client, never read game memory, never
-modify the client, and only ever *inform* the pilot.
+continuously). Such modules are **not published here**: they live in a separate private
+repository, so the public project, its releases and its CCP developer application stay on the
+clean side. Building and enabling one is your own decision and risk under CCP's EULA, and even
+those must never send input to the client, never read game memory, never modify the client,
+and only ever *inform* the pilot.
 
 ## How modules work
 
@@ -40,4 +42,3 @@ modify the client, and only ever *inform* the pilot.
 | Module | Status | Grey area |
 |---|---|---|
 | `modules/example` | Template: announces itself once | no |
-| `modules/hud-reader` | Planned: shield/armor/hull/capacitor from the HUD, about once a second | **yes** |
