@@ -36,13 +36,14 @@
 <template id="pair-tpl">
   <section class="pair card">
     <img src="/icon.svg" alt="" class="pair-logo">
-    <h1>Pair this device</h1>
-    <p class="dim">Scan or enter the code from Settings → Phone on your PC.</p>
+    <h1>Pair device</h1>
+    <div class="dim">PC → Settings → Phone</div>
     <form id="pair-form" class="row">
-      <input id="pair-code" autocomplete="one-time-code" placeholder="Pairing code" required>
+      <input id="pair-pin" aria-label="PIN" placeholder="4-digit PIN" inputmode="numeric"
+        maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" required>
       <button class="btn primary">Pair</button>
     </form>
-    <p id="pair-msg" class="bad"></p>
+    <div id="pair-msg" class="bad" role="status"></div>
   </section>
 </template>
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -5,58 +6,64 @@ using System.Text.Json;
 namespace EveBoardComputer.WebUi;
 
 /// <summary>
-/// Who may use the web control center. The pairing code is shown in the tray window, is valid for
-/// 15 minutes after it was issued, and is only used once per device to obtain a session: a random
-/// per-device secret kept in an HTTP-only cookie. Only session hashes are stored, so devices can
-/// be signed out one by one, and a sniffed cookie never reveals the pairing code.
+/// The tray issues a 15-minute PIN for one device. Pairing gives the device a random session
+/// secret kept in an HTTP-only cookie. Only session hashes are stored, so devices can be signed
+/// out one by one.
 /// </summary>
 public static class WebUiAccess
 {
-    public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan PinLifetime = TimeSpan.FromMinutes(15);
+    private const int MaxWrongAttempts = 5;
 
     public sealed record Session(string Hash, string Device, DateTime Created, DateTime LastSeen);
+    private sealed record PairingPin(string Value, TimeProvider Clock, long IssuedAt, int WrongAttempts);
 
     private static readonly object Gate = new();
+    private static PairingPin? _pin;
     private static List<Session>? _sessions;
     private static readonly Dictionary<string, CancellationTokenSource> StreamRevocations = new();
 
-    public static string CodePath => Path.Combine(DataPaths.Root, "webui-token.txt");
     public static string SessionsPath => Path.Combine(DataPaths.Root, "webui-sessions.json");
 
-    /// <summary>A fresh pairing code (the tray shows it; older codes stop working).</summary>
-    public static string NewCode()
+    /// <summary>Issue a fresh four-digit PIN, replacing the outstanding PIN.</summary>
+    internal static string NewPin(TimeProvider? clock = null)
     {
-        var code = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        Directory.CreateDirectory(DataPaths.Root);
-        File.WriteAllText(CodePath, code);
-        return code;
-    }
-
-    /// <summary>The current pairing code if it is still within its lifetime.</summary>
-    public static string? CurrentCode()
-    {
-        try
+        clock ??= TimeProvider.System;
+        lock (Gate)
         {
-            if (!File.Exists(CodePath) || DateTime.UtcNow - File.GetLastWriteTimeUtc(CodePath) > CodeLifetime) return null;
-            return File.ReadAllText(CodePath).Trim() is { Length: >= 12 } c ? c : null;
+            string value;
+            do { value = RandomNumberGenerator.GetInt32(10_000).ToString("D4", CultureInfo.InvariantCulture); }
+            while (value == _pin?.Value);
+            _pin = new PairingPin(value, clock, clock.GetTimestamp(), 0);
+            return value;
         }
-        catch (IOException) { return null; }
     }
 
     internal static bool SameSecret(string a, string b) => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
     private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 
-    /// <summary>Pairing: a valid code gives a new session secret for this device, and the code is used up.</summary>
-    public static string? Pair(string code, string device)
+    /// <summary>A PIN is consumed by a successful pairing, five wrong guesses, or expiry.</summary>
+    public static string? Pair(string pin, string device)
     {
         lock (Gate)
         {
-            if (CurrentCode() is not { } current || !SameSecret(code.Trim(), current)) return null;
-            File.Delete(CodePath); // one device per code
+            if (_pin is not { } current) return null;
+            if (current.Clock.GetElapsedTime(current.IssuedAt) >= PinLifetime)
+            {
+                _pin = null;
+                return null;
+            }
+            if (pin.Length != 4 || !SameSecret(pin, current.Value))
+            {
+                var attempts = current.WrongAttempts + 1;
+                _pin = attempts >= MaxWrongAttempts ? null : current with { WrongAttempts = attempts };
+                return null;
+            }
             var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
             var session = new Session(Hash(secret), device.Length > 80 ? device[..80] : device, DateTime.UtcNow, DateTime.UtcNow);
             Save([.. Load(), session]);
+            _pin = null;
             return secret;
         }
     }

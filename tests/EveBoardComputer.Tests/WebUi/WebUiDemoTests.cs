@@ -38,9 +38,10 @@ public sealed class WebUiDemoTests
     }
 
     [Fact]
-    public void Shots_CoverTheDefaultPagesAndSettings()
+    public void Shots_CoverTheDefaultPagesSettingsAndPairing()
     {
-        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts", "web-settings"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts", "web-settings", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal("web-pair", Assert.Single(WebUiDemo.Shots, s => s.Pairing).Name);
         Assert.All(WebUiDemo.Shots, s => Assert.DoesNotContain(' ', s.Hash));
         Assert.True(WebUiDemo.Width < 500, "a phone-sized frame (headless Chrome's own windows are wider)");
     }

@@ -42,8 +42,8 @@ public sealed class WebUiServerTests : IDisposable
         await app.StartAsync(stop.Token);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
-        var first = WebUiAccess.Pair(WebUiAccess.NewCode(), "First")!;
-        var second = WebUiAccess.Pair(WebUiAccess.NewCode(), "Second")!;
+        var first = WebUiAccess.Pair(WebUiAccess.NewPin(), "First")!;
+        var second = WebUiAccess.Pair(WebUiAccess.NewPin(), "Second")!;
         using var firstResponse = await Connect(client, first, stop.Token);
         using var secondResponse = await Connect(client, second, stop.Token);
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
@@ -81,7 +81,7 @@ public sealed class WebUiServerTests : IDisposable
         var server = new WebUiServer(computer, services, NullLogger<WebUiServer>.Instance);
         await using var app = CreateStreamApp(server);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var session = WebUiAccess.Pair(WebUiAccess.NewCode(), "Phone")!;
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
         FeedFight();
         await app.StartAsync(stop.Token);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };

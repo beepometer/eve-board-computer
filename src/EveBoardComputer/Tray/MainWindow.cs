@@ -6,6 +6,7 @@ using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
+using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Tray;
 
@@ -636,6 +637,9 @@ internal sealed class MainWindow : Form
 
     private void AddDashboardSettings(FlowLayoutPanel page, ComputerConfig c)
     {
+        IReadOnlyList<(string Url, string Kind)> addresses = !c.WebUi ? [] : _computer.IsDemo
+            ? [("http://192.168.1.4:8790", "local network"), ("http://100.64.0.10:8790", "Tailscale")]
+            : WebUiServer.Addresses(c.WebUiPort);
         page.Controls.Add(Toggle("Enable phone dashboard", c.WebUi, v => { Set(x => x.WebUi = v); ShowSetting("Phone"); }));
         page.Controls.Add(Action(_phoneAdvanced ? "Hide advanced" : "Advanced", () =>
         {
@@ -649,52 +653,31 @@ internal sealed class MainWindow : Form
             {
                 if (Set(x => x.WebUiPort = (int)port.Value)) ShowSetting("Phone");
             })));
-            if (c.WebUi)
-                foreach (var (url, kind) in EveBoardComputer.WebUi.WebUiServer.Addresses(c.WebUiPort))
-                    page.Controls.Add(Row(Theme.Label($"{url} · {kind}").Also(l => l.Margin = new Padding(0, 6, 8, 0)),
-                        Action("Copy", () => { Clipboard.SetText(url); Toast("Copied."); })));
+            foreach (var (url, kind) in addresses)
+                page.Controls.Add(Row(Theme.Label($"{url} · {kind}").Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+                    Action("Copy", () => { Clipboard.SetText(url); Toast("Copied."); })));
         }
         if (!c.WebUi)
         {
             page.Controls.Add(P("If Windows asks, allow Private networks only."));
             return;
         }
-        if (!_computer.Summary.Active)
+        if (!_computer.IsDemo && !_computer.Summary.Active)
         {
             page.Controls.Add(P("Pair devices from the active instance."));
             return;
         }
 
-        var addresses = EveBoardComputer.WebUi.WebUiServer.Addresses(c.WebUiPort);
-        // Each visit to this page shows a fresh code, valid for 15 minutes and for one device
-        var token = EveBoardComputer.WebUi.WebUiAccess.NewCode();
-        var (here, phone) = PairingLinks(c.WebUiPort, token, addresses);
-        if (phone is not null)
-        {
-            try
-            {
-                using var qr = new QRCoder.QRCodeGenerator();
-                var png = new QRCoder.PngByteQRCode(qr.CreateQrCode(phone, QRCoder.QRCodeGenerator.ECCLevel.M)).GetGraphic(6, [7, 9, 13], [217, 226, 236]);
-                using var stream = new MemoryStream(png);
-                using var image = Image.FromStream(stream);
-                var preview = new Bitmap(image);
-                var picture = new PictureBox { Image = preview, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(190, 190), Margin = new Padding(0, 8, 0, 4) };
-                picture.Disposed += (_, _) => preview.Dispose();
-                page.Controls.Add(picture);
-                page.Controls.Add(P("Scan to pair."));
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
-                page.Controls.Add(P("Open the address and enter the pairing code."));
-            }
-        }
-        else page.Controls.Add(P("No LAN address. Pair on this PC."));
-        page.Controls.Add(Row(Theme.Label($"Pairing code  {token} · 15 min · one device", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
-            Action("New code", () => ShowSetting("Phone")),
+        var pin = _computer.IsDemo ? "0427" : WebUiAccess.NewPin();
+        var (here, phone) = PairingLinks(c.WebUiPort, pin, addresses);
+        if (phone.Length > 0)
+            page.Controls.Add(Row(phone.Select(link => PairingQr(link.Url, link.Label)).ToArray()));
+        page.Controls.Add(Row(Theme.Label($"PIN  {pin}", Theme.Heading, Theme.Text).Also(l => l.Margin = new Padding(0, 7, 12, 0)),
+            Action("New PIN", () => ShowSetting("Phone")),
             Action("Open here", () => LaunchDashboard(here))));
 
         // Paired devices, each signed out on its own
-        var sessions = EveBoardComputer.WebUi.WebUiAccess.Sessions();
+        var sessions = _computer.IsDemo ? [] : WebUiAccess.Sessions();
         page.Controls.Add(H("Paired devices"));
         if (sessions.Count == 0)
             page.Controls.Add(P("No paired devices."));
@@ -702,10 +685,26 @@ internal sealed class MainWindow : Form
         {
             var hash = sdev.Hash;
             page.Controls.Add(Row(Theme.Label($"{sdev.Device} · Last seen {sdev.LastSeen.ToLocalTime():yyyy-MM-dd HH:mm}", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
-                Action("Sign out", () => { EveBoardComputer.WebUi.WebUiAccess.SignOut(hash); ShowSetting("Phone"); })));
+                Action("Sign out", () => { WebUiAccess.SignOut(hash); ShowSetting("Phone"); })));
         }
         if (sessions.Count > 1)
-            page.Controls.Add(Row(Action("Sign out all devices", () => { EveBoardComputer.WebUi.WebUiAccess.SignOutAll(); Toast("All devices signed out."); ShowSetting("Phone"); })));
+            page.Controls.Add(Row(Action("Sign out all devices", () => { WebUiAccess.SignOutAll(); Toast("All devices signed out."); ShowSetting("Phone"); })));
+    }
+
+    private static Control PairingQr(string url, string label)
+    {
+        using var generator = new QRCoder.QRCodeGenerator();
+        using var data = generator.CreateQrCode(url, QRCoder.QRCodeGenerator.ECCLevel.M);
+        using var qr = new QRCoder.PngByteQRCode(data);
+        using var stream = new MemoryStream(qr.GetGraphic(6, [7, 9, 13], [217, 226, 236]));
+        using var image = Image.FromStream(stream);
+        var preview = new Bitmap(image);
+        var picture = new PictureBox { Image = preview, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(168, 168), Margin = new Padding(0, 0, 0, 4) };
+        picture.Disposed += (_, _) => preview.Dispose();
+        var column = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 16, 0) };
+        column.Controls.Add(Theme.Label(label, Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 0, 0, 4)));
+        column.Controls.Add(picture);
+        return column;
     }
 
     private Control HuePage()
@@ -891,10 +890,12 @@ internal sealed class MainWindow : Form
         _ => voice
     };
 
-    internal static (Uri Here, string? Phone) PairingLinks(int port, string token, IReadOnlyList<(string Url, string Kind)> addresses)
+    internal static (Uri Here, (string Url, string Label)[] Phone) PairingLinks(int port, string pin, IReadOnlyList<(string Url, string Kind)> addresses)
     {
-        var fragment = $"pair={Uri.EscapeDataString(token)}";
-        return (DashboardAddress(port, fragment), addresses.Count == 0 ? null : $"{addresses[0].Url}/#{fragment}");
+        var fragment = $"pair={pin}";
+        var phone = addresses.OrderBy(a => a.Kind != "Tailscale").DistinctBy(a => a.Kind)
+            .Select(a => (Url: $"{a.Url}/#{fragment}", Label: a.Kind == "Tailscale" ? "Tailscale" : "LAN")).ToArray();
+        return (DashboardAddress(port, fragment), phone);
     }
 
     private static Uri DashboardAddress(int port, string fragment)

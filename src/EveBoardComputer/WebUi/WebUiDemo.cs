@@ -33,7 +33,7 @@ internal static class WebUiDemo
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
 
     /// <param name="Hash">The page and its deep-link arguments (see app.js hashArgs).</param>
-    internal sealed record Shot(string Name, string Hash);
+    internal sealed record Shot(string Name, string Hash, bool Pairing = false);
 
     internal static readonly Shot[] Shots =
     [
@@ -43,6 +43,7 @@ internal static class WebUiDemo
         new("web-intel", "intel"),
         new("web-contracts", "contracts?want="),
         new("web-settings", "settings"),
+        new("web-pair", "now", Pairing: true),
     ];
 
     internal static JsonNode LoadDemo()
@@ -53,7 +54,7 @@ internal static class WebUiDemo
     }
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
-    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo)
+    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false)
     {
         IResult Demo(string key) => Results.Text(demo[key]!.ToJsonString(), "application/json");
         var json = WebUiEndpoints.Json;
@@ -65,7 +66,7 @@ internal static class WebUiDemo
             return Results.Json(snapshot, json);
         }
 
-        app.MapGet("/api/status", () => Results.Json(WebUiEndpoints.StatusForPage(computer), json));
+        app.MapGet("/api/status", () => pairing ? Results.Unauthorized() : Results.Json(WebUiEndpoints.StatusForPage(computer), json));
         app.MapGet("/api/alerts", (int? count) => Results.Json(computer.Recent(Math.Clamp(count ?? 100, 1, 500)), json));
         app.MapGet("/api/config", () => Demo("config"));
         app.MapPost("/api/config", () => Demo("config"));
@@ -117,7 +118,7 @@ internal static class WebUiDemo
         WebUiServer.MapPage(app);
     }
 
-    private static WebApplication Start(IServiceProvider services)
+    private static WebApplication Start(IServiceProvider services, bool pairing = false)
     {
         var computer = services.GetRequiredService<BoardComputer>();
         computer.UseDemoData();
@@ -125,7 +126,7 @@ internal static class WebUiDemo
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
         var app = builder.Build();
-        Map(app, computer, LoadDemo());
+        Map(app, computer, LoadDemo(), pairing);
         app.StartAsync().GetAwaiter().GetResult();
         return app;
     }
@@ -150,25 +151,28 @@ internal static class WebUiDemo
             return 2;
         }
         Directory.CreateDirectory(dir);
-        var app = Start(services);
         var failed = 0;
-        try
+        foreach (var group in Shots.GroupBy(shot => shot.Pairing))
         {
-            var origin = app.Urls.First().TrimEnd('/');
-            foreach (var shot in Shots)
+            var app = Start(services, group.Key);
+            try
             {
-                var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
-                File.Delete(file);
-                Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}", file);
-                var ok = File.Exists(file) && CropToPhone(file);
-                if (!ok) failed++;
-                Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
+                var origin = app.Urls.First().TrimEnd('/');
+                foreach (var shot in group)
+                {
+                    var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
+                    File.Delete(file);
+                    Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}", file);
+                    var ok = File.Exists(file) && CropToPhone(file);
+                    if (!ok) failed++;
+                    Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
+                }
             }
-        }
-        finally
-        {
-            app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            finally
+            {
+                app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
         }
         return failed == 0 ? 0 : 1;
     }

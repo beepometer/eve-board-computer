@@ -46,21 +46,35 @@ public sealed class MainWindowTests
     [Fact]
     public void PhonePairing_HasALocalLinkWithoutLanAddresses()
     {
-        var (here, phone) = MainWindow.PairingLinks(8790, "one device", []);
+        var (here, phone) = MainWindow.PairingLinks(8790, "0427", []);
 
-        Assert.Equal("http://localhost:8790/#pair=one%20device", here.AbsoluteUri);
-        Assert.Null(phone);
+        Assert.Equal("http://localhost:8790/#pair=0427", here.AbsoluteUri);
+        Assert.Empty(phone);
         Assert.False(MainWindow.CanOpen(here.AbsoluteUri));
         Assert.True(MainWindow.CanOpen("https://zkillboard.com/kill/1/"));
         Assert.True(MainWindow.CanOpen(Path.GetTempPath()));
     }
 
-    [Fact]
-    public void PhonePairing_UsesTheLanAddressForTheQrCode()
+    [Theory]
+    [InlineData("http://192.168.1.4:8790", "local network", "LAN")]
+    [InlineData("http://100.64.0.10:8790", "Tailscale", "Tailscale")]
+    public void PhonePairing_UsesTheAvailableNetwork(string url, string kind, string label)
     {
-        var (here, phone) = MainWindow.PairingLinks(8790, "123456", [("http://192.168.1.4:8790", "local network")]);
+        var (_, phone) = MainWindow.PairingLinks(8790, "0427", [(url, kind)]);
 
-        Assert.Equal("http://localhost:8790/#pair=123456", here.AbsoluteUri);
-        Assert.Equal("http://192.168.1.4:8790/#pair=123456", phone);
+        Assert.Equal(($"{url}/#pair=0427", label), Assert.Single(phone));
+    }
+
+    [Fact]
+    public void PhonePairing_ListsTailscaleBeforeLanRegardlessOfDiscoveryOrder()
+    {
+        var (_, phone) = MainWindow.PairingLinks(8790, "0427",
+        [
+            ("http://192.168.1.4:8790", "local network"),
+            ("http://192.168.1.5:8790", "local network"),
+            ("http://100.64.0.10:8790", "Tailscale"),
+        ]);
+
+        Assert.Equal([("http://100.64.0.10:8790/#pair=0427", "Tailscale"), ("http://192.168.1.4:8790/#pair=0427", "LAN")], phone);
     }
 }
