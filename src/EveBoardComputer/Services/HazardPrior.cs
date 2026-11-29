@@ -28,7 +28,7 @@ public sealed class HazardProfile
     /// <summary>Kills in the heatmap (the raw total over the window).</summary>
     public int Kills { get; set; }
     /// <summary>Smoothed kills per hour, index <see cref="HourOfWeek"/>.</summary>
-    public double[] PerHour { get; set; } = new double[Buckets];
+    public required double[] PerHour { get; set; }
 
     /// <summary>0 = Sunday 00:00-01:00 UTC … 167 = Saturday 23:00-24:00 UTC (zKillboard's day order).</summary>
     public static int HourOfWeek(DateTime utc) => (int)utc.DayOfWeek * 24 + utc.Hour;
@@ -54,31 +54,61 @@ public sealed class HazardProfile
         return null;
     }
 
-    /// <summary>The 168 raw counts of a heatmap: {"0":[24 counts] or {"hour":count}, …, "6":…}; missing days and hours are 0.</summary>
+    internal bool IsValid(long id) => SystemId == id && FetchedAt != default && Kills >= 0
+        && PerHour is { Length: Buckets } && PerHour.All(n => double.IsFinite(n) && n >= 0);
+
+    /// <summary>Read a full dense heatmap or a sparse heatmap with omitted zero buckets.</summary>
     public static double[] Counts(JsonElement activity)
     {
+        if (activity.ValueKind != JsonValueKind.Object) throw new JsonException("Invalid activity heatmap.");
         var counts = new double[Buckets];
-        if (activity.ValueKind != JsonValueKind.Object) return counts;
-        for (var day = 0; day < 7; day++)
+        var seenDays = new HashSet<int>();
+        var denseDays = 0;
+        foreach (var day in activity.EnumerateObject())
         {
-            if (!activity.TryGetProperty(day.ToString(CultureInfo.InvariantCulture), out var d)) continue;
-            if (d.ValueKind == JsonValueKind.Array)
+            if (day.Name is "days" or "max") continue;
+            if (!int.TryParse(day.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var d)
+                || d is < 0 or >= 7 || !seenDays.Add(d))
+                throw new JsonException("Invalid heatmap day.");
+
+            if (day.Value.ValueKind == JsonValueKind.Array && day.Value.GetArrayLength() == 24)
             {
-                var hour = 0;
-                foreach (var v in d.EnumerateArray())
+                denseDays++;
+                var h = 0;
+                foreach (var value in day.Value.EnumerateArray()) counts[d * 24 + h++] = Count(value);
+            }
+            else if (day.Value.ValueKind == JsonValueKind.Object)
+            {
+                var seenHours = new HashSet<int>();
+                foreach (var hour in day.Value.EnumerateObject())
                 {
-                    if (hour >= 24) break;
-                    if (v.TryGetDouble(out var n) && n > 0) counts[day * 24 + hour] = n;
-                    hour++;
+                    if (!int.TryParse(hour.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var h)
+                        || h is < 0 or >= 24 || !seenHours.Add(h))
+                        throw new JsonException("Invalid heatmap hour.");
+                    counts[d * 24 + h] = Count(hour.Value);
                 }
             }
-            else if (d.ValueKind == JsonValueKind.Object)
-                foreach (var p in d.EnumerateObject())
-                    if (int.TryParse(p.Name, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hour) && hour is >= 0 and < 24
-                        && p.Value.TryGetDouble(out var n) && n > 0)
-                        counts[day * 24 + hour] = n;
+            else throw new JsonException("Incomplete heatmap day.");
         }
+
+        if (denseDays != 0)
+        {
+            if (denseDays != 7) throw new JsonException("Incomplete dense heatmap.");
+        }
+        else if (seenDays.Count != 7 &&
+                 (!activity.TryGetProperty("days", out var days) || days.ValueKind != JsonValueKind.Array
+                  || days.GetArrayLength() != 7 || days.EnumerateArray().Any(d => d.ValueKind != JsonValueKind.String)
+                  || !activity.TryGetProperty("max", out var max) || Count(max) != counts.Max()))
+            throw new JsonException("Incomplete sparse heatmap.");
+        if (counts.Sum() > int.MaxValue) throw new JsonException("Heatmap kill total out of range.");
         return counts;
+    }
+
+    private static double Count(JsonElement bucket)
+    {
+        if (bucket.ValueKind != JsonValueKind.Number || !bucket.TryGetDouble(out var n) || !double.IsFinite(n) || n < 0)
+            throw new JsonException("Invalid heatmap count.");
+        return n;
     }
 
     /// <summary>
@@ -102,10 +132,10 @@ public sealed class HazardProfile
         return result;
     }
 
-    /// <summary>A profile from zKillboard's heatmap (null: the system has none, which is a quiet system).</summary>
-    public static HazardProfile FromActivity(long systemId, JsonElement? activity, DateTime fetchedAt)
+    /// <summary>A profile from a valid zKillboard heatmap.</summary>
+    public static HazardProfile FromActivity(long systemId, JsonElement activity, DateTime fetchedAt)
     {
-        var counts = activity is { } a ? Counts(a) : new double[Buckets];
+        var counts = Counts(activity);
         return new HazardProfile { SystemId = systemId, FetchedAt = fetchedAt, Kills = (int)counts.Sum(), PerHour = Smooth(counts) };
     }
 }
@@ -113,13 +143,13 @@ public sealed class HazardProfile
 /// <summary>Where hazard heatmaps come from (zKillboard in the app, a fixture in tests).</summary>
 public interface IHazardSource
 {
-    /// <summary>The system's activity heatmap, or null when it has none. Throws <see cref="ZkillBusyException"/> when told to back off.</summary>
-    Task<JsonElement?> ActivityAsync(long systemId, CancellationToken ct);
+    /// <summary>The system's activity heatmap. Throws <see cref="ZkillBusyException"/> when told to back off.</summary>
+    Task<JsonElement> ActivityAsync(long systemId, CancellationToken ct);
 }
 
 public sealed class ZkillHazardSource(ZkillClient zkill) : IHazardSource
 {
-    public Task<JsonElement?> ActivityAsync(long systemId, CancellationToken ct) => zkill.SystemActivityAsync(systemId, ct);
+    public Task<JsonElement> ActivityAsync(long systemId, CancellationToken ct) => zkill.SystemActivityAsync(systemId, ct);
 }
 
 /// <summary>
@@ -204,6 +234,7 @@ public sealed class HazardPriorStore
     /// <summary>Keep a fresh profile and write the file.</summary>
     public void Put(HazardProfile profile)
     {
+        if (!profile.IsValid(profile.SystemId)) throw new ArgumentException("Invalid hazard profile.", nameof(profile));
         lock (_lock)
         {
             Reload();
@@ -248,7 +279,14 @@ public sealed class HazardPriorStore
 
     private Shape? Read()
     {
-        try { return File.Exists(FilePath) ? JsonSerializer.Deserialize<Shape>(File.ReadAllBytes(FilePath), Json) : null; }
+        try
+        {
+            if (!File.Exists(FilePath) || JsonSerializer.Deserialize<Shape>(File.ReadAllBytes(FilePath), Json) is not { } saved)
+                return null;
+            saved.Systems = (saved.Systems ?? []).Where(kv => kv.Value?.IsValid(kv.Key) == true).ToDictionary();
+            saved.Visits = (saved.Visits ?? []).Where(kv => kv.Value is not null).ToDictionary();
+            return saved;
+        }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
@@ -284,6 +322,8 @@ public sealed class HazardPriorService
     private readonly HazardPriorStore _store;
     private readonly IHazardSource _source;
     private readonly TimeProvider _time;
+    private static readonly TimeSpan InvalidRetry = TimeSpan.FromMinutes(5);
+    private readonly Dictionary<long, DateTime> _invalidUntil = [];
     private readonly Queue<DateTime> _recent = new();
     private readonly SemaphoreSlim _one = new(1, 1);
 
@@ -312,7 +352,7 @@ public sealed class HazardPriorService
 
     /// <summary>
     /// Fetch the profiles these systems lack (or have older than a week), at most <paramref name="max"/>.
-    /// Returns how many were fetched. A busy zKillboard (<see cref="ZkillBusyException"/>) or a network
+    /// Returns how many were fetched. Invalid heatmaps are retried after a delay. A busy zKillboard (<see cref="ZkillBusyException"/>) or a network
     /// error stops the round and is thrown to the caller, which backs off.
     /// </summary>
     public async Task<int> EnsureAsync(IEnumerable<long> systems, int max, CancellationToken ct)
@@ -321,17 +361,27 @@ public sealed class HazardPriorService
         try
         {
             var fetched = 0;
+            var attempts = 0;
+            var started = _time.GetUtcNow().UtcDateTime;
+            foreach (var id in _invalidUntil.Where(kv => kv.Value <= started).Select(kv => kv.Key).ToList())
+                _invalidUntil.Remove(id);
             foreach (var id in systems.Where(id => id > 0).Distinct())
             {
-                if (fetched >= max || Budget <= 0) break;
+                if (attempts >= max || Budget <= 0) break;
                 var now = _time.GetUtcNow().UtcDateTime;
-                if (!_store.NeedsRefresh(id, now)) continue;
+                if (_invalidUntil.ContainsKey(id) || !_store.NeedsRefresh(id, now)) continue;
                 lock (_recent) _recent.Enqueue(now);
-                JsonElement? activity;
-                try { activity = await _source.ActivityAsync(id, ct); }
-                catch (JsonException) { activity = null; } // an unreadable answer: treat as no heatmap, ask again next week
-                _store.Put(HazardProfile.FromActivity(id, activity, now));
-                fetched++;
+                attempts++;
+                try
+                {
+                    var activity = await _source.ActivityAsync(id, ct);
+                    _store.Put(HazardProfile.FromActivity(id, activity, now));
+                    fetched++;
+                }
+                catch (JsonException)
+                {
+                    _invalidUntil[id] = _time.GetUtcNow().UtcDateTime + InvalidRetry;
+                }
             }
             return fetched;
         }

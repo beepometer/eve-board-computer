@@ -79,10 +79,10 @@ public sealed class ZkillClient
     /// <summary>
     /// zKillboard's activity heatmap for one system: kills per day of week (0 = Sunday) and UTC hour
     /// over roughly the last 90 days, as the stats endpoint gives it (days as arrays or as objects
-    /// keyed by hour), or null when it has none. Not cached here: <see cref="HazardPriorStore"/>
+    /// keyed by hour). Not cached here: <see cref="HazardPriorStore"/>
     /// keeps the result for a week. At most one call a second, through the same gate as the others.
     /// </summary>
-    public async Task<JsonElement?> SystemActivityAsync(long systemId, CancellationToken ct)
+    public async Task<JsonElement> SystemActivityAsync(long systemId, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -95,8 +95,9 @@ public sealed class ZkillClient
             ThrowIfBusy(response);
             response.EnsureSuccessStatusCode();
             using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("activity", out var a) && a.ValueKind == JsonValueKind.Object
-                ? a.Clone() : null;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("activity", out var activity))
+                throw new JsonException("Missing zKillboard activity heatmap.");
+            return activity.Clone();
         }
         finally
         {
