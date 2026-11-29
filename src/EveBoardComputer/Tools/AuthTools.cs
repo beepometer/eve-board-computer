@@ -41,11 +41,13 @@ public static class AuthTools
         => ToolRunner.RunAsync<object>(() =>
         {
             var requested = sso.Options.RequestedScopes;
+            var logins = sso.ReadLogins();
             return Task.FromResult<object?>(new
             {
                 configured = sso.Configured,
                 callback_url = sso.Options.CallbackUrl,
-                characters = sso.Characters.Select(c => new
+                token_store_recovery = logins.Recovery,
+                characters = logins.Characters.Select(c => new
                 {
                     name = c.Name,
                     character_id = c.CharacterId,

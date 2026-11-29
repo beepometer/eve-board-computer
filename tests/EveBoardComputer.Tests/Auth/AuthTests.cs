@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
@@ -115,15 +116,7 @@ public sealed class AuthTests : IDisposable
         var replacement = original with { GrantId = Guid.NewGuid() };
         if (signInAgain) second.Upsert(replacement);
         else Assert.True(second.Remove(1));
-        response.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(new
-            {
-                access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = "CHARACTER:EVE:1", name = "Pilot", scp = "publicData" }),
-                refresh_token = "late-rotation",
-                expires_in = 1200
-            }))
-        });
+        response.SetResult(TokenResponse("late-rotation"));
 
         await Assert.ThrowsAsync<SsoException>(() => pending);
         if (signInAgain)
@@ -140,6 +133,47 @@ public sealed class AuthTests : IDisposable
             Assert.Equal(1, requestCount);
         }
     }
+
+    [Theory]
+    [InlineData(false, "Windows could not decrypt")]
+    [InlineData(true, "login file is invalid")]
+    public async Task FreshSignInPreservesUnreadableTokenFile(bool decryptable, string recovery)
+    {
+        Directory.CreateDirectory(_dir);
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var malformed = Encoding.UTF8.GetBytes("{not a token store}");
+        var raw = decryptable
+            ? ProtectedData.Protect(malformed, Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1"), DataProtectionScope.CurrentUser)
+            : malformed;
+        File.WriteAllBytes(store.FilePath, raw);
+
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh"))));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        Assert.Empty(sso.Characters);
+        using var status = JsonDocument.Parse(await AuthTools.Status(sso));
+        Assert.Contains(recovery, status.RootElement.GetProperty("token_store_recovery").GetString());
+        Assert.Equal(raw, File.ReadAllBytes(store.FilePath));
+
+        var fresh = await sso.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
+
+        var backup = Assert.Single(Directory.GetFiles(_dir, "tokens.bin.unreadable-*"));
+        Assert.Equal(raw, File.ReadAllBytes(backup));
+        var restarted = new TokenStore(options);
+        Assert.Null(restarted.Read().Recovery);
+        Assert.Equal(fresh.GrantId, Assert.Single(restarted.Load()).GrantId);
+        Assert.Equal("fresh", Assert.Single(sso.Characters).RefreshToken);
+    }
+
+    private static HttpResponseMessage TokenResponse(string refreshToken) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = "CHARACTER:EVE:1", name = "Pilot", scp = "publicData" }),
+            refresh_token = refreshToken,
+            expires_in = 1200
+        }))
+    };
 
     private sealed class TokenHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {

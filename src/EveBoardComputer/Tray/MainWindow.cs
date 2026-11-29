@@ -510,10 +510,12 @@ internal sealed class MainWindow : Form
     {
         var page = Page();
         page.Controls.Add(H("Characters"));
-        var chars = Characters();
-        if (chars.Count == 0)
-            page.Controls.Add(P("No character yet. Log in with your EVE account: your browser opens CCP's login page, you pick a character and approve. " +
-                                "Your login stays on this PC, encrypted for your Windows account."));
+        var logins = _computer.IsDemo ? null : _sso.ReadLogins();
+        IReadOnlyList<StoredCharacter> chars = logins?.Characters ?? Characters();
+        if (logins?.Recovery is { } recovery)
+            page.Controls.Add(P(recovery));
+        else if (chars.Count == 0)
+            page.Controls.Add(P("No characters signed in."));
         foreach (var ch in chars)
         {
             var follow = _computer.Config.Character is null && chars.Count == 1 || string.Equals(_computer.Config.Character, ch.Name, StringComparison.OrdinalIgnoreCase);

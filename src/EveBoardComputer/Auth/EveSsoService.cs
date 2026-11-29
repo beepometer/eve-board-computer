@@ -117,7 +117,9 @@ public sealed class EveSsoService
 
     public SsoOptions Options => _options;
 
-    public IReadOnlyList<StoredCharacter> Characters => _store.Load();
+    public IReadOnlyList<StoredCharacter> Characters => ReadLogins().Characters;
+
+    internal TokenStore.Snapshot ReadLogins() => _store.Read();
 
     // ---- login ----
 
@@ -224,18 +226,16 @@ public sealed class EveSsoService
 
                 try
                 {
-                    var tokens = await RequestTokenAsync(new Dictionary<string, string>
-                    {
-                        ["grant_type"] = "authorization_code",
-                        ["code"] = code,
-                        ["client_id"] = _options.ClientId!,
-                        ["code_verifier"] = verifier
-                    }, CancellationToken.None);
-                    var character = SaveLogin(tokens);
+                    var character = await ExchangeCodeAsync(code, verifier, timeout.Token);
                     await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab.");
                     return new LoginResult(true, $"Logged in as {character.Name} ({character.Scopes.Count} scopes).", character);
                 }
-                catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException)
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    return new LoginResult(false, "Sign-in timed out. Start again.", null);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException
+                    or IOException or UnauthorizedAccessException or CryptographicException)
                 {
                     _logger.LogError(ex, "SSO token exchange failed");
                     await Respond(ctx, 500, "Token exchange failed. Try logging in again.");
@@ -295,8 +295,9 @@ public sealed class EveSsoService
                     return new EsiAuth(characterId, cached.Token);
             }
 
-            var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
-                         ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
+            var snapshot = ReadLogins();
+            var stored = snapshot.Characters.FirstOrDefault(c => c.CharacterId == characterId)
+                         ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
             for (var attempt = 0; ; attempt++)
             {
                 TokenResponse tokens;
@@ -356,8 +357,15 @@ public sealed class EveSsoService
             _accessTokens.Remove(characterId);
     }
 
-    private StoredCharacter SaveLogin(TokenResponse tokens)
+    internal async Task<StoredCharacter> ExchangeCodeAsync(string code, string verifier, CancellationToken ct)
     {
+        var tokens = await RequestTokenAsync(new Dictionary<string, string>
+        {
+            ["grant_type"] = "authorization_code",
+            ["code"] = code,
+            ["client_id"] = _options.ClientId!,
+            ["code_verifier"] = verifier
+        }, ct);
         var claims = JwtClaims.Parse(tokens.AccessToken, _options.ClientId!);
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
         _store.SaveLogin(character, () => CacheAccess(claims.CharacterId, tokens));
