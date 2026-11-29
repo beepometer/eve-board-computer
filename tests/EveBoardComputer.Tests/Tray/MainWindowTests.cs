@@ -1,4 +1,3 @@
-using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tray;
 
@@ -6,21 +5,6 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
-    [Fact]
-    public void DesktopInterruptionsUseContactTackleAndTheNextGate()
-    {
-        var alert = new Alert(DateTime.UtcNow, 2, "combat", "Example");
-        Assert.True(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.player" }));
-        Assert.True(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.tackle" }));
-        Assert.False(TrayApp.IsDesktopAlert(alert with { RuleId = "fight.leave" }));
-        Assert.False(TrayApp.IsDesktopAlert(alert with { RuleId = "contract.find" }));
-
-        var gate = alert with { RuleId = "route.camp_ahead", Payload = JsonSerializer.SerializeToElement(new { jumps = 1 }) };
-        Assert.True(TrayApp.IsDesktopAlert(gate));
-        Assert.False(TrayApp.IsDesktopAlert(gate with { Priority = 1 }));
-        Assert.False(TrayApp.IsDesktopAlert(gate with { Payload = JsonSerializer.SerializeToElement(new { jumps = 2 }) }));
-    }
-
     [Theory]
     [InlineData("contract.first")]
     [InlineData("contract.find")]

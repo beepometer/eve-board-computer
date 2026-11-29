@@ -192,12 +192,15 @@ public sealed class RouteFeature : IBoardFeature
         lock (_routeGate)
             FollowMoves(now, config.Enabled && fix.Sde is not null);
         if (!config.Enabled || fix.Sde is not { } sde) return;
-        if (Watch.Current is not { Following: true } || !config.Killfeed) return;
+        if (Watch.Current is not { Following: true } route || !config.Killfeed) return;
         var legs = Watch.Ahead(3);
         if (legs.Count == 0) return;
 
         var threats = _killfeed.Threats;
         var camps = threats.Camps(now);
+        foreach (var camp in camps.Where(c => c.SystemId == fix.SystemId))
+            if (DepartureLeg(camp, route, sde) is { } departure && NextGateDelivery(camp, departure, sde, fix) is { } warning)
+                WarnCamp(camp, departure, sde, warning);
         var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
         foreach (var leg in legs)
         {
@@ -209,7 +212,7 @@ public sealed class RouteFeature : IBoardFeature
 
             var legCamps = camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && OnPath(c.GateId)).ToList();
             foreach (var camp in legCamps)
-                WarnCamp(camp, leg, sde);
+                WarnCamp(camp, leg, sde, NextGateDelivery(camp, leg, sde, fix));
 
             var gateKills = kills.Where(k => k.SystemId == leg.System && !k.Pod && k.GateId is { } g && OnPath(g))
                 .GroupBy(k => k.GateId!.Value);
@@ -251,24 +254,54 @@ public sealed class RouteFeature : IBoardFeature
             if (Watch.Current is not { Following: true } route || route.Here != fix.SystemId || fix.Sde is not { } sde
                 || !sde.GateDestinations.TryGetValue(camp.GateId, out var to))
                 return false;
-            var leg = Watch.Ahead(3).Find(l => l.System == camp.SystemId && (to == l.Prev || to == l.Next));
-            return leg is not null && WarnCamp(camp, leg, sde);
+            var leg = DepartureLeg(camp, route, sde) ?? Watch.Ahead(3).Find(l => l.System == camp.SystemId && (to == l.Prev || to == l.Next));
+            if (leg is null) return false;
+            var delivery = NextGateDelivery(camp, leg, sde, fix);
+            return (leg.Jumps > 0 || delivery is not null) && WarnCamp(camp, leg, sde, delivery);
         }
     }
 
-    private bool WarnCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde)
+    private static RouteWatch.Leg? DepartureLeg(ThreatField.Camp camp, RouteWatch.State route, SdeLite sde)
+        => route.JumpsLeft > 0 && camp.SystemId == route.Here && sde.GateDestinations.TryGetValue(camp.GateId, out var to)
+            && to == route.Systems[route.Index + 1] ? new(0, 0, route.Here, to) : null;
+
+    private AlertDelivery? NextGateDelivery(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, PilotFix fix)
+    {
+        var now = Now;
+        var end = camp.LastKill.AddMinutes(5);
+        if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || fix.Who is not { } pilot
+            || Watch.Current is not { Following: true, JumpsLeft: > 0 } route || route.Here != fix.SystemId)
+            return null;
+
+        var next = route.Systems[route.Index + 1];
+        var side = GateSide(sde, leg, camp.GateId);
+        if (!(leg.Jumps == 0 && leg.System == fix.SystemId && leg.Next == next && side == "exit"
+            || leg.Jumps == 1 && leg.System == next && leg.Prev == fix.SystemId && side == "arrival"))
+            return null;
+
+        var smartbombs = camp.Smartbombs && _killfeed.Threats.Recent(now.AddMinutes(-5)).Any(k =>
+            k.GateId == camp.GateId && k.Time <= now && k.Attackers.Any(a => a.Smartbomb));
+        var place = $"{_killfeed.GateName(camp.GateId)} · {sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString()}";
+        var expires = now.AddSeconds(30);
+        return new($"gate:{pilot.CharacterId}:{camp.GateId}", smartbombs ? 2 : 1,
+            smartbombs ? "Smartbombs at gate" : "Likely gate camp", pilot.CharacterId, pilot.Name, place,
+            camp.LastKill, end < expires ? end : expires, end, AwayAlerts.Gate, FromSystem: fix.SystemId, NextSystem: next);
+    }
+
+    private bool WarnCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde, AlertDelivery? delivery)
     {
         var gate = _killfeed.GateName(camp.GateId);
         var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
         var side = GateSide(sde, leg, camp.GateId);
-        var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
-        var stage = leg.Jumps == 1 ? "next" : "ahead";
+        var ahead = leg.Jumps switch { 0 => "before the jump", 1 => "one jump ahead", 2 => "two jumps ahead", _ => "three jumps ahead" };
+        var stage = leg.Jumps <= 1 ? "next" : "ahead";
+        var warning = delivery?.Stage == 2 ? "Smartbombs" : camp.Probability >= 0.7 ? "Camp likely" : "Possible camp";
         return _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
-            $"Camp likely on {gate} in {system}, {ahead} ahead on your route ({camp.Probability:P0}, your {side} gate): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
-            $"Camp likely on {gate} in {system}, {ahead} ahead.",
+            $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
+            $"{warning} on {gate} in {system}, {ahead}.",
             key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
             facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                 new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
-                    smartbombs = camp.Smartbombs, route = Watch.Current?.Source })) is not null;
+                    smartbombs = camp.Smartbombs, route = Watch.Current?.Source }), delivery: delivery) is not null;
     }
 }

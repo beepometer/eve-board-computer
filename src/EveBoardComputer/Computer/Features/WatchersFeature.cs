@@ -159,21 +159,21 @@ public sealed class WatchersFeature : IBoardFeature
         // Skill queue
         var queueRead = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop);
         var queue = queueRead ?? [];
-        var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
+        var timed = queue.Where(q => q.FinishDate is not null).ToList();
+        var queuePartial = timed.Count > 0 && timed.Count != queue.Count;
+        var end = queuePartial ? null : timed.Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
         if (Now - _queueWarned > TimeSpan.FromHours(12))
         {
-            if (queue.Count == 0)
+            if (queueRead is { Count: 0 })
             {
                 _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
                 _queueWarned = Now;
             }
-            else if (end is { } e && e < Now.AddHours(24) && e > Now)
-            {
-                _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - Now).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
-                _queueWarned = Now;
-            }
         }
+        if (end is { } e && e <= now.AddHours(24) && e > Now)
+            _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC.",
+                facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }),
+                delivery: DeadlineDelivery(who, "training", "Training ends", e, now));
 
         // Industry jobs finished
         var jobsRead = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop);
@@ -185,7 +185,7 @@ public sealed class WatchersFeature : IBoardFeature
                     facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
 
         var deadlines = new List<Deadline>();
-        if (queueRead is not null)
+        if (queueRead is not null && !queuePartial)
         {
             if (queue.Count == 0) deadlines.Add(new("queue_empty", null));
             else if (end is null) deadlines.Add(new("training_paused", null));
@@ -196,7 +196,7 @@ public sealed class WatchersFeature : IBoardFeature
         if (ready > 0) deadlines.Add(new("jobs_ready", null, ready));
         if (activeJobs.Where(j => j.EndDate > now).MinBy(j => j.EndDate) is { } next)
             deadlines.Add(new("job_due", next.EndDate));
-        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || jobsRead is null);
+        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || queuePartial || jobsRead is null);
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
         List<NotificationRow> notes = [];
@@ -250,13 +250,17 @@ public sealed class WatchersFeature : IBoardFeature
                     {
                         extractors.Add(new("extractor", exp));
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
-                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
-                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
+                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }),
+                            delivery: DeadlineDelivery(who, $"extractor:{pin.PinId}", "Extractor expires", exp, now, Name(p.PlanetId)));
                     }
             }
             _extractors = new DeadlineCheck(who.CharacterId, now, extractors);
         }
     }
+
+    private static AlertDelivery DeadlineDelivery(StoredCharacter who, string key, string title, DateTime due, DateTime observed, string? place = null)
+        => new($"deadline:{who.CharacterId}:{key}:{due.Ticks}", 1, title, who.CharacterId, who.Name,
+            place, observed, due, due, AwayAlerts.Deadlines, Deadline: due);
 
     private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");
 }

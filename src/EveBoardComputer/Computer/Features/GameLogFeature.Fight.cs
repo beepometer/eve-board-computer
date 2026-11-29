@@ -98,7 +98,7 @@ public sealed partial class GameLogFeature
     }
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>
-    internal void HandleCombat(string line)
+    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null)
     {
         if (!_duelHooked)
         {
@@ -106,10 +106,19 @@ public sealed partial class GameLogFeature
             _duelHooked = true;
             _ = _npcs.Ready(ScheduleCatalog);
         }
+        var fix = _pilot.Now;
         List<FightState.Call> calls;
+        DateTime? started;
         lock (_fight)
+        {
             calls = _fight.Feed(line, Now);
-        RaiseFightCalls(calls);
+            started = _fight.Started;
+        }
+        var pilot = fix.Who is { } who && who.CharacterId == logPilot
+            && session?.State != PilotSession.Where.Docked ? who : null;
+        var place = session?.System ?? fix.SystemName;
+        var system = place is not null && fix.Sde?.SystemByName.TryGetValue(place, out var id) == true ? id : fix.SystemId;
+        RaiseFightCalls(calls, pilot, started, system, place);
     }
 
     /// <summary>Advice the throttle held back (see <see cref="FightState.Tick"/>).</summary>
@@ -121,11 +130,28 @@ public sealed partial class GameLogFeature
         RaiseFightCalls(calls);
     }
 
-    private void RaiseFightCalls(List<FightState.Call> calls)
+    private void RaiseFightCalls(List<FightState.Call> calls, Auth.StoredCharacter? pilot = null, DateTime? started = null,
+        long system = 0, string? place = null)
     {
         foreach (var c in calls)
+        {
+            AlertDelivery? delivery = null;
+            if (c.Cue is { } cue && pilot is not null && started is { } fight && _pilot.Now.Who?.CharacterId == pilot.CharacterId)
+            {
+                var (stage, title) = cue.Kind switch
+                {
+                    "scram" => (3, "Scram attempt"),
+                    "point" => (2, "Warp disruption attempt"),
+                    _ => (1, "Player contact")
+                };
+                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage, title, pilot.CharacterId, pilot.Name,
+                    place, cue.At, cue.Expires, cue.At.AddHours(24), cue.Player && stage > 1 ? AwayAlerts.Tackle : AwayAlerts.None,
+                    FromSystem: system, Source: cue.Ship is null ? cue.Source : $"{cue.Source} · {cue.Ship}");
+            }
             _alerts.Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
-                facts: new AlertFacts(c.Rule, Subject: c.Speech, Payload: new { why = c.Why }));
+                facts: new AlertFacts(c.Rule, SystemId: system == 0 ? null : system, Subject: c.Speech, Payload: new { why = c.Why }),
+                delivery: delivery);
+        }
     }
 
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>

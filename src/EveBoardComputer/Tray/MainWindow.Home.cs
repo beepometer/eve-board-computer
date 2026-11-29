@@ -118,15 +118,10 @@ internal sealed partial class MainWindow
             _refreshPage += () =>
             {
                 var alert = TopWarning(pilot);
-                cue.Text = alert switch
-                {
-                    { RuleId: "route.camp_ahead" or "threat.camp", Subject: { } gate } => $"Likely camp · {gate}",
-                    { RuleId: "fight.player" } => "Player contact",
-                    { RuleId: "fight.tackle" } => "Warp tackle attempt",
-                    _ => "No active warning"
-                };
+                var delivery = alert?.Delivery;
+                cue.Text = delivery?.Title ?? "No active warning";
                 cue.ForeColor = alert is null ? Theme.Dim : Theme.Warn;
-                evidence.Text = alert is null ? "" : WarningEvidence(alert);
+                evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, Age(delivery.Observed) }.OfType<string>());
                 evidence.Visible = warningAction.Visible = alert is not null;
             };
         }
@@ -218,41 +213,15 @@ internal sealed partial class MainWindow
     }
 
     private Alert? TopWarning(StoredCharacter pilot)
-    {
-        if (_computer.IsDemo) return DemoCamp();
-        var fix = _computer.ForCharacter(null, value => value);
-        if (fix.Who?.CharacterId != pilot.CharacterId || !fix.Online) return null;
-        var ahead = _computer.Feature<RouteFeature>()?.Watch.Ahead(1).FirstOrDefault()?.System;
-        var now = DateTime.UtcNow;
-        return _computer.Recent(80, now.AddMinutes(-10))
-            .Where(a => a.Priority >= 2 && (a.RuleId switch
-            {
-                "fight.player" or "fight.tackle" => a.Time >= now.AddSeconds(-20),
-                "route.camp_ahead" => ahead is not null && a.SystemId == ahead,
-                "threat.camp" => a.SystemId == fix.SystemId,
-                _ => false
-            }))
-            .OrderByDescending(a => a.RuleId is "fight.player" or "fight.tackle")
-            .ThenByDescending(a => a.Time)
-            .FirstOrDefault();
-    }
+        => _computer.IsDemo ? DemoCamp() : _computer.LiveAlert is { Delivery: { } cue } alert && cue.PilotId == pilot.CharacterId ? alert : null;
 
-    private static Alert DemoCamp() => new(DateTime.UtcNow.AddMinutes(-2), 2, "intel",
-        "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead", SystemId: 30002537, Subject: "Amamake gate",
-        Payload: JsonSerializer.SerializeToElement(new { kills = 3, jumps = 1 }));
-
-    private string WarningEvidence(Alert alert)
+    private static Alert DemoCamp()
     {
-        var age = Age(alert.Time);
-        if (alert.RuleId is "route.camp_ahead" or "threat.camp"
-            && alert.Payload is { ValueKind: JsonValueKind.Object } fields
-            && fields.TryGetProperty("kills", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var kills))
-        {
-            var system = _computer.IsDemo ? "Auga" : alert.SystemId is { } id
-                ? _computer.ForCharacter(null, pilot => pilot.Sde?.Systems.GetValueOrDefault(id)?.Name) : null;
-            if (system is not null) return $"{system} · {kills} {(kills == 1 ? "ship loss" : "ship losses")} · {age}";
-        }
-        return $"{alert.Subject ?? alert.Text} · {age}";
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        return new(at, 2, "intel", "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead",
+            SystemId: 30002537, Subject: "Amamake gate",
+            Delivery: new("demo-camp", 1, "Likely gate camp", 1, "Demo Pilot", "Amamake gate · Auga",
+                at, at.AddMinutes(3), at.AddMinutes(5)));
     }
 
     internal static string Age(DateTime time)
@@ -421,8 +390,13 @@ internal sealed partial class MainWindow
                     _ => char.ToUpperInvariant(alert.Kind[0]) + alert.Kind[1..]
                 };
                 var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
-                card.Controls.Add(Caption($"{label}  ·  {alert.Time.ToLocalTime():MMM d, HH:mm}", color: color));
-                card.Controls.Add(Caption(alert.Text, color: Theme.Text));
+                var delivery = _inboxEvent is not null ? alert.Delivery : null;
+                var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
+                card.Controls.Add(Caption($"{delivery?.Title ?? label}  ·  {when.ToLocalTime():MMM d, HH:mm}", color: color));
+                if (delivery is not null)
+                    card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
+                if (delivery?.Deadline is null)
+                    card.Controls.Add(Caption(alert.Text, color: Theme.Text));
                 if (AlertActionFor(alert) is { } action)
                     card.Controls.Add(Action(action.Label, () => OpenAlert(alert)));
                 if (alert.RuleId == "debrief.fight")

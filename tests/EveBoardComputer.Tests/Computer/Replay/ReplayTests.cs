@@ -22,12 +22,12 @@ public sealed class ReplayTests(ITestOutputHelper output)
         SystemReports = false, // the system report asks ESI and zKillboard: not part of a replay
         Watchers = false,
         Voice = true,
-        SpeakPriority = 1,
     };
 
     private static ReplayEngine Evening(ComputerConfig config, TimeSpan? feedDelay = null)
     {
         var replay = new ReplayEngine(Start, config);
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
         replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
         replay.Pilot.SetOnline(true);
         // What the fitting engine would have said about the flown Rifter
@@ -83,9 +83,9 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void UrgentOnlySpeech_DeliversPlanExitDuringCombatBeforeWarp()
+    public void CombatEstimates_AreLoggedWithoutSpeech()
     {
-        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true, SpeakPriority = 2 });
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true });
         replay.GameLog.Fight.Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 0, 0, 5);
         var arbiter = new SpeechArbiter();
         var spoken = new List<string>();
@@ -103,7 +103,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
             spoken.AddRange(arbiter.Take(at.AddMilliseconds(100), inCombat: true).Select(item => item.Text));
         }
 
-        Assert.Equal(new[] { "Losing. Plan exit.", "Warp out now." }, spoken);
+        Assert.Empty(spoken);
+        Assert.Contains(replay.Alerts.All, a => a.RuleId == "fight.leave");
     }
 
     [Fact]
@@ -131,7 +132,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
             (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
             (At(21, 6, 32), 2, "fight.leave", "Leave now"),
-            (At(21, 6, 32), 2, "fight.tackle", "Warp scrambled by Hostile Pilot (Sabre)."),
+            (At(21, 6, 32), 2, "fight.tackle", "Scram attempt from Hostile Pilot (Sabre)."),
             (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
@@ -158,10 +159,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
         Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
 
-        // Spoken: everything notable or urgent, the info items only logged
-        Assert.Equal(alerts.Where(a => a.Priority >= 1).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
-        Assert.All(alerts, a => Assert.Equal(a.Priority >= 1, a.Spoken));
-        Assert.Contains(replay.Speech.All, s => s is { Kind: "intel", Priority: 2, Text: "Intel. Tama, in your system." });
+        Assert.Equal(["fight.player", "fight.tackle"], alerts.Where(a => a.Spoken).Select(a => a.RuleId));
+        Assert.Equal(alerts.Where(a => a.Spoken).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
 
         // The pilot followed the game log into Nourvukaiken, with the near systems counted from there
         Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.Now.SystemId);

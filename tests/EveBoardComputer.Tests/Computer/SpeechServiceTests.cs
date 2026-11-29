@@ -64,7 +64,6 @@ public sealed class SpeechServiceTests
         Assert.False(settings.Current.Chimes);
         Assert.False(settings.Current.DuckEve);
         Assert.False(settings.Current.VoiceCommands);
-        Assert.Equal(2, settings.Current.SpeakPriority);
         settings.Update(c => c.VoiceEngine = "piper");
         var options = new ComputerOptions { Host = host };
         var speech = new SpeechService(settings, options, NullLogger<SpeechService>.Instance);

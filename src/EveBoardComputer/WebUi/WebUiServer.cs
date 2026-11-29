@@ -48,6 +48,9 @@ public sealed class WebUiServer : BackgroundService
         return fresh;
     }
 
+    internal static string EventOrigin(int port) =>
+        Addresses(port).OrderByDescending(a => a.Kind == "Tailscale").FirstOrDefault().Url ?? $"http://127.0.0.1:{port}";
+
     private static List<(string Url, string Kind)> ScanAddresses(int port)
     {
         var list = new List<(string, string)>();

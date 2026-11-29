@@ -46,12 +46,13 @@ public sealed partial class FightState
 
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
-    internal sealed record CombatCue(string Kind, string Source, string? Ship, DateTime At, DateTime Expires);
+    internal sealed record CombatCue(string Kind, string Source, string? Ship, DateTime At, DateTime Expires, bool Player);
     internal sealed record MissionTrigger(string Mission, string Trigger);
     public sealed record Call(int Priority, string Text, string Speech, string Why)
     {
         /// <summary>Which rule made the call ("fight.tackle", "fight.kill_order", "fight.range"…), for the event journal.</summary>
         public string Rule { get; init; } = "fight.call";
+        internal CombatCue? Cue { get; init; }
     }
 
     public enum Verdict { Idle, Holding, Thinning, Leave, Tackled, Unknown }
@@ -71,27 +72,10 @@ public sealed partial class FightState
     private readonly Dictionary<string, Attacker> _attackers = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Kind, string Source), DateTime> _tackle = [];
     private readonly List<double> _lagSeconds = [];
-    private CombatCue? _playerContact;
-    private DateTime _cueSince;
-
     [MethodImpl(MethodImplOptions.Synchronized)]
-    internal void ClearLiveCue(DateTime since) => _cueSince = since;
-
-    [MethodImpl(MethodImplOptions.Synchronized)]
-    internal (CombatCue? Cue, MissionTrigger? Mission) Live(DateTime now)
-    {
-        var tackle = TacklesOn(now).Where(t => t.Kind is "scram" or "point" && Current(t.LastSeen))
-            .OrderByDescending(t => t.Kind == "scram").ThenByDescending(t => t.LastSeen).FirstOrDefault();
-        var cue = tackle is { } t
-            ? new CombatCue(t.Kind, t.Source, _attackers.GetValueOrDefault(t.Source)?.Ship, t.LastSeen, t.LastSeen + TackleHold)
-            : _playerContact is { } p && Current(p.At) && now < p.Expires ? p : null;
-        var mission = MissionTitle is { } title && _mission is { } waves && _missionWave < waves.Count
-            && !string.IsNullOrWhiteSpace(waves[_missionWave].TriggerName)
-            ? new MissionTrigger(title, waves[_missionWave].TriggerName!) : null;
-        return (cue, mission);
-
-        bool Current(DateTime at) => at >= _cueSince && at <= now;
-    }
+    internal MissionTrigger? LiveMission() => MissionTitle is { } title && _mission is { } waves && _missionWave < waves.Count
+        && !string.IsNullOrWhiteSpace(waves[_missionWave].TriggerName)
+        ? new MissionTrigger(title, waves[_missionWave].TriggerName!) : null;
 
     // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
     private DateTime? _anchorTime;
@@ -215,9 +199,13 @@ public sealed partial class FightState
             _tackle[(kind, who)] = time;
             calls.AddRange(Saw(who, ship, player, 0, time, miss: false, counts: false));
             if (fresh && kind is "scram" or "point")
-                calls.Add(new Call(2, $"{(kind == "scram" ? "Warp scrambled" : "Warp disrupted")} by {who}{(ship is null ? "" : $" ({ship})")}.",
-                    kind == "scram" ? $"Scrambled. {Short(who)}." : $"Pointed. {Short(who)}. Propulsion still works.",
-                    $"The combat log shows a {(kind == "scram" ? "warp scramble" : "warp disruption")} attempt from {who}.") { Rule = "fight.tackle" });
+                calls.Add(new Call(2, $"{(kind == "scram" ? "Scram" : "Warp disruption")} attempt from {who}{(ship is null ? "" : $" ({ship})")}.",
+                    $"{(kind == "scram" ? "Scram" : "Warp disruption")} attempt. {Short(who)}.",
+                    "Warp tackle attempt recorded in the combat log.")
+                {
+                    Rule = "fight.tackle",
+                    Cue = new(kind, who, ship, time, time + TackleHold, player)
+                });
         }
         else if (Neut().Match(text) is { Success: true } n && _attackers.ContainsKey(Who(n.Groups[2].Value).Name))
         {
@@ -324,7 +312,6 @@ public sealed partial class FightState
     private void StartFight(DateTime time)
     {
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
-        _playerContact = null;
         Started = time;
         _verdict = _pending = Verdict.Idle;
         _tackledLosingSaid = false;
@@ -369,13 +356,15 @@ public sealed partial class FightState
             Damage = a.Damage + amount, LastHit = time, Ship = a.Ship ?? ship,
             Hits = a.Hits + (counts && !miss ? 1 : 0), Misses = a.Misses + (miss ? 1 : 0)
         };
-        if (player && counts && (_playerContact is null || time >= _playerContact.At))
-            _playerContact = new CombatCue("contact", who, ship, time, time + ContactHold);
         if (isNew && player)
             PlayerSeen?.Invoke(who, ship);
         if (isNew && player)
             yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
-                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.") { Rule = "fight.player" };
+                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.")
+            {
+                Rule = "fight.player",
+                Cue = counts ? new("contact", who, ship, time, time + ContactHold, true) : null
+            };
     }
 
     private void Trim(DateTime time)

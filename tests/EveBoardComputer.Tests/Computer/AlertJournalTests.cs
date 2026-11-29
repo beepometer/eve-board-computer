@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Computer;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -43,11 +44,12 @@ public sealed class AlertJournalTests : IDisposable
         Assert.Equal("Kill in your system, Amamake.", root.GetProperty("speech").GetString());
         Assert.Equal(6, root.GetProperty("payload").GetProperty("attackers").GetInt32());
         Assert.False(root.TryGetProperty("confidence", out _)); // nulls are left out
-        Assert.True(root.GetProperty("spoken").GetBoolean());
+        Assert.False(root.GetProperty("spoken").GetBoolean());
     }
 
     private sealed class RecordingSpeech : ISpeechOutput
     {
+        public bool AlertsMuted { get; set; }
         public List<SpeechArbiter.Item> Items { get; } = [];
 
         public void Enqueue(SpeechArbiter.Item item) => Items.Add(item);
@@ -64,21 +66,21 @@ public sealed class AlertJournalTests : IDisposable
         var speech = new RecordingSpeech();
         var bus = new AlertBus(settings, options, speech, journal, [new AlertTextLog(options)]);
         var live = new List<Alert>();
-        var push = new List<(Alert, string)>();
-        var lights = new List<(Alert, string)>();
+        var push = new List<Alert>();
+        var interruptions = new List<Alert>();
         bus.Raised += _ => throw new InvalidOperationException();
         bus.Raised += live.Add;
-        bus.Urgent += (_, _) => throw new InvalidOperationException();
-        bus.Urgent += (alert, key) => push.Add((alert, key));
-        bus.Urgent += (alert, key) => lights.Add((alert, key));
+        bus.Interrupt += _ => throw new InvalidOperationException();
+        bus.Interrupt += interruptions.Add;
+        bus.OfferPush += push.Add;
 
-        var raised = bus.Raise(2, "kill", "Gate camp", key: "gate");
+        var raised = bus.Raise(2, "intel", "Gate camp", key: "gate", delivery: Gate());
 
         Assert.NotNull(raised);
         Assert.Single(File.ReadAllLines(journal.Path!));
         Assert.Equal(raised, Assert.Single(live));
-        Assert.Equal((raised, "gate"), Assert.Single(push));
-        Assert.Equal((raised, "gate"), Assert.Single(lights));
+        Assert.Equal(raised, Assert.Single(push));
+        Assert.Equal(raised, Assert.Single(interruptions));
         Assert.Equal("Gate camp", Assert.Single(speech.Items).Text);
     }
 
@@ -95,16 +97,16 @@ public sealed class AlertJournalTests : IDisposable
     [Fact]
     public void NoSpeech_LeavesTheJournalAndUrgentDeliveryIntact()
     {
-        var config = new ComputerConfig { Voice = true, SpeakPriority = 2 };
+        var config = new ComputerConfig { Voice = true };
         config.Events["combat"] = new EventRule { Speak = false };
         var bus = Bus(out var journal, config);
         var visual = new List<Alert>();
         var urgent = new List<Alert>();
         bus.Raised += visual.Add;
-        bus.Urgent += (alert, _) => urgent.Add(alert);
+        bus.Interrupt += alert => urgent.Add(alert);
 
         var info = Assert.IsType<Alert>(bus.Raise(0, "system", "Jumped to Hek."));
-        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled.", delivery: Gate()));
 
         Assert.False(info.Spoken);
         Assert.False(fight.Spoken);
@@ -119,13 +121,60 @@ public sealed class AlertJournalTests : IDisposable
         var bus = Bus(out var journal);
         Alert? visual = null, urgent = null;
         bus.Raised += alert => visual = alert;
-        bus.Urgent += (alert, _) => urgent = alert;
+        bus.Interrupt += alert => urgent = alert;
 
-        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled.", delivery: Gate()));
         Assert.False(fight.Spoken);
         Assert.Equal(fight, Assert.Single(journal.Recent(10)));
         Assert.Equal(fight, visual);
         Assert.Equal(fight, urgent);
+    }
+
+    private static AlertDelivery Gate()
+    {
+        var now = DateTime.UtcNow;
+        return new("gate", 1, "Likely gate camp", 1, "Demo Pilot", "Osoggur", now, now.AddSeconds(30),
+            now.AddMinutes(5), AwayAlerts.Gate, FromSystem: 2, NextSystem: 3);
+    }
+
+    [Fact]
+    public void IncidentsRepeatOnlyOnEscalationAndMuteKeepsTheJournal()
+    {
+        using var settings = new SettingsStore(null);
+        settings.Freeze(new ComputerConfig { Voice = true });
+        var speech = new RecordingSpeech();
+        var at = DateTime.UtcNow;
+        var clock = new FakeTimeProvider(at);
+        var journal = new AlertJournal(_folder);
+        var bus = new AlertBus(settings, new ComputerOptions { DataPath = _folder }, speech, journal, [], clock);
+        var interruptions = new List<Alert>();
+        var offers = new List<Alert>();
+        bus.Interrupt += interruptions.Add;
+        bus.OfferPush += offers.Add;
+        var gate = Gate() with { Observed = at, Expires = at.AddSeconds(30), IncidentUntil = at.AddMinutes(5) };
+        var camp = Assert.IsType<Alert>(bus.Raise(2, "intel", "Gate camp", key: "gate", delivery: gate));
+        Assert.Equal(camp, bus.Live);
+        Assert.Null(bus.Raise(2, "intel", "Gate camp", key: "gate", delivery: gate));
+        var escalated = Assert.IsType<Alert>(bus.Raise(2, "intel", "Smartbombs", key: "gate", delivery: gate with { Stage = 2 }));
+        Assert.NotEqual(camp.Id, escalated.Id);
+        Assert.Equal(escalated, bus.Live);
+        Assert.Equal(escalated.Id, new AlertJournal(_folder).Find(escalated.Id!.Value)?.Id);
+
+        speech.AlertsMuted = true;
+        bus.ClearLive();
+        var muted = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackle", delivery: gate with { Incident = "tackle", Away = AwayAlerts.Tackle }));
+        speech.AlertsMuted = false;
+        Assert.Null(bus.Live);
+        Assert.False(muted.Spoken);
+        Assert.Equal([camp, escalated], interruptions);
+        Assert.Equal(interruptions, offers);
+        Assert.Equal(2, speech.Items.Count);
+        Assert.Equal([camp, escalated, muted], journal.Recent(10));
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var stale = Assert.IsType<Alert>(bus.Raise(2, "combat", "Late log", delivery: gate with { Incident = "late" }));
+        Assert.Null(stale.Delivery);
+        Assert.False(stale.Spoken);
     }
 
     [Fact]

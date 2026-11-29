@@ -323,7 +323,6 @@ internal sealed partial class MainWindow : Form
         _notice.Visible = !string.IsNullOrEmpty(text);
     }
 
-    internal event Action<string>? LoginFinished;
     private Task? _signIn;
 
     private Task LoginAsync()
@@ -356,11 +355,7 @@ internal sealed partial class MainWindow : Form
                 message = ex.Message;
             }
 
-            if (IsDisposed)
-            {
-                LoginFinished?.Invoke(success ? $"Connected · {message}" : message);
-                return;
-            }
+            if (IsDisposed) return;
             if (success)
             {
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();

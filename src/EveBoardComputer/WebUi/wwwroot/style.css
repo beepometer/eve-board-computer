@@ -92,6 +92,13 @@ main {
 .cue.contact { background: #28231e; border-color: #66533c; border-inline-start-color: var(--amber); }
 .cue.contact h2 { color: var(--amber); }
 .cue-source { font-size: 1.3rem; }
+.cue-link { display: block; color: var(--text); text-decoration: none; }
+.cue-link .row > span { color: var(--amber); font-size: 1.4rem; line-height: 1; }
+.cue-sticky { position: sticky; z-index: 1; top: calc(65px + env(safe-area-inset-top)); margin-bottom: 10px; }
+.cue-sticky .cue { padding-block: 8px; }
+.cue-sticky .cue h2 { margin-bottom: 3px; }
+.cue-sticky .cue-source { font-size: 1.05rem; }
+.event-detail { margin-top: 8px; }
 .watch-link { color: var(--text); text-decoration: none; min-height: 44px; align-items: center; }
 .watch-link > span { color: var(--mint); font-size: 1.4rem; }
 .route { display: flex; flex-wrap: wrap; gap: 2px 8px; list-style: none; padding: 0; margin: 4px 0; color: var(--muted); font-size: .83rem; }

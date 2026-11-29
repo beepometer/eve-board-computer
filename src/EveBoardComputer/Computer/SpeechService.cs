@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using EveBoardComputer.Setup;
 using Microsoft.Extensions.Logging;
@@ -17,10 +18,13 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
 
     private readonly object _audio = new();
     private AudioSession? _session;
-    private readonly Dictionary<string, DateTime> _ambientSent = [];
+    private readonly object _pushLock = new();
+    private readonly HashSet<string> _sending = [];
+    private Dictionary<string, DateTime>? _sentDeadlines;
     private long _lastCombatTicks = DateTime.MinValue.Ticks;
     private long _mutedUntilTicks;
     private long _alertsMutedUntilTicks;
+    private long _deliverySinceTicks;
     private Ambient? _ambient;
 
     private readonly TimeProvider _time;
@@ -29,18 +33,19 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time = null,
-        DataSetup? setup = null)
+        DataSetup? setup = null, Ambient? ambient = null)
     {
         _time = time ?? TimeProvider.System;
         _settings = settings;
         _options = options;
         _logger = logger;
         _setup = setup;
+        _ambient = ambient;
     }
 
     public string Name => "speech";
 
-    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
+    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
 
     /// <summary>Queue a line (the arbiter decides when, and drops it once stale).</summary>
     public void Enqueue(SpeechArbiter.Item item)
@@ -65,6 +70,11 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
 
     internal bool IsMuted => Now.Ticks < Interlocked.Read(ref _mutedUntilTicks) || AlertsMutedUntil is not null;
 
+    bool ISpeechOutput.AlertsMuted => AlertsMutedUntil is not null;
+
+    internal bool CanInterrupt(Alert alert) => AlertsMutedUntil is null && alert.Time.Ticks >= Interlocked.Read(ref _deliverySinceTicks)
+        && alert.Delivery is { Live: true } delivery && delivery.Fresh(Now);
+
     internal DateTime? AlertsMutedUntil
     {
         get
@@ -78,12 +88,21 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         lock (_audio)
         {
-            Interlocked.Exchange(ref _alertsMutedUntilTicks, (Now + duration).Ticks);
+            var until = (Now + duration).Ticks;
+            Interlocked.Exchange(ref _alertsMutedUntilTicks, until);
+            Interlocked.Exchange(ref _deliverySinceTicks, until);
             ClearPlayback();
         }
     }
 
-    internal void ResumeAlerts() => Interlocked.Exchange(ref _alertsMutedUntilTicks, 0);
+    internal void ResumeAlerts()
+    {
+        lock (_audio)
+        {
+            Interlocked.Exchange(ref _deliverySinceTicks, Now.Ticks);
+            Interlocked.Exchange(ref _alertsMutedUntilTicks, 0);
+        }
+    }
 
     internal void MuteFor(TimeSpan duration)
     {
@@ -118,37 +137,83 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
     private bool InCombat => Now - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
 
-    /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
-    public Task BeyondSpeakersAsync(string kind, string text, string key)
+    internal async Task PushAlertAsync(Alert alert, string origin, CancellationToken stop, Func<bool>? away = null)
     {
-        if (AlertsMutedUntil is not null) return Task.CompletedTask;
-        lock (_ambientSent)
-        {
-            if (_ambientSent.TryGetValue(key, out var last) && Now - last < TimeSpan.FromSeconds(30)) return Task.CompletedTask;
-            _ambientSent[key] = Now;
-        }
         var c = _settings.Current;
-        var push = c.PushUrl is { Length: > 0 } url
-            ? DeliverAsync("push", async () =>
+        if (alert.Delivery is not { Away: not AwayAlerts.None } delivery || alert.Id is null || !c.Enabled
+            || (c.PushEvents & delivery.Away) == 0 || c.PushUrl is not { } url || AlertsMutedUntil is not null
+            || !delivery.Fresh(Now) || (delivery.Live && !CanInterrupt(alert))
+            || (delivery.Deadline is null && string.IsNullOrWhiteSpace(delivery.Place))
+            || !(away ?? global::EveBoardComputer.Computer.Ambient.IsAway)())
+            return;
+
+        var deadline = delivery.Deadline;
+        lock (_pushLock)
+        {
+            if (deadline is not null)
             {
-                if (c.PushIdleMinutes > 0 && Ambient.Idle() < TimeSpan.FromMinutes(c.PushIdleMinutes))
-                    return true;
-                return await Ambient.PushAsync(url, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
-            })
-            : Task.CompletedTask;
-        var lights = c.HueBridge is { Length: > 0 } bridge && c.HueKey is { Length: > 0 } keyValue
-            ? DeliverAsync("Hue", () => Ambient.HueFlashAsync(bridge, keyValue, c.HueGroup, CancellationToken.None))
-            : Task.CompletedTask;
-        return Task.WhenAll(push, lights);
+                _sentDeadlines ??= ReadSentDeadlines();
+                foreach (var expired in _sentDeadlines.Where(kv => kv.Value <= Now).Select(kv => kv.Key).ToList())
+                    _sentDeadlines.Remove(expired);
+                if (_sentDeadlines.ContainsKey(delivery.Incident) || !_sending.Add(delivery.Incident)) return;
+            }
+        }
+
+        try
+        {
+            if (AlertsMutedUntil is not null || !delivery.Fresh(Now)) return;
+            var when = deadline is { } due ? $"{due:MMM d, HH:mm} UTC" : $"{delivery.Observed:HH:mm:ss} UTC";
+            var text = string.Join(" · ", new[] { delivery.Pilot, delivery.Place, when }.OfType<string>());
+            if (delivery.Source is { } source) text += $"\n{source}";
+            var sent = await Ambient.PushAsync(url, delivery.Title, text, delivery.Live, stop, origin + alert.EventPath);
+            if (sent && deadline is { } until)
+                lock (_pushLock)
+                {
+                    _sentDeadlines![delivery.Incident] = until;
+                    SaveSentDeadlines();
+                }
+        }
+        finally
+        {
+            if (deadline is not null)
+                lock (_pushLock) _sending.Remove(delivery.Incident);
+        }
     }
 
-    private async Task DeliverAsync(string destination, Func<Task<bool>> send)
+    private string SentDeadlinesPath => Path.Combine(_options.Folder, "pushed-deadlines.json");
+
+    private Dictionary<string, DateTime> ReadSentDeadlines()
+    {
+        try { return JsonSerializer.Deserialize<Dictionary<string, DateTime>>(File.ReadAllText(SentDeadlinesPath)) ?? []; }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning(ex, "Could not read sent deadlines");
+            return [];
+        }
+    }
+
+    private void SaveSentDeadlines()
     {
         try
         {
-            if (!await send()) _logger.LogWarning("Urgent alert delivery to {Destination} failed", destination);
+            Directory.CreateDirectory(_options.Folder);
+            var temp = SentDeadlinesPath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(_sentDeadlines));
+            File.Move(temp, SentDeadlinesPath, overwrite: true);
         }
-        catch (Exception ex) { _logger.LogWarning(ex, "Urgent alert delivery to {Destination} failed", destination); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not save sent deadlines");
+        }
+    }
+
+    internal async Task FlashAlertAsync(Alert alert, CancellationToken stop)
+    {
+        var c = _settings.Current;
+        if (CanInterrupt(alert) && c.HueBridge is { Length: > 0 } bridge && c.HueKey is { Length: > 0 } key)
+            await Ambient.HueFlashAsync(bridge, key, c.HueGroup, stop);
     }
 
     /// <summary>

@@ -11,7 +11,7 @@ internal static partial class WebUiEndpoints
         var summary = computer.Summary;
         var config = computer.Config;
         var now = computer.UtcNow;
-        var (cue, mission) = computer.Fight.Live(now);
+        var mission = computer.Fight.LiveMission();
         var session = fix.Who is null ? null : computer.Session;
         var coverage = !config.Enabled ? "paused"
             : !config.CombatAlerts ? "off"
@@ -20,9 +20,8 @@ internal static partial class WebUiEndpoints
         {
             summary.Active, summary.Character, summary.Online, summary.System, config.Enabled, At = now,
             Combat = coverage,
-            Cue = summary.Active && config.Enabled && config.CombatAlerts && fix.Who is not null
-                && session?.State != PilotSession.Where.Docked
-                && (summary.Online || session?.InCombat(now) == true) ? cue : null,
+            Cue = summary.Active ? computer.LiveAlert : null,
+            MutedUntil = computer.AlertsMutedUntil,
             Mission = config.Enabled ? mission : null,
             Gate = computer.Feature<RouteFeature>()?.PhoneNextGate()
         };
@@ -34,5 +33,7 @@ internal static partial class WebUiEndpoints
         app.MapGet("/api/intel", () => Results.Json(IntelForPage(computer), Json));
         app.MapGet("/api/inbox", () => Results.Json(InboxForPage(computer), Json));
         app.MapGet("/api/history", () => Results.Json(computer.Recent(100), Json));
+        app.MapGet("/api/event/{id:guid}", (Guid id) =>
+            computer.Journal.Find(id) is { } alert ? Results.Json(alert, Json) : Results.NotFound());
     }
 }
