@@ -1,0 +1,404 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using ModelContextProtocol.Server;
+
+namespace EveBoardComputer.Tools;
+
+/// <summary>
+/// In-game actions CCP exposes through ESI: autopilot, opening client
+/// windows, saving fittings, mail, contacts, fleet invites, calendar.
+/// These need the action scopes (re-run eve_auth_login after upgrading)
+/// and the character to be logged in to the game for UI actions.
+/// </summary>
+[McpServerToolType]
+public static class ActionTools
+{
+    private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
+
+    // ---- helpers ----
+
+    private static async Task Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
+        string path, object? body, string scope, CancellationToken ct)
+    {
+        if (!who.Scopes.Contains(scope))
+            throw new ArgumentException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
+        var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+        await me.Client.WriteAsync(method, path, body, auth, ct);
+    }
+
+    /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
+    internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
+        SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
+    {
+        var list = names.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var result = new Dictionary<string, (long, string)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in list)
+            if (long.TryParse(n, out var id))
+                result[n] = (id, "id");
+        var lookup = list.Where(n => !result.ContainsKey(n)).ToList();
+        if (lookup.Count > 0)
+        {
+            var r = await search.ResolveNamesToIdsAsync(lookup, ct);
+            void Take(List<Models.IdNamePair>? pairs, string cat)
+            {
+                foreach (var p in pairs ?? [])
+                    result.TryAdd(p.Name, (p.Id, cat));
+            }
+            // A name can exist in several categories (there is a character called "Jita"):
+            // windows/destinations want places and items first, mail/contacts/fleet want people first
+            if (placesFirst)
+            {
+                Take(r?.Systems, "solar_system");
+                Take(r?.Stations, "station");
+                Take(r?.InventoryTypes, "inventory_type");
+                Take(r?.Regions, "region");
+                Take(r?.Constellations, "constellation");
+                Take(r?.Factions, "faction");
+            }
+            Take(r?.Characters, "character");
+            Take(r?.Corporations, "corporation");
+            Take(r?.Alliances, "alliance");
+            Take(r?.Systems, "solar_system");
+            Take(r?.Stations, "station");
+            Take(r?.InventoryTypes, "inventory_type");
+            Take(r?.Regions, "region");
+            Take(r?.Constellations, "constellation");
+            Take(r?.Factions, "faction");
+            Take(r?.Agents, "agent");
+        }
+        if (sde is not null)
+            foreach (var n in list.Where(n => !result.ContainsKey(n)))
+            {
+                if (sde.SystemByName.TryGetValue(n, out var sid)) result[n] = (sid, "solar_system");
+                else if (new SkillPlanner(sde).FindType(n) is { } t) result[n] = (t.Id, "inventory_type");
+            }
+        return result;
+    }
+
+    private static async Task<SdeLite?> TrySde(SdeService s, CancellationToken ct)
+    {
+        try { return await s.GetAsync(ct); } catch (ArgumentException) { return null; }
+    }
+
+    // ---- autopilot & windows ----
+
+    [McpServerTool(Name = "eve_set_destination"), Description("Set the in-game autopilot destination (or add a waypoint) to a solar system, NPC station or structure, by name or ID. The character must be logged in to the game. Route preference (safest/shortest) is whatever the client's autopilot setting is.")]
+    public static Task<string> SetDestination(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
+        [Description("System or station name, or a structure/station/system ID")] string destination,
+        [Description("Add as a waypoint instead of replacing the route (default false)")] bool addWaypoint = false,
+        [Description("With addWaypoint: put it first instead of last")] bool first = false,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var sde = await TrySde(sdeService, ct);
+            var hit = (await ResolveAsync(search, sde, [destination], ct, placesFirst: true)).Values.FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
+            if (hit.Id == 0)
+                throw new ArgumentException($"Unknown destination '{destination}'.", nameof(destination));
+            var clear = !addWaypoint;
+            await Write(me, sso, who, HttpMethod.Post,
+                $"/ui/autopilot/waypoint?destination_id={hit.Id}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(clear ? "true" : "false")}",
+                null, "esi-ui.write_waypoint.v1", ct);
+            return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name };
+        });
+
+    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
+    public static Task<string> OpenWindow(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
+        [Description("'market', 'info' or 'contract'")] string window,
+        [Description("Item / entity name, or an ID (contract ID for 'contract')")] string target,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var w = window.Trim().ToLowerInvariant();
+            long id;
+            if (w == "contract")
+                id = long.TryParse(target.Trim(), out var cid) ? cid : throw new ArgumentException("contract needs a numeric contract ID.");
+            else
+            {
+                var sde = await TrySde(sdeService, ct);
+                // Market wants items; CCP's info window only opens for characters, corporations and alliances
+                var hits = await ResolveAsync(search, sde, [target], ct, placesFirst: w == "market");
+                var hit = w == "market"
+                    ? hits.Values.FirstOrDefault(v => v.Category is "inventory_type" or "id")
+                    : hits.Values.FirstOrDefault(v => v.Category is "character" or "corporation" or "alliance" or "id");
+                if (hit.Id == 0 && w == "info" && hits.Count > 0)
+                    throw new ArgumentException($"'{target}' is a {hits.Values.First().Category}: the game's API only opens info windows for characters, corporations and alliances.");
+                if (hit.Id == 0 && w == "market" && sde is not null && new SkillPlanner(sde).FindType(target) is { } t)
+                    hit = (t.Id, "inventory_type");
+                id = hit.Id != 0 ? hit.Id : throw new ArgumentException($"Unknown '{target}'.", nameof(target));
+            }
+            var path = w switch
+            {
+                "market" => $"/ui/openwindow/marketdetails?type_id={id}",
+                "info" => $"/ui/openwindow/information?target_id={id}",
+                "contract" => $"/ui/openwindow/contract?contract_id={id}",
+                _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
+            };
+            await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+            return new { opened = w, target, id };
+        });
+
+    // ---- fittings ----
+
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Sections in EFT order: low, mid, high, rigs, subsystems; 'Item xN' lines go to the drone bay (drones) or cargo.")]
+    public static Task<string> SaveFitting(
+        CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService,
+        [Description("EFT fit text")] string eft,
+        [Description("Optional: fitting name (default: the name in the EFT header)")] string? name = null,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var sde = await sdeService.GetAsync(ct);
+            var (shipId, fitName, items, unknown) = EftToFitting(eft, sde);
+            if (unknown.Count > 0)
+                throw new ArgumentException($"Unknown items: {string.Join(", ", unknown)}.");
+            var body = new
+            {
+                name = (name ?? fitName ?? "Fit").Length > 50 ? (name ?? fitName ?? "Fit")[..50] : name ?? fitName ?? "Fit",
+                description = "Saved by your board computer",
+                ship_type_id = shipId,
+                items = items.Select(i => new { type_id = i.TypeId, flag = i.Flag, quantity = i.Quantity }).ToList()
+            };
+            if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
+                throw new ArgumentException("Login lacks esi-fittings.write_fittings.v1. Run eve_auth_login again.");
+            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            var response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
+            return new { saved = body.name, ship = sde.Types.GetValueOrDefault(shipId)?.Name, items = items.Count, response = response.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(response) : (object?)null };
+        });
+
+    internal sealed record FitSlot(long TypeId, string Flag, long Quantity);
+
+    /// <summary>EFT → ESI fitting items with slot flags, by EFT section order.</summary>
+    internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde)
+    {
+        var planner = new SkillPlanner(sde);
+        long? Find(string n) => sde.TypeByName.TryGetValue(n.Trim(), out var id) ? id : planner.FindType(n.Trim())?.Id;
+        bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
+
+        var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
+        var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
+                     ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
+        var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
+        var shipId = Find(parts[0]) ?? throw new ArgumentException($"Unknown ship '{parts[0]}'.");
+        string[] sectionFlags = ["LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot"];
+
+        var items = new List<FitSlot>();
+        var unknown = new List<string>();
+        var section = 0;
+        var slot = 0;
+        var sawItemInSection = false;
+        foreach (var l in lines.SkipWhile(l => l != header).Skip(1))
+        {
+            if (l.Length == 0)
+            {
+                if (sawItemInSection) { section++; slot = 0; sawItemInSection = false; }
+                continue;
+            }
+            sawItemInSection = true;
+            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase)) { slot++; continue; }
+
+            var qty = System.Text.RegularExpressions.Regex.Match(l, @"^(.+?)\s+x(\d+)$");
+            if (qty.Success)
+            {
+                if (Find(qty.Groups[1].Value) is { } bayId)
+                    items.Add(new FitSlot(bayId, IsDrone(bayId) ? "DroneBay" : "Cargo", long.Parse(qty.Groups[2].Value)));
+                else unknown.Add(qty.Groups[1].Value);
+                continue;
+            }
+            var comma = l.IndexOf(", ", StringComparison.Ordinal);
+            var module = (comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[..comma] : l).Replace("/offline", "").Trim();
+            var charge = comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[(comma + 2)..].Trim() : null;
+            if (Find(module) is not { } modId) { unknown.Add(module); continue; }
+            var flag = section < sectionFlags.Length ? $"{sectionFlags[section]}{slot}" : "Cargo";
+            items.Add(new FitSlot(modId, flag, 1));
+            slot++;
+            if (charge is not null)
+            {
+                if (Find(charge) is { } chId) items.Add(new FitSlot(chId, "Cargo", 1));
+                else unknown.Add(charge);
+            }
+        }
+        // Merge cargo duplicates
+        var merged = items.Where(i => i.Flag != "Cargo").Concat(items.Where(i => i.Flag == "Cargo")
+            .GroupBy(i => i.TypeId).Select(g => new FitSlot(g.Key, "Cargo", g.Sum(i => i.Quantity)))).ToList();
+        return (shipId, parts.Length > 1 ? parts[1] : null, merged, unknown);
+    }
+
+    // ---- mail ----
+
+    [McpServerTool(Name = "eve_send_mail"), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
+    public static Task<string> SendMail(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search,
+        [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
+        [Description("Subject (max 1000 chars)")] string subject,
+        [Description("Body text")] string body,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var hits = await ResolveAsync(search, null, names, ct);
+            var missing = names.Where(n => !hits.TryGetValue(n, out var h) || h.Category is not ("character" or "corporation" or "alliance")).ToList();
+            if (missing.Count > 0)
+                throw new ArgumentException($"Not a character/corporation/alliance: {string.Join(", ", missing)}.");
+            var payload = new
+            {
+                approved_cost = 0,
+                subject,
+                body = body.Replace("\n", "<br>"),
+                recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
+            };
+            if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
+                throw new ArgumentException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
+            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
+            return new { sent = true, mail_id = mailId, to = names };
+        });
+
+    // ---- contacts ----
+
+    [McpServerTool(Name = "eve_set_contact"), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
+    public static Task<string> SetContact(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search,
+        [Description("Comma-separated names")] string names,
+        [Description("Standing -10..10 (ignored with remove)")] double standing = -10,
+        [Description("Add to watch list (characters only)")] bool watched = false,
+        [Description("Remove instead of add/update")] bool remove = false,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var hits = await ResolveAsync(search, null, list, ct);
+            var ids = list.Where(n => hits.ContainsKey(n)).Select(n => hits[n].Id).Distinct().ToList();
+            if (ids.Count == 0)
+                throw new ArgumentException("None of those names were found.");
+            if (remove)
+                await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct);
+            else
+            {
+                var s = Math.Clamp(standing, -10, 10).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                // POST adds new contacts; PUT updates existing ones. Try add, then update on conflict.
+                try
+                {
+                    await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
+                }
+                catch (EsiApiException)
+                {
+                    await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
+                }
+            }
+            return new { done = remove ? "removed" : $"standing {standing:0.#}", contacts = list.Where(hits.ContainsKey).ToList(), not_found = list.Where(n => !hits.ContainsKey(n)).ToList() };
+        });
+
+    // ---- fleet ----
+
+    [McpServerTool(Name = "eve_fleet"), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, or 'motd' to set the message of the day (boss/FC only).")]
+    public static Task<string> Fleet(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
+        [Description("'info', 'invite', 'kick' or 'motd'")] string action = "info",
+        [Description("invite/kick: comma-separated pilot names; motd: the text")] string? value = null,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
+                        ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
+            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            switch (action.Trim().ToLowerInvariant())
+            {
+                case "info":
+                {
+                    object? members = null;
+                    try
+                    {
+                        var m = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct) ?? [];
+                        var sde = await TrySde(sdeService, ct);
+                        var names = await search.TryGetNamesAsync(m.Select(x => x.CharacterId), ct);
+                        members = m.Select(x => new
+                        {
+                            pilot = names.GetValueOrDefault(x.CharacterId),
+                            role = x.Role,
+                            ship = sde?.Types.GetValueOrDefault(x.ShipTypeId)?.Name ?? x.ShipTypeId.ToString(),
+                            system = sde?.Systems.GetValueOrDefault(x.SolarSystemId)?.Name ?? x.SolarSystemId.ToString()
+                        }).ToList();
+                    }
+                    catch (EsiApiException) { members = "only the fleet boss can list members"; }
+                    return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
+                }
+                case "invite" or "kick":
+                {
+                    var list = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var hits = await ResolveAsync(search, null, list, ct);
+                    var done = new List<string>();
+                    foreach (var n in list.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
+                    {
+                        if (action.Equals("invite", StringComparison.OrdinalIgnoreCase))
+                            await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, "esi-fleets.write_fleet.v1", ct);
+                        else
+                            await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, "esi-fleets.write_fleet.v1", ct);
+                        done.Add(n);
+                    }
+                    return new { action, done, not_found = list.Except(done).ToList() };
+                }
+                case "motd":
+                    await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd = value ?? "" }, "esi-fleets.write_fleet.v1", ct);
+                    return new { motd = value };
+                default:
+                    throw new ArgumentException("action must be info, invite, kick or motd.", nameof(action));
+            }
+        });
+
+    // ---- calendar ----
+
+    [McpServerTool(Name = "eve_calendar"), Description("Upcoming calendar events (corp ops, alliance fleets), or respond to one: response 'accepted', 'declined' or 'tentative'.")]
+    public static Task<string> Calendar(
+        CharacterDataService me, Auth.EveSsoService sso,
+        [Description("Optional: event ID to respond to")] long? eventId = null,
+        [Description("With eventId: accepted, declined or tentative")] string? response = null,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            if (eventId is { } id)
+            {
+                var r = response?.Trim().ToLowerInvariant();
+                if (r is not ("accepted" or "declined" or "tentative"))
+                    throw new ArgumentException("response must be accepted, declined or tentative.", nameof(response));
+                await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/calendar/{id}", new { response = r }, "esi-calendar.respond_calendar_events.v1", ct);
+                return new { event_id = id, response = r };
+            }
+            return (object?)(await me.GetAsync<JsonElement>(who, "calendar", ct));
+        });
+
+    // ---- models ----
+
+    internal sealed class CharFleet
+    {
+        [JsonPropertyName("fleet_id")] public long FleetId { get; set; }
+        [JsonPropertyName("role")] public string Role { get; set; } = "";
+    }
+
+    internal sealed class FleetMember
+    {
+        [JsonPropertyName("character_id")] public long CharacterId { get; set; }
+        [JsonPropertyName("role")] public string Role { get; set; } = "";
+        [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
+        [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
+    }
+}

@@ -1,0 +1,173 @@
+using System.Text.Json;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+
+namespace EveBoardComputer.Tests.Tools;
+
+public class InfrastructureToolsTests
+{
+    private readonly InfrastructureService _svc;
+    private readonly UniverseService _universe;
+    private readonly SearchService _search;
+    private readonly MockHttpMessageHandler _handler;
+
+    public InfrastructureToolsTests()
+    {
+        var (client, handler) = TestEsiClientFactory.Create();
+        _handler = handler;
+        _svc = new InfrastructureService(client);
+        _universe = new UniverseService(client);
+        _search = new SearchService(client);
+    }
+
+    [Fact]
+    public async Task GetRoute_ReturnsNamedHopsWithSecurityBands()
+    {
+        _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
+        _handler.QueueJsonResponse(new { system_id = 30000142, name = "Jita", security_status = 0.9459 });
+        _handler.QueueJsonResponse(new { system_id = 30002813, name = "Tama", security_status = 0.3 });
+
+        var result = await InfrastructureTools.GetRoute(_svc, _universe, 30000142, 30002813, "secure", "30000144", CancellationToken.None);
+
+        var body = _handler.RequestBodies[0]!;
+        Assert.Contains("\"preference\":\"Safer\"", body);
+        Assert.Contains("\"avoid_systems\":[30000144]", body);
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal(1, doc.RootElement.GetProperty("jumps").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("highsec_systems").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("lowsec_systems").GetInt32());
+        Assert.Equal("Tama", doc.RootElement.GetProperty("route")[1].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task GetRoute_InvalidFlag_IsRejectedWithoutHttpCall()
+    {
+        var result = await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "fastest&x=1", null, CancellationToken.None);
+
+        Assert.StartsWith("Invalid parameter", result);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task GetRoute_WhenFails_ReturnsMessage()
+    {
+        _handler.Queue404();
+
+        var result = await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "shortest", null, CancellationToken.None);
+
+        Assert.StartsWith("Could not calculate route", result);
+    }
+
+    [Theory]
+    [InlineData(1.0, "high")]
+    [InlineData(0.45, "high")]
+    [InlineData(0.44, "low")]
+    [InlineData(0.04, "low")]
+    [InlineData(0.0, "null")]
+    [InlineData(-0.5, "null")]
+    public void SecurityBand_UsesTrueSecurity(double security, string expected)
+        => Assert.Equal(expected, InfrastructureTools.SecurityBand(security));
+
+    [Fact]
+    public async Task GetSovereignty_FiltersBySystemAndNamesOwners()
+    {
+        _handler.QueueJsonResponse(new
+        {
+            solar_systems = new object[]
+            {
+                new { solar_system_id = 30000001, claim = new { faction = new { faction_id = 500007 } } },
+                new { solar_system_id = 30000208, claim = new { alliance = new { alliance_id = 99003581, sovereignty_hub = new { id = 1034510825648, vulnerability_window = new { start = "2026-11-29T09:30:00Z", end = "2026-11-29T12:30:00Z" } } } } }
+            }
+        });
+        _handler.QueueJsonResponse(new[] { new { id = 99003581, name = "Fraternity.", category = "alliance" } });
+
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, "30000208", null, CancellationToken.None);
+
+        Assert.Contains("Fraternity.", result);
+        Assert.Contains("\"owner\":\"alliance\"", result);
+        Assert.Contains("2026-11-29T09:30:00Z", result);
+        Assert.DoesNotContain("500007", result);
+    }
+
+    [Fact]
+    public async Task GetSovereignty_ByAlliance_ReturnsCount()
+    {
+        _handler.QueueJsonResponse(new
+        {
+            solar_systems = new object[]
+            {
+                new { solar_system_id = 30000001, claim = new { alliance = new { alliance_id = 99000001 } } },
+                new { solar_system_id = 30000002, claim = new { alliance = new { alliance_id = 99000001 } } },
+                new { solar_system_id = 30000003, claim = new { alliance = new { alliance_id = 99000002 } } }
+            }
+        });
+        _handler.QueueJsonResponse(Array.Empty<object>());
+
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, null, 99000001, CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(result);
+        Assert.Equal(2, doc.RootElement.GetProperty("systems_held").GetInt32());
+    }
+
+    [Fact]
+    public async Task GetSovereignty_WithoutFilter_IsRejectedWithoutHttpCall()
+    {
+        var result = await InfrastructureTools.GetSovereignty(_svc, _search, null, null, CancellationToken.None);
+
+        Assert.StartsWith("Invalid parameter", result);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task GetIndustrySystems_FiltersBySystem()
+    {
+        _handler.QueueJsonResponse(new[]
+        {
+            new { solar_system_id = 30000142, cost_indices = new[] { new { activity = "manufacturing", cost_index = 0.05 } } },
+            new { solar_system_id = 30000144, cost_indices = new[] { new { activity = "manufacturing", cost_index = 0.02 } } }
+        });
+
+        var result = await InfrastructureTools.GetIndustrySystems(_svc, "30000144", CancellationToken.None);
+
+        Assert.Contains("30000144", result);
+        Assert.DoesNotContain("30000142", result);
+    }
+
+    [Fact]
+    public async Task GetDogmaAttribute_ReturnsDetails()
+    {
+        _handler.QueueJsonResponse(new
+        {
+            attribute_id = 37,
+            name = "maxVelocity",
+            description = "Maximum velocity"
+        });
+
+        var result = await InfrastructureTools.GetDogmaAttribute(_svc, 37, CancellationToken.None);
+
+        Assert.Contains("maxVelocity", result);
+    }
+
+    [Fact]
+    public async Task GetDogmaAttribute_WhenNotFound_ReturnsMessage()
+    {
+        _handler.Queue404();
+
+        var result = await InfrastructureTools.GetDogmaAttribute(_svc, 999999, CancellationToken.None);
+
+        Assert.Equal("Dogma attribute not found.", result);
+    }
+
+    [Fact]
+    public async Task GetLoyaltyStoreOffers_ReturnsOffers()
+    {
+        _handler.QueueJsonResponse(new[]
+        {
+            new { offer_id = 1, type_id = 34, quantity = 1000, lp_cost = 100 }
+        });
+
+        var result = await InfrastructureTools.GetLoyaltyStoreOffers(_svc, 1000125, CancellationToken.None);
+
+        Assert.Contains("34", result);
+    }
+}

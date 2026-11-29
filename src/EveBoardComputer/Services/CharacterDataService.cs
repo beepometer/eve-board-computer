@@ -1,0 +1,314 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Esi;
+
+namespace EveBoardComputer.Services;
+
+/// <summary>
+/// Authenticated, read-only access to a logged-in character's data, plus the
+/// lookups needed to make it readable (type names/groups/categories,
+/// station and structure names, reference prices).
+/// </summary>
+public sealed class CharacterDataService
+{
+    private readonly EsiClient _client;
+    private readonly EveSsoService _sso;
+    private readonly UniverseService _universe;
+    private readonly SearchService _search;
+    private readonly MarketService _market;
+
+    public CharacterDataService(EsiClient client, EveSsoService sso, UniverseService universe, SearchService search, MarketService market)
+    {
+        _client = client;
+        _sso = sso;
+        _universe = universe;
+        _search = search;
+        _market = market;
+    }
+
+    public UniverseService Universe => _universe;
+    public EsiClient Client => _client;
+    public SearchService Search => _search;
+    public MarketService Market => _market;
+
+    /// <summary>Pick the character: by name or ID, or the only one logged in.</summary>
+    public StoredCharacter ResolveCharacter(string? character)
+    {
+        if (!_sso.Configured)
+            throw new ArgumentException("SSO is not configured: set EveSso__ClientId for the MCP server.");
+        var all = _sso.Characters;
+        if (all.Count == 0)
+            throw new ArgumentException("No character is logged in. Run eve_auth_login first.");
+        if (string.IsNullOrWhiteSpace(character))
+            return all.Count == 1
+                ? all[0]
+                : throw new ArgumentException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
+        var c = character.Trim();
+        return all.FirstOrDefault(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)
+                                       || x.CharacterId.ToString() == c)
+               ?? throw new ArgumentException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
+    }
+
+    /// <summary>GET /characters/{id}/{suffix} with the character's token.</summary>
+    public async Task<T?> GetAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
+        => (await GetPageAsync<T>(who, suffix, ct)).Data;
+
+    public async Task<EsiPage<T>> GetPageAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
+    {
+        var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        return await _client.GetPageAsync<T>($"/characters/{who.CharacterId}/{suffix.TrimStart('/')}", auth, ct);
+    }
+
+    /// <summary>GET any path with the character's token (path already expanded).</summary>
+    public async Task<EsiPage<JsonElement>> GetRawAsync(StoredCharacter who, string path, CancellationToken ct)
+    {
+        var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        return await _client.GetPageAsync<JsonElement>(path, auth, ct);
+    }
+
+    /// <summary>All pages of a paginated character route (bounded).</summary>
+    public async Task<List<T>> GetAllPagesAsync<T>(StoredCharacter who, string suffix, int maxPages, CancellationToken ct)
+    {
+        var sep = suffix.Contains('?') ? '&' : '?';
+        var first = await GetPageAsync<List<T>>(who, $"{suffix}{sep}page=1", ct);
+        var all = new List<T>(first.Data ?? []);
+        for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
+            all.AddRange((await GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct)).Data ?? []);
+        return all;
+    }
+
+    public async Task<long> GetCorporationIdAsync(StoredCharacter who, CancellationToken ct)
+    {
+        var info = await _client.GetAsync<Models.CharacterPublicInfo>($"/characters/{who.CharacterId}/", ct);
+        return info?.CorporationId ?? throw new ArgumentException("Could not read the character's corporation.");
+    }
+
+    // ---- readable lookups ----
+
+    public sealed record TypeMeta(long TypeId, string Name, long GroupId, string? GroupName, long CategoryId, double? Volume);
+
+    /// <summary>Name, group and category per type (ESI caches these for a long time).</summary>
+    public async Task<Dictionary<long, TypeMeta>> GetTypeMetaAsync(IEnumerable<long> typeIds, CancellationToken ct)
+    {
+        var ids = typeIds.Distinct().ToList();
+        using var gate = new SemaphoreSlim(8);
+        var types = await Task.WhenAll(ids.Select(async id =>
+        {
+            await gate.WaitAsync(ct);
+            try { return await _universe.GetTypeAsync(id, ct); }
+            catch (EsiApiException) { return null; }
+            finally { gate.Release(); }
+        }));
+        var groupIds = types.OfType<Models.EveType>().Select(t => t.GroupId).Distinct().ToList();
+        var groups = await Task.WhenAll(groupIds.Select(async gid =>
+        {
+            await gate.WaitAsync(ct);
+            try { return await _universe.GetGroupAsync(gid, ct); }
+            catch (EsiApiException) { return null; }
+            finally { gate.Release(); }
+        }));
+        var groupById = groups.OfType<Models.ItemGroup>().ToDictionary(g => g.GroupId);
+        return types.OfType<Models.EveType>().ToDictionary(t => t.TypeId, t =>
+        {
+            groupById.TryGetValue(t.GroupId, out var g);
+            return new TypeMeta(t.TypeId, t.Name, t.GroupId, g?.Name, g?.CategoryId ?? -1, t.Volume);
+        });
+    }
+
+    /// <summary>
+    /// Names for stations, systems, types, etc.; player structures (IDs beyond
+    /// the int range) are looked up with the character's token, which only
+    /// works for structures the character has docking access to.
+    /// </summary>
+    public async Task<Dictionary<long, string>> GetLocationNamesAsync(StoredCharacter who, IEnumerable<long> ids, CancellationToken ct)
+    {
+        var list = ids.Distinct().ToList();
+        var names = await _search.TryGetNamesAsync(list, ct);
+        var structures = list.Where(id => id > 1_000_000_000_000L).Take(20).ToList();
+        if (structures.Count > 0)
+        {
+            var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+            foreach (var id in structures)
+            {
+                try
+                {
+                    var s = await _client.GetAsync<JsonElement>($"/universe/structures/{id}/", auth, ct);
+                    if (s.ValueKind == JsonValueKind.Object && s.TryGetProperty("name", out var n))
+                        names[id] = n.GetString() ?? id.ToString();
+                }
+                catch (EsiApiException)
+                {
+                    names[id] = $"Structure {id} (no access)";
+                }
+            }
+        }
+        return names;
+    }
+
+    /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
+    public async Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
+    {
+        var prices = await _market.GetPricesAsync(ct) ?? [];
+        return prices.ToDictionary(p => p.TypeId, p => p.AveragePrice is > 0 ? p.AveragePrice.Value : p.AdjustedPrice ?? 0);
+    }
+}
+
+// ---- character endpoint models (only the fields the tools use) ----
+
+public sealed class CharLocation
+{
+    [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
+    [JsonPropertyName("station_id")] public long? StationId { get; set; }
+    [JsonPropertyName("structure_id")] public long? StructureId { get; set; }
+}
+
+public sealed class CharShip
+{
+    [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
+    [JsonPropertyName("ship_item_id")] public long ShipItemId { get; set; }
+    [JsonPropertyName("ship_name")] public string ShipName { get; set; } = "";
+}
+
+public sealed class CharOnline
+{
+    [JsonPropertyName("online")] public bool Online { get; set; }
+    [JsonPropertyName("last_login")] public DateTime? LastLogin { get; set; }
+    [JsonPropertyName("last_logout")] public DateTime? LastLogout { get; set; }
+    [JsonPropertyName("logins")] public int? Logins { get; set; }
+}
+
+public sealed class CharSkills
+{
+    [JsonPropertyName("skills")] public List<CharSkill> Skills { get; set; } = [];
+    [JsonPropertyName("total_sp")] public long TotalSp { get; set; }
+    [JsonPropertyName("unallocated_sp")] public long? UnallocatedSp { get; set; }
+}
+
+public sealed class CharSkill
+{
+    [JsonPropertyName("skill_id")] public long SkillId { get; set; }
+    [JsonPropertyName("active_skill_level")] public int ActiveLevel { get; set; }
+    [JsonPropertyName("trained_skill_level")] public int TrainedLevel { get; set; }
+    [JsonPropertyName("skillpoints_in_skill")] public long Skillpoints { get; set; }
+}
+
+public sealed class SkillQueueEntry
+{
+    [JsonPropertyName("skill_id")] public long SkillId { get; set; }
+    [JsonPropertyName("finished_level")] public int FinishedLevel { get; set; }
+    [JsonPropertyName("queue_position")] public int QueuePosition { get; set; }
+    [JsonPropertyName("start_date")] public DateTime? StartDate { get; set; }
+    [JsonPropertyName("finish_date")] public DateTime? FinishDate { get; set; }
+    [JsonPropertyName("level_start_sp")] public long? LevelStartSp { get; set; }
+    [JsonPropertyName("level_end_sp")] public long? LevelEndSp { get; set; }
+    [JsonPropertyName("training_start_sp")] public long? TrainingStartSp { get; set; }
+}
+
+public sealed class CharAttributes
+{
+    [JsonPropertyName("charisma")] public int Charisma { get; set; }
+    [JsonPropertyName("intelligence")] public int Intelligence { get; set; }
+    [JsonPropertyName("memory")] public int Memory { get; set; }
+    [JsonPropertyName("perception")] public int Perception { get; set; }
+    [JsonPropertyName("willpower")] public int Willpower { get; set; }
+    [JsonPropertyName("bonus_remaps")] public int? BonusRemaps { get; set; }
+    [JsonPropertyName("accrued_remap_cooldown_date")] public DateTime? RemapAvailable { get; set; }
+}
+
+public sealed class CharAsset
+{
+    [JsonPropertyName("item_id")] public long ItemId { get; set; }
+    [JsonPropertyName("type_id")] public long TypeId { get; set; }
+    [JsonPropertyName("location_id")] public long LocationId { get; set; }
+    [JsonPropertyName("location_type")] public string LocationType { get; set; } = "";
+    [JsonPropertyName("location_flag")] public string LocationFlag { get; set; } = "";
+    [JsonPropertyName("quantity")] public long Quantity { get; set; }
+    [JsonPropertyName("is_singleton")] public bool IsSingleton { get; set; }
+    [JsonPropertyName("is_blueprint_copy")] public bool? IsBlueprintCopy { get; set; }
+}
+
+public sealed class CharFitting
+{
+    [JsonPropertyName("fitting_id")] public long FittingId { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
+    [JsonPropertyName("items")] public List<CharFittingItem> Items { get; set; } = [];
+}
+
+public sealed class CharFittingItem
+{
+    [JsonPropertyName("type_id")] public long TypeId { get; set; }
+    [JsonPropertyName("flag")] public string Flag { get; set; } = "";
+    [JsonPropertyName("quantity")] public long Quantity { get; set; }
+}
+
+public sealed class WalletJournalEntry
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("date")] public DateTime Date { get; set; }
+    [JsonPropertyName("ref_type")] public string RefType { get; set; } = "";
+    [JsonPropertyName("amount")] public double? Amount { get; set; }
+    [JsonPropertyName("balance")] public double? Balance { get; set; }
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+public sealed class CharOrder
+{
+    [JsonPropertyName("order_id")] public long OrderId { get; set; }
+    [JsonPropertyName("type_id")] public long TypeId { get; set; }
+    [JsonPropertyName("region_id")] public long RegionId { get; set; }
+    [JsonPropertyName("location_id")] public long LocationId { get; set; }
+    [JsonPropertyName("price")] public double Price { get; set; }
+    [JsonPropertyName("volume_remain")] public long VolumeRemain { get; set; }
+    [JsonPropertyName("volume_total")] public long VolumeTotal { get; set; }
+    [JsonPropertyName("is_buy_order")] public bool? IsBuyOrder { get; set; }
+    [JsonPropertyName("issued")] public DateTime Issued { get; set; }
+    [JsonPropertyName("duration")] public int Duration { get; set; }
+    [JsonPropertyName("escrow")] public double? Escrow { get; set; }
+}
+
+public sealed class CharClones
+{
+    [JsonPropertyName("home_location")] public CloneLocation? HomeLocation { get; set; }
+    [JsonPropertyName("jump_clones")] public List<JumpClone> JumpClones { get; set; } = [];
+    [JsonPropertyName("last_clone_jump_date")] public DateTime? LastCloneJump { get; set; }
+}
+
+public sealed class CloneLocation
+{
+    [JsonPropertyName("location_id")] public long LocationId { get; set; }
+    [JsonPropertyName("location_type")] public string LocationType { get; set; } = "";
+}
+
+public sealed class JumpClone
+{
+    [JsonPropertyName("jump_clone_id")] public long JumpCloneId { get; set; }
+    [JsonPropertyName("location_id")] public long LocationId { get; set; }
+    [JsonPropertyName("implants")] public List<long> Implants { get; set; } = [];
+    [JsonPropertyName("name")] public string? Name { get; set; }
+}
+
+public sealed class MiningEntry
+{
+    [JsonPropertyName("date")] public string Date { get; set; } = "";
+    [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
+    [JsonPropertyName("type_id")] public long TypeId { get; set; }
+    [JsonPropertyName("quantity")] public long Quantity { get; set; }
+}
+
+public sealed class IndustryJob
+{
+    [JsonPropertyName("job_id")] public long JobId { get; set; }
+    [JsonPropertyName("activity_id")] public int ActivityId { get; set; }
+    [JsonPropertyName("blueprint_type_id")] public long BlueprintTypeId { get; set; }
+    [JsonPropertyName("product_type_id")] public long? ProductTypeId { get; set; }
+    [JsonPropertyName("runs")] public int Runs { get; set; }
+    [JsonPropertyName("status")] public string Status { get; set; } = "";
+    [JsonPropertyName("cost")] public double? Cost { get; set; }
+    [JsonPropertyName("start_date")] public DateTime StartDate { get; set; }
+    [JsonPropertyName("end_date")] public DateTime EndDate { get; set; }
+    [JsonPropertyName("facility_id")] public long FacilityId { get; set; }
+}

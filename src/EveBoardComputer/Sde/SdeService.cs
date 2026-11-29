@@ -1,0 +1,396 @@
+using System.IO.Compression;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.Sde;
+
+/// <summary>Where CCP's static data export (SDE, JSONL zip) lives. Bound from the "Sde" section.</summary>
+public sealed class SdeOptions
+{
+    /// <summary>Folder holding sde.zip (download: developers.eveonline.com/static-data). Default <see cref="DataPaths.Sde"/>.</summary>
+    public string? Path { get; set; }
+
+    public string Folder => string.IsNullOrWhiteSpace(Path) ? DataPaths.Sde : Path;
+}
+
+public sealed record SdeType(string Name, long GroupId, bool Published, double? Volume);
+public sealed record SdeGroup(string Name, long CategoryId);
+public sealed record SdeReq(long SkillId, int Level);
+public sealed record SdeSkill(int Rank, int Primary, int Secondary);
+public sealed record SdeSystem(string Name, double Security, long RegionId, long ConstellationId);
+public sealed record SdeAgent(long Id, string Name, long CorporationId, long LocationId, int Level, int DivisionId, int AgentTypeId, bool IsLocator);
+public sealed record SdeMission(string Name, string Kind, long? DungeonId, long? FactionId, long? CourierTypeId, long? CourierQuantity,
+    string? Briefing, long? RewardTypeId, long? RewardQuantity, long? BonusTypeId, long? BonusQuantity, int? BonusSeconds,
+    List<long>? MentionedFactions = null);
+public sealed record SdeDungeon(string Name, long? FactionId, string? Description, List<long> AllowedShipLists);
+public sealed record SdeTypeList(string Name, List<long> Types, List<long> Groups);
+/// <summary>Skill → required level per certificate grade (basic, standard, improved, advanced, elite).</summary>
+public sealed record SdeCertificate(string Name, Dictionary<long, int[]> Skills);
+public sealed record SdeMaterial(long TypeId, long Quantity);
+/// <summary>A wormhole type: code (e.g. "H296"), destination class, lifetime, mass limits.</summary>
+public sealed record SdeWormhole(string Code, int TargetClass, double LifetimeHours, double TotalMass, double JumpMass, double MassRegen);
+/// <summary>Manufacturing recipe: blueprint, inputs per run, output per run, seconds per run.</summary>
+public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials, long ProductQuantity, int Seconds);
+
+/// <summary>The slice of the SDE the strategy tools need, small enough to load in a moment.</summary>
+public sealed class SdeLite
+{
+    /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
+    public const int CurrentVersion = 7;
+
+    public int Version { get; set; }
+    public int Build { get; set; }
+    public Dictionary<long, SdeMission> Missions { get; set; } = [];
+    public Dictionary<long, SdeDungeon> Dungeons { get; set; } = [];
+    public Dictionary<long, SdeTypeList> TypeLists { get; set; } = [];
+    /// <summary>Ship → mastery level (0..4) → certificate IDs.</summary>
+    public Dictionary<long, List<List<long>>> Masteries { get; set; } = [];
+    public Dictionary<long, SdeCertificate> Certificates { get; set; } = [];
+    /// <summary>Implant → attribute bonus [charisma, intelligence, memory, perception, willpower].</summary>
+    public Dictionary<long, int[]> ImplantBonuses { get; set; } = [];
+    /// <summary>Reprocessing output per portion.</summary>
+    public Dictionary<long, List<SdeMaterial>> TypeMaterials { get; set; } = [];
+    public Dictionary<long, int> PortionSizes { get; set; } = [];
+    /// <summary>Product type → its manufacturing blueprint.</summary>
+    public Dictionary<long, SdeBlueprint> ManufacturedBy { get; set; } = [];
+    public Dictionary<long, SdeWormhole> Wormholes { get; set; } = [];
+    /// <summary>Wormhole class per region / constellation (constellation wins). 1-6 C1-C6, 7 HS, 8 LS, 9 NS, 12 Thera, 13 shattered, 14-18 Drifter, 25 Pochven.</summary>
+    public Dictionary<long, int> RegionWormholeClass { get; set; } = [];
+    public Dictionary<long, int> ConstellationWormholeClass { get; set; } = [];
+    public Dictionary<long, SdeType> Types { get; set; } = [];
+    public Dictionary<long, SdeGroup> Groups { get; set; } = [];
+    public Dictionary<long, string> Categories { get; set; } = [];
+    public Dictionary<long, List<SdeReq>> Requirements { get; set; } = [];
+    public Dictionary<long, SdeSkill> Skills { get; set; } = [];
+    public Dictionary<long, int> AlphaCaps { get; set; } = [];
+    public Dictionary<long, SdeSystem> Systems { get; set; } = [];
+    public Dictionary<long, List<long>> Gates { get; set; } = [];
+    public Dictionary<long, long> StationSystem { get; set; } = [];
+    public List<SdeAgent> Agents { get; set; } = [];
+    public Dictionary<long, string> Divisions { get; set; } = [];
+    public Dictionary<long, string> AgentTypes { get; set; } = [];
+    public Dictionary<long, string> CorpNames { get; set; } = [];
+    public Dictionary<long, long> CorpFaction { get; set; } = [];
+    public Dictionary<long, string> RegionNames { get; set; } = [];
+
+    [JsonIgnore] public Dictionary<string, long> TypeByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonIgnore] public Dictionary<string, long> SystemByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Index()
+    {
+        TypeByName = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, t) in Types.Where(kv => kv.Value.Published).OrderBy(kv => kv.Key))
+            TypeByName.TryAdd(t.Name, id);
+        SystemByName = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, s) in Systems)
+            SystemByName.TryAdd(s.Name, id);
+    }
+}
+
+/// <summary>
+/// Loads the SDE subset, building sde-lite.json.gz from sde.zip on first use
+/// (or when the zip is newer). Read-only; never downloads by itself.
+/// </summary>
+public sealed class SdeService
+{
+    // Dogma attribute IDs
+    private const int PrimaryAttribute = 180, SecondaryAttribute = 181, SkillRank = 275;
+    private static readonly (int Skill, int Level)[] RequiredSkillAttrs =
+        [(182, 277), (183, 278), (184, 279), (1285, 1286), (1289, 1287), (1290, 1288)];
+
+    private readonly SdeOptions _options;
+    private readonly ILogger<SdeService> _logger;
+    private readonly SemaphoreSlim _lock = new(1, 1);
+    private SdeLite? _data;
+
+    public SdeService(SdeOptions options, ILogger<SdeService> logger)
+    {
+        _options = options;
+        _logger = logger;
+    }
+
+    public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
+    private string LitePath => Path.Combine(_options.Folder, "sde-lite.json.gz");
+
+    public async Task<SdeLite> GetAsync(CancellationToken ct = default)
+    {
+        if (_data is not null)
+            return _data;
+        await _lock.WaitAsync(ct);
+        try
+        {
+            if (_data is not null)
+                return _data;
+            if (!File.Exists(ZipPath) && !File.Exists(LitePath))
+                throw new ArgumentException(
+                    $"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
+
+            var fresh = File.Exists(LitePath) && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(LitePath) >= File.GetLastWriteTimeUtc(ZipPath));
+            var data = fresh ? await LoadLiteAsync(ct) : null;
+            if (data is not null && data.Version != SdeLite.CurrentVersion)
+                data = null;
+            if (data is null)
+            {
+                data = await Task.Run(() => BuildFromZip(ct), ct);
+                await SaveLiteAsync(data, ct);
+            }
+            data.Index();
+            return _data = data;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private async Task<SdeLite?> LoadLiteAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var file = File.OpenRead(LitePath);
+            await using var gz = new GZipStream(file, CompressionMode.Decompress);
+            return await JsonSerializer.DeserializeAsync<SdeLite>(gz, cancellationToken: ct);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
+        {
+            _logger.LogWarning(ex, "SDE cache unreadable; rebuilding");
+            return null;
+        }
+    }
+
+    private async Task SaveLiteAsync(SdeLite data, CancellationToken ct)
+    {
+        var tmp = LitePath + ".tmp";
+        await using (var file = File.Create(tmp))
+        await using (var gz = new GZipStream(file, CompressionLevel.Optimal))
+            await JsonSerializer.SerializeAsync(gz, data, cancellationToken: ct);
+        File.Move(tmp, LitePath, overwrite: true);
+    }
+
+    internal static SdeLite BuildFromZip(string zipPath, CancellationToken ct)
+    {
+        var d = new SdeLite { Version = SdeLite.CurrentVersion };
+        using var zip = ZipFile.OpenRead(zipPath);
+
+        IEnumerable<JsonElement> Rows(string name)
+        {
+            var entry = zip.GetEntry(name) ?? throw new InvalidDataException($"{name} missing from the SDE zip.");
+            using var reader = new StreamReader(entry.Open());
+            while (reader.ReadLine() is { } line)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (line.Length == 0)
+                    continue;
+                using var doc = JsonDocument.Parse(line);
+                yield return doc.RootElement.Clone();
+            }
+        }
+
+        static string En(JsonElement e, string prop)
+            => e.TryGetProperty(prop, out var n)
+                ? n.ValueKind == JsonValueKind.Object ? (n.TryGetProperty("en", out var en) ? en.GetString() ?? "" : "") : n.GetString() ?? ""
+                : "";
+        static long Key(JsonElement e) => e.GetProperty("_key").GetInt64();
+        static long L(JsonElement e, string p) => e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+        static bool B(JsonElement e, string p) => e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.True;
+
+        foreach (var r in Rows("_sde.jsonl"))
+            d.Build = (int)L(r, "buildNumber");
+
+        foreach (var r in Rows("categories.jsonl"))
+            d.Categories[Key(r)] = En(r, "name");
+        foreach (var r in Rows("groups.jsonl"))
+            d.Groups[Key(r)] = new SdeGroup(En(r, "name"), L(r, "categoryID"));
+        foreach (var r in Rows("types.jsonl"))
+        {
+            double? volume = r.TryGetProperty("volume", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+            d.Types[Key(r)] = new SdeType(En(r, "name"), L(r, "groupID"), B(r, "published"), volume);
+            if (L(r, "portionSize") is > 1 and var portion)
+                d.PortionSizes[Key(r)] = (int)portion;
+        }
+
+        var wormholeValues = new Dictionary<long, Dictionary<int, double>>();
+        foreach (var r in Rows("typeDogma.jsonl"))
+        {
+            if (!r.TryGetProperty("dogmaAttributes", out var attrs))
+                continue;
+            var values = new Dictionary<int, double>();
+            foreach (var a in attrs.EnumerateArray())
+                values[a.GetProperty("attributeID").GetInt32()] = a.GetProperty("value").GetDouble();
+
+            var reqs = RequiredSkillAttrs
+                .Where(p => values.ContainsKey(p.Skill) && values[p.Skill] > 0)
+                .Select(p => new SdeReq((long)values[p.Skill], (int)values.GetValueOrDefault(p.Level, 1)))
+                .ToList();
+            var id = Key(r);
+            if (reqs.Count > 0)
+                d.Requirements[id] = reqs;
+            // Wormhole types (group 988): destination class 1381, lifetime 1382 (min), mass 1383, regen 1384, jump mass 1385
+            if (d.Types.TryGetValue(id, out var wt) && wt.GroupId == 988)
+                wormholeValues[id] = values;
+            int[] bonus = [(int)values.GetValueOrDefault(175), (int)values.GetValueOrDefault(176), (int)values.GetValueOrDefault(177),
+                (int)values.GetValueOrDefault(178), (int)values.GetValueOrDefault(179)];
+            if (bonus.Any(b => b != 0))
+                d.ImplantBonuses[id] = bonus;
+            if (values.TryGetValue(SkillRank, out var rank) && values.ContainsKey(PrimaryAttribute))
+                d.Skills[id] = new SdeSkill((int)rank, (int)values[PrimaryAttribute], (int)values.GetValueOrDefault(SecondaryAttribute));
+        }
+
+        // Wormhole types (group 988): destination class 1381, lifetime 1382 (min), mass 1383, regen 1384, jump mass 1385.
+        // Some (K162, the exit side) have no dogma row at all: their destination is unknown (0).
+        foreach (var (id, t) in d.Types.Where(kv => kv.Value.GroupId == 988 && kv.Value.Name.StartsWith("Wormhole ")))
+        {
+            var v = wormholeValues.GetValueOrDefault(id) ?? [];
+            d.Wormholes[id] = new SdeWormhole(t.Name.Replace("Wormhole ", ""), (int)v.GetValueOrDefault(1381),
+                v.GetValueOrDefault(1382) / 60.0, v.GetValueOrDefault(1383), v.GetValueOrDefault(1385), v.GetValueOrDefault(1384));
+        }
+
+        // All four Alpha grades are identical today; take the maximum per skill to be safe
+        foreach (var r in Rows("cloneGrades.jsonl"))
+            foreach (var s in r.GetProperty("skills").EnumerateArray())
+            {
+                var skill = s.GetProperty("typeID").GetInt64();
+                var level = s.GetProperty("level").GetInt32();
+                d.AlphaCaps[skill] = Math.Max(level, d.AlphaCaps.GetValueOrDefault(skill));
+            }
+
+        foreach (var r in Rows("mapRegions.jsonl"))
+        {
+            d.RegionNames[Key(r)] = En(r, "name");
+            if (L(r, "wormholeClassID") is > 0 and var wc)
+                d.RegionWormholeClass[Key(r)] = (int)wc;
+        }
+        foreach (var r in Rows("mapConstellations.jsonl"))
+            if (L(r, "wormholeClassID") is > 0 and var wc)
+                d.ConstellationWormholeClass[Key(r)] = (int)wc;
+        foreach (var r in Rows("mapSolarSystems.jsonl"))
+            d.Systems[Key(r)] = new SdeSystem(En(r, "name"), r.TryGetProperty("securityStatus", out var sec) ? sec.GetDouble() : 0,
+                L(r, "regionID"), L(r, "constellationID"));
+        foreach (var r in Rows("mapStargates.jsonl"))
+        {
+            var from = L(r, "solarSystemID");
+            var to = r.GetProperty("destination").GetProperty("solarSystemID").GetInt64();
+            if (!d.Gates.TryGetValue(from, out var list))
+                d.Gates[from] = list = [];
+            if (!list.Contains(to))
+                list.Add(to);
+        }
+        foreach (var r in Rows("npcStations.jsonl"))
+            d.StationSystem[Key(r)] = L(r, "solarSystemID");
+
+        foreach (var r in Rows("npcCorporations.jsonl"))
+        {
+            d.CorpNames[Key(r)] = En(r, "name");
+            if (L(r, "factionID") is > 0 and var f)
+                d.CorpFaction[Key(r)] = f;
+        }
+        foreach (var r in Rows("npcCorporationDivisions.jsonl"))
+            d.Divisions[Key(r)] = En(r, "name");
+        foreach (var r in Rows("agentTypes.jsonl"))
+            d.AgentTypes[Key(r)] = r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        foreach (var r in Rows("typeLists.jsonl"))
+        {
+            static List<long> Ids(JsonElement e, string p) => e.TryGetProperty(p, out var a) && a.ValueKind == JsonValueKind.Array
+                ? a.EnumerateArray().Select(x => x.GetInt64()).ToList() : [];
+            d.TypeLists[Key(r)] = new SdeTypeList(r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
+                Ids(r, "includedTypeIDs"), Ids(r, "includedGroupIDs"));
+        }
+        foreach (var r in Rows("dungeons.jsonl"))
+        {
+            var allowed = r.TryGetProperty("allowedShipsList", out var al) && al.ValueKind == JsonValueKind.Array
+                ? al.EnumerateArray().Select(x => x.GetInt64()).ToList() : [];
+            var desc = Clean(En(r, "description"), 500);
+            d.Dungeons[Key(r)] = new SdeDungeon(En(r, "name"), L(r, "factionID") is > 0 and var f ? f : null,
+                desc.Length > 0 ? desc : null, allowed);
+        }
+        foreach (var r in Rows("missions.jsonl"))
+        {
+            string? briefing = null;
+            var allText = new System.Text.StringBuilder();
+            if (r.TryGetProperty("messages", out var msgs))
+                foreach (var m in msgs.EnumerateArray())
+                {
+                    var en = m.TryGetProperty("en", out var e) ? e.GetString() ?? "" : "";
+                    allText.Append(en).Append(' ');
+                    if (m.TryGetProperty("_key", out var k) && k.GetString() == "messages.mission.briefing")
+                        briefing = Clean(en, 700);
+                }
+            // Many mission sites are missing from dungeons.jsonl: infer the enemy from the mission's own texts
+            var mentioned = FactionKeywords.Where(f => allText.ToString().Contains(f.Keyword, StringComparison.OrdinalIgnoreCase))
+                .Select(f => f.FactionId).Distinct().ToList();
+            long? dungeon = null, courierType = null, courierQty = null, rewardType = null, rewardQty = null, bonusType = null, bonusQty = null;
+            int? bonusSeconds = null;
+            var kind = "other";
+            if (r.TryGetProperty("killMission", out var km)) { kind = "kill"; dungeon = L(km, "dungeonID") is > 0 and var dg ? dg : null; }
+            if (r.TryGetProperty("courierMission", out var cm)) { kind = "courier"; courierType = L(cm, "objectiveTypeID"); courierQty = L(cm, "objectiveQuantity"); }
+            if (r.TryGetProperty("missionRewards", out var mr))
+            {
+                if (mr.TryGetProperty("reward", out var rw)) { rewardType = L(rw, "rewardTypeID"); rewardQty = L(rw, "rewardQuantity"); }
+                if (mr.TryGetProperty("bonusReward", out var br)) { bonusType = L(br, "rewardTypeID"); bonusQty = L(br, "rewardQuantity"); }
+                if (L(mr, "bonusTimeInterval") is > 0 and var bt) bonusSeconds = (int)bt;
+            }
+            d.Missions[Key(r)] = new SdeMission(En(r, "name"), kind, dungeon, L(r, "factionID") is > 0 and var mf ? mf : null,
+                courierType, courierQty, briefing, rewardType, rewardQty, bonusType, bonusQty, bonusSeconds,
+                mentioned.Count > 0 ? mentioned : null);
+        }
+        foreach (var r in Rows("typeMaterials.jsonl"))
+            if (r.TryGetProperty("materials", out var mats))
+                d.TypeMaterials[Key(r)] = mats.EnumerateArray().Select(m => new SdeMaterial(L(m, "materialTypeID"), L(m, "quantity"))).ToList();
+        foreach (var r in Rows("blueprints.jsonl"))
+        {
+            if (!r.TryGetProperty("activities", out var act) || !act.TryGetProperty("manufacturing", out var mf)
+                || !mf.TryGetProperty("products", out var products))
+                continue;
+            var mats = mf.TryGetProperty("materials", out var mm)
+                ? mm.EnumerateArray().Select(m => new SdeMaterial(L(m, "typeID"), L(m, "quantity"))).ToList() : [];
+            foreach (var prod in products.EnumerateArray())
+                d.ManufacturedBy.TryAdd(L(prod, "typeID"), new SdeBlueprint(Key(r), mats, L(prod, "quantity"), (int)L(mf, "time")));
+        }
+        foreach (var r in Rows("certificates.jsonl"))
+        {
+            var skills = new Dictionary<long, int[]>();
+            if (r.TryGetProperty("skillTypes", out var st))
+                foreach (var s in st.EnumerateArray())
+                    skills[s.GetProperty("_key").GetInt64()] =
+                        new[] { "basic", "standard", "improved", "advanced", "elite" }.Select(g => (int)L(s, g)).ToArray();
+            d.Certificates[Key(r)] = new SdeCertificate(En(r, "name"), skills);
+        }
+        foreach (var r in Rows("masteries.jsonl"))
+            d.Masteries[Key(r)] = r.GetProperty("_value").EnumerateArray()
+                .OrderBy(l => l.GetProperty("_key").GetInt32())
+                .Select(l => l.GetProperty("_value").EnumerateArray().Select(c => c.GetInt64()).ToList())
+                .ToList();
+
+        foreach (var r in Rows("npcCharacters.jsonl"))
+        {
+            if (!r.TryGetProperty("agent", out var a))
+                continue;
+            d.Agents.Add(new SdeAgent(Key(r), En(r, "name"), L(r, "corporationID"), L(r, "locationID"),
+                (int)L(a, "level"), (int)L(a, "divisionID"), (int)L(a, "agentTypeID"), B(a, "isLocator")));
+        }
+        return d;
+    }
+
+    private static readonly (string Keyword, long FactionId)[] FactionKeywords =
+    [
+        ("Gurista", 500010), ("Serpentis", 500020), ("Blood Raider", 500012), ("Sansha", 500019),
+        ("Angel Cartel", 500011), ("Angels", 500011), ("Mordu", 500018),
+    ];
+
+    private static string Clean(string html, int max)
+    {
+        var text = System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]*>", " "));
+        text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+        return text.Length > max ? text[..max] + "…" : text;
+    }
+
+    /// <summary>Drop the loaded data so the next call reloads (after an SDE update).</summary>
+    public void Invalidate() => _data = null;
+
+    private SdeLite BuildFromZip(CancellationToken ct)
+    {
+        _logger.LogInformation("Building SDE cache from {Zip}", ZipPath);
+        return BuildFromZip(ZipPath, ct);
+    }
+}
