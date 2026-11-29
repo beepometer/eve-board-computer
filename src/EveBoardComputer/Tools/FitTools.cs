@@ -49,7 +49,7 @@ public static partial class FitTools
                     levels = (await StrategyTools.LoadSkillsAsync(me, who, ct)).Levels;
                     implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
                 }
-                catch (ArgumentException)
+                catch (NotLoggedInException)
                 {
                     mode = "all5";
                 }

@@ -100,7 +100,7 @@ public static class OpportunityTools
             long? empire = info.RaceId switch { 1 => 500001, 2 => 500002, 4 => 500003, 8 => 500004, _ => null };
             return ((int)(DateTime.UtcNow - info.Birthday).TotalDays, empire);
         }
-        catch (ArgumentException)
+        catch (NotLoggedInException)
         {
             return (null, null); // not logged in: no filters
         }

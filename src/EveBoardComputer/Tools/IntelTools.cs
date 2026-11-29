@@ -55,7 +55,7 @@ public static partial class IntelTools
                 myCorp = mine?.CorporationId ?? 0;
                 myAlliance = mine?.AllianceId ?? 0;
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
 
             var sde = await sdeService.GetAsync(ct);
             var rows = new List<PilotRow>();

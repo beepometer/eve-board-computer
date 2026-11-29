@@ -276,7 +276,7 @@ public static partial class MarketAdvisorTools
                     capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
                 };
             }
-            catch (ArgumentException)
+            catch (NotLoggedInException)
             {
                 skills = "log in a character (eve_auth_login) for the skill check";
             }
@@ -329,7 +329,7 @@ public static partial class MarketAdvisorTools
                 var lp = await me.GetAsync<List<LpBalance>>(who, "loyalty/points", ct) ?? [];
                 balance = lp.FirstOrDefault(l => l.CorporationId == corpId)?.LoyaltyPoints ?? 0;
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
 
             var ranked = offers.Where(o => o.LpCost > 0).OrderByDescending(Est).ToList();
             var candidates = ranked.Take(Math.Clamp(top, 1, 40) + 10)

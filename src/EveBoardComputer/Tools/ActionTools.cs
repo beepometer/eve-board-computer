@@ -25,7 +25,7 @@ public static class ActionTools
         string path, object? body, string scope, CancellationToken ct)
     {
         if (!who.Scopes.Contains(scope))
-            throw new ArgumentException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
+            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
@@ -171,7 +171,7 @@ public static class ActionTools
                 items = items.Select(i => new { type_id = i.TypeId, flag = i.Flag, quantity = i.Quantity }).ToList()
             };
             if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
-                throw new ArgumentException("Login lacks esi-fittings.write_fittings.v1. Run eve_auth_login again.");
+                throw new NotLoggedInException("Login lacks esi-fittings.write_fittings.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             var response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
             return new { saved = body.name, ship = sde.Types.GetValueOrDefault(shipId)?.Name, items = items.Count, response = response.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(response) : (object?)null };
@@ -261,7 +261,7 @@ public static class ActionTools
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
             if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
-                throw new ArgumentException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
+                throw new NotLoggedInException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
             return new { sent = true, mail_id = mailId, to = names };

@@ -559,8 +559,8 @@ public sealed class ZkillClient
 }
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
-public sealed class ZkillBusyException(int status, TimeSpan? retryAfter) : Exception($"zKillboard answered {status}")
+public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)
+    : UpstreamUnavailableException("zKillboard", $"zKillboard is busy right now ({status}); try again in a minute.", status, retryAfter)
 {
-    public int Status { get; } = status;
-    public TimeSpan? RetryAfter { get; } = retryAfter;
+    public new int Status => status;
 }

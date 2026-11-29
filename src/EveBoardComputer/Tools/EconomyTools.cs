@@ -21,7 +21,7 @@ public static class EconomyTools
     private static async Task<SkillLevels?> SkillsOrNull(CharacterDataService me, string? character, CancellationToken ct)
     {
         try { return (await StrategyTools.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels; }
-        catch (ArgumentException) { return null; }
+        catch (NotLoggedInException) { return null; }
     }
 
     // ---- reprocess ----
@@ -148,7 +148,7 @@ public static class EconomyTools
                 ownMe = best?.MaterialEfficiency;
                 ownTe = best?.TimeEfficiency;
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
             var meLevel = Math.Clamp(me_level ?? ownMe ?? 0, 0, 10);
             var teLevel = Math.Clamp(te_level ?? ownTe ?? 0, 0, 20);
 

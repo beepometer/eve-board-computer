@@ -37,7 +37,7 @@ public static class WorldTools
                 if (await me.GetAsync<CharLocation>(who, "location", ct) is { } loc)
                     dist = Galaxy.Distances(sde, loc.SolarSystemId, Math.Clamp(maxJumps, 1, 40), false);
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
 
             return new
             {
@@ -98,7 +98,7 @@ public static class WorldTools
                 if (await me.GetAsync<CharLocation>(who, "location", ct) is { } loc)
                     dist = Galaxy.Distances(sde, loc.SolarSystemId, 200, false);
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
             var factions = await search.TryGetNamesAsync(arcs.Select(a => a.FactionId).OfType<long>(), ct);
             var agents = sde.Agents.ToDictionary(a => a.Id);
 
@@ -173,7 +173,7 @@ public static class WorldTools
 
             var accounting = 0;
             try { accounting = (await StrategyTools.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels.Active.GetValueOrDefault(16622); }
-            catch (ArgumentException) { /* default tax */ }
+            catch (NotLoggedInException) { /* default tax */ }
             var tax = 0.075 * (1 - 0.11 * accounting);
 
             // Candidates: published market items whose CCP average price makes a haul worthwhile

@@ -97,7 +97,7 @@ public static class ContractTools
             who = me.ResolveCharacter(character);
             origin = (await me.GetAsync<CharLocation>(who, "location", ct))?.SolarSystemId ?? 0;
         }
-        catch (ArgumentException) { /* hubs only */ }
+        catch (NotLoggedInException) { /* hubs only */ }
 
         var near = origin != 0 && o.Jumps > 0 ? Galaxy.Distances(sde, origin, o.Jumps, false) : origin != 0 ? new() { [origin] = 0 } : new Dictionary<long, int>();
         var hubKeys = o.Hubs.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? [] :
