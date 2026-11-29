@@ -80,6 +80,21 @@ public sealed class SpeechArbiterTests
         => Assert.Equal(stale, SpeechArbiter.Stale(new(kind, priority, kind, T0), T0.AddSeconds(ageSeconds)));
 
     [Fact]
+    public void Urgent_IsDueAfterAShortBurstWindow_NotableWaitsLonger()
+    {
+        var a = new SpeechArbiter();
+        a.Add(new("Warp out now.", 2, "combat", T0), -1);
+        Assert.InRange(a.WaitHint(T0).TotalMilliseconds, 50, 100);
+        Assert.Equal(["Warp out now."], a.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
+
+        var b = new SpeechArbiter();
+        b.Add(new("Skill done.", 1, "skills", T0), -1);
+        Assert.InRange(b.WaitHint(T0.AddMilliseconds(100)).TotalMilliseconds, 290, 320);
+        Assert.Empty(b.Take(T0.AddMilliseconds(80), inCombat: false));
+        Assert.Equal(TimeSpan.FromSeconds(1), new SpeechArbiter().WaitHint(T0)); // nothing queued
+    }
+
+    [Fact]
     public void BurstIsSpokenAsAWhole()
     {
         var a = new SpeechArbiter();

@@ -19,6 +19,8 @@ public sealed class SpeechArbiter
     public static readonly TimeSpan UrgentLife = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan NotableLife = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan BurstWindow = TimeSpan.FromMilliseconds(400);
+    /// <summary>Urgent lines of one event arrive together (one combat-log pass): a short window keeps them fast.</summary>
+    public static readonly TimeSpan UrgentBurstWindow = TimeSpan.FromMilliseconds(60);
     public static readonly TimeSpan QuietAfterUrgent = TimeSpan.FromSeconds(6);
     /// <summary>A "say" line (Claude, the phone, tests) that could not be spoken within this is dropped.</summary>
     public static readonly TimeSpan SayLife = TimeSpan.FromMinutes(1);
@@ -63,7 +65,7 @@ public sealed class SpeechArbiter
         {
             _queue.RemoveAll(i => i.Kind != "say" && now - i.At > (i.Priority >= 2 ? UrgentLife : NotableLife));
             // Let a burst finish arriving, then speak it as a whole
-            if (_queue.Count == 0 || now - _queue.Max(i => i.At) < BurstWindow)
+            if (_queue.Count == 0 || now - _queue.Max(i => i.At) < Window())
                 return [];
 
             var urgent = _queue.Where(i => i.Priority >= 2 || i.Kind == "say").ToList();
@@ -78,6 +80,19 @@ public sealed class SpeechArbiter
             return Compose(due);
         }
     }
+
+    /// <summary>How long the speaker should wait before asking again: until the current burst settles, else a second.</summary>
+    public TimeSpan WaitHint(DateTime now)
+    {
+        lock (_lock)
+        {
+            if (_queue.Count == 0) return TimeSpan.FromSeconds(1);
+            var left = _queue.Max(i => i.At) + Window() - now;
+            return left > TimeSpan.Zero ? left + TimeSpan.FromMilliseconds(5) : TimeSpan.FromSeconds(1);
+        }
+    }
+
+    private TimeSpan Window() => _queue.Any(i => i.Priority >= 2) ? UrgentBurstWindow : BurstWindow;
 
     /// <summary>Info-level items since <paramref name="since"/>, for briefings.</summary>
     public List<Item> Digest(DateTime since)

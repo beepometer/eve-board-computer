@@ -377,7 +377,7 @@ public sealed partial class BoardComputer : BackgroundService
 
     private readonly SpeechArbiter _arbiter = new();
     private Ambient? _ambient;
-    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }));
+    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
     private readonly Dictionary<string, DateTime> _ambientSent = [];
     private volatile int _playingPriority = -1;
     private readonly SemaphoreSlim _speechSignal = new(0);
@@ -416,21 +416,26 @@ public sealed partial class BoardComputer : BackgroundService
 
     private async Task SpeakLoop(CancellationToken stop)
     {
-        var voice = new VoiceOutput(_logger);
+        using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
+        using var cut = stop.Register(VoiceOutput.Stop);
+        using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
         while (!stop.IsCancellationRequested)
         {
-            await _speechSignal.WaitAsync(TimeSpan.FromSeconds(1), stop);
-            if (!_config.Voice)
+            await _speechSignal.WaitAsync(_arbiter.WaitHint(DateTime.UtcNow), stop);
+            var config = _config;
+            if (!config.Voice)
                 continue;
+            voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
             foreach (var (text, priority) in _arbiter.Take(DateTime.UtcNow, InCombat))
             {
                 try
                 {
-                    var wav = await Task.Run(() => voice.Render(text, priority, _config), stop);
-                    if (wav is null) continue;
+                    var generation = VoiceOutput.Generation; // before _playingPriority: an interrupt from now on counts
                     _playingPriority = priority;
-                    if (_config.DuckEve) Ambient.DuckEve(_config.DuckLevel);
-                    await Task.Run(() => voice.PlayWav(wav), stop);
+                    if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
+                    // Cut off by an urgent line: leave the rest of this batch, speak that one next
+                    if (!await Task.Run(() => voice.Speak(text, priority, config, generation), stop))
+                        break;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

@@ -18,13 +18,16 @@ public sealed class Ambient
 {
     private readonly ILogger _logger;
     private readonly HttpClient _http;
-    private readonly Dictionary<uint, float> _ducked = [];
+    private readonly Dictionary<uint, DuckedSession> _ducked = [];
     private readonly object _lock = new();
+    private readonly string _duckFile;
 
-    public Ambient(ILogger logger, HttpClient http)
+    /// <param name="stateFolder">Where the volumes of a ducked EVE are kept until restored (null = the data folder).</param>
+    public Ambient(ILogger logger, HttpClient http, string? stateFolder = null)
     {
         _logger = logger;
         _http = http;
+        _duckFile = Path.Combine(stateFolder ?? DataPaths.Root, "ducked-volumes.json");
     }
 
     // ---- ducking ----
@@ -37,14 +40,18 @@ public sealed class Ambient
         {
             try
             {
+                RestoreSaved(); // a client started after a crash: back to its real level before ducking from it
                 foreach (var (session, pid) in EveSessions())
                 {
                     using (session)
                     {
                         if (_ducked.ContainsKey(pid)) continue;
                         var volume = session.SimpleAudioVolume.Volume;
-                        _ducked[pid] = volume;
-                        session.SimpleAudioVolume.Volume = (float)(volume * Math.Clamp(level, 0.05, 1.0));
+                        var ducked = (float)(volume * Math.Clamp(level, 0.05, 1.0));
+                        _ducked[pid] = new DuckedSession(pid, volume, ducked);
+                        // On disk before the change: a crash from here on can still be undone at the next start
+                        SaveDucked();
+                        session.SimpleAudioVolume.Volume = ducked;
                     }
                 }
             }
@@ -66,14 +73,125 @@ public sealed class Ambient
             {
                 foreach (var (session, pid) in EveSessions())
                     using (session)
-                        if (_ducked.TryGetValue(pid, out var volume))
-                            session.SimpleAudioVolume.Volume = volume;
+                        if (_ducked.TryGetValue(pid, out var d))
+                            session.SimpleAudioVolume.Volume = d.Original;
             }
             catch (Exception ex) when (ex is COMException or InvalidOperationException)
             {
                 _logger.LogDebug(ex, "Could not restore EVE's volume");
             }
             _ducked.Clear();
+            SaveDucked();
+        }
+    }
+
+    /// <summary>
+    /// At start-up: put back volumes a previous run left turned down (it crashed or was killed while
+    /// speaking). Only sessions still at the ducked level are touched, so a volume the pilot set
+    /// by hand since then stays.
+    /// </summary>
+    public void RestoreAfterCrash()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        lock (_lock)
+            RestoreSaved();
+    }
+
+    /// <summary>Apply and forget the saved volumes (caller holds the lock). Kept while no EVE client runs.</summary>
+    private void RestoreSaved()
+    {
+        if (_ducked.Count > 0 || !File.Exists(_duckFile)) return; // ducked by this run: RestoreEve handles it
+        List<DuckedSession> saved;
+        try { saved = ParseDucked(File.ReadAllText(_duckFile)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        var clients = 0;
+        try
+        {
+            foreach (var (session, pid) in EveSessions())
+                using (session)
+                {
+                    clients++;
+                    if (RestoreTarget(saved, pid, session.SimpleAudioVolume.Volume) is { } original)
+                    {
+                        session.SimpleAudioVolume.Volume = original;
+                        _logger.LogInformation("Restored EVE's volume (process {Pid}) left turned down by the last run", pid);
+                    }
+                }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        {
+            _logger.LogDebug(ex, "Could not restore EVE's volume");
+            return; // keep the file: try again later
+        }
+        // No client running: keep it for when EVE starts (Windows gives it the remembered, turned-down volume)
+        if (clients > 0 || saved.Count == 0)
+            SaveDucked();
+    }
+
+    /// <summary>
+    /// For the speaking loop: restores what a crashed run left turned down now, and EVE's volume
+    /// when disposed (shutdown, or the loop failing).
+    /// </summary>
+    public IDisposable RestoreAtExit()
+    {
+        RestoreAfterCrash();
+        return new Restorer(this);
+    }
+
+    private sealed class Restorer(Ambient ambient) : IDisposable
+    {
+        public void Dispose() => ambient.RestoreEve();
+    }
+
+    /// <summary>One EVE audio session turned down: its volume before and after.</summary>
+    internal sealed record DuckedSession(uint Pid, float Original, float Ducked);
+
+    /// <summary>
+    /// The volume to put back on a session after a crash, or null to leave it: the same process
+    /// still at the ducked level, or a restarted client (Windows keeps per-app volume) at it.
+    /// </summary>
+    internal static float? RestoreTarget(IReadOnlyList<DuckedSession> saved, uint pid, float current)
+    {
+        static bool AtDucked(DuckedSession d, float v) => Math.Abs(d.Ducked - v) < 0.01f;
+        if (saved.FirstOrDefault(d => d.Pid == pid) is { } same)
+            return AtDucked(same, current) ? same.Original : null;
+        return saved.FirstOrDefault(d => AtDucked(d, current))?.Original;
+    }
+
+    internal static string SerializeDucked(IEnumerable<DuckedSession> sessions) => JsonSerializer.Serialize(sessions.ToList());
+
+    /// <summary>Saved sessions; an unreadable file counts as none (volumes must stay within 0..1).</summary>
+    internal static List<DuckedSession> ParseDucked(string json)
+    {
+        try
+        {
+            return (JsonSerializer.Deserialize<List<DuckedSession>>(json) ?? [])
+                .Where(d => d is { Original: >= 0 and <= 1, Ducked: >= 0 and <= 1 }).ToList();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Write the ducked sessions (or delete the file when none); write-then-rename.</summary>
+    private void SaveDucked()
+    {
+        try
+        {
+            if (_ducked.Count == 0)
+            {
+                File.Delete(_duckFile);
+                return;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(_duckFile)!);
+            var tmp = $"{_duckFile}.{Environment.ProcessId}.tmp";
+            File.WriteAllText(tmp, SerializeDucked(_ducked.Values));
+            File.Move(tmp, _duckFile, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not save EVE's volumes");
         }
     }
 
