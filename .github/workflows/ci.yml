@@ -30,7 +30,7 @@ jobs:
             node --check "$f"
           done
 
-  build-and-test:
+  windows-tests:
     # Windows-only app (WinForms tray, System.Speech, DPAPI)
     runs-on: windows-latest
 
@@ -68,3 +68,62 @@ jobs:
           name: coverage-report
           path: TestResults/**/coverage.cobertura.xml
           retention-days: 14
+
+  fitting-reference:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download pinned CCP static data
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'sde.zip'
+          $url = 'https://data.everef.net/ccp/sde/2026/eve-online-static-data-3754864-jsonl.zip'
+          curl.exe --fail --location --retry 3 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $reader = [IO.StreamReader]::new($archive.GetEntry('_sde.jsonl').Open())
+            try {
+              $builds = while ($null -ne ($line = $reader.ReadLine())) {
+                if ($line.Trim()) { ($line | ConvertFrom-Json).buildNumber }
+              }
+              if (3754864 -notin $builds) { throw 'Unexpected SDE build' }
+            } finally { $reader.Dispose() }
+          } finally { $archive.Dispose() }
+          "EVEBC_SDE_ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: Run fitting reference cases
+        shell: pwsh
+        run: |
+          dotnet test tests/EveBoardComputer.Tests/EveBoardComputer.Tests.csproj --configuration Release --verbosity normal --filter 'FullyQualifiedName~.Dogma.FitEngineTests|FullyQualifiedName~.Dogma.PyfaCrossCheckTests|FullyQualifiedName~.Dogma.RefineCrossCheckTests' --logger 'trx;LogFileName=fitting-reference.trx' --results-directory TestResults
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          [xml]$trx = Get-Content -Raw TestResults/fitting-reference.trx
+          $counters = $trx.TestRun.ResultSummary.Counters
+          $names = $trx.TestRun.Results.UnitTestResult.testName
+          if ([int]$counters.notExecuted -ne 0 -or
+              -not ($names -match 'StackingPenalty_AppliesToRepeatedDamageMods') -or
+              -not ($names -match 'Missiles_GetTheirSkillDamageBonuses') -or
+              -not ($names -match 'Overheat_AddsTheHeatBonuses')) {
+            throw 'Required fitting reference tests were skipped or missing'
+          }
+
+  # Keep the existing build-and-test check as the gate for both Windows jobs.
+  build-and-test:
+    runs-on: ubuntu-latest
+    needs: [windows-tests, fitting-reference]
+    if: ${{ always() }}
+    steps:
+      - name: Require both test jobs
+        env:
+          TEST_RESULTS: ${{ needs.windows-tests.result }} ${{ needs.fitting-reference.result }}
+        run: test "$TEST_RESULTS" = 'success success'

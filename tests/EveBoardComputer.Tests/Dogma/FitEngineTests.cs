@@ -118,6 +118,36 @@ public class FitEngineTests
         Assert.Equal(BaseOf("Rifter", 37) * 1.25, five.Get(five.Ship, 37), 3);         // Navigation V
     }
 
+    [Fact]
+    public void RepeatedDamageModifiersDiminishWithoutSde()
+    {
+        const long gunId = 2, gyroId = 3;
+        const int damageMultiplier = 64, effectId = 4;
+        var dogma = new DogmaData
+        {
+            Attributes = { [damageMultiplier] = new("damageMultiplier", 1, Stackable: false, HighIsGood: true) },
+            TypeAttributes =
+            {
+                [gunId] = new() { [damageMultiplier] = 2.5 },
+                [gyroId] = new() { [damageMultiplier] = 1.1 }
+            },
+            TypeEffects = { [gyroId] = [effectId] },
+            Effects =
+            {
+                [effectId] = new("projectileDamage", 0,
+                    [new("LocationGroupModifier", "shipID", damageMultiplier, damageMultiplier, 4, 55, null)])
+            }
+        };
+        var sde = new SdeLite { Types = { [gunId] = new("Autocannon", 55, true, 5) } };
+        var engine = new FitEngine(dogma, sde, 1);
+        var gun = engine.AddModule(gunId, "HiSlot0", ModuleState.Active, null);
+        for (var i = 0; i < 3; i++)
+            engine.AddModule(gyroId, $"LoSlot{i}", ModuleState.Online, null);
+        engine.Wire();
+
+        Assert.Equal(2.5 * 1.1 * 1.08691 * 1.05706, engine.Get(gun, damageMultiplier), 4);
+    }
+
     [SdeFact]
     public void StackingPenalty_AppliesToRepeatedDamageMods()
     {
