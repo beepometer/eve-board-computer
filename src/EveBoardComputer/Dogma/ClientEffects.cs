@@ -28,6 +28,15 @@ public static class ClientEffects
         ["missileExplosiveDmgBonus"] = [Owned(ExplosiveDamage, DamageMultiplierBonus)],
         ["missileThermalDmgBonus"] = [Owned(ThermalDamage, DamageMultiplierBonus)],
         ["missileKineticDmgBonus2"] = [Owned(KineticDamage, DamageMultiplierBonus)],
+        // Reactive Armor Hardener: its (adapting) resonances multiply the ship's armor resonances,
+        // pre-multiplied (as Pyfa and refine do), penalized within that group. The adaptation itself is in FitEngine.AdaptReactiveHardeners.
+        ["adaptiveArmorHardener"] =
+        [
+            new("ItemModifier", "shipID", 267, 267, 0, null, null),
+            new("ItemModifier", "shipID", 268, 268, 0, null, null),
+            new("ItemModifier", "shipID", 269, 269, 0, null, null),
+            new("ItemModifier", "shipID", 270, 270, 0, null, null),
+        ],
         // Rocket/Light Missile/… Specialization: rate of fire of launchers requiring the skill
         ["selfRof"] = [new("LocationRequiredSkillModifier", "shipID", Speed, RofBonus, PostPercent, null, -1)],
     };

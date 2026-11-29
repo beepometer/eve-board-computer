@@ -11,7 +11,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType]
 public static partial class FitTools
 {
-    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate a fit like Pyfa: DPS/volley by weapon and damage type (turrets, missiles, drones) with ranges, EHP and resists per layer (optionally against an enemy's damage profile), active/passive repair, capacitor stability, speed with prop module, align time, signature, lock range, plus CPU/powergrid/calibration and slot use. Fit: EFT text, or 'current' for the ship the character is flying. Skills: 'mine' (active levels), 'trained' (what Omega gives), or 'all5'. Optionally compare with a second EFT.")]
+    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate a fit like Pyfa: DPS/volley by weapon and damage type (turrets, missiles, drones) with ranges, EHP and resists per layer (optionally against an enemy's damage profile), active/passive repair, capacitor stability, speed with prop module, align time and the warp tick, signature, lock range, plus CPU/powergrid/calibration and slot use. Fit: EFT text, or 'current' for the ship the character is flying. Skills: 'mine' (active levels), 'trained' (what Omega gives), or 'all5'. Optionally: overheat, a wormhole/system environment, boosters; Reactive Armor Hardeners adapt to the enemy. Optionally compare with a second EFT.")]
     public static Task<string> FitStatsTool(
         DogmaService dogmaService,
         SdeService sdeService,
@@ -22,11 +22,18 @@ public static partial class FitTools
         [Description("Optional: a second EFT fit to compare against")] string? compareWith = null,
         [Description("Tactical destroyers: 'defense', 'sharpshooter' or 'propulsion'. Default: full stats in Defense plus a per-mode summary.")] string? tacticalMode = null,
         [Description("Optional: character name or ID")] string? character = null,
+        [Description("Overheat every active module (damage, rep, hardener, prop bonuses while heated)")] bool overheat = false,
+        [Description("Optional environment: a wormhole effect like 'Wolf-Rayet C4' or 'Pulsar C2', a J-system name (its effect is looked up), or a system effect name like 'Triglavian Invasion Strong System Effects'")] string? environment = null,
+        [Description("Optional: comma-separated boosters, e.g. 'Synth Drop Booster, Standard Exile Booster'")] string? boosters = null,
+        [Description("Include booster side effects (they happen by chance in game; off by default)")] bool boosterSideEffects = false,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var dogma = await dogmaService.GetAsync(ct);
             var sde = await sdeService.GetAsync(ct);
+            var environmentType = environment is null ? (long?)null : ResolveEnvironment(environment, sde);
+            var boosterTypes = (boosters ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(b => sde.TypeByName.TryGetValue(b, out var id) ? id : throw new ArgumentException($"Unknown booster '{b}'.")).ToList();
 
             // Skills
             SkillLevels? levels = null;
@@ -70,7 +77,9 @@ public static partial class FitTools
                 var engine = new FitEngine(dogma, sde, parsed.ShipTypeId);
                 if (modeType is { } mt) engine.SetMode(mt);
                 foreach (var m in parsed.Modules)
-                    engine.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
+                    engine.AddModule(m.TypeId, m.Flag, overheat && m.State == ModuleState.Active ? ModuleState.Overload : m.State, m.ChargeTypeId);
+                if (environmentType is { } env) engine.AddSystemEffect(env);
+                foreach (var b in boosterTypes) engine.AddBooster(b, boosterSideEffects);
                 foreach (var d in parsed.Drones)
                     engine.AddDrone(d.TypeId, d.Quantity);
                 foreach (var skill in sde.Skills.Keys.Where(s => sde.Types.GetValueOrDefault(s)?.Published == true))
@@ -87,6 +96,8 @@ public static partial class FitTools
                     foreach (var i in implants)
                         engine.AddImplant(i);
                 engine.Wire();
+                // Reactive Armor Hardeners settle to the incoming damage (uniform when no enemy is given, like Pyfa)
+                engine.AdaptReactiveHardeners(profile ?? [1, 1, 1, 1]);
                 return engine;
             }
 
@@ -157,6 +168,34 @@ public static partial class FitTools
 
     internal sealed record ParsedModule(long TypeId, string Flag, ModuleState State, long? ChargeTypeId);
     internal sealed record ParsedDrone(long TypeId, int Quantity);
+    /// <summary>
+    /// "Wolf-Rayet C4", "C4 Wolf-Rayet", "Class 4 Wolf Rayet Effects", a J-system name, or any
+    /// system-effect type name → the system effect type in CCP's data.
+    /// </summary>
+    internal static long ResolveEnvironment(string text, SdeLite sde)
+    {
+        var t = text.Trim();
+        if (sde.TypeByName.TryGetValue(t, out var exact)) return exact;
+        string? effect = null;
+        int? cls = null;
+        if (WormholeData.Load()?.SystemsByName.TryGetValue(t, out var js) == true)
+        {
+            effect = js.Effect;
+            cls = js.Class;
+        }
+        else
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(t, @"(?i)\b(?:c|class\s*)([1-6])\b");
+            if (m.Success) cls = int.Parse(m.Groups[1].Value);
+            effect = new[] { "Wolf-Rayet", "Wolf Rayet", "Pulsar", "Magnetar", "Black Hole", "Cataclysmic Variable", "Red Giant" }
+                .FirstOrDefault(e => t.Contains(e, StringComparison.OrdinalIgnoreCase) || t.Replace("-", " ").Contains(e.Replace("-", " "), StringComparison.OrdinalIgnoreCase));
+        }
+        if (effect is null || cls is null or < 1 or > 6)
+            throw new ArgumentException($"'{text}': give a wormhole effect and class (e.g. 'Wolf-Rayet C4'), a J-system with an effect, or a system effect name.");
+        var name = $"Class {cls} {effect.Replace("-", " ")} Effects";
+        return sde.TypeByName.TryGetValue(name, out var id) ? id : throw new ArgumentException($"No system effect named '{name}' in the static data.");
+    }
+
     internal sealed record ParsedFit(long ShipTypeId, string Name, List<ParsedModule> Modules, List<ParsedDrone> Drones, List<string> Unknown);
 
     /// <summary>

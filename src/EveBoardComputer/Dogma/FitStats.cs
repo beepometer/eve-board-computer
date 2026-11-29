@@ -186,6 +186,10 @@ public static class FitStats
                 hp = Math.Round(totalHp),
                 profile = profile is null ? "omni (equal damage)" : $"em {weights[0]:P0} / th {weights[1]:P0} / kin {weights[2]:P0} / exp {weights[3]:P0}",
                 layers,
+                // Where the Reactive Armor Hardener settles against this damage
+                reactive_hardener = e.Modules.Where(m => m.State >= ModuleState.Active && e.HasEffect(m, "adaptiveArmorHardener"))
+                    .Select(m => new { em = Math.Round((1 - G(m, 267)) * 100, 1), thermal = Math.Round((1 - G(m, 270)) * 100, 1), kinetic = Math.Round((1 - G(m, 269)) * 100, 1), explosive = Math.Round((1 - G(m, 268)) * 100, 1) })
+                    .FirstOrDefault(),
                 active_rep_ehp_per_s = Math.Round(armorRep * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1),
                 armor_rep_hp_per_s = armorRep > 0 ? Math.Round(armorRep, 1) : (double?)null,
                 shield_boost_hp_per_s = shieldRep > 0 ? Math.Round(shieldRep, 1) : (double?)null,
@@ -209,6 +213,8 @@ public static class FitStats
                 velocity_with_prop = propVelocity is { } pv ? Math.Round(pv) : (double?)null,
                 prop_module = prop?.Name,
                 align_time_s = Math.Round(align, 2),
+                // The server enters warp on whole-second ticks: what you actually get after "align"
+                warps_in_s = Math.Ceiling((prop is not null ? -Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000 : align) - 1e-9),
                 // The prop module adds mass while it runs (what Pyfa shows with the module active)
                 align_with_prop_s = prop is not null ? Math.Round(-Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000, 2) : (double?)null,
                 mass_kg = Math.Round(G(ship, Mass)),

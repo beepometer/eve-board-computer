@@ -31,7 +31,7 @@
 
 **With Claude** (Claude Code or Claude Desktop, via MCP) you get 116 tools, 9 ready-made prompts and live resources, including:
 
-- **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes — checked against the game client
+- **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes, overheating, boosters, wormhole effects, Reactive Armor Hardener adaptation — checked against the game client, Pyfa and refine
 - **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
 - **Your character**: overview, ships and fits (EFT), assets with values, wallet and trading P&L, orders (undercut check), industry, PI, killmails, notifications
 - **Intel**: threat score for a pasted Local list (zKillboard history, alts, red list), d-scan analysis, route danger, hottest systems, faction warfare status

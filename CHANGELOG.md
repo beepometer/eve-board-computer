@@ -15,7 +15,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 
 ### MCP server (108 tools, 7 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.
-- Fitting simulator on CCP's dogma data (stacking penalties, tactical modes), verified against the game client.
+- Fitting simulator on CCP's dogma data (stacking penalties, tactical modes, overheating, boosters, wormhole and other system effects, Reactive Armor Hardener adaptation, warp-tick align), verified against the game client, Pyfa and refine.
 - Skill plans with Alpha caps and the 5M SP Alpha limit, ship masteries, remap optimizer.
 - Intel: pilot threat score, d-scan analysis, route danger, hottest systems, faction warfare status, red list.
 - Economy: price checks, hub comparison, hauling planner, LP store, ore/reprocessing values, build cost, wormhole shortcuts.

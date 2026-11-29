@@ -8,9 +8,11 @@ namespace EveBoardComputer.Dogma;
 /// <summary>One dogma modifier, as in the SDE's dogmaEffects modifierInfo.</summary>
 public sealed record DogmaModifier(string Func, string Domain, int Modified, int Modifying, int Operation, long? GroupId, long? SkillTypeId);
 
-public sealed record DogmaEffect(string Name, int Category, List<DogmaModifier> Modifiers);
+/// <param name="Chance">A booster side effect: only happens with some probability, off unless asked for.</param>
+public sealed record DogmaEffect(string Name, int Category, List<DogmaModifier> Modifiers, bool Chance = false);
 
-public sealed record DogmaAttribute(string Name, double Default, bool Stackable, bool HighIsGood);
+/// <param name="MaxAttributeId">Caps the value at another attribute of the same item (e.g. resonances at 1.0).</param>
+public sealed record DogmaAttribute(string Name, double Default, bool Stackable, bool HighIsGood, int? MaxAttributeId = null);
 
 /// <summary>
 /// Everything the fitting engine needs from the SDE: per-type attributes and
@@ -20,7 +22,7 @@ public sealed record DogmaAttribute(string Name, double Default, bool Stackable,
 /// </summary>
 public sealed class DogmaData
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 5; // 4: system-wide effects (group 920), booster side-effect flag; 5: attribute caps
 
     public int Version { get; set; }
     public Dictionary<long, Dictionary<int, double>> TypeAttributes { get; set; } = [];
@@ -50,9 +52,9 @@ public sealed class DogmaData
             }
         }
 
-        // Group 1306: tactical destroyer modes
+        // Group 1306: tactical destroyer modes; group 920: system-wide effects (wormholes, incursions, storms)
         bool Wanted(long typeId) => typeId == CharacterTypeId
-            || (sde.Types.TryGetValue(typeId, out var t) && (t.GroupId == 1306
+            || (sde.Types.TryGetValue(typeId, out var t) && (t.GroupId is 1306 or 920
                 || (sde.Groups.TryGetValue(t.GroupId, out var g) && Categories.Contains(g.CategoryId))));
 
         foreach (var r in Rows("dogmaAttributes.jsonl"))
@@ -62,7 +64,8 @@ public sealed class DogmaData
                 r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
                 r.TryGetProperty("defaultValue", out var dv) && dv.ValueKind == JsonValueKind.Number ? dv.GetDouble() : 0,
                 !r.TryGetProperty("stackable", out var st) || st.ValueKind != JsonValueKind.False,
-                !r.TryGetProperty("highIsGood", out var hg) || hg.ValueKind != JsonValueKind.False);
+                !r.TryGetProperty("highIsGood", out var hg) || hg.ValueKind != JsonValueKind.False,
+                r.TryGetProperty("maxAttributeID", out var mx) && mx.ValueKind == JsonValueKind.Number ? mx.GetInt32() : null);
         }
 
         foreach (var r in Rows("dogmaEffects.jsonl"))
@@ -81,7 +84,8 @@ public sealed class DogmaData
             d.Effects[r.GetProperty("_key").GetInt32()] = new DogmaEffect(
                 r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
                 r.TryGetProperty("effectCategoryID", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt32() : 0,
-                mods);
+                mods,
+                r.TryGetProperty("fittingUsageChanceAttributeID", out var ch) && ch.ValueKind == JsonValueKind.Number);
         }
 
         foreach (var r in Rows("typeDogma.jsonl"))

@@ -2,10 +2,10 @@ using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Dogma;
 
-public enum ItemKind { Character, Ship, Module, Charge, Drone, Skill, Implant, Mode }
+public enum ItemKind { Character, Ship, Module, Charge, Drone, Skill, Implant, Mode, Booster, SystemEffect }
 
 /// <summary>Module state: offline modules do nothing; online gives passive/online effects; active also applies active effects.</summary>
-public enum ModuleState { Offline = 0, Online = 1, Active = 2 }
+public enum ModuleState { Offline = 0, Online = 1, Active = 2, Overload = 3 }
 
 public sealed class DogmaItem
 {
@@ -16,6 +16,8 @@ public sealed class DogmaItem
     public string Name { get; init; } = "";
     public string Flag { get; init; } = "";
     public ModuleState State { get; set; } = ModuleState.Active;
+    /// <summary>Boosters only: apply the chance-based side effects too.</summary>
+    public bool SideEffects { get; set; }
     public int Quantity { get; init; } = 1;
     public DogmaItem? Charge { get; set; }
     public DogmaItem? Module { get; set; }
@@ -39,6 +41,7 @@ public sealed class FitEngine
     private static readonly HashSet<long> PenaltyExempt = [6, 16, 20, 32];
     private static readonly int[] RequiredSkillAttributes = [182, 183, 184, 1285, 1289, 1290];
     private const int SkillLevelAttribute = 280;
+    private const int ResistanceShiftAmount = 1849;
 
     private readonly DogmaData _dogma;
     private readonly SdeLite _sde;
@@ -105,6 +108,107 @@ public sealed class FitEngine
 
     public void AddImplant(long typeId) => Implants.Add(Make(typeId, ItemKind.Implant));
 
+    // ---- Reactive Armor Hardener ----
+
+    // Armor resonance attributes in EM, thermal, kinetic, explosive order
+    private static readonly int[] ArmorResonances = [267, 270, 269, 268];
+    // When two damage types took equal damage, the game picks donors in attribute-ID order: EM, explosive, kinetic, thermal
+    private static readonly int[] DonorTieOrder = [0, 3, 2, 1];
+
+    /// <summary>
+    /// Let Reactive Armor Hardeners adapt to incoming damage (em, thermal, kinetic, explosive weights), as in
+    /// game: every cycle the two damage types the ship took least of each give up the shift amount (6%), shared
+    /// among the others, until the pattern repeats; the result is the average over that loop.
+    /// </summary>
+    public void AdaptReactiveHardeners(double[] incoming)
+    {
+        var rahs = Modules.Where(m => m.State >= ModuleState.Active && HasEffect(m, "adaptiveArmorHardener")).ToList();
+        if (rahs.Count == 0 || incoming.Length != 4 || incoming.Sum() <= 0) return;
+
+        double[] Read(DogmaItem rah) => ArmorResonances.Select(a => Base(rah, a)).ToArray();
+        void Write(DogmaItem rah, double[] resos)
+        {
+            for (var i = 0; i < 4; i++) rah.Base[ArmorResonances[i]] = resos[i];
+        }
+        void Invalidate()
+        {
+            foreach (var item in All()) item.Cache.Clear();
+        }
+        string Key(IEnumerable<double[]> states) => string.Join("|", states.Select(r => string.Join(",", r.Select(v => Math.Round(v, 10)))));
+
+        var history = new List<(string Key, double[][] States)>();
+        var current = rahs.Select(Read).ToArray();
+        history.Add((Key(current), current.Select(r => r.ToArray()).ToArray()));
+        for (var cycle = 0; cycle < 200; cycle++)
+        {
+            Invalidate();
+            var ship = ArmorResonances.Select(a => Get(Ship, a)).ToArray();
+            var taken = Enumerable.Range(0, 4).Select(i => incoming[i] * ship[i]).ToArray();
+            for (var r = 0; r < rahs.Count; r++)
+            {
+                var shift = Get(rahs[r], ResistanceShiftAmount) / 100;
+                current[r] = NextResonances(current[r], taken, shift);
+                Write(rahs[r], current[r]);
+            }
+            var key = Key(current);
+            var seen = history.FindIndex(h => h.Key == key);
+            if (seen >= 0)
+            {
+                Average(history.Skip(seen).Select(h => h.States).ToList());
+                return;
+            }
+            history.Add((key, current.Select(r => r.ToArray()).ToArray()));
+        }
+        Average(history.Skip(history.Count / 2).Select(h => h.States).ToList()); // no loop: steady state over the second half
+
+        void Average(List<double[][]> states)
+        {
+            for (var r = 0; r < rahs.Count; r++)
+                Write(rahs[r], Enumerable.Range(0, 4).Select(i => states.Average(s => s[r][i])).ToArray());
+            Invalidate();
+        }
+    }
+
+    internal static double[] NextResonances(double[] resos, double[] taken, double shift)
+    {
+        var next = resos.ToArray();
+        var donors = Math.Max(2, taken.Count(t => t <= 0));
+        var recipients = 4 - donors;
+        if (recipients == 0) return next;
+        var order = DonorTieOrder.OrderBy(i => taken[i]).ToArray(); // stable: ties keep the game's order
+        double transferred = 0;
+        foreach (var i in order.Take(donors))
+        {
+            var give = Math.Round(Math.Min(shift, 1 - next[i]), 10);
+            transferred += give;
+            next[i] = Math.Round(next[i] + give, 10);
+        }
+        var limit = Math.Round(transferred / recipients, 10);
+        var left = transferred;
+        foreach (var i in order.Reverse())
+        {
+            var take = Math.Min(limit, Math.Min(next[i], left));
+            left -= take;
+            next[i] = Math.Round(next[i] - take, 10);
+            if (left <= 0) break;
+        }
+        return next;
+    }
+
+    /// <summary>A booster: its main effect applies; side effects only when <paramref name="sideEffects"/>.</summary>
+    public void AddBooster(long typeId, bool sideEffects = false)
+    {
+        var b = Make(typeId, ItemKind.Booster);
+        b.SideEffects = sideEffects;
+        Boosters.Add(b);
+    }
+
+    /// <summary>A system-wide effect (wormhole class effect, incursion, metaliminal storm…).</summary>
+    public void AddSystemEffect(long typeId) => SystemEffects.Add(Make(typeId, ItemKind.SystemEffect));
+
+    public List<DogmaItem> Boosters { get; } = [];
+    public List<DogmaItem> SystemEffects { get; } = [];
+
     // ---- modifier wiring ----
 
     private IEnumerable<DogmaItem> All()
@@ -113,6 +217,8 @@ public sealed class FitEngine
         yield return Ship;
         foreach (var s in Skills) yield return s;
         foreach (var i in Implants) yield return i;
+        foreach (var b in Boosters) yield return b;
+        foreach (var x in SystemEffects) yield return x;
         if (Mode is not null) yield return Mode;
         foreach (var m in Modules)
         {
@@ -125,7 +231,7 @@ public sealed class FitEngine
     private IEnumerable<DogmaItem> LocatedIn(DogmaItem location) => location.Kind switch
     {
         ItemKind.Ship => Modules.Concat(Modules.Where(m => m.Charge is not null).Select(m => m.Charge!)),
-        ItemKind.Character => Skills.Concat(Implants),
+        ItemKind.Character => Skills.Concat(Implants).Concat(Boosters),
         _ => []
     };
 
@@ -138,7 +244,10 @@ public sealed class FitEngine
 
     private bool EffectApplies(DogmaItem source, DogmaEffect effect) => effect.Category switch
     {
+        _ when effect.Chance && !(source.Kind == ItemKind.Booster && source.SideEffects) => false, // booster side effects: opt-in
         0 => source.Kind != ItemKind.Module || source.State >= ModuleState.Online, // passive
+        5 => source.Kind == ItemKind.Module && source.State == ModuleState.Overload, // overheated
+        7 => source.Kind == ItemKind.SystemEffect,                                   // system-wide (wormholes…)
         4 => source.Kind == ItemKind.Module && source.State >= ModuleState.Online,  // online
         1 => source.Kind == ItemKind.Module && source.State >= ModuleState.Active,  // active
         _ => false // target, area, overload, dungeon, system: not applied to own fit
@@ -241,6 +350,9 @@ public sealed class FitEngine
                     }
                 }
             }
+            // CCP caps some attributes at another attribute of the item (resonances at 1.0: no negative resists)
+            if (_dogma.Attributes.GetValueOrDefault(attr)?.MaxAttributeId is { } capAttr && capAttr != attr)
+                value = Math.Min(value, Get(item, capAttr));
             item.Cache[attr] = value;
             return value;
         }

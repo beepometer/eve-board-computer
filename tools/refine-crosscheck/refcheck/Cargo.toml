@@ -1,0 +1,13 @@
+[package]
+name = "refcheck"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rc = { package = "refine-core", path = "../refine/refine-core" }
+redh = { package = "refine-edh", path = "../refine/refine-edh", features = ["sde-fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

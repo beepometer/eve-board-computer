@@ -36,3 +36,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 ## Trademarks
 
 EVE Online and the EVE logo are the registered trademarks of CCP hf. This is a fan-made tool, not affiliated with or endorsed by CCP hf.
+
+## Test references (not distributed)
+
+- **Pyfa** (GPL-3.0) and **refine** (AGPL-3.0, DarkFenX) — used only by the scripts in `tools/` to cross-check the fitting engine's numbers. Neither is included in or linked into EVE Board Computer; `tools/refine-crosscheck/refcheck` is a separate AGPL-3.0 test program.
