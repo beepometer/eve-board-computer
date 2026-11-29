@@ -133,12 +133,13 @@ public sealed partial class GameLogFeature : IBoardFeature
             // Combat lines first, for the whole batch: a jump or undock in the same batch must
             // never delay a scram warning behind network calls
             var events = new List<PilotSession.Event>();
+            var session = characterId is { } logPilot ? SessionOf(logPilot) : null;
             foreach (var raw in file.Lines)
             {
+                if (session is not null)
+                    events.AddRange(session.Feed(raw));
                 if (_settings.Current.CombatAlerts && followed)
-                    HandleCombat(EveLogService.StripTags(raw));
-                if (characterId is not null)
-                    events.AddRange(SessionOf(characterId.Value).Feed(raw));
+                    HandleCombat(EveLogService.StripTags(raw), characterId, session?.Latest);
             }
             if (characterId is { } id && events.Count > 0)
                 HandleSessionEvents(id, events, stop);
@@ -176,7 +177,6 @@ public sealed partial class GameLogFeature : IBoardFeature
         switch (e.Kind)
         {
             case "jumped" or "undocked" when followed && e.Move is { } move && _pilot.Now.Sde is { } sde:
-                _fight.ClearLiveCue(move.At);
                 if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {
                     var from = move.From is { } name && sde.SystemByName.TryGetValue(name, out var source) ? source : (long?)null;

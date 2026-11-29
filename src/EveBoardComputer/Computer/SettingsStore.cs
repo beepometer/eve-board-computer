@@ -133,7 +133,7 @@ public sealed class SettingsStore : IDisposable
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
     public static readonly string[] ClaudeKeys =
     [
-        "Radius", "IntelChannels", "SpeakPriority", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
+        "Radius", "IntelChannels", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
         "SystemReports", "Watchers", "Character", "VoiceEngine", "PiperVoice", "Chimes", "Volume", "Voice",
         "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
@@ -210,11 +210,10 @@ public sealed class SettingsStore : IDisposable
     public static void Normalize(ComputerConfig c)
     {
         c.Radius = Math.Clamp(c.Radius, 0, 30);
-        c.SpeakPriority = Math.Clamp(c.SpeakPriority, 0, 2);
         c.VoiceRate = Math.Clamp(c.VoiceRate, -10, 10);
         c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0.05, 1) : 0.8;
         c.DuckLevel = double.IsFinite(c.DuckLevel) ? Math.Clamp(c.DuckLevel, 0, 1) : 0.35;
-        c.PushIdleMinutes = Math.Clamp(c.PushIdleMinutes, 0, 120);
+        c.PushEvents &= AwayAlerts.Gate | AwayAlerts.Tackle | AwayAlerts.Deadlines;
         c.ContractMinDiscount = double.IsFinite(c.ContractMinDiscount) ? Math.Clamp(c.ContractMinDiscount, 0, 95) : 15;
         if (c.ContractMaxPrice is { } mp && !(mp > 0 && double.IsFinite(mp))) c.ContractMaxPrice = null;
         c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);

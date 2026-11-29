@@ -129,7 +129,13 @@ public sealed class WebUiServerTests : IDisposable
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
         pilot.SetWho(new StoredCharacter(101, "First", "", [], DateTimeOffset.UtcNow));
         await route.RouteAsync(new RouteRequest(0, DestinationName: "First destination"), stop.Token, 101);
-        services.GetRequiredService<AlertBus>().Raise(1, "intel", "First report");
+        var alerts = services.GetRequiredService<AlertBus>();
+        alerts.Raise(1, "intel", "First report");
+        var now = DateTime.UtcNow;
+        var due = now.AddHours(1);
+        var deadline = Assert.IsType<Alert>(alerts.Raise(1, "skills", "Training ends", delivery:
+            new("first:training", 1, "Training ends", 101, "First", null, now, due, due, AwayAlerts.Deadlines, Deadline: due)));
+        var eventUrl = $"/api/event/{deadline.Id:N}";
         using (var intel = JsonDocument.Parse(await client.GetStringAsync("/api/intel?characterId=101", stop.Token)))
         {
             Assert.Equal(101, intel.RootElement.GetProperty("CharacterId").GetInt64());
@@ -147,6 +153,10 @@ public sealed class WebUiServerTests : IDisposable
         Assert.Equal(202, current.RootElement.GetProperty("CharacterId").GetInt64());
         Assert.Equal(JsonValueKind.Null, current.RootElement.GetProperty("Route").ValueKind);
         Assert.Equal("[]", await client.GetStringAsync("/api/history?characterId=202", stop.Token));
+
+        using var linked = JsonDocument.Parse(await client.GetStringAsync(eventUrl, stop.Token));
+        Assert.Equal(101, linked.RootElement.GetProperty("CharacterId").GetInt64());
+        Assert.Equal(deadline.Id, linked.RootElement.GetProperty("Id").GetGuid());
     }
 
     private ServiceProvider CreateServices()

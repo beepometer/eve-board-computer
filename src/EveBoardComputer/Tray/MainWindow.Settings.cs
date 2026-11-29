@@ -288,54 +288,68 @@ internal sealed partial class MainWindow
 
         var phone = Column(card: true);
         if (config.PushUrl is null && !_editPush)
-            phone.Controls.Add(Action("Enable phone alerts", () =>
+            phone.Controls.Add(Action("Enable away push", () =>
             {
                 _editPush = true;
                 ShowSetting("Notifications");
             }, primary: true));
-        else if (config.PushUrl is { } saved && !_editPush)
-        {
-            phone.Controls.Add(Section("Phone alerts"));
-            var policy = config.PushIdleMinutes > 0 ? "Away only" : "Always";
-            phone.Controls.Add(Caption(Uri.TryCreate(saved, UriKind.Absolute, out var uri) ? $"{policy} · {uri.Host}" : "Invalid URL",
-                color: Ambient.IsPushUrl(saved) ? Theme.Good : Theme.Warn));
-            phone.Controls.Add(Row(TestPushButton(() => saved), Action("Edit", () =>
-            {
-                _editPush = true;
-                ShowSetting("Notifications");
-            }), Action("Disable", () =>
-            {
-                if (Set(c => c.PushUrl = null)) ShowSetting("Notifications");
-            })));
-        }
         else
         {
-            phone.Controls.Add(Section("Phone alerts"));
-            var url = Input("HTTPS topic or webhook URL", config.PushUrl ?? (_computer.IsDemo ? "https://ntfy.sh/demo" : null), 342);
-            var save = Action("Save", () =>
+            phone.Controls.Add(Section("Away push"));
+            if (config.PushUrl is { } saved && !_editPush)
             {
-                if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c => c.PushUrl = url.Text.Trim()))
+                phone.Controls.Add(Caption(Ambient.IsPushUrl(saved) ? new Uri(saved).Host : "Invalid URL", color: Theme.Dim));
+                phone.Controls.Add(PushChoices(config.PushEvents, (flag, value) =>
+                    Set(c => c.PushEvents = Select(c.PushEvents, flag, value))));
+                phone.Controls.Add(Row(TestPushButton(saved), Action("Edit", () =>
+                {
+                    _editPush = true;
+                    ShowSetting("Notifications");
+                }), Action("Disable", () =>
+                {
+                    if (Set(c => c.PushUrl = null)) ShowSetting("Notifications");
+                })));
+            }
+            else
+            {
+                var url = Input("HTTPS topic URL", config.PushUrl ?? (_computer.IsDemo ? "https://ntfy.sh/demo" : null), 342);
+                var selected = _computer.IsDemo ? AwayAlerts.Gate | AwayAlerts.Tackle : config.PushEvents;
+                var save = Action("Save", () =>
+                {
+                    if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c =>
+                    {
+                        if (c.PushUrl is null) c.WebUi = true; // Event links use the paired dashboard.
+                        c.PushUrl = url.Text.Trim();
+                        c.PushEvents = selected;
+                    }))
+                    {
+                        _editPush = false;
+                        ShowSetting("Notifications");
+                    }
+                }, primary: true);
+                void UpdateSave() => save.Enabled = Ambient.IsPushUrl(url.Text.Trim()) && selected != AwayAlerts.None;
+                url.TextChanged += (_, _) => UpdateSave();
+                UpdateSave();
+                phone.Controls.Add(Row(Field("ntfy", 62), url));
+                phone.Controls.Add(PushChoices(selected, (flag, value) =>
+                {
+                    selected = Select(selected, flag, value);
+                    UpdateSave();
+                    return true;
+                }));
+                phone.Controls.Add(Row(save, Action("Cancel", () =>
                 {
                     _editPush = false;
                     ShowSetting("Notifications");
-                }
-            }, primary: true);
-            var test = TestPushButton(() => url.Text.Trim());
-            url.TextChanged += (_, _) => save.Enabled = test.Enabled = Ambient.IsPushUrl(url.Text.Trim());
-            save.Enabled = test.Enabled = Ambient.IsPushUrl(url.Text.Trim());
-            phone.Controls.Add(Row(Field("ntfy / Discord", 114), url));
-            phone.Controls.Add(Row(save, test, Action("Cancel", () =>
-            {
-                _editPush = false;
-                ShowSetting("Notifications");
-            })));
+                })));
+            }
         }
         body.Controls.Add(phone);
 
         var speech = Column(card: true);
         speech.Controls.Add(Toggle("Speak urgent alerts", config.Voice, value =>
         {
-            if (!Set(c => { c.Voice = value; if (value) c.SpeakPriority = 2; })) return false;
+            if (!Set(c => c.Voice = value)) return false;
             ShowSetting("Notifications");
             return true;
         }));
@@ -358,9 +372,19 @@ internal sealed partial class MainWindow
         }
         body.Controls.Add(speech);
         return body;
+
+        Control PushChoices(AwayAlerts selected, Func<AwayAlerts, bool, bool> change)
+        {
+            return Row(Choice("Gate danger", AwayAlerts.Gate), Choice("Player tackle", AwayAlerts.Tackle), Choice("Deadlines", AwayAlerts.Deadlines));
+
+            CheckBox Choice(string label, AwayAlerts flag) => Toggle(label, selected.HasFlag(flag), value => change(flag, value))
+                .Also(box => box.Margin = new Padding(0, 6, 14, 4));
+        }
+
+        static AwayAlerts Select(AwayAlerts selected, AwayAlerts flag, bool value) => value ? selected | flag : selected & ~flag;
     }
 
-    private Button TestPushButton(Func<string> url)
+    private Button TestPushButton(string url)
     {
         Button? test = null;
         test = Action("Send test", async () =>
@@ -370,12 +394,12 @@ internal sealed partial class MainWindow
             button.Enabled = false;
             try
             {
-                var sent = await _computer.Ambient.PushAsync(url(), "EVE Board Computer", "Test notification", false, _lifetime.Token);
+                var sent = await _computer.Ambient.PushAsync(url, "EVE Board Computer", "Test notification", false, _lifetime.Token);
                 if (!button.IsDisposed) Feedback(sent ? "Test sent" : "Delivery failed", sent ? Theme.Good : Theme.Bad);
             }
             finally
             {
-                if (!button.IsDisposed) button.Enabled = Ambient.IsPushUrl(url());
+                if (!button.IsDisposed) button.Enabled = true;
             }
         });
         return test;

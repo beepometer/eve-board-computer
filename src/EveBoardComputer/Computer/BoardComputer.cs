@@ -1,6 +1,7 @@
 using EveBoardComputer.Modules;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -79,13 +80,19 @@ public sealed class BoardComputer : BackgroundService
         _pilot.CharacterChanged += () =>
         {
             _gamelog.FightMission("", null);
-            _gamelog.Fight.ClearLiveCue(Now);
+            _bus.ClearLive();
         };
-        // Urgent alerts also go to the phone and the lights, but only from the active instance
-        _bus.Urgent += (alert, key) =>
+        _bus.OfferPush += alert =>
         {
-            // Let a flash turn off normally even if shutdown begins during delivery.
-            Settings.Ownership.TryStart(_ => _voice.BeyondSpeakersAsync(alert.Kind, alert.Text, key), _logger);
+            if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
+            Settings.Ownership.TryStart(ct =>
+                alert.Delivery.Live && !CanInterrupt(alert) ? Task.CompletedTask
+                    : _voice.PushAlertAsync(alert, WebUiServer.EventOrigin(Config.WebUiPort), ct), _logger);
+        };
+        _bus.Interrupt += alert =>
+        {
+            if (Config.HueKey is not null)
+                Settings.Ownership.TryStart(_ => _voice.FlashAlertAsync(alert, CancellationToken.None), _logger);
         };
     }
 
@@ -104,11 +111,35 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>Raised after settings changed (from the tray, Claude or a hand edit of the file).</summary>
     public event Action? ConfigChanged;
 
-    /// <summary>Raised for every alert (the tray shows urgent ones as Windows notifications).</summary>
+    /// <summary>Raised after an event is journaled.</summary>
     public event Action<Alert>? AlertRaised
     {
         add => _bus.Raised += value;
         remove => _bus.Raised -= value;
+    }
+
+    internal event Action<Alert>? Interrupt
+    {
+        add => _bus.Interrupt += value;
+        remove => _bus.Interrupt -= value;
+    }
+
+    internal Alert? LiveAlert => _bus.Live is { } alert && CanInterrupt(alert) ? alert : null;
+
+    internal bool CanInterrupt(Alert alert)
+    {
+        if (!Config.Enabled || !_voice.CanInterrupt(alert) || alert.Delivery is not { } delivery) return false;
+        var fix = _pilot.Now;
+        if (delivery.PilotId != fix.Who?.CharacterId) return false;
+        if (delivery.NextSystem is { } next)
+            return Config.Killfeed
+                && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.Watch.Current is { Following: true, JumpsLeft: > 0 } route
+                && route.Here == fix.SystemId && route.Systems[route.Index + 1] == next;
+
+        var session = _gamelog.Session;
+        return Config.CombatAlerts && session?.State != PilotSession.Where.Docked
+            && (session?.System is { } logged && delivery.Place is { } place ? logged == place
+                : delivery.FromSystem is null or 0 || delivery.FromSystem == fix.SystemId);
     }
 
     /// <summary>Compact state for the tray menu.</summary>
@@ -143,7 +174,10 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
             new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
-            new(now.AddMinutes(-3), 2, "combat", "Warp scramble attempt from Hostile Pilot [Svipul]."),
+            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Svipul).", RuleId: "fight.tackle",
+                Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scram attempt", 1,
+                    "Demo Pilot", "Amamake", now.AddMinutes(-3), now.AddMinutes(-3).AddSeconds(20), now.AddHours(24),
+                    AwayAlerts.Tackle, Source: "Hostile Pilot · Svipul")),
         });
     }
 
@@ -203,7 +237,11 @@ public sealed class BoardComputer : BackgroundService
     internal void MuteSpeechFor(TimeSpan duration) => _voice.MuteFor(duration);
     internal void ResumeSpeech() => _voice.ResumeSpeech();
     internal DateTime? AlertsMutedUntil => _voice.AlertsMutedUntil;
-    internal void MuteAlertsFor(TimeSpan duration) => _voice.MuteAlertsFor(duration);
+    internal void MuteAlertsFor(TimeSpan duration)
+    {
+        _voice.MuteAlertsFor(duration);
+        _bus.ClearLive();
+    }
     internal void ResumeAlerts() => _voice.ResumeAlerts();
 
     public string AlertLogPath => _bus.LogPath;

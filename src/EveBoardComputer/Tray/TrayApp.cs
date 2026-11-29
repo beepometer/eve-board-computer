@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
@@ -124,9 +123,12 @@ public static class TrayApp
             Capture("settings-devices-paired");
             window.ShowPhoneAlertsSetupDemo();
             Capture("settings-notifications-setup");
-            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo" });
+            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Gate | AwayAlerts.Tackle });
             window.ShowPhoneAlertsSetupDemo(editing: false);
             Capture("settings-notifications-enabled");
+            computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
+            window.ShowSetting("Notifications");
+            Capture("settings-notifications-muted");
 
             using var menu = CreateMenu();
             foreach (var muted in new[] { false, true })
@@ -192,7 +194,7 @@ public static class TrayApp
             _services = services;
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
-            _computer.AlertRaised += OnAlert;
+            _computer.Interrupt += OnAlert;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -228,7 +230,6 @@ public static class TrayApp
             if (_window is null || _window.IsDisposed)
             {
                 _window = new MainWindow(_services, _clipboard);
-                _window.LoginFinished += message => _ui.Post(_ => Balloon("EVE Board Computer", message, ToolTipIcon.Info), null);
                 _window.FormClosed += (_, _) => _window = null;
                 _window.Show();
             }
@@ -248,11 +249,13 @@ public static class TrayApp
 
         private void OnAlert(Alert alert)
         {
-            if (!IsDesktopAlert(alert) || !_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
+            if (!_computer.Config.Notifications || !_computer.CanInterrupt(alert)) return;
             _ui.Post(_ =>
             {
-                if (_disposed || !_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
-                Balloon(_computer.Summary.Character ?? "EVE Board Computer", alert.Text, ToolTipIcon.Warning, alert);
+                if (_disposed || !_computer.Config.Notifications || !_computer.CanInterrupt(alert)) return;
+                var cue = alert.Delivery!;
+                var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source }.OfType<string>());
+                Balloon(cue.Title, text, ToolTipIcon.Warning, alert);
             }, null);
         }
 
@@ -285,7 +288,7 @@ public static class TrayApp
             {
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
-                _computer.AlertRaised -= OnAlert;
+                _computer.Interrupt -= OnAlert;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
                 _voiceCommands?.Dispose();
@@ -311,12 +314,6 @@ public static class TrayApp
             return item;
         }
     }
-
-    internal static bool IsDesktopAlert(Alert alert)
-        => alert.Priority >= 2 && (alert.RuleId is "fight.player" or "fight.tackle"
-            || (alert.RuleId == "route.camp_ahead" && alert.Payload is { ValueKind: JsonValueKind.Object } detail
-                && detail.TryGetProperty("jumps", out var jumps) && jumps.ValueKind == JsonValueKind.Number
-                && jumps.TryGetInt32(out var distance) && distance == 1));
 
     private static ContextMenuStrip CreateMenu() => new()
     {

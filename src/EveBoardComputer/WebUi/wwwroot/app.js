@@ -77,8 +77,9 @@ function acceptStatus(next) {
   status = next;
   statusReceived = performance.now();
   setConnection(next.Active ? "Connected" : "Host inactive", next.Active ? "good" : "warn");
+  updateCue();
   if (activeView === "now") updateNow();
-  else if (contextChanged && activeView !== undefined) {
+  else if (contextChanged && activeView !== undefined && !activeEvent) {
     if (pilotChanged) {
       previousPanel = null;
       $("#panel")?.replaceChildren(muted("Loading…"));
@@ -90,6 +91,7 @@ function acceptStatus(next) {
 function disconnect() {
   status = null;
   setConnection("Disconnected", "bad");
+  updateCue();
   if (activeView === "now") updateNow();
 }
 
@@ -99,7 +101,7 @@ function connectEvents() {
   events.addEventListener("status", event => acceptStatus(JSON.parse(event.data)));
   events.addEventListener("alert", event => {
     const alert = JSON.parse(event.data);
-    if (activeView === "inbox" && alert.CharacterId === status?.CharacterId
+    if (!document.hidden && activeView === "inbox" && alert.CharacterId === status?.CharacterId
       && (alert.Kind === "debrief" || alert.RuleId?.startsWith("contract."))) refreshPanel();
   });
   events.onerror = async () => {
@@ -114,14 +116,12 @@ function connectEvents() {
   };
 }
 
-const cueTitles = { scram: "Scram attempt", point: "Warp disruption attempt", contact: "Player contact" };
 const combatLabels = { paused: "Monitoring paused", off: "Combat logs off", unavailable: "No combat log", monitoring: "Combat logs" };
 
 function drawNow() {
   const pilot = h("section", { class: "card pilot", id: "pilot" });
-  const cue = h("section", { class: "card cue", id: "cue", hidden: true });
   const watch = h("section", { class: "card", id: "watch", hidden: true });
-  return [pilot, cue, watch];
+  return [pilot, cueSlot(), watch];
 }
 
 function updateNow() {
@@ -138,22 +138,6 @@ function updateNow() {
       current?.Combat ? h("div", { class: `coverage ${current.Combat === "monitoring" ? "good" : "warn"}` }, combatLabels[current.Combat]) : null);
   }
 
-  const ts = current ? Date.parse(current.At) + performance.now() - statusReceived : 0;
-  const item = current?.Cue;
-  const fresh = item && ts < Date.parse(item.Expires);
-  const cue = $("#cue");
-  cue.hidden = !fresh;
-  if (fresh) {
-    const key = JSON.stringify(item);
-    if (cue.dataset.key !== key) {
-      cue.dataset.key = key;
-      cue.classList.toggle("contact", item.Kind === "contact");
-      cue.replaceChildren(h("div", { class: "row" }, h("h2", {}, cueTitles[item.Kind]), h("time", { datetime: item.At, class: "time" })),
-        h("strong", { class: "cue-source" }, item.Source), item.Ship ? muted(item.Ship) : null);
-    }
-    $("time", cue).textContent = age(item.At, ts);
-  }
-
   const watch = $("#watch");
   const watchKey = JSON.stringify([current?.Mission, current?.Gate]);
   if (watch.dataset.key === watchKey) return;
@@ -167,6 +151,43 @@ function updateNow() {
       h("div", {}, h("h2", {}, "Next watched gate"), h("strong", {}, `${current.Gate} gate`)),
       h("span", { "aria-hidden": "true" }, "›")));
   }
+}
+
+function cueSlot(sticky = false) {
+  return h("aside", { class: sticky ? "cue-sticky" : "", id: "cue", "aria-live": "assertive", hidden: true });
+}
+
+function updateCue() {
+  const now = status ? Date.parse(status.At) + performance.now() - statusReceived : 0;
+  const mutedUntil = status?.MutedUntil;
+  $("#delivery-mute").hidden = !mutedUntil || now >= Date.parse(mutedUntil);
+  const slot = $("#cue");
+  if (!slot) return;
+  const event = status?.Cue;
+  const cue = event?.Delivery;
+  const link = eventLink(event);
+  const fresh = !document.hidden && $("#delivery-mute").hidden && cue && link && link !== "#event=" + activeEvent
+    && now < Date.parse(cue.Expires);
+  slot.hidden = !fresh;
+  if (!fresh) {
+    slot.replaceChildren();
+    delete slot.dataset.event;
+    return;
+  }
+  if (slot.dataset.event !== event.Id) {
+    slot.dataset.event = event.Id;
+    const gentle = event.RuleId === "fight.player" || cue.NextSystem != null;
+    slot.replaceChildren(h("a", { class: `card cue cue-link${gentle ? " contact" : ""}`, href: link },
+      h("div", { class: "row" }, h("h2", {}, cue.Title), h("time", { datetime: cue.Observed, class: "time" })),
+      h("div", { class: "row" }, h("strong", { class: "cue-source" }, cue.Source || cue.Place),
+        h("span", { "aria-hidden": "true" }, "›")),
+      muted([cue.Pilot, cue.Source && cue.Place].filter(Boolean).join(" · "))));
+  }
+  $("time", slot).textContent = age(cue.Observed, now);
+}
+
+function eventLink(event) {
+  return event?.Id ? "#event=" + event.Id.replaceAll("-", "") : null;
 }
 
 const routeLabels = { watching: "Watching", off_route: "Off route", paused: "Watch paused", pending: "Awaiting position",
@@ -280,7 +301,9 @@ async function loadHistory(into) {
     if (!into.isConnected) return;
     into.replaceChildren(...(events.length ? events.reverse().map(event => {
       const kill = event.Kind === "kill" && event.Url?.startsWith("https://zkillboard.com/");
-      return row(event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind),
+      const link = eventLink(event);
+      const title = event.Delivery?.Title || (event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind));
+      return row(link ? h("a", { href: link }, title) : title,
         time(event.Time, true), h("div", {}, h("p", {}, event.Text),
           kill ? h("a", { href: event.Url, target: "_blank", rel: "noopener" }, "Open kill") : null));
     }) : [muted("No events")]));
@@ -303,7 +326,7 @@ function retry(action) {
 let refreshId = 0;
 async function refreshPanel() {
   const page = activeView;
-  if (!status || (page !== "intel" && page !== "inbox")) return;
+  if (!status || activeEvent || (page !== "intel" && page !== "inbox")) return;
   const panel = $("#panel");
   const request = ++refreshId;
   try {
@@ -336,7 +359,7 @@ function showPair() {
   status = undefined;
   activeView = undefined;
   pairing = true;
-  $("#nav").hidden = $("#connection").hidden = true;
+  $("#nav").hidden = $("#connection").hidden = $("#delivery-mute").hidden = true;
   $("#main").replaceChildren($("#pair-tpl").content.cloneNode(true));
   const form = $("#pair-form");
   const input = $("#pair-pin");
@@ -364,23 +387,46 @@ function showPair() {
   });
 }
 
+let activeEvent;
+
+async function drawEvent(id, panel) {
+  try {
+    const event = await api("/api/event/" + id);
+    if (!panel.isConnected) return;
+    const cue = event.Delivery;
+    const meta = [cue?.Pilot, cue?.Place].filter(Boolean).join(" · ");
+    panel.replaceChildren(section(cue?.Title || titleCase(event.Kind),
+      h("div", { class: "row" }, meta ? h("strong", {}, meta) : null, time(cue?.Deadline || cue?.Observed || event.Time, true)),
+      cue?.Deadline ? null : h("p", { class: "event-detail" }, event.Text)));
+  } catch (error) {
+    if (!panel.isConnected) return;
+    if (error instanceof Unauthorized) showPair();
+    else panel.replaceChildren(muted("Event unavailable"), retry(() => drawEvent(id, panel)));
+  }
+}
+
 function route() {
   if (pairing) return;
   const name = location.hash.slice(1);
+  const id = name.match(/^event=([0-9a-f]{32})$/i)?.[1];
   const last = localStorage.getItem("evebc-tab");
-  const page = Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
-  if (page === activeView) return;
+  const page = id ? "inbox" : Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
+  if (page === activeView && id === activeEvent) return;
   activeView = page;
+  activeEvent = id;
   localStorage.setItem("evebc-tab", page);
   previousPanel = null;
   for (const a of document.querySelectorAll("#nav a")) {
     if (a.dataset.page === page) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  $("#main").replaceChildren(h("h1", {}, titleCase(page)),
-    page === "now" ? h("div", { class: "stack" }, drawNow()) : h("div", { class: "stack", id: "panel" }, muted("Loading…")));
+  const panel = h("div", { class: "stack", id: "panel" }, muted("Loading…"));
+  const content = page === "now" ? [h("div", { class: "stack" }, drawNow())] : [cueSlot(true), panel];
+  $("#main").replaceChildren(h("h1", {}, id ? "Event" : titleCase(page)), ...content);
   window.scrollTo(0, 0);
-  if (page === "now") updateNow();
+  updateCue();
+  if (id) drawEvent(id, panel);
+  else if (page === "now") updateNow();
   else refreshPanel();
 }
 
@@ -391,7 +437,8 @@ async function start() {
     try { await api("/api/pair", { pin: link[1] }); } catch { /* status selects pairing if a session was not established */ }
   }
   try {
-    acceptStatus(await api("/api/status"));
+    const demoScenario = new URLSearchParams(location.search).get("scenario");
+    acceptStatus(await api(demoScenario ? "/api/status?scenario=" + encodeURIComponent(demoScenario) : "/api/status"));
   } catch (error) {
     if (error instanceof Unauthorized) return showPair();
     disconnect();
@@ -404,15 +451,14 @@ async function start() {
 
 window.addEventListener("hashchange", route);
 setInterval(() => {
+  updateCue();
   if (activeView === "now") updateNow();
   if (activeView === "intel")
     for (const stamp of document.querySelectorAll("time[data-age]")) stamp.textContent = age(stamp.dateTime);
 }, 1000);
 setInterval(() => { if (!document.hidden) refreshPanel(); }, 15000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    if (activeView === "now") updateNow();
-    else refreshPanel();
-  }
+  updateCue();
+  if (!document.hidden) refreshPanel();
 });
 start();

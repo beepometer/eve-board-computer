@@ -18,7 +18,6 @@ public static class ComputerTools
         [Description("alerts: how many (default 20); debrief/autopsy: how many")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
-        [Description("configure: minimum priority spoken (0 all, 1 notable, 2 urgent only)")] int? speakPriority = null,
         [Description("configure: voice rate -10..10")] int? voiceRate = null,
         [Description("configure: voice name (see 'voices')")] string? voiceName = null,
         [Description("configure: killfeed on/off")] bool? killfeed = null,
@@ -51,7 +50,7 @@ public static class ComputerTools
                 "debrief" or "debriefs" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
                 "autopsy" or "autopsies" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
                 "accept" => await Accept(computer, text, ct),
-                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, speakPriority, voiceRate, voiceName, killfeed, chatIntel,
+                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, voiceRate, voiceName, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, voiceEngine, piperVoice, chimes, volume, events, contractWatch,
                     contractMinDiscount, contractMaxPrice), ct),
                 "route" => await computer.RouteAsync(null, ct),
@@ -62,7 +61,7 @@ public static class ComputerTools
         });
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
-    internal static JsonObject Patch(int? radius = null, string? intelChannels = null, int? speakPriority = null, int? voiceRate = null,
+    internal static JsonObject Patch(int? radius = null, string? intelChannels = null, int? voiceRate = null,
         string? voiceName = null, bool? killfeed = null, bool? chatIntel = null, bool? combatAlerts = null, bool? systemReports = null,
         bool? watchers = null, string? character = null, string? voiceEngine = null, string? piperVoice = null, bool? chimes = null,
         double? volume = null, string? events = null, string? contractWatch = null, double? contractMinDiscount = null, double? contractMaxPrice = null)
@@ -71,7 +70,6 @@ public static class ComputerTools
         if (radius is { } r) p["Radius"] = r;
         if (intelChannels is not null)
             p["IntelChannels"] = new JsonArray(intelChannels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => (JsonNode)x).ToArray());
-        if (speakPriority is { } sp) p["SpeakPriority"] = sp;
         if (voiceRate is { } vr) p["VoiceRate"] = vr;
         if (voiceName is not null) p["VoiceName"] = voiceName;
         if (killfeed is { } k) p["Killfeed"] = k;
