@@ -82,13 +82,35 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
     /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
     /// </summary>
-    public async Task RunAsync(CancellationToken stop)
+    public Task RunAsync(CancellationToken stop)
     {
         if (!OperatingSystem.IsWindows())
-            return;
-        // If either half fails, fail both so the guard restarts the pair (WhenAll would hang on the other)
-        var first = await Task.WhenAny(IntakeLoop(stop), SpeakLoop(stop));
+            return Task.CompletedTask;
+        return RunWorkersAsync(IntakeLoop, SpeakLoop, stop);
+    }
+
+    internal static async Task RunWorkersAsync(Func<CancellationToken, Task> intake,
+        Func<CancellationToken, Task> playback, CancellationToken stop)
+    {
+        using var pair = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var reading = Run(intake);
+        var speaking = Run(playback);
+        var first = await Task.WhenAny(reading, speaking);
+        try
+        {
+            pair.Cancel();
+        }
+        finally
+        {
+            // The supervisor can start another pair only after both workers have stopped.
+            await Task.WhenAll(reading, speaking).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
         await first;
+        var sibling = first == reading ? speaking : reading;
+        if (sibling.IsFaulted) await sibling;
+
+        async Task Run(Func<CancellationToken, Task> worker) => await worker(pair.Token);
     }
 
     private async Task IntakeLoop(CancellationToken stop)
