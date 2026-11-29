@@ -336,7 +336,13 @@ public sealed partial class BoardComputer
             var nav = stats.GetProperty("navigation");
             var align = nav.TryGetProperty("align_with_prop_s", out var ap) && ap.ValueKind == System.Text.Json.JsonValueKind.Number ? ap.GetDouble() : nav.GetProperty("align_time_s").GetDouble();
             var name = fit.TryGetProperty("name", out var n) ? n.GetString() ?? "ship" : "ship";
-            var profile = new FightState.ShipProfile(name, Layer("shield"), Layer("armor"), Layer("hull"), Opt("armor_rep_hp_per_s"), Opt("shield_boost_hp_per_s"), align);
+            var cap = stats.GetProperty("capacitor");
+            double CapOpt(string n2) => cap.TryGetProperty(n2, out var v2) && v2.ValueKind == System.Text.Json.JsonValueKind.Number ? v2.GetDouble() : 0;
+            var byType = stats.GetProperty("damage").GetProperty("by_type_dps");
+            var mixRaw = new[] { "em", "thermal", "kinetic", "explosive" }.Select(t => byType.GetProperty(t).GetDouble()).ToArray();
+            var mix = mixRaw.Sum() > 0 ? mixRaw.Select(x => x / mixRaw.Sum()).ToArray() : null;
+            var profile = new FightState.ShipProfile(name, Layer("shield"), Layer("armor"), Layer("hull"), Opt("armor_rep_hp_per_s"), Opt("shield_boost_hp_per_s"), align,
+                CapOpt("capacity"), CapOpt("recharge_s"), CapOpt("usage_per_s"), mix);
             lock (_fight) _fight.Ship = profile;
             _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
         }

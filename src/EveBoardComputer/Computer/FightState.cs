@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
 
@@ -16,7 +17,11 @@ public sealed partial class FightState
 {
     /// <summary>The ship as the fitting engine sees it (raw HP per layer, repair rates, align).</summary>
     public sealed record ShipProfile(string Ship, double Shield, double Armor, double Hull,
-        double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds);
+        double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds,
+        double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null);
+
+    /// <summary>NPC stats by name (static data); null when unknown or not loaded.</summary>
+    public Func<string, NpcInfo?>? Npcs { get; set; }
 
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
@@ -49,6 +54,20 @@ public sealed partial class FightState
 
     private Verdict _verdict = Verdict.Idle, _pending = Verdict.Idle;
     private bool _tackledLosingSaid;
+
+    // Phase C: kills, waves, kill order, hit quality, capacitor
+    private readonly Dictionary<string, long> _streak = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _kills = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenNames = new(StringComparer.Ordinal);
+    private readonly List<string> _waveNames = [];
+    private DateTime? _waveSince;
+    private DateTime _lastNewName;
+    private int _waves;
+    private double _neutedGj;
+    private bool _saidGrazing, _saidMissing;
+    private string? _lastPrimary;
+    private DateTime _lastPrimaryAt;
+    private readonly HashSet<int> _capSaid = [];
     private DateTime _pendingSince;
 
     public ShipProfile? Ship { get; set; }
@@ -97,6 +116,13 @@ public sealed partial class FightState
             {
                 _out.Add((time, amount, who));
                 _shots.Add((time, WeakHits.Contains(quality), false));
+                // A kill: your damage on that name reached its hit points (log damage is after resists, like the HP)
+                _streak[who] = _streak.GetValueOrDefault(who) + amount;
+                if (!player && Npcs?.Invoke(who) is { } npc && npc.Hp.Sum() > 0 && _streak[who] >= 0.85 * npc.Hp.Sum())
+                {
+                    _kills[who] = _kills.GetValueOrDefault(who) + 1;
+                    _streak[who] = 0;
+                }
             }
         }
         else if (MissesYou().Match(text) is { Success: true } mi)
@@ -126,6 +152,7 @@ public sealed partial class FightState
         {
             // Energy neutralized by someone already shooting you (direction is not marked once tags are stripped)
             var (who, _, _) = Who(n.Groups[2].Value);
+            _neutedGj += double.Parse(n.Groups[1].Value, CultureInfo.InvariantCulture);
             var fresh = !_tackle.TryGetValue(("neut", who), out var seen) || time - seen > TackleHold;
             _tackle[("neut", who)] = time;
             if (fresh) calls.Add(new Call(1, $"Neutralized by {who} ({n.Groups[1].Value} GJ).", $"Neut on you. {Short(who)}.", "The combat log shows energy neutralized by an attacker."));
@@ -134,8 +161,11 @@ public sealed partial class FightState
             _remoteRepsSinceAnchor += long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
 
         Trim(time);
-        var decision = Decide(now > time ? now : time);
+        var at = now > time ? now : time;
+        if (Wave(at) is { } wave) calls.Add(wave);
+        var decision = Decide(at);
         if (decision is not null) calls.Add(decision);
+        calls.AddRange(Advice(at));
         return calls;
     }
 
@@ -173,6 +203,9 @@ public sealed partial class FightState
         Started = time;
         _verdict = _pending = Verdict.Idle;
         _tackledLosingSaid = false;
+        _streak.Clear(); _kills.Clear(); _seenNames.Clear(); _waveNames.Clear();
+        _waveSince = null; _waves = 0; _neutedGj = 0; _saidGrazing = _saidMissing = false;
+        _lastPrimary = null; _capSaid.Clear();
         if (Ship is { } s)
         {
             _anchorShield = s.Shield; _anchorArmor = s.Armor; _anchorHull = s.Hull;
@@ -187,6 +220,13 @@ public sealed partial class FightState
     private IEnumerable<Call> Saw(string who, string? ship, bool player, long amount, DateTime time, bool miss, bool counts = true)
     {
         var isNew = !_attackers.TryGetValue(who, out var a);
+        if (!player && _seenNames.Add(who))
+        {
+            // New NPC names arriving together (within a few seconds, after a quiet spell) are a wave
+            if (_waveSince is null && (time - _lastNewName > TimeSpan.FromSeconds(8) || _waves == 0)) _waveSince = time;
+            _waveNames.Add(who);
+            _lastNewName = time;
+        }
         a ??= new Attacker(who, ship, player, 0, time, 0, 0);
         _attackers[who] = a with
         {
@@ -206,6 +246,114 @@ public sealed partial class FightState
         _in.RemoveAll(x => x.Time < cut);
         _out.RemoveAll(x => x.Time < cut);
         _shots.RemoveAll(x => x.Time < cut);
+    }
+
+    // ---- phase C: what is on you, and what to do about it ----
+
+    /// <summary>A wave settles 3 seconds after its first new name: say what it is and what it does.</summary>
+    private Call? Wave(DateTime now)
+    {
+        if (_waveSince is not { } since || now - since < TimeSpan.FromSeconds(3) || _waveNames.Count == 0) return null;
+        var names = _waveNames.ToList();
+        _waveNames.Clear();
+        _waveSince = null;
+        _waves++;
+        var known = names.Select(n => (Name: n, Info: Npcs?.Invoke(n))).ToList();
+        var ewar = known.Where(k => k.Info is { } i && i.Ewar.Length > 0).Select(k => $"{k.Name} {k.Info!.Ewar}").ToList();
+        var dps = known.Sum(k => k.Info?.Dps ?? 0);
+        var label = _waves == 1 ? "Contact" : "New wave";
+        var text = $"{label}: {string.Join(", ", names)}." + (ewar.Count > 0 ? $" {string.Join("; ", ewar)}." : "")
+                   + (dps > 0 ? $" Paper damage about {dps:0} per second if all are in range." : "");
+        var speech = $"{label}. {(names.Count == 1 ? names[0] : $"{names.Count} types")}." + (ewar.Count > 0 ? $" {ewar[0]}." : "");
+        return new Call(1, text, speech, "New NPC names appeared in the combat log within a few seconds of each other; their stats come from CCP's static data.");
+    }
+
+    /// <summary>Kill order: the most damage to you per second of killing it, tackle and ewar first (Smith's rule).</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public List<(string Name, double Score, string Reason)> KillOrder(DateTime now)
+    {
+        var mix = Ship?.DamageMix ?? [0.25, 0.25, 0.25, 0.25];
+        var tackling = TacklesOn(now).ToDictionary(t => t.Source, t => t.Kind);
+        var list = new List<(string, double, string)>();
+        foreach (var a in Attackers(now).Where(a => !a.Player))
+        {
+            var info = Npcs?.Invoke(a.Name);
+            var observed = _in.Where(e => e.Who == a.Name && now - e.Time < TimeSpan.FromSeconds(15)).Sum(e => e.Amount) / 15.0;
+            var dps = observed > 0 ? observed : (info?.Dps ?? 0) * 0.5;
+            var ehp = info?.Ehp(mix) ?? 1000;
+            var score = dps / Math.Max(1, ehp) * 1000;
+            var reason = $"about {dps:0} damage per second on you, {ehp:0} effective HP";
+            if (tackling.TryGetValue(a.Name, out var kind) && kind is "scram" or "point") { score += 1000; reason = $"it {(kind == "scram" ? "scrams" : "points")} you"; }
+            else if (info is { Web: true } || tackling.GetValueOrDefault(a.Name) == "web") { score += 300; reason = "it webs"; }
+            else if (info is { Neut: true }) { score += 200; reason = "it neuts"; }
+            else if (info is { Jam: true }) { score += 150; reason = "it jams"; }
+            list.Add((a.Name, score, reason));
+        }
+        return list.OrderByDescending(x => x.Item2).ToList();
+    }
+
+    /// <summary>Who you are shooting: the last name your hits landed on.</summary>
+    public string? CurrentTarget => _out.Count == 0 ? null : _out[^1].Who;
+
+    /// <summary>Capacitor estimate: started full, everything running, neuts subtracted as logged.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public (double Pct, double? SecondsLeft)? Cap(DateTime now)
+    {
+        if (Ship is not { CapCapacity: > 0, CapRechargeSeconds: > 0 } s || Started is not { } start) return null;
+        double Regen(double c) => 10 * s.CapCapacity / s.CapRechargeSeconds * (Math.Sqrt(Math.Clamp(c, 0, 1)) - Math.Clamp(c, 0, 1));
+        var cap = s.CapCapacity;
+        var elapsed = (int)Math.Max(0, (now - start).TotalSeconds);
+        for (var t = 0; t < elapsed; t++)
+            cap = Math.Clamp(cap + Regen(cap / s.CapCapacity) - s.CapUsagePerSecond, 0, s.CapCapacity);
+        cap = Math.Max(0, cap - _neutedGj);
+        // Run forward to see when it hits zero (at most 10 minutes)
+        double? left = null;
+        var c2 = cap;
+        for (var t = 0; t < 600; t++)
+        {
+            c2 += Regen(c2 / s.CapCapacity) - s.CapUsagePerSecond - (_neutedGj > 0 ? _neutedGj / Math.Max(10, elapsed) : 0);
+            if (c2 <= 0) { left = t; break; }
+        }
+        return (Math.Round(cap / s.CapCapacity * 100), left);
+    }
+
+    /// <summary>Advice that is not the stay/leave call: kill order, hit quality, capacitor. Each said once, or on change.</summary>
+    private List<Call> Advice(DateTime now)
+    {
+        var calls = new List<Call>();
+        // Kill order: only when the best target is clearly not what you are shooting
+        var order = KillOrder(now);
+        if (order.Count >= 2 && CurrentTarget is { } target && order[0].Name != target && now - _lastPrimaryAt > TimeSpan.FromSeconds(30)
+            && order[0].Name != _lastPrimary && (order.FirstOrDefault(o => o.Name == target).Score is var cur && cur < 0.6 * order[0].Score))
+        {
+            _lastPrimary = order[0].Name;
+            _lastPrimaryAt = now;
+            calls.Add(new Call(1, $"Primary: {order[0].Name} ({order[0].Reason}).", $"Primary {Short(order[0].Name)}. {order[0].Reason}.",
+                "Kill order: the target doing the most damage to you per second it takes to kill comes first; scramblers, webs and neuts before that."));
+        }
+        // Hit quality: grazing means range, missing means tracking
+        if (HitQuality() is { } q && _shots.TakeLast(20).Count() >= 10)
+        {
+            if (!_saidGrazing && q.Weak >= 0.35)
+            {
+                _saidGrazing = true;
+                calls.Add(new Call(1, $"{q.Weak:P0} of your hits are grazing: they are probably in falloff. Longer-range crystal or Sharpshooter mode.",
+                    "Hits are grazing. Check range.", "Weak hits (grazes, glances) mean the target sits beyond your optimal range."));
+            }
+            if (!_saidMissing && q.Miss >= 0.3)
+            {
+                _saidMissing = true;
+                calls.Add(new Call(1, $"{q.Miss:P0} of your shots miss: tracking. Slow down, change orbit, or let them come to you.",
+                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed."));
+            }
+        }
+        // Capacitor: once at 45 and at 20 seconds left
+        if (Cap(now) is { SecondsLeft: { } secs } cap)
+            foreach (var mark in new[] { 45, 20 })
+                if (secs <= mark && _capSaid.Add(mark))
+                    calls.Add(new Call(mark == 20 ? 2 : 1, $"Capacitor about {cap.Pct:0}%: empty in about {secs:0} seconds at this rate{(_neutedGj > 0 ? $" ({_neutedGj:0} GJ neutralized so far)" : "")}. Pulse the repairer.",
+                        $"Cap {secs:0} seconds. Pulse the rep.", "Capacitor replayed from your fit with everything running, minus the neuts in the log."));
+        return calls;
     }
 
     // ---- estimates ----
@@ -393,8 +541,12 @@ public sealed partial class FightState
             },
             repairer = _repRunning switch { true => "on", false => "off", _ => "unknown" },
             tackle = TacklesOn(now).Select(t => new { t.Kind, t.Source }).ToList(),
-            attackers = Attackers(now).Take(8).Select(a => new { a.Name, a.Ship, a.Player, a.Damage, a.Hits, a.Misses }).ToList(),
+            attackers = Attackers(now).Take(8).Select(a => new { a.Name, a.Ship, a.Player, a.Damage, a.Hits, a.Misses, Ewar = a.Player ? null : Npcs?.Invoke(a.Name)?.Ewar }).ToList(),
             hit_quality = HitQuality() is { } q ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100) } : null,
+            kills = _kills.Count == 0 ? null : _kills.Select(k => new { name = k.Key, count = k.Value }).ToList(),
+            kill_order = KillOrder(now).Take(4).Select(o => new { name = o.Name, reason = o.Reason }).ToList(),
+            target = CurrentTarget,
+            capacitor = Cap(now) is { } c ? new { pct = c.Pct, empty_in_s = c.SecondsLeft, neutralized_gj = Math.Round(_neutedGj) } : null,
             log_delay_s = LogDelaySeconds
         };
     }

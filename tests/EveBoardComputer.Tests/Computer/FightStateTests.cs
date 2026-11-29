@@ -100,7 +100,7 @@ public sealed class FightStateTests
     {
         var f = New();
         for (var s = 0; s <= 6; s++)
-            Assert.DoesNotContain(Feed(f, s, "20 from Pithi Arrogator - Hits"), c => c.Priority >= 1);
+            Assert.DoesNotContain(Feed(f, s, "20 from Pithi Arrogator - Hits"), c => c.Priority >= 1 && !c.Text.StartsWith("Contact"));
         Assert.Equal(FightState.Verdict.Holding, f.Current);
         Assert.Null(f.TimeToHull(T0.AddSeconds(6)));
         Assert.StartsWith("Holding.", f.Spoken(T0.AddSeconds(6)));
