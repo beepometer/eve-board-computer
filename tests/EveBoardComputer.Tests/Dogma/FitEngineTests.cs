@@ -37,6 +37,20 @@ public class FitEngineTests
     }
 
     [SdeFact]
+    public void PasteLoadedArmorRepairReportsBurstAndReloadAdjustedSustainedRates()
+    {
+        var empty = FitStats.Compute(Engine("[Rifter, unloaded]\nSmall Ancillary Armor Repairer", allFive: false)).Tank;
+        var loaded = FitStats.Compute(Engine("[Rifter, loaded]\nSmall Ancillary Armor Repairer, Nanite Repair Paste", allFive: false)).Tank;
+
+        Assert.Null(empty.ArmorBurstRepHpPerSecond);
+        Assert.Equal(8.7, empty.ArmorRepHpPerSecond);
+        Assert.Equal(26.0, loaded.ArmorBurstRepHpPerSecond);
+        // Eight cycles repairing 156 HP every six seconds, followed by a 60-second reload.
+        Assert.Equal(Math.Round(156.0 * 8 / (6 * 8 + 60), 1), loaded.ArmorRepHpPerSecond);
+        Assert.True(loaded.BurstRepEhpPerSecond > loaded.ActiveRepEhpPerSecond);
+    }
+
+    [SdeFact]
     public void SkillBonuses_MatchPublishedValues()
     {
         var none = Engine("[Rifter, x]", allFive: false);

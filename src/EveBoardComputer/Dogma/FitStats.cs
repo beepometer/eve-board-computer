@@ -16,6 +16,8 @@ public static class FitStats
     private const int SpeedFactor = 20, SpeedBoostFactor = 567, MassAddition = 796, SignatureBonus = 554;
     private const int DroneBandwidth = 1271, DroneBandwidthUsed = 1272, MaxActiveDrones = 352;
     private const int ArmorRepairAmount = 84, ShieldBoostAmount = 68, HullRepairAmount = 83;
+    private const int ChargesPerCycle = 56, LoadedArmorRepairMultiplier = 1886;
+    private const long NaniteRepairPaste = 28668;
 
     private static readonly (string Layer, int Hp, int[] Res)[] Layers =
     [
@@ -63,8 +65,31 @@ public static class FitStats
         }).ToList();
 
         double Factor(string layer) => layers.First(x => x.Layer == layer) is var l && l.Hp > 0 ? l.Ehp / l.Hp : 1;
-        var armorRep = active.Where(m => e.HasEffect(m, "armorRepair") || e.HasEffect(m, "fueledArmorRepair"))
-            .Sum(m => G(m, ArmorRepairAmount) / Seconds(e, m, Duration));
+        double armorRep = 0, armorBurst = 0;
+        var hasLoadedArmorRepairer = false;
+        foreach (var m in active)
+        {
+            var ancillary = e.HasEffect(m, "fueledArmorRepair");
+            if (!ancillary && !e.HasEffect(m, "armorRepair")) continue;
+            var cycle = Seconds(e, m, Duration);
+            var amount = G(m, ArmorRepairAmount);
+            if (ancillary && m.Charge is { TypeId: NaniteRepairPaste } paste && G(paste, ChargeVolume) is > 0 and var volume)
+            {
+                var perCycle = Math.Max(1, G(m, ChargesPerCycle));
+                var clip = Math.Floor(G(m, ModuleCapacity) / (volume * perCycle) + 1e-9);
+                if (clip >= 1)
+                {
+                    var loaded = amount * G(m, LoadedArmorRepairMultiplier);
+                    var reload = G(m, ReloadTime) / 1000;
+                    armorBurst += loaded / cycle;
+                    armorRep += loaded * clip / (cycle * clip + reload);
+                    hasLoadedArmorRepairer = true;
+                    continue;
+                }
+            }
+            armorBurst += amount / cycle;
+            armorRep += amount / cycle;
+        }
         var shieldRep = active.Where(m => e.HasEffect(m, "shieldBoosting") || e.HasEffect(m, "fueledShieldBoosting"))
             .Sum(m => G(m, ShieldBoostAmount) / Seconds(e, m, Duration));
         var hullRep = active.Where(m => e.HasEffect(m, "structureRepair")).Sum(m => G(m, HullRepairAmount) / Seconds(e, m, Duration));
@@ -180,7 +205,13 @@ public static class FitStats
                 ActiveRepEhpPerSecond: Math.Round(armorRep * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1),
                 ArmorRepHpPerSecond: armorRep > 0 ? Math.Round(armorRep, 1) : null,
                 ShieldBoostHpPerSecond: shieldRep > 0 ? Math.Round(shieldRep, 1) : null,
-                PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1)),
+                PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1))
+            {
+                BurstRepEhpPerSecond = hasLoadedArmorRepairer
+                    ? Math.Round(armorBurst * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1)
+                    : null,
+                ArmorBurstRepHpPerSecond = hasLoadedArmorRepairer ? Math.Round(armorBurst, 1) : null
+            },
             Capacitor: cap,
             Damage: new DamageReport(
                 Dps: Math.Round(dps + droneDps, 1),
