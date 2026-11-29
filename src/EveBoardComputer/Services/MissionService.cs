@@ -31,11 +31,18 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     /// <summary>Forget the armed mission.</summary>
     public async Task<bool> ClearAsync(CancellationToken ct) => (await TryArmAsync("", null, ct)).Armed;
 
-    /// <summary>The engine's view of a plan: per wave its title, the trigger's names and what spawns.</summary>
+    /// <summary>
+    /// The engine's view of a plan: per wave its title, the trigger's names, what spawns, and the expected
+    /// count per name (each name a row can be gets the row's count) for the wave call's paper damage.
+    /// </summary>
     public static List<FightState.MissionWave> Waves(MissionTools.Plan plan)
         => plan.Waves.Select(w => new FightState.MissionWave(w.Title,
             w.Rows.FirstOrDefault(r => r.Trigger is not null) is { } trig ? string.Join("|", MissionTools.Variants(trig.Name)) : null,
-            string.Join(", ", w.Rows.Select(r => $"{r.Count} {r.Name}")))).ToList();
+            string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
+        {
+            Counts = w.Rows.SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, r.Expected)))
+                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Expected), StringComparer.OrdinalIgnoreCase)
+        }).ToList();
 
     private async Task<(bool Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
     {

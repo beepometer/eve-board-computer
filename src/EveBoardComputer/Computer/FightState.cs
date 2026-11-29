@@ -22,7 +22,11 @@ public sealed partial class FightState
         TurretGeometry? Turret = null, double[][]? Resonance = null);
 
     /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
-    public sealed record MissionWave(string Title, string? TriggerName, string Summary);
+    public sealed record MissionWave(string Title, string? TriggerName, string Summary)
+    {
+        /// <summary>Expected count per NPC name in this wave (the wiki's counts, a range as its middle); null when the plan has none.</summary>
+        public Dictionary<string, double>? Counts { get; init; }
+    }
 
     private List<MissionWave>? _mission;
     private int _missionWave;
@@ -358,12 +362,38 @@ public sealed partial class FightState
         _waves++;
         var known = names.Select(n => (Name: n, Info: Npcs?.Invoke(n))).ToList();
         var ewar = known.Where(k => k.Info is { } i && i.Ewar.Length > 0).Select(k => $"{k.Name} {k.Info!.Ewar}").ToList();
-        var dps = known.Sum(k => k.Info?.Dps ?? 0);
+        // How many of each: the mission plan's count, else a confident count from the fire cadence, else one
+        var counted = known.Where(k => k.Info is not null).Select(k => (k.Name, Info: k.Info!, Count: WaveCount(k.Name, now))).ToList();
+        var dps = NpcInfo.PaperDps(counted.Select(c => (c.Info, c.Count.N)));
         var label = _waves == 1 ? "Contact" : "New wave";
+        var sources = counted.GroupBy(c => c.Count.Source).OrderBy(g => g.Key switch { "plan" => 0, "cadence" => 1, _ => 2 }).Select(g => g.Key switch
+        {
+            "plan" => "counts from the mission plan",
+            "cadence" => "counts estimated from their fire",
+            _ => $"{(counted.Count == g.Count() ? "each name" : "the rest")} counted once"
+        }).ToList();
+        var ships = counted.Sum(c => c.Count.N);
         var text = $"{label}: {string.Join(", ", names)}." + (ewar.Count > 0 ? $" {string.Join("; ", ewar)}." : "")
-                   + (dps > 0 ? $" Paper damage about {dps:0} per second if all are in range." : "");
+                   + (dps > 0 ? $" Paper damage about {dps:0} per second from about {ships:0.#} ships ({string.Join(", ", sources)}), if all are in range and hit fully." : "");
         var speech = $"{label}. {(names.Count == 1 ? names[0] : $"{names.Count} types")}." + (ewar.Count > 0 ? $" {ewar[0]}." : "");
         return new Call(1, text, speech, "New NPC names appeared in the combat log within a few seconds of each other; their stats come from CCP's static data.") { Rule = "fight.wave" };
+    }
+
+    /// <summary>
+    /// How many NPCs of a name a wave brings: the mission plan's expected count (the current wave first,
+    /// then the later ones, then the earlier ones), else a confident count from the fire cadence, else one.
+    /// </summary>
+    private (double N, string Source) WaveCount(string name, DateTime now)
+    {
+        if (_mission is { Count: > 0 } plan)
+        {
+            var order = Enumerable.Range(_missionWave, Math.Max(0, plan.Count - _missionWave)).Concat(Enumerable.Range(0, Math.Min(_missionWave, plan.Count)));
+            foreach (var i in order)
+                if (plan[i].Counts?.FirstOrDefault(kv => TriggerIs(kv.Key, name)) is { Key: not null, Value: > 0 } hit)
+                    return (hit.Value, "plan");
+        }
+        if (EnemyCountOf(name, now) is { Confident: true } c) return (c.Count, "cadence");
+        return (1, "one");
     }
 
     /// <summary>Kill order: the most damage to you per second of killing it, tackle and ewar first (Smith's rule).</summary>

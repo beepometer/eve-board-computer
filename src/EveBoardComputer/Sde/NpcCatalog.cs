@@ -19,6 +19,13 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
 {
     public double Dps => Damage.Sum();
 
+    /// <summary>
+    /// Paper damage of a group (the mission planner's per-wave line and the fight's wave call): each NPC's
+    /// damage per second from the static data × how many there are (fractions allowed: an expected count),
+    /// every one in range, shooting at once and hitting fully.
+    /// </summary>
+    public static double PaperDps(IEnumerable<(NpcInfo Info, double Count)> group) => group.Sum(g => g.Info.Dps * g.Count);
+
     /// <summary>Damage per second by type of one weapon stream: the missiles, or the turrets (the rest).</summary>
     public double[] StreamDamage(bool missile)
         => missile ? MissileDamage ?? [0, 0, 0, 0] : Damage.Select((d, i) => Math.Max(0, d - (MissileDamage?[i] ?? 0))).ToArray();

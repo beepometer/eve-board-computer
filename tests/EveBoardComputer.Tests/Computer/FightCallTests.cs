@@ -41,6 +41,25 @@ public sealed class FightCallTests
     }
 
     [Fact]
+    public void WavePaperDamage_CountsEachNpc_FromThePlanWhereItKnows()
+    {
+        // No plan: one of each name (Herald 16/s, Engraver 60/s)
+        var f = New();
+        Feed(f, 0, "20 from Corpii Herald - Hits");
+        Feed(f, 1, "40 from Corpum Arch Engraver - Hits");
+        var plain = Assert.Single(Feed(f, 4, "20 from Corpii Herald - Hits"), x => x.Rule == "fight.wave");
+        Assert.Contains("Paper damage about 76 per second from about 2 ships (each name counted once)", plain.Text);
+
+        // The plan says 2–3 Heralds (2.5 expected) in this wave; the Engraver is not in it
+        var g = New();
+        g.SetMission("The Blockade", [new("Initial Group", null, "2–3 Corpii Herald") { Counts = new() { ["Corpii Herald"] = 2.5 } }]);
+        Feed(g, 0, "20 from Corpii Herald - Hits");
+        Feed(g, 1, "40 from Corpum Arch Engraver - Hits");
+        var planned = Assert.Single(Feed(g, 4, "20 from Corpii Herald - Hits"), x => x.Rule == "fight.wave");
+        Assert.Contains("Paper damage about 100 per second from about 3.5 ships (counts from the mission plan, the rest counted once)", planned.Text);
+    }
+
+    [Fact]
     public void Kills_AreCounted_WhenYourDamageReachesTheirHitPoints()
     {
         var f = New();
