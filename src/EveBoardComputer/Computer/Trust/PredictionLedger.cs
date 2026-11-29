@@ -162,7 +162,7 @@ public sealed class PredictionLedger
         try
         {
             Directory.CreateDirectory(_folder);
-            File.AppendAllText(path, ToLine(o) + "\n");
+            JsonLineAppend.Write(path, ToLine(o));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best effort, like the journal */ }
     }
