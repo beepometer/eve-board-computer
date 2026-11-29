@@ -19,13 +19,13 @@ public static partial class MissionTools
 {
     /// <param name="Count">How many spawn (the low end when the wiki gives a range such as "2-3").</param>
     /// <param name="Max">The high end of a range ("2-3" → 3); null for a single number.</param>
-    public sealed record Row(string Class, int Count, string Name, string? Trigger, string? Ewar, string? Note, int? Max = null)
+    public sealed record Row(string Class, int? Count, string Name, string? Trigger, string? Ewar, string? Note, int? Max = null, string? CountQualifier = null)
     {
         /// <summary>The expected count: the middle of a range ("2-3" → 2.5), else the count.</summary>
-        public double Expected => Max is { } m ? (Count + m) / 2.0 : Count;
+        public double? Expected => Count is not { } count ? null : Max is { } m ? (count + (double)m) / 2 : count;
 
         /// <summary>"4", or "2–3" for a range.</summary>
-        public string CountText => Max is { } m ? $"{Count}–{m}" : $"{Count}";
+        public string CountText => Count is null ? "?" : Max is { } m ? $"{Count}–{m}{CountQualifier}" : $"{Count}{CountQualifier}";
     }
 
     /// <summary>
@@ -34,10 +34,10 @@ public static partial class MissionTools
     /// </summary>
     internal static (int Low, int? High)? ParseCount(string text)
     {
-        if (CountCell().Match(text) is not { Success: true } m) return null;
-        var low = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-        int? high = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : null;
-        return high is { } h && h > low ? (low, h) : (low, null);
+        if (CountCell().Match(text) is not { Success: true } m || !int.TryParse(m.Groups[1].Value, out var low))
+            return null;
+        if (!m.Groups[2].Success) return (low, null);
+        return int.TryParse(m.Groups[2].Value, out var high) && high >= low ? (low, high > low ? high : null) : null;
     }
 
     [GeneratedRegex(@"^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*[?+]?\s*$")]
@@ -72,8 +72,13 @@ public static partial class MissionTools
                 string? Named(string key) => args.FirstOrDefault(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) is { } kv
                     ? kv[(kv.IndexOf('=') + 1)..].Trim() is { Length: > 0 } v ? v : null : null;
                 // Counts are often ranges ("2-3", "0-1"): kept, with the middle as the expected count
-                if (positional.Count >= 3 && ParseCount(positional[1]) is { } count)
-                    current.Rows.Add(new Row(positional[0], count.Low, positional[2], Named("trigger"), Named("ewar"), Named("note"), count.High));
+                if (positional.Count >= 3)
+                {
+                    var countText = positional[1];
+                    var count = ParseCount(countText);
+                    current.Rows.Add(new Row(positional[0], count?.Low, positional[2], Named("trigger"), Named("ewar"),
+                        Named("note"), count?.High, countText.EndsWith('?') || countText.EndsWith('+') ? countText[^1..] : null));
+                }
             }
         }
         string? Field(string name) => Regex.Match(wikitext, $@"\|\s*{name}\s*=\s*([^\n|]*)") is { Success: true } m && m.Groups[1].Value.Trim() is { Length: > 0 } v ? v : null;
@@ -162,7 +167,7 @@ public static partial class MissionTools
         // The mission's overall damage mix, to fit your tank numbers against it
         var factions = NpcCatalog.FactionsIn(plan.Title);
         var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();
-        var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * x.r.Expected)).ToArray();
+        var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * (x.r.Expected ?? 0))).ToArray();
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
         var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.Name, weights, ct)).Stats;
@@ -170,15 +175,25 @@ public static partial class MissionTools
         var reps = stats.Tank.ActiveRepEhpPerSecond;
         var myDps = stats.Damage.Dps;
         var myMix = stats.Damage.ByTypeDps.Shares() ?? [0.25, 0.25, 0.25, 0.25];
+        return AssessWaves(plan, catalog, weights, ehp, reps, myDps, myMix);
+    }
 
+    internal static object AssessWaves(Plan plan, NpcCatalog catalog, double[] weights, double ehp, double reps, double myDps, double[] myMix)
+    {
+        var factions = NpcCatalog.FactionsIn(plan.Title);
         var waves = plan.Waves.Select(w =>
         {
-            var rows = w.Rows.Select(x => (Row: x, Infos: Resolve(x.Name, catalog, factions))).Select(x => (x.Row, x.Infos, Info: x.Infos.FirstOrDefault())).ToList();
-            // Paper damage: the expected count of each row (a range counts as its middle) × its NPC's damage, every
-            // one shooting at once and hitting fully; a row that can be one of several NPCs counts as their average.
-            // The in-fight wave call adds up the same way (NpcInfo.PaperDps).
-            var incoming = NpcInfo.PaperDps(rows.SelectMany(x => x.Infos.Select(i => (i, x.Row.Expected / x.Infos.Count))));
-            var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * x.Row.Expected) / myDps : double.PositiveInfinity;
+            var rows = w.Rows.Select(row =>
+            {
+                var variants = Variants(row.Name).Select(name => catalog.Resolve(name, factions)).ToList();
+                var infos = variants.SelectMany(v => v).Distinct().ToList();
+                return (Row: row, Infos: infos, Info: infos.FirstOrDefault(), StatsMissing: variants.Any(v => v.Count == 0));
+            }).ToList();
+            var partial = rows.Any(x => x.Row.Expected is null || x.Row.CountQualifier is not null || (x.StatsMissing && x.Row.Expected > 0));
+            // Paper damage, averaging variants and count ranges.
+            var incoming = NpcInfo.PaperDps(rows.SelectMany(x => x.Infos.Select(i => (i, (x.Row.Expected ?? 0) / x.Infos.Count))));
+            var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * (x.Row.Expected ?? 0)) / myDps
+                : double.PositiveInfinity;
             var tankS = incoming - reps > 1 ? ehp / (incoming - reps) : double.PositiveInfinity;
             var ewar = rows.Where(x => x.Info is { } i && i.Ewar.Length > 0 || x.Row.Ewar is not null)
                 .Select(x => $"{x.Row.CountText}× {x.Row.Name} ({x.Row.Ewar ?? x.Info!.Ewar})").Distinct().ToList();
@@ -188,31 +203,32 @@ public static partial class MissionTools
                 .ThenByDescending(x => (x.Info!.Scram ? 1000 : 0) + (x.Info.Web ? 300 : 0) + (x.Info.Neut ? 200 : 0) + (x.Info.Jam ? 150 : 0)
                                        + x.Info.Dps / Math.Max(1, x.Info.Ehp(myMix)) * 1000)
                 .Select(x => x.Row.Name).Distinct().ToList();
-            var verdict = double.IsInfinity(tankS) ? "your repairs hold"
+            var verdict = partial ? null : double.IsInfinity(tankS) ? "your repairs hold"
                 : tankS > 1.5 * clearS ? "comfortable"
                 : tankS > clearS ? "tight: watch your armor"
                 : "dangerous: your tank breaks before the wave dies (pull range, take groups one at a time, or overheat)";
             return new
             {
-                pocket = w.Pocket, wave = w.Title,
-                npcs = rows.Select(x => $"{x.Row.CountText}× {x.Row.Name}{(x.Row.Trigger is { } t ? $" [trigger: {t}]" : "")}{(x.Info is null ? " (no stats)" : "")}").ToList(),
+                pocket = w.Pocket, wave = w.Title, partial,
+                npcs = rows.Select(x => $"{x.Row.CountText}× {x.Row.Name}{(x.Row.Trigger is { } t ? $" [trigger: {t}]" : "")}{(x.StatsMissing ? " (missing stats)" : "")}").ToList(),
                 incoming_dps_paper = Math.Round(incoming),
-                clear_s = double.IsInfinity(clearS) ? (double?)null : Math.Round(clearS),
-                tank_lasts_s = double.IsInfinity(tankS) ? (double?)null : Math.Round(tankS),
+                clear_s = partial || double.IsInfinity(clearS) ? (double?)null : Math.Round(clearS),
+                tank_lasts_s = partial || double.IsInfinity(tankS) ? (double?)null : Math.Round(tankS),
                 verdict, ewar = ewar.Count > 0 ? ewar : null, kill_order = order.Take(5).ToList(),
                 trigger = w.Rows.Where(x => x.Trigger is not null).Select(x => $"{x.Name}: {x.Trigger}").FirstOrDefault(),
                 Danger = double.IsInfinity(tankS) ? 0 : clearS / tankS
             };
         }).ToList();
 
+        var planPartial = waves.Any(w => w.partial);
         var worst = waves.OrderByDescending(w => w.Danger).First();
         return new
         {
-            mission = plan.Title, source = plan.Url, blitz = plan.Blitz, ewar = plan.Ewar,
+            mission = plan.Title, source = plan.Url, blitz = plan.Blitz, ewar = plan.Ewar, partial = planPartial,
             your_fit = new { ehp_vs_this_mission = Math.Round(ehp), repairs_ehp_per_s = Math.Round(reps), dps = Math.Round(myDps) },
             enemy_damage_mix = new { em = weights[0], thermal = weights[1], kinetic = weights[2], explosive = weights[3] },
-            waves = waves.Select(w => new { w.pocket, w.wave, w.npcs, w.incoming_dps_paper, w.clear_s, w.tank_lasts_s, w.verdict, w.ewar, w.kill_order, w.trigger }),
-            most_likely_trouble = worst.verdict.StartsWith("dangerous") || worst.verdict.StartsWith("tight")
+            waves = waves.Select(w => new { w.pocket, w.wave, w.partial, w.npcs, w.incoming_dps_paper, w.clear_s, w.tank_lasts_s, w.verdict, w.ewar, w.kill_order, w.trigger }),
+            most_likely_trouble = planPartial ? null : worst.verdict!.StartsWith("dangerous") || worst.verdict!.StartsWith("tight")
                 ? $"{worst.wave} ({worst.pocket}): {worst.verdict}."
                 : $"No wave looks dangerous on paper; the tightest is {worst.wave} (tank about {worst.tank_lasts_s} s against {worst.clear_s} s to clear it).",
             note = "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully; a count the wiki gives as a range (2–3) is taken as its middle. Waves and NPCs from the EVE University wiki (CC BY-SA)."

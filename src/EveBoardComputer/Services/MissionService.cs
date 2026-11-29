@@ -40,8 +40,9 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
             w.Rows.FirstOrDefault(r => r.Trigger is not null) is { } trig ? string.Join("|", MissionTools.Variants(trig.Name)) : null,
             string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
         {
-            Counts = w.Rows.SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, r.Expected)))
-                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Expected), StringComparer.OrdinalIgnoreCase)
+            Counts = w.Rows.Where(r => r.Expected.HasValue)
+                .SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
+                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
         }).ToList();
 
     private async Task<(bool Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
