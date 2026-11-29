@@ -255,7 +255,29 @@ speed from their hulls and an earliest arrival ("3-man gang, 2 jumps out, headin
 Local repeat paste → who arrived (worst two named with their ship); d-scan → combat-probe
 alarm, ships closing in warp from two pastes, new contacts; phone "Threats near you"; voice
 "threats". Offline, it locates the pilot once and keeps the picture silently for the phone.
-Not yet: hour-of-week hazard prior, route checks on autopilot, intel-reporter reliability.
+**Phase B leftovers built 2026-11-29 (#29):**
+- Hour-of-week hazard prior (`Services/HazardPrior.cs`, `Computer/Features/HazardPriorFeature.cs`):
+  zKillboard's per-system activity heatmap (day of week × UTC hour, about the last 90 days) →
+  168 smoothed kills-per-hour buckets (neighbour hours share a quarter; sparse buckets shrink
+  toward the same hour's weekly mean, weight 2/(2+mean)). Looked up only for systems the pilot
+  frequents (low/null after one visit, high-sec after three) or routes through, at most weekly
+  per system and 40 lookups a day; cached in `hazard-prior.json`. It shifts camp scores by up to
+  ±1 log-odds (neutral at 0.3 kills/hour), gives gangs a probability, and lets eve_route_danger
+  say "usually busy at this hour".
+- Route checks on autopilot (`Computer/RouteWatch.cs`, `Computer/Features/RouteFeature.cs`): ESI
+  does not expose the in-game route, so only a destination set through eve_set_destination (or
+  the phone) is known. Planned over the stargate map; a jump off the plan is explained by the
+  other route preference when it fits (inferred), else re-planned with warnings paused until the
+  jumps follow again. The next three systems are checked every 2 s: a camp (p ≥ 0.5) on the
+  arrival or exit gate → `route.camp_ahead` ("Camp likely on the X gate in Y, two jumps ahead"),
+  a recent gate kill there → `route.gate_kill_ahead`.
+- Intel-reporter reliability (`Computer/ReporterReliability.cs`): a report is confirmed by a
+  player kill in its system (−5 to +15 min) or by another reporter; else half a miss. Beta
+  posterior shrunk to the channel mean (4 pseudo-reports), 28-day half-life, kept locally in
+  `intel-reporters.json`. It is the `intel.report` confidence; eve_computer action=intel lists it.
+- Rule IDs and confidences for calibration: `threat.camp` (camp probability), `threat.gang` (gang
+  probability), `route.camp_ahead` / `route.gate_kill_ahead` (camp probability of that gate),
+  `intel.report` (reporter reliability before the report).
 **Phase B (original plan), about 2 days.**
 - Local dossier + diff, d-scan radar with probe alarm and closing speed.
 - Hazard field + gate-camp classifier on route; hunter tracks with arrival time.
