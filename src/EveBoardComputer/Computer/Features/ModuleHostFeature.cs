@@ -99,12 +99,11 @@ public sealed class ModuleHostFeature : IBoardFeature
     private FightContext FightForModules()
     {
         var now = Now;
-        var f = _gamelog.Fight;
-        var hp = f.Estimate(now);
-        static double? Part(double value, double? max) => max is > 0 ? Math.Clamp(value / max.Value, 0, 1) : null;
-        return new FightContext(f.Active(now), f.Current.ToString(), f.Ship?.Ship,
-            Part(hp.ShieldMid, f.Ship?.Shield), Part(hp.ArmorMid, f.Ship?.Armor), Part(hp.HullMid, f.Ship?.Hull),
-            f.IncomingDps(now), f.OutgoingDps(now), f.MissionTitle);
+        var f = _gamelog.Fight.Read(now); // one consistent copy: the log loop keeps writing the live fight
+        var hp = f.Hp;
+        return new FightContext(f.Active, f.Verdict.ToString(), f.Ship?.Ship,
+            FightState.View.Part(hp.ShieldMid, f.Ship?.Shield), FightState.View.Part(hp.ArmorMid, f.Ship?.Armor), FightState.View.Part(hp.HullMid, f.Ship?.Hull),
+            f.IncomingDps, f.OutgoingDps, f.MissionTitle);
     }
 
     private sealed class Host(ModuleHostFeature owner, string name, string folder) : IModuleHost

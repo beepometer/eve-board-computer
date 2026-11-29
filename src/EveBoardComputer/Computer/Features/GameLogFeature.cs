@@ -62,14 +62,15 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     public string Name => "gamelog";
 
-    /// <summary>The followed pilot's live state from the game log (null before any log line).</summary>
-    public PilotSession? Session
+    /// <summary>The followed pilot's state from the game log, as of the last line (null before any log line). Safe from any thread.</summary>
+    public PilotSession.Snapshot? Session
     {
         get
         {
             var who = _pilot.Now.Who;
             lock (_sessions)
-                return who is { } w && _sessions.TryGetValue(w.CharacterId, out var s) ? s : _sessions.Values.OrderByDescending(x => x.LastLine).FirstOrDefault();
+                return who is { } w && _sessions.TryGetValue(w.CharacterId, out var s) ? s.Latest
+                    : _sessions.Values.Select(x => x.Latest).OrderByDescending(x => x.LastLine).FirstOrDefault();
         }
     }
 

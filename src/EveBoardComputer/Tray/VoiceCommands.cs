@@ -167,6 +167,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         var now = DateTime.UtcNow;
         var session = _computer.Session;
+        var fight = _computer.FightNow(); // one consistent copy for the whole answer
         if (command.Split(':') is [var layer and ("armor" or "shield"), var pct])
         {
             var f = double.Parse(pct, System.Globalization.CultureInfo.InvariantCulture) / 100;
@@ -185,12 +186,12 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "threats":
                 return _computer.ThreatSpoken();
             case "why":
-                return _computer.Fight.LastWhy ?? "Nothing to explain yet.";
+                return fight.Why ?? "Nothing to explain yet.";
             case "stay":
             {
-                if (!_computer.Fight.Active(now)) return "No fight.";
-                var ttl = _computer.Fight.TimeToHull(now);
-                return _computer.Fight.Current switch
+                if (!fight.Active) return "No fight.";
+                var ttl = fight.TimeToHull;
+                return fight.Verdict switch
                 {
                     FightState.Verdict.Tackled => "You are tackled. Kill the tackler.",
                     FightState.Verdict.Leave => "Go. Warp out now.",
@@ -200,14 +201,14 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             }
             case "who":
             {
-                var on = _computer.Fight.Attackers(now);
+                var on = fight.Attackers;
                 if (on.Count == 0) return "Nobody is shooting you.";
-                var tackle = _computer.Fight.TacklesOn(now).Select(t => t.Kind).Distinct().ToList();
+                var tackle = fight.Tackles.Select(t => t.Kind).Distinct().ToList();
                 var top = on[0];
                 return $"{on.Count}. Most damage from {top.Ship ?? top.Name}." + (tackle.Count > 0 ? $" Tackle: {string.Join(", ", tackle)}." : "");
             }
-            case "status" when _computer.Fight.Active(now):
-                return _computer.Fight.Spoken(now);
+            case "status" when fight.Active:
+                return fight.Spoken;
             case "status":
             {
                 var s = _computer.Summary;

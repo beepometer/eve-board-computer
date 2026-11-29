@@ -361,7 +361,11 @@ public sealed partial class FightState
     }
 
     /// <summary>Who you are shooting: the last name your hits landed on.</summary>
-    public string? CurrentTarget => _out.Count == 0 ? null : _out[^1].Who;
+    public string? CurrentTarget
+    {
+        [MethodImpl(MethodImplOptions.Synchronized)] // read by the web page while the log loop adds hits
+        get => _out.Count == 0 ? null : _out[^1].Who;
+    }
 
     // Capacitor replay, advanced second by second as the fight goes on (not replayed from the start each time)
     private ShipProfile? _capShip;
@@ -512,7 +516,11 @@ public sealed partial class FightState
     public List<Attacker> Attackers(DateTime now)
         => _attackers.Values.Where(a => now - a.LastHit < TimeSpan.FromSeconds(30)).OrderByDescending(a => a.Damage).ToList();
 
-    public double? LogDelaySeconds => _lagSeconds.Count < 5 ? null : _lagSeconds.Order().ElementAt(_lagSeconds.Count / 2);
+    public double? LogDelaySeconds
+    {
+        [MethodImpl(MethodImplOptions.Synchronized)] // sorted while Feed may add a sample
+        get => _lagSeconds.Count < 5 ? null : _lagSeconds.Order().ElementAt(_lagSeconds.Count / 2);
+    }
 
     /// <summary>Seconds until shield and armor are gone at the current rate, pessimistic (null: holding).</summary>
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page

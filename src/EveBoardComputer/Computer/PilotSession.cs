@@ -8,7 +8,8 @@ namespace EveBoardComputer.Computer;
 /// What the pilot is doing right now, read from the game log the client writes
 /// (no game hooks): docked or in space, current system, autopilot, combat, and a running
 /// session meter (bounty ISK, damage, jumps, ore) from undock until docking or going idle.
-/// Pure logic fed line by line, so it can be tested with recorded logs.
+/// Pure logic fed line by line, so it can be tested with recorded logs. One writer (the log loop);
+/// other threads read <see cref="Latest"/>, an immutable copy replaced after every change.
 /// </summary>
 public sealed partial class PilotSession
 {
@@ -24,6 +25,24 @@ public sealed partial class PilotSession
         public double Hours => Math.Max((End - Start).TotalHours, 0);
         public double? IskPerHour => Hours >= 0.05 && BountyIsk > 0 ? BountyIsk / Hours : null;
     }
+
+    /// <summary>The pilot's state at the last change, for readers on other threads (voice, tools, the web page, modules).</summary>
+    public sealed record Snapshot(Where State, string? System, string? Station, bool Autopilot, DateTime LastLine, DateTime LastCombat, Report? Running)
+    {
+        public static readonly Snapshot Empty = new(Where.Unknown, null, null, false, default, DateTime.MinValue, null);
+
+        public bool InCombat(DateTime now) => now - LastCombat < CombatWindow;
+
+        /// <summary>The session so far, or null when none is running.</summary>
+        public Report? Current(DateTime now) => Running is { } r ? r with { End = now } : null;
+    }
+
+    private volatile Snapshot _latest = Snapshot.Empty;
+
+    /// <summary>The latest state, safe to read from any thread.</summary>
+    public Snapshot Latest => _latest;
+
+    private void Publish() => _latest = new Snapshot(State, System, Station, Autopilot, LastLine, LastCombat, _start is { } s ? Build(s, LastLine) : null);
 
     public static readonly TimeSpan IdleEnd = TimeSpan.FromMinutes(20); // warping between sites, scanning, a short break
     public static readonly TimeSpan CombatWindow = TimeSpan.FromSeconds(30);
@@ -59,6 +78,13 @@ public sealed partial class PilotSession
     }
 
     public List<Event> Feed(DateTime time, string category, string text)
+    {
+        var events = FeedLine(time, category, text);
+        Publish();
+        return events;
+    }
+
+    private List<Event> FeedLine(DateTime time, string category, string text)
     {
         var events = new List<Event>();
         // A long silence ends the previous session before this line counts
@@ -143,7 +169,12 @@ public sealed partial class PilotSession
 
     /// <summary>Call periodically: ends a session after <see cref="IdleEnd"/> without log lines.</summary>
     public List<Event> Tick(DateTime now)
-        => _start is not null && now - LastLine > IdleEnd ? End(LastLine) : [];
+    {
+        if (_start is null || now - LastLine <= IdleEnd) return [];
+        var events = End(LastLine);
+        Publish();
+        return events;
+    }
 
     private void Begin(DateTime time)
     {

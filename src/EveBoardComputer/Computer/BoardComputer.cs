@@ -212,11 +212,14 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>One spoken line for "threats".</summary>
     public string ThreatSpoken() => _killfeed.ThreatSpoken();
 
-    /// <summary>The followed pilot's live state from the game log (null before any log line).</summary>
-    public PilotSession? Session => _gamelog.Session;
+    /// <summary>The followed pilot's state from the game log, an immutable copy (null before any log line).</summary>
+    public PilotSession.Snapshot? Session => _gamelog.Session;
 
-    /// <summary>The live fight rebuilt from the combat log.</summary>
+    /// <summary>The live fight rebuilt from the combat log (its writer is the log loop; readers take <see cref="FightNow"/>).</summary>
     public FightState Fight => _gamelog.Fight;
+
+    /// <summary>The fight now, as one consistent immutable copy.</summary>
+    public FightState.View FightNow() => _gamelog.Fight.Read(Now);
 
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
     public void FightAnchor(double? shield, double? armor, double? hull, string source) => _gamelog.FightAnchor(shield, armor, hull, source);
