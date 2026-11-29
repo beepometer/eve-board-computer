@@ -87,6 +87,62 @@ public sealed class AuthTests : IDisposable
         Assert.Single(store.Load());
     }
 
+    [Fact]
+    public async Task LoginPersistsGrantIdAcrossRestart()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            var form = await request.Content!.ReadAsStringAsync(ct);
+            Assert.Contains("grant_type=authorization_code", form);
+            return TokenResponse("login-token");
+        }));
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+
+        var login = await sso.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
+
+        Assert.NotEqual(Guid.Empty, login.GrantId);
+        AssertPersistedGrant(options, login.GrantId, "login-token");
+    }
+
+    [Fact]
+    public async Task SuccessfulRefreshPersistsTheSameGrantIdAndRotatedTokenAcrossRestart()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var loginHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("login-token"))));
+        var login = new EveSsoService(options, new TokenStore(options), loginHttp, NullLogger<EveSsoService>.Instance);
+        var grant = await login.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
+        using var refreshHttp = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            var form = await request.Content!.ReadAsStringAsync(ct);
+            Assert.Contains("grant_type=refresh_token", form);
+            Assert.Contains("refresh_token=login-token", form);
+            return TokenResponse("rotated-token");
+        }));
+        var restarted = new EveSsoService(options, new TokenStore(options), refreshHttp, NullLogger<EveSsoService>.Instance);
+
+        await restarted.GetAuthAsync(grant.CharacterId, CancellationToken.None);
+
+        AssertPersistedGrant(options, grant.GrantId, "rotated-token");
+    }
+
+    private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
+    {
+        var store = new TokenStore(options);
+        var encrypted = File.ReadAllBytes(store.FilePath);
+        var entropy = Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1");
+        using var document = JsonDocument.Parse(ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser));
+        var row = Assert.Single(document.RootElement.EnumerateArray());
+        Assert.Equal(grantId, row.GetProperty("GrantId").GetGuid());
+
+        var snapshot = store.Read();
+        Assert.Null(snapshot.Recovery);
+        var character = Assert.Single(snapshot.Characters);
+        Assert.Equal(1, character.CharacterId);
+        Assert.Equal(grantId, character.GrantId);
+        Assert.Equal(refreshToken, character.RefreshToken);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
