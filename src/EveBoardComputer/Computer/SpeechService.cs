@@ -136,9 +136,14 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             await Cadence.WaitAsync(_signal, _arbiter.WaitHint(Now), _time, stop);
             var config = _settings.Current;
             if (!config.Voice)
+            {
+                Ambient.RestoreEve();
                 continue;
+            }
             voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
-            foreach (var (text, priority) in _arbiter.Take(Now, InCombat))
+            await PlayBatchAsync(_arbiter.Take(Now, InCombat), PlayLine, Ambient.RestoreEve);
+
+            async Task<bool> PlayLine(string text, int priority)
             {
                 try
                 {
@@ -146,19 +151,32 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                     _playingPriority = priority;
                     if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
                     // Cut off by an urgent line: leave the rest of this batch, speak that one next
-                    if (!await Task.Run(() => voice.Speak(text, priority, config, generation), stop))
-                        break;
+                    return await Task.Run(() => voice.Speak(text, priority, config, generation), stop);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogWarning(ex, "Speech failed");
+                    return true;
                 }
                 finally
                 {
                     _playingPriority = -1;
-                    if (_arbiter.Pending == 0) Ambient.RestoreEve();
                 }
             }
+        }
+    }
+
+    internal static async Task PlayBatchAsync(List<(string Text, int Priority)> lines,
+        Func<string, int, Task<bool>> play, Action playbackIdle)
+    {
+        try
+        {
+            foreach (var (text, priority) in lines)
+                if (!await play(text, priority)) break;
+        }
+        finally
+        {
+            playbackIdle();
         }
     }
 
