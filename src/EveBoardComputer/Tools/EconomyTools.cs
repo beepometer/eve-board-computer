@@ -37,6 +37,8 @@ public static class EconomyTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (yield is { } supplied && (!double.IsFinite(supplied) || supplied is < 0 or > 1))
+                throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var (lines, unknown, _) = MarketAdvisorTools.ParseItems(items, sde);
@@ -57,8 +59,11 @@ public static class EconomyTools
                 var portions = m.Qty / portion;
                 var mats = (sde.TypeMaterials.GetValueOrDefault(m.Id) ?? [])
                     .Select(x => (x.TypeId, Qty: (long)Math.Floor(x.Quantity * portions * y))).Where(x => x.Qty > 0).ToList();
-                var reprocessed = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Qty);
-                var asIs = (quotes.GetValueOrDefault(m.Id)?.BestBuy ?? 0) * m.Qty;
+                var leftover = m.Qty % portion;
+                var mineralValue = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Qty);
+                var rawPrice = quotes[m.Id].BestBuy ?? 0;
+                var asIs = rawPrice * m.Qty;
+                var reprocessed = mineralValue + rawPrice * leftover;
                 return new
                 {
                     item = m.Name,
@@ -67,7 +72,8 @@ public static class EconomyTools
                     reprocessed_value = Math.Round(reprocessed),
                     better = mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
-                    leftover = m.Qty % portion > 0 ? m.Qty % portion : (long?)null,
+                    leftover = leftover > 0 ? leftover : (long?)null,
+                    leftover_proceeds = leftover > 0 ? Math.Round(rawPrice * leftover) : (double?)null,
                     minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Qty)}").ToList()
                 };
             }).ToList();
@@ -77,7 +83,7 @@ public static class EconomyTools
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),
                 total_sell_as_is = rows.Sum(r => r.sell_as_is),
-                total_best = rows.Sum(r => Math.Max(r.sell_as_is, r.reprocessed_value)),
+                total_best = rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is),
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = rows,
                 note = "Instant-sell (buy order) prices. Ore yield includes Reprocessing and Reprocessing Efficiency, not ore-specific processing skills or implants; station tax not included."
