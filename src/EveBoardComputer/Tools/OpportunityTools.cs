@@ -171,8 +171,8 @@ public static class OpportunityTools
                     time_left = eta
                 }, new Opportunity("campaign", title, fits, value,
                     capped
-                        ? $"{campaignTitle}, {title}, up to {PilotIsk(pilotIsk)}{(pilotLp > 0 ? $" and {pilotLp:N0} LP" : "")}"
-                        : $"{campaignTitle}, {title}, {iskPer / interval:N0} ISK and {lpPer / interval:N0} LP each")));
+                        ? $"{campaignTitle}, {title}, up to {PilotIsk(pilotIsk)}{(pilotLp > 0 ? $" and {Format.Number(pilotLp)} LP" : "")}"
+                        : $"{campaignTitle}, {title}, {Format.Number(iskPer / interval)} ISK and {Format.Number(lpPer / interval)} LP each")));
             }
         }
         return rows;
@@ -264,7 +264,7 @@ public static class OpportunityTools
                 reward_per_contribution = per,
                 per_pilot_limit = cap,
                 max_for_you = Math.Round(pilotMax),
-                progress = j.TryGetProperty("progress", out var pr) ? $"{SdeTables.Double(pr, "current") ?? 0:N0} / {SdeTables.Double(pr, "desired") ?? 0:N0}" : null,
+                progress = j.TryGetProperty("progress", out var pr) ? $"{Format.Number(SdeTables.Double(pr, "current") ?? 0)} / {Format.Number(SdeTables.Double(pr, "desired") ?? 0)}" : null,
                 expires = hasDetails && det.TryGetProperty("expires", out var ex) ? ex.GetString() : null,
                 age_limit_days = maxAge,
                 creator = hasDetails && det.TryGetProperty("creator", out var cr) && cr.TryGetProperty("corporation", out var corp) ? corp.GetProperty("name").GetString() : null

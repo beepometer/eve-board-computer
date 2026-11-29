@@ -64,7 +64,7 @@ public static class AdvisorTools
             if (queue.Count == 0) attention.Add("Skill queue is empty: you are not training.");
             else if (paused) attention.Add(alpha ? "Skill queue is stalled: Alpha clone (Omega needed)." : "Skill queue is paused.");
             else if (queueEnd < DateTime.UtcNow.AddHours(24)) attention.Add($"Skill queue runs out {queueEnd:yyyy-MM-dd HH:mm} UTC: add skills.");
-            if (skills?.UnallocatedSp > 0) attention.Add($"{skills.UnallocatedSp:N0} unallocated SP waiting to be applied.");
+            if (skills?.UnallocatedSp > 0) attention.Add($"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP waiting to be applied.");
 
             // Industry
             var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow).ToList();
@@ -418,7 +418,7 @@ public static class AdvisorTools
                     },
                     reward = mission.RewardTypeId is { } rt ? $"{sde.TypeName(rt)} x{mission.RewardQuantity}" : null,
                     time_bonus = mission.BonusTypeId is { } bt
-                        ? $"{sde.TypeName(bt)} x{mission.BonusQuantity:N0} within {mission.BonusSeconds / 60} min" : null
+                        ? $"{sde.TypeName(bt)} x{(mission.BonusQuantity is { } bq ? Format.Number(bq) : "")} within {mission.BonusSeconds / 60} min" : null
                 };
             }).ToList();
 

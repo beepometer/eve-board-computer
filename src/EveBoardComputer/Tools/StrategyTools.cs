@@ -108,7 +108,7 @@ public static class StrategyTools
                     alpha_time_for_alpha_trainable_steps = alphaSteps.Count > 0 ? Format.Duration(alphaSteps.Sum(s => s.AlphaMinutes ?? 0)) : null,
                     alpha_training = alphaCanTrain
                         ? "free Alpha training available (below 5M total SP)"
-                        : $"none: {levels.TotalSp:N0} SP is past the 5,000,000 SP Alpha training limit — only Omega or skill injectors add skills",
+                        : $"none: {Format.Number(levels.TotalSp)} SP is past the 5,000,000 SP Alpha training limit — only Omega or skill injectors add skills",
                     omega_only_steps = steps.Count(s => s.OmegaOnly)
                 },
                 steps = steps.Select(s => new

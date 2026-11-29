@@ -111,7 +111,7 @@ public static class MeTools
                     entries_beyond_alpha_cap = beyondAlpha,
                     paused_hint = !paused ? null
                         : limited.Count > 0 && skills!.TotalSp + (skills.UnallocatedSp ?? 0) >= 5_000_000
-                            ? $"Alpha clone with {skills.TotalSp + (skills.UnallocatedSp ?? 0):N0} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
+                            ? $"Alpha clone with {Format.Number(skills.TotalSp + (skills.UnallocatedSp ?? 0))} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
                         : beyondAlpha > 0 ? $"{beyondAlpha} of {ordered.Count} queued levels are Omega-only, so an Alpha clone cannot train them. Remove them (or go Omega) to resume training."
                         : "Queue is not training: it was probably paused in game.",
                     training_now = training is null || paused ? null : $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}",

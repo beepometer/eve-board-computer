@@ -67,7 +67,7 @@ public static class EconomyTools
                     better = mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
                     leftover = m.Qty % portion > 0 ? m.Qty % portion : (long?)null,
-                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{x.Qty:N0}").ToList()
+                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Qty)}").ToList()
                 };
             }).ToList();
             return new
