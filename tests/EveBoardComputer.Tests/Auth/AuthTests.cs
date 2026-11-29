@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -163,6 +164,54 @@ public sealed class AuthTests : IDisposable
         Assert.Null(restarted.Read().Recovery);
         Assert.Equal(fresh.GrantId, Assert.Single(restarted.Load()).GrantId);
         Assert.Equal("fresh", Assert.Single(sso.Characters).RefreshToken);
+    }
+
+    [Fact]
+    public async Task TokenCooldownBlocksQueuedRefreshAndLoginUntilDeadline()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow));
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var http = new HttpClient(new TokenHandler((_, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) != 1)
+                return Task.FromResult(TokenResponse("fresh"));
+            sent.SetResult();
+            return firstResponse.Task.WaitAsync(ct);
+        }));
+        var time = new TestClock(new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance, time);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var first = sso.GetAuthAsync(1, stop.Token);
+        await sent.Task.WaitAsync(stop.Token);
+        var refresh = sso.GetAuthAsync(1, stop.Token);
+        var login = sso.ExchangeCodeAsync("code", "verifier", stop.Token);
+        firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120)) }
+        });
+
+        var result = await Assert.ThrowsAsync<SsoException>(() => first);
+        Assert.Contains("10:02:00Z", result.Message);
+        await Assert.ThrowsAsync<SsoException>(() => refresh);
+        await Assert.ThrowsAsync<SsoException>(() => login);
+        time.Now = time.Now.AddSeconds(119);
+        await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token));
+        Assert.Equal(1, calls);
+        time.Now = time.Now.AddSeconds(1);
+        var fresh = await sso.ExchangeCodeAsync("new-code", "verifier", stop.Token);
+        Assert.Equal("fresh", fresh.RefreshToken);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static HttpResponseMessage TokenResponse(string refreshToken) => new(HttpStatusCode.OK)

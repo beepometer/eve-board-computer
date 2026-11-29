@@ -99,18 +99,22 @@ public sealed class EveSsoService
     private readonly TokenStore _store;
     private readonly HttpClient _http;
     private readonly ILogger<EveSsoService> _logger;
+    private readonly TimeProvider _time;
 
     private readonly Dictionary<long, (string Token, DateTimeOffset Expires)> _accessTokens = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly SemaphoreSlim _tokenRequests = new(1, 1);
+    private DateTimeOffset _tokenRetryAt;
     private readonly object _loginLock = new();
     private PendingLogin? _pending;
 
-    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger)
+    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null)
     {
         _options = options;
         _store = store;
         _http = http;
         _logger = logger;
+        _time = time ?? TimeProvider.System;
     }
 
     public bool Configured => !string.IsNullOrWhiteSpace(_options.ClientId);
@@ -233,6 +237,12 @@ public sealed class EveSsoService
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested)
                 {
                     return new LoginResult(false, "Sign-in timed out. Start again.", null);
+                }
+                catch (OperationCanceledException)
+                {
+                    const string message = "EVE sign-in timed out. Try again.";
+                    await Respond(ctx, 504, message);
+                    return new LoginResult(false, message, null);
                 }
                 catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException
                     or IOException or UnauthorizedAccessException or CryptographicException)
@@ -380,12 +390,29 @@ public sealed class EveSsoService
 
     private async Task<TokenResponse> RequestTokenAsync(Dictionary<string, string> form, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, TokenUrl) { Content = new FormUrlEncodedContent(form) };
-        using var response = await _http.SendAsync(request, ct);
-        var body = await response.Content.ReadAsStringAsync(ct);
-        if (!response.IsSuccessStatusCode)
-            throw new SsoException($"SSO token endpoint returned {(int)response.StatusCode}: {(body.Length > 300 ? body[..300] : body)}");
-        return JsonSerializer.Deserialize<TokenResponse>(body) ?? throw new SsoException("Empty token response.");
+        await _tokenRequests.WaitAsync(ct);
+        try
+        {
+            if (_time.GetUtcNow() < _tokenRetryAt)
+                throw new SsoException($"EVE sign-in is rate limited. Retry after {_tokenRetryAt:u}.");
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(_http.Timeout);
+            using var request = new HttpRequestMessage(HttpMethod.Post, TokenUrl) { Content = new FormUrlEncodedContent(form) };
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                var retry = response.Headers.RetryAfter;
+                _tokenRetryAt = retry?.Date ?? _time.GetUtcNow().Add(retry?.Delta ?? TimeSpan.FromMinutes(1));
+                throw new SsoException($"EVE sign-in is rate limited. Retry after {_tokenRetryAt:u}.");
+            }
+
+            var body = await response.Content.ReadAsStringAsync(deadline.Token);
+            if (!response.IsSuccessStatusCode)
+                throw new SsoException($"SSO token endpoint returned {(int)response.StatusCode}: {(body.Length > 300 ? body[..300] : body)}");
+            return JsonSerializer.Deserialize<TokenResponse>(body) ?? throw new SsoException("Empty token response.");
+        }
+        finally { _tokenRequests.Release(); }
     }
 
     private static string Base64Url(byte[] bytes)
