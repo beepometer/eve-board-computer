@@ -140,20 +140,23 @@ public sealed partial class GameLogFeature
 
     private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
     private readonly object _sharedFightLock = new();
-    private (DateTime At, string? Json) _sharedFight;
+    private (DateTime At, bool Active, string? Json) _sharedFight;
 
     /// <summary>
     /// The fight snapshot as JSON, built at most about once a second and shared by every live web
     /// stream (each phone or browser tab used to build and serialize its own).
     /// </summary>
-    public string SharedFightJson()
+    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle)
     {
-        var now = Now;
         lock (_sharedFightLock)
+        lock (_fight)
         {
-            if (_sharedFight.Json is null || FightSnapshotStale(_sharedFight.At, now))
-                _sharedFight = (now, JsonSerializer.Serialize(FightSnapshot(), SnapshotJson));
-            return _sharedFight.Json;
+            var now = Now;
+            var active = _fight.Active(now);
+            if (!active && !includeIdle) return (false, null);
+            if (_sharedFight.Json is null || _sharedFight.Active != active || FightSnapshotStale(_sharedFight.At, now))
+                _sharedFight = (now, active, JsonSerializer.Serialize(_fight.Snapshot(now), SnapshotJson));
+            return (active, _sharedFight.Json);
         }
     }
 

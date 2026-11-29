@@ -236,7 +236,7 @@ public sealed class BoardComputer : BackgroundService
     public object FightSnapshot() => _gamelog.FightSnapshot();
 
     /// <summary>The fight snapshot as JSON, built at most about once a second and shared by every live web stream.</summary>
-    public string SharedFightJson() => _gamelog.SharedFightJson();
+    internal (bool Active, string? Json) SharedFightSnapshot(bool includeIdle) => _gamelog.SharedFightSnapshot(includeIdle);
 
     /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
     internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => GameLogFeature.FightSnapshotStale(builtAt, now);

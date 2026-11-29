@@ -226,13 +226,19 @@ public sealed class WebUiServer : BackgroundService
                 {
                     using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
                     var n = 0;
+                    var wasFighting = SendFight(includeIdle: true);
                     while (await tick.WaitForNextTickAsync(ct))
                     {
-                        // Fight state every second while fighting; status every 10 seconds.
-                        if (_computer.Fight.Active(DateTime.UtcNow))
-                            queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n");
+                        wasFighting = SendFight(includeIdle: wasFighting);
                         if (n++ % 10 == 0)
                             queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                    }
+
+                    bool SendFight(bool includeIdle)
+                    {
+                        var (active, snapshot) = _computer.SharedFightSnapshot(includeIdle);
+                        if (snapshot is not null) queue.Writer.TryWrite("event: fight\ndata: " + snapshot + "\n\n");
+                        return active;
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

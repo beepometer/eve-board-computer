@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Builder;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -62,6 +64,41 @@ public sealed class WebUiServerTests : IDisposable
         await secondStream.ReadToEndAsync(stop.Token);
         using var allRefused = await Connect(client, second, stop.Token);
         Assert.Equal(HttpStatusCode.Unauthorized, allRefused.StatusCode);
+    }
+
+    [Fact]
+    public async Task FightStreamSendsTheCurrentFightThenIdleThenTheNextFight()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        using var services = CreateServices(clock);
+        var computer = services.GetRequiredService<BoardComputer>();
+        var server = new WebUiServer(computer, services, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var session = WebUiAccess.Pair(WebUiAccess.NewCode(), "Phone")!;
+        FeedFight();
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await Connect(client, session, stop.Token);
+        using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(stop.Token));
+
+        Assert.True(await ReadActive());
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.False(await ReadActive());
+        FeedFight();
+        Assert.True(await ReadActive());
+
+        void FeedFight()
+        {
+            var now = clock.GetUtcNow().UtcDateTime;
+            computer.Fight.Feed($"[ {now:yyyy.MM.dd HH:mm:ss} ] (combat) 20 from Corpii Herald - Hits", now);
+        }
+
+        async Task<bool> ReadActive()
+        {
+            using var doc = JsonDocument.Parse(await ReadEvent(stream, "fight", stop.Token));
+            return doc.RootElement.GetProperty("active").GetBoolean();
+        }
     }
 
     private ServiceProvider CreateServices(TimeProvider? time = null)

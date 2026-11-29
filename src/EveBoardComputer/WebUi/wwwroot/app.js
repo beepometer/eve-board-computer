@@ -219,6 +219,10 @@ pages.fight = async main => {
   const view = h("div", {});
   const draw = f => {
     if (!f) { view.replaceChildren(h("div", { class: "empty" }, "Loading…")); return; }
+    if (!f.active) {
+      view.replaceChildren(h("section", { class: "card verdict v-idle" }, h("div", { class: "vlabel" }, "NO FIGHT")));
+      return;
+    }
     const [label, cls] = VERDICT[f.verdict] || VERDICT.idle;
     // Red beats violet: being tackled or told to leave matters more than who is shooting
     const player = (f.attackers || []).some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
@@ -226,7 +230,7 @@ pages.fight = async main => {
       h("button", { class: "btn", onclick: async () => { try { draw(await api("/api/fight/anchor", { layer: "armor", pct: p })); toast(`Armor set to ${p}%.`); } catch (e) { handle(e); } } }, p)));
     view.replaceChildren(
       h("section", { class: `card verdict ${player ? "v-player" : cls}` },
-        h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
+        h("div", { class: "vlabel" }, label),
         h("div", { class: "vsub" }, f.ship || "ship profile not loaded yet",
           f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · tank gone" : ` · tank ~${f.time_to_hull_s}s vs exit ~${f.exit_s}s`)),
       h("div", { class: "grid two", style: "margin-top:12px" },
