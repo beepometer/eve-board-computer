@@ -1,8 +1,8 @@
 using EveBoardComputer.Computer;
-using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.Logging.Abstractions;
+using LiveKill = EveBoardComputer.Models.LiveKill;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -103,9 +103,9 @@ public sealed class RouteWatchTests
     {
         var sde = await new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance).GetAsync();
-        var turnur = sde.ResolveSystem("Turnur");
-        var alsavoinon = sde.ResolveSystem("Alsavoinon");
-        Assert.Equal(Galaxy.Zarzakh, sde.ResolveSystem("Zarzakh"));
+        var turnur = sde.SystemByName["Turnur"];
+        var alsavoinon = sde.SystemByName["Alsavoinon"];
+        Assert.Equal(Galaxy.Zarzakh, sde.SystemByName["Zarzakh"]);
         Assert.Equal([turnur, Galaxy.Zarzakh], Galaxy.Route(sde, turnur, Galaxy.Zarzakh));
         Assert.Equal([Galaxy.Zarzakh, turnur], Galaxy.Route(sde, Galaxy.Zarzakh, turnur, zarzakhExitSystem: turnur));
         Assert.DoesNotContain(alsavoinon, Galaxy.Distances(sde, turnur, 2, false).Keys);
@@ -287,7 +287,7 @@ public sealed class RouteWatchTests
         replay.Killfeed.ProcessKill(new LiveKill
         {
             KillmailId = 1,
-            Esi = new LiveKillEsi
+            Esi = new()
             {
                 SolarSystemId = Charlie, KillmailTime = T0, Victim = new() { ShipTypeId = 587 },
                 Attackers = [new() { CharacterId = 11, AllianceId = 99, ShipTypeId = 16240 }]
