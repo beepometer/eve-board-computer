@@ -187,7 +187,7 @@ public static class OpportunityTools
         return plain.Length == 0 ? null : plain;
     }
 
-    private static string PilotIsk(double isk) => isk >= 1e6 ? $"{isk / 1e6:0.#} million ISK" : $"{isk / 1e3:0} thousand ISK";
+    private static string PilotIsk(double isk) => Format.IskWords(isk);
 
     private static (double Isk, double Lp, double Interval) Rewards(JsonElement def)
     {

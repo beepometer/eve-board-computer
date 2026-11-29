@@ -63,13 +63,13 @@ public static class ContractTools
                     jumps = d.Jumps,
                     security = Math.Round(d.Security, 1),
                     title = string.IsNullOrWhiteSpace(d.Contract.Title) ? null : d.Contract.Title,
-                    price = ContractAppraiser.Isk(d.Appraisal.Price),
-                    parts_value = d.Appraisal.Unvalued ? "unknown" : ContractAppraiser.Isk(d.Appraisal.Value),
+                    price = Format.Isk(d.Appraisal.Price),
+                    parts_value = d.Appraisal.Unvalued ? "unknown" : Format.Isk(d.Appraisal.Value),
                     discount_pct = d.Appraisal.Unvalued ? (double?)null : d.Appraisal.DiscountPct,
                     verdict = d.Appraisal.Unvalued ? "cannot value (mostly blueprint copies or mutated modules)"
                         : d.Appraisal.DiscountPct >= 0 ? $"{d.Appraisal.DiscountPct:0}% under the parts" : $"{-d.Appraisal.DiscountPct:0}% over the parts: buying the parts is cheaper",
-                    saving = d.Appraisal.Unvalued ? null : ContractAppraiser.Isk(d.Appraisal.Profit),
-                    instant_resale = d.Appraisal.ResaleValue > d.Appraisal.Price ? $"{ContractAppraiser.Isk(d.Appraisal.ResaleValue)} into buy orders (profit before tax {ContractAppraiser.Isk(d.Appraisal.ResaleValue - d.Appraisal.Price)})" : null,
+                    saving = d.Appraisal.Unvalued ? null : Format.Isk(d.Appraisal.Profit),
+                    instant_resale = d.Appraisal.ResaleValue > d.Appraisal.Price ? $"{Format.Isk(d.Appraisal.ResaleValue)} into buy orders (profit before tax {Format.Isk(d.Appraisal.ResaleValue - d.Appraisal.Price)})" : null,
                     contains = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).Take(8)
                         .Select(l => $"{(l.Quantity > 1 ? l.Quantity + "× " : "")}{l.Name}{(l.Note is null ? "" : $" ({l.Note})")}").ToList(),
                     more_lines = Math.Max(0, d.Appraisal.Included.Count - 8),

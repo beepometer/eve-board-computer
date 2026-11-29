@@ -269,10 +269,10 @@ public static partial class MarketAdvisorTools
                     blocked_items = blocked.Select(b => new
                     {
                         item = b.Name,
-                        needs = b.Missing.Select(x => $"{x.Skill} {StrategyTools.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
+                        needs = b.Missing.Select(x => $"{x.Skill} {Format.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
                     }).ToList(),
-                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : StrategyTools.Duration(steps.Sum(s => s.OmegaMinutes)),
-                    training_steps = steps.Select(s => $"{s.Skill} {StrategyTools.Roman(s.Level)} ({StrategyTools.Duration(s.OmegaMinutes)})").ToList(),
+                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    training_steps = steps.Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList(),
                     capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
                 };
             }

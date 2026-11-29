@@ -120,7 +120,7 @@ public static class AdvisorTools
                 },
                 training = new
                 {
-                    now = training is null ? null : $"{Name(training.SkillId)} {StrategyTools.Roman(training.FinishedLevel)}",
+                    now = training is null ? null : $"{Name(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
                     finishes = training?.FinishDate,
                     queue_length = queue.Count,
                     queue_ends = queueEnd,
@@ -232,10 +232,10 @@ public static class AdvisorTools
                 plan = source,
                 sp = work.Sum(w => w.Sp),
                 current_attributes = Show(baseAttrs),
-                current_time = StrategyTools.Duration(now),
+                current_time = Format.Duration(now),
                 best_remap = best is null ? null : Show(best),
-                best_time = StrategyTools.Duration(bestTime),
-                saves = StrategyTools.Duration(now - bestTime),
+                best_time = Format.Duration(bestTime),
+                saves = Format.Duration(now - bestTime),
                 saves_pct = now > 0 ? Math.Round((now - bestTime) / now * 100, 1) : 0,
                 implant_bonus = bonus.Any(x => x != 0) ? names.Select((n, idx) => (n, v: bonus[idx])).Where(x => x.v != 0).ToDictionary(x => x.n, x => x.v) : null,
                 remaps = new
@@ -292,20 +292,20 @@ public static class AdvisorTools
                 var steps = planner.Plan(needed, levels, attrs);
                 rows.Add(new
                 {
-                    mastery = StrategyTools.Roman(level + 1),
+                    mastery = Format.Roman(level + 1),
                     trained = missingTrained == 0,
                     usable_now = missingActive == 0,
-                    to_train = steps.Count == 0 ? null : StrategyTools.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    to_train = steps.Count == 0 ? null : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
                     certificates = masteryLevels[level].Select(c => sde.Certificates.GetValueOrDefault(c)?.Name).OfType<string>().ToList(),
                     next_steps = steps.Count == 0 || level > reached ? null
-                        : steps.Take(12).Select(s => $"{s.Skill} {StrategyTools.Roman(s.Level)} ({StrategyTools.Duration(s.OmegaMinutes)})").ToList()
+                        : steps.Take(12).Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList()
                 });
             }
             return new
             {
                 character = who.Name,
                 ship = hit.Name,
-                mastery_reached = reached == 0 ? "none" : StrategyTools.Roman(reached),
+                mastery_reached = reached == 0 ? "none" : Format.Roman(reached),
                 levels = rows,
                 note = "'trained' counts trained levels (what Omega gives you); 'usable_now' uses active levels (Alpha caps apply)."
             };

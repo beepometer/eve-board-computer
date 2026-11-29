@@ -168,7 +168,7 @@ public static class EconomyTools
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
 
-            var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {StrategyTools.Roman(x.Need)}").ToList();
+            var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
             return new
             {
                 product = product.Name,
@@ -188,7 +188,7 @@ public static class EconomyTools
                 profit_sell_order = Math.Round(sellOrder - total),
                 profit_instant = Math.Round(instant - total),
                 margin_pct = total > 0 ? Math.Round((sellOrder - total) / total * 100, 1) : (double?)null,
-                build_time = StrategyTools.Duration(seconds / 60),
+                build_time = Format.Duration(seconds / 60),
                 isk_per_hour_sell_order = seconds > 0 ? Math.Round((sellOrder - total) / (seconds / 3600)) : (double?)null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
                 materials = mats.Select(m => new

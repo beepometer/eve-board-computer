@@ -114,8 +114,8 @@ public static class MeTools
                             ? $"Alpha clone with {skills.TotalSp + (skills.UnallocatedSp ?? 0):N0} SP: Alpha training stops at 5,000,000 total SP, so nothing trains until Omega (skill injectors still work)."
                         : beyondAlpha > 0 ? $"{beyondAlpha} of {ordered.Count} queued levels are Omega-only, so an Alpha clone cannot train them. Remove them (or go Omega) to resume training."
                         : "Queue is not training: it was probably paused in game.",
-                    training_now = training is null || paused ? null : $"{N(training.SkillId)} {Roman(training.FinishedLevel)}",
-                    next_in_queue = training is not null && paused ? $"{N(training.SkillId)} {Roman(training.FinishedLevel)}" : null,
+                    training_now = training is null || paused ? null : $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
+                    next_in_queue = training is not null && paused ? $"{N(training.SkillId)} {Format.Roman(training.FinishedLevel)}" : null,
                     training_now_finishes = training?.FinishDate,
                     queue_ends = ordered.LastOrDefault()?.FinishDate
                 },
@@ -172,7 +172,7 @@ public static class MeTools
                 queue_paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null),
                 queue = ordered.Select(q => new
                 {
-                    skill = $"{Name(q.SkillId)} {Roman(q.FinishedLevel)}",
+                    skill = $"{Name(q.SkillId)} {Format.Roman(q.FinishedLevel)}",
                     starts = q.StartDate,
                     finishes = q.FinishDate,
                     sp_to_go = q.LevelEndSp is { } end ? end - (q.TrainingStartSp ?? q.LevelStartSp ?? 0) : (long?)null
@@ -615,7 +615,6 @@ public static class MeTools
 
     // ---- helpers ----
 
-    private static string Roman(int level) => level switch { 1 => "I", 2 => "II", 3 => "III", 4 => "IV", 5 => "V", _ => level.ToString() };
 
     private static object? Trim(JsonElement el, int maxItems)
         => el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > maxItems
