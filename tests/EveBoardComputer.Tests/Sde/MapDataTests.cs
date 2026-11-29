@@ -1,4 +1,5 @@
 using EveBoardComputer.Sde;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Sde;
 
@@ -42,15 +43,38 @@ public sealed class MapDataTests
     public void RealSde_MultiStopRouteBeatsGivenOrder()
     {
         var sde = Data.Value!;
-        // Amarr → Jita, Dodixie, Hek, Rens in a deliberately bad order: the optimizer must do no worse than brute force
         var names = new[] { "Jita", "Rens", "Dodixie", "Hek" };
         var nodes = new List<long> { sde.SystemByName["Amarr"] };
         nodes.AddRange(names.Select(n => sde.SystemByName[n]));
         var d = nodes.Select(n => Galaxy.Distances(sde, n, 200, false)).ToList();
         int Cost(IEnumerable<int> order) { var c = 0; var p = 0; foreach (var o in order) { c += d[p][nodes[o]]; p = o; } return c; }
-        var all = Perms([1, 2, 3, 4]).Select(Cost).Min();
-        Assert.True(all <= Cost([1, 2, 3, 4]));
-        Assert.InRange(all, 10, 80);
+        var permutations = Perms([1, 2, 3, 4]).ToList();
+        var minimum = permutations.Min(Cost);
+        var poorOrder = permutations.MaxBy(Cost)!;
+        Assert.True(Cost(poorOrder) > minimum);
+        var targets = poorOrder.Select(i => nodes[i]).ToList();
+
+        var result = NavTools.PlanMultiRoute(sde, nodes[0], targets, returnToStart: false, highSecOnly: false);
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(result);
+        var returned = json.GetProperty("order").EnumerateArray()
+            .Select(n => nodes.IndexOf(sde.SystemByName[n.GetString()!])).ToArray();
+        Assert.Equal(4, returned.Distinct().Count());
+        Assert.Equal(minimum, Cost(returned));
+        Assert.Equal(minimum, json.GetProperty("total_jumps").GetInt32());
+    }
+
+    [Fact]
+    public async Task HighSecRoute_ReportsUnreachableReturnToLowSecOrigin()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Gates[30002813] = [30000142];
+        var outward = await NavTools.RouteMulti(data.Service, null!, "Jita", "Tama");
+        Assert.Contains("\"total_jumps\":1", outward);
+
+        var roundTrip = await NavTools.RouteMulti(data.Service, null!, "Jita", "Tama", returnToStart: true);
+        Assert.Contains("Return to Tama is unreachable through high-sec", roundTrip);
+        Assert.DoesNotContain("9999", roundTrip);
     }
 
     private static IEnumerable<int[]> Perms(int[] a)
