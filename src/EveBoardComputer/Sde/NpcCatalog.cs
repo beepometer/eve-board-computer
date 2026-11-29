@@ -98,10 +98,27 @@ public sealed partial class NpcCatalog
         var n = WhiteSpace().Replace(name.Trim(), " ");
         n = ShortPrefix().Replace(n, "");
         n = LauncherBattery().Replace(n, "Battery");
+        // "Light/Medium/Heavy Sentry" → "Tower Sentry {faction} I/II/III": the static data has no light, medium
+        // or heavy sentry, and the three tiers of every faction's tower sentry grow like turret sizes (signature
+        // 100/200/400 m, hit points and damage doubling per tier). An inference: the wiki uses the short name on
+        // one mission page only (Massive Attack, Sansha, level 3) and its tables name the tier everywhere else.
         var tier = SentryTier().Match(n) is { Success: true } t
             ? t.Groups[1].Value.ToLowerInvariant() switch { "light" => "I", "medium" => "II", _ => "III" }
             : null;
         var pick = factions is { Count: > 0 } ? Factions.Where(f => factions.Contains(f.Prefix, StringComparer.OrdinalIgnoreCase)) : Factions;
+        // The wiki's own spellings of the tower sentries: "Tower Sentry Blood Raider II", "Tower Sentry Blood I"
+        // (the static data says "Bloodraider"), and "Tower Sentry III" without a faction
+        if (TowerSentry().Match(n) is { Success: true } ts)
+        {
+            tier = ts.Groups[2].Value.ToUpperInvariant();
+            var named = ts.Groups[1].Value.Trim();
+            if (named.Length > 0)
+            {
+                var token = Factions.FirstOrDefault(f => named.Contains(f.Keyword, StringComparison.OrdinalIgnoreCase) || named.Equals(f.SentryToken, StringComparison.OrdinalIgnoreCase));
+                if (token.SentryToken is null) return Find(n) is { } same ? [same] : [];
+                pick = [token];
+            }
+        }
         var found = new List<NpcInfo>();
         if (Find(n) is { } stripped) found.Add(stripped);
         foreach (var f in pick)
@@ -123,6 +140,9 @@ public sealed partial class NpcCatalog
 
     [GeneratedRegex(@"^(Light|Medium|Heavy)\s+Sentry$", RegexOptions.IgnoreCase)]
     private static partial Regex SentryTier();
+
+    [GeneratedRegex(@"^Tower\s+Sentry(?:\s+(.+?))?\s+(I{1,3})$", RegexOptions.IgnoreCase)]
+    private static partial Regex TowerSentry();
 
     private const int Hp = 9, SpeedFactor = 20, MaxVelocity = 37, RateOfFire = 51, MaxRange = 54, DamageMultiplier = 64,
         WarpScrambleStrength = 105, MissileDamageMultiplier = 212, EntityAttackRange = 247, ShieldCapacity = 263, ArmorHp = 265,

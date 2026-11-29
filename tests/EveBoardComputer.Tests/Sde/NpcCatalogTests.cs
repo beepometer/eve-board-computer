@@ -64,6 +64,40 @@ public sealed class NpcCatalogTests
         Assert.Equal("Corpii Herald", Assert.Single(c.Resolve("Corpii Herald", ["Sansha"])).Name);
     }
 
+    [SdeFact]
+    public void TowerSentries_HaveThreeSizedTiers_ForEveryFaction()
+    {
+        var c = Catalog.Value ?? throw TestData.NoData();
+        // The tokens the mapping writes: every one has I, II and III, all in the sentry gun group, and they grow
+        // like light, medium and heavy turrets (signature, hit points and damage up with the tier)
+        foreach (var token in new[] { "Amarr", "Ammatar", "Angel", "Bloodraider", "Caldari", "Drone", "Gallente", "Guristas", "Minmatar", "Sansha", "Serpentis" })
+        {
+            var tiers = new[] { "I", "II", "III" }.Select(t => c.Find($"Tower Sentry {token} {t}") ?? throw new Xunit.Sdk.XunitException($"Tower Sentry {token} {t} missing")).ToList();
+            Assert.All(tiers, s => Assert.Equal("Destructible Sentry Gun", s.Group));
+            Assert.All(tiers, s => Assert.True(s.Dps > 0 && s.TurretCycle > 0, $"{s.Name} shoots"));
+            Assert.True(tiers[0].Signature < tiers[1].Signature && tiers[1].Signature < tiers[2].Signature, token);
+            Assert.True(tiers[0].Hp.Sum() < tiers[1].Hp.Sum() && tiers[1].Hp.Sum() < tiers[2].Hp.Sum(), token);
+            Assert.True(tiers[0].Dps < tiers[1].Dps && tiers[1].Dps < tiers[2].Dps, token);
+        }
+        // There is no light, medium or heavy sentry in the static data: the short names need the mapping
+        Assert.DoesNotContain(c.ByName.Keys, k => System.Text.RegularExpressions.Regex.IsMatch(k, @"\b(Light|Medium|Heavy) Sentry\b"));
+    }
+
+    [SdeTheory]
+    [InlineData("Light Sentry", "Sansha", "Tower Sentry Sansha I")]
+    [InlineData("Medium Sentry", "Angel", "Tower Sentry Angel II")]
+    [InlineData("Heavy Sentry", "Blood", "Tower Sentry Bloodraider III")]
+    [InlineData("Tower Sentry Sansha III", "Sansha", "Tower Sentry Sansha III")]
+    // The wiki's own spellings: "Blood Raider" and "Blood" for the static data's "Bloodraider", and no faction at all
+    [InlineData("Tower Sentry Blood Raider II", null, "Tower Sentry Bloodraider II")]
+    [InlineData("Tower Sentry Blood I", null, "Tower Sentry Bloodraider I")]
+    [InlineData("Tower Sentry III", "Angel", "Tower Sentry Angel III")]
+    public void SentryNames_FromTheWiki_ResolveToTheStaticData(string wiki, string? faction, string expected)
+    {
+        var c = Catalog.Value ?? throw TestData.NoData();
+        Assert.Equal(expected, Assert.Single(c.Resolve(wiki, faction is null ? null : [faction])).Name);
+    }
+
     [Fact]
     public void FactionsIn_ReadsTheMissionTitle()
     {
