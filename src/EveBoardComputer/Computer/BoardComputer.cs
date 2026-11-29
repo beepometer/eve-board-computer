@@ -247,7 +247,7 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>For tools: the briefing for the followed (or given) character.</summary>
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken stop) => _briefing.BriefingAsync(characterId, stop);
 
-    /// <summary>Optional modules running in this instance (only an engine host loads them).</summary>
+    /// <summary>Optional modules loaded in this instance and their task status.</summary>
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules.Modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>

@@ -635,10 +635,12 @@ internal sealed class MainWindow : Form
         foreach (var f in EveBoardComputer.Modules.ModuleLoader.Scan())
         {
             var approved = _computer.Config.ApprovedModules.TryGetValue(f.Name, out var h) && h.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase);
-            var running = _computer.Modules.Any(m => m.Path == f.Path);
-            page.Controls.Add(Row(Theme.Label($"{f.Name}: {(running ? "running" : approved ? "approved (restart to load)" : "not approved")} · SHA-256 {f.Sha256[..12]}…", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+            var loaded = _computer.Modules.Where(m => m.Path == f.Path).ToList();
+            var running = loaded.Any(m => m.Running);
+            var status = running ? "running" : loaded.Count > 0 ? "stopped" : approved ? "approved (restart to load)" : "not approved";
+            page.Controls.Add(Row(Theme.Label($"{f.Name}: {status} · SHA-256 {f.Sha256[..12]}…", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
                 approved
-                    ? Action("Revoke", () => SetModuleApproval(x => x.ApprovedModules.Remove(f.Name)))
+                    ? Action("Revoke", () => SetModuleApproval(x => x.ApprovedModules.Remove(f.Name), running ? "Revoked. Restart to stop." : "Revoked."))
                     : Action("Approve", () => SetModuleApproval(x => x.ApprovedModules[f.Name] = f.Sha256, "Approved. Restart to load."))));
         }
         page.Controls.Add(P("Optional modules are not part of releases: built from source and copied to modules\\<Name>\\ in the data folder, then approved here. They run with your rights; grey-area modules are your own risk under CCP's rules.").Also(l => l.Margin = new Padding(0, 0, 0, 10)));

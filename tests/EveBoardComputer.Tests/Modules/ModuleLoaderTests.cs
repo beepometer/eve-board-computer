@@ -2,6 +2,8 @@ using System.Reflection;
 using System.Runtime.Loader;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Modules;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Modules;
@@ -22,33 +24,28 @@ public abstract class AbstractModule : IOptionalModule
     public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
 }
 
+[Collection("DataPaths")]
 public sealed class ModuleLoaderTests : IDisposable
 {
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "evebc-modules-" + Guid.NewGuid().ToString("N"));
-    private readonly List<ModuleLoadContext> _contexts = [];
 
     /// <summary>The test module (built against the abstractions only), installed as modules\TestModule\TestModule.dll.</summary>
-    private string Install()
+    private string Install(string name = "TestModule", string? folder = null)
     {
-        var dir = Path.Combine(_folder, "TestModule");
+        var dir = Path.Combine(folder ?? _folder, name);
         Directory.CreateDirectory(dir);
-        var dll = Path.Combine(dir, "TestModule.dll");
+        var dll = Path.Combine(dir, name + ".dll");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "TestModule", "TestModule.dll"), dll);
         return dll;
     }
 
     private ModuleLoader.Result Load(IReadOnlyDictionary<string, string> approved)
-    {
-        var result = ModuleLoader.LoadAll(NullLogger.Instance, approved, _folder);
-        _contexts.AddRange(result.Loaded.Select(l => l.Context).Distinct());
-        return result;
-    }
+        => ModuleLoader.LoadAll(NullLogger.Instance, approved, _folder);
 
     private Dictionary<string, string> ApproveAll() => ModuleLoader.Scan(_folder).ToDictionary(f => f.Name, f => f.Sha256);
 
     public void Dispose()
     {
-        foreach (var c in _contexts) c.Unload();
         try { Directory.Delete(_folder, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
@@ -84,7 +81,7 @@ public sealed class ModuleLoaderTests : IDisposable
     }
 
     [Fact]
-    public void ApprovedModule_LoadsInItsOwnCollectibleContext_SharingTheAbstractions()
+    public void ApprovedModule_LoadsInItsOwnProcessLifetimeContext_SharingTheAbstractions()
     {
         Install();
         var result = Load(ApproveAll());
@@ -94,9 +91,9 @@ public sealed class ModuleLoaderTests : IDisposable
         Assert.Equal("Probe", loaded.Module.Name);
 
         var context = AssemblyLoadContext.GetLoadContext(loaded.Module.GetType().Assembly);
-        Assert.Same(loaded.Context, context);
+        Assert.IsType<ModuleLoadContext>(context);
         Assert.NotSame(AssemblyLoadContext.Default, context);
-        Assert.True(context!.IsCollectible);
+        Assert.False(context!.IsCollectible);
         // One IOptionalModule type: the module's interface is the app's
         Assert.Contains(typeof(IOptionalModule), loaded.Module.GetType().GetInterfaces());
         Assert.Same(AssemblyLoadContext.Default, AssemblyLoadContext.GetLoadContext(typeof(IOptionalModule).Assembly));
@@ -110,7 +107,7 @@ public sealed class ModuleLoaderTests : IDisposable
         Assert.Empty(result.Failed);
         var loaded = Assert.Single(result.Loaded);
         Assert.Contains(loaded.Module.GetType().Assembly.GetExportedTypes(), t => t.ContainsGenericParameters);
-        var host = new RecordingHost(loaded.Context.Folder);
+        var host = new RecordingHost(Path.GetDirectoryName(loaded.Path)!);
         await loaded.Module.RunAsync(host, default);
         await loaded.Module.RunAsync(host, default);
 
@@ -118,7 +115,60 @@ public sealed class ModuleLoaderTests : IDisposable
         var ship = Assert.IsType<ShipStateReading>(host.Readings[0]);
         Assert.Equal(0.5, ship.Shield);
         // Settings persist in the module's own folder
-        Assert.Equal("2", new ModuleHostFeature.ModuleSettings(Path.Combine(loaded.Context.Folder, "settings.json")).Get("runs"));
+        Assert.Equal("2", new ModuleHostFeature.ModuleSettings(Path.Combine(Path.GetDirectoryName(loaded.Path)!, "settings.json")).Get("runs"));
+    }
+
+    [Fact]
+    public async Task CompletedModuleIsStoppedWhileAnotherModuleKeepsRunning()
+    {
+        var previous = DataPaths.Current;
+        DataPaths.Root = _folder;
+        try
+        {
+            var done = Install(folder: ModuleLoader.Folder);
+            var waiting = Install("WaitingProbe", ModuleLoader.Folder);
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(waiting)!, "settings.json"), """{"hold":"yes"}""");
+            var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+            {
+                Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
+            });
+            b.Configuration["DataPath"] = _folder;
+            b.Configuration["Computer:DataPath"] = _folder;
+            b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+            using var services = b.Services.BuildServiceProvider();
+            var settings = services.GetRequiredService<SettingsStore>();
+            settings.Freeze(new ComputerConfig
+            {
+                OptionalModules = true,
+                Voice = false,
+                ApprovedModules = ModuleLoader.Scan().ToDictionary(module => module.Name, module => module.Sha256)
+            });
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var announces = 0;
+            services.GetRequiredService<AlertBus>().Raised += alert =>
+            {
+                if (alert.Kind == "module" && Interlocked.Increment(ref announces) == 2) started.TrySetResult();
+            };
+
+            using var stop = new CancellationTokenSource();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var host = services.GetRequiredService<ModuleHostFeature>();
+            try
+            {
+                await host.RunAsync(stop.Token);
+                await started.Task.WaitAsync(timeout.Token);
+                var completed = host.Modules.Single(module => module.Path == done);
+                var running = host.Modules.Single(module => module.Path == waiting);
+                while (completed.Running) await Task.Delay(10, timeout.Token);
+                Assert.True(running.Running);
+                Assert.False(AssemblyLoadContext.GetLoadContext(completed.Module.GetType().Assembly)!.IsCollectible);
+                stop.Cancel();
+                while (running.Running) await Task.Delay(10, timeout.Token);
+                Assert.False(completed.Running);
+            }
+            finally { stop.Cancel(); }
+        }
+        finally { DataPaths.Current = previous; }
     }
 
     [Fact]
@@ -151,7 +201,6 @@ public sealed class ModuleLoaderTests : IDisposable
     public void ModuleContext_RefusesTheAppAndItsPackages()
     {
         var context = new ModuleLoadContext("refuse", _folder);
-        _contexts.Add(context);
         Assert.ThrowsAny<FileLoadException>(() => context.LoadFromAssemblyName(typeof(ModuleLoader).Assembly.GetName()));
         Assert.ThrowsAny<FileLoadException>(() => context.LoadFromAssemblyName(new AssemblyName("ModelContextProtocol.Core")));
         // .NET itself and the abstractions come from the app's context
