@@ -53,6 +53,27 @@ public class FitEngineTests
     }
 
     [SdeFact]
+    public void VexorChoosesHighestDpsLegalDroneFlight()
+    {
+        var engine = Engine("[Vexor, mixed]\nOgre II x3\nHammerhead II x2\nHobgoblin II x1", allFive: true);
+        var drones = engine.Drones;
+        double Dps(DogmaItem d) => new[] { 114, 116, 117, 118 }.Sum(a => engine.Get(d, a))
+            * engine.Get(d, 64) / (engine.Get(d, 51) / 1000);
+        var best =
+            from ogres in Enumerable.Range(0, drones[0].Quantity + 1)
+            from hammerheads in Enumerable.Range(0, drones[1].Quantity + 1)
+            from hobgoblins in Enumerable.Range(0, drones[2].Quantity + 1)
+            where ogres + hammerheads + hobgoblins <= engine.Get(engine.Character, 352)
+                && ogres * engine.Get(drones[0], 1272) + hammerheads * engine.Get(drones[1], 1272)
+                + hobgoblins * engine.Get(drones[2], 1272) <= engine.Get(engine.Ship, 1271)
+            select ogres * Dps(drones[0]) + hammerheads * Dps(drones[1]) + hobgoblins * Dps(drones[2]);
+
+        var damage = FitStats.Compute(engine).Damage;
+        Assert.Equal(Math.Round(best.Max(), 1), damage.DroneDps);
+        Assert.Equal(new[] { "Ogre II x2", "Hammerhead II x2", "Hobgoblin II x1" }, damage.DronesLaunched);
+    }
+
+    [SdeFact]
     public void OfflineExpandedCargoholdKeepsDrawbacksWithoutCargoBonus()
     {
         var absent = Engine("[Iteron Mark V, absent]", allFive: false);
