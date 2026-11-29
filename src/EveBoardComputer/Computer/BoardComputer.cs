@@ -184,6 +184,9 @@ public sealed class BoardComputer : BackgroundService
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null) => _voice.Say(text, priority, raisedAt);
 
+    internal void MuteSpeechFor(TimeSpan duration) => _voice.MuteFor(duration);
+    internal void ResumeSpeech() => _voice.ResumeSpeech();
+
     public string AlertLogPath => _bus.LogPath;
 
     internal Ambient Ambient => _voice.Ambient;

@@ -23,7 +23,6 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     private bool _listening;
     private volatile bool _disposed;
     private string? _hotkey;
-    private System.Threading.Timer? _unmute;
 
     /// <summary>Spoken phrase → command.</summary>
     internal static readonly Dictionary<string, string> Phrases = new(StringComparer.OrdinalIgnoreCase)
@@ -31,7 +30,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         ["status"] = "status", ["status report"] = "status", ["report"] = "status", ["where am I"] = "status",
         ["repeat"] = "repeat", ["say again"] = "repeat", ["repeat that"] = "repeat",
         ["mute"] = "mute", ["silence"] = "mute", ["quiet"] = "mute", ["mute for ten minutes"] = "mute",
-        ["unmute"] = "unmute", ["voice on"] = "unmute", ["resume"] = "unmute",
+        ["unmute"] = "unmute", ["resume"] = "unmute",
         ["session"] = "session", ["how am I doing"] = "session", ["session report"] = "session", ["isk this session"] = "session",
         ["briefing"] = "briefing", ["brief me"] = "briefing",
         ["danger"] = "danger", ["is it safe"] = "danger", ["threat level"] = "danger",
@@ -218,19 +217,11 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "repeat":
                 return _computer.Recent(20).LastOrDefault(a => a.Priority >= 1 && a.Kind != "say")?.Text ?? "Nothing to repeat.";
             case "mute":
-                _computer.Configure(c => c.Voice = false);
-                _unmute?.Dispose();
-                _unmute = new System.Threading.Timer(_ =>
-                {
-                    try { _computer.Configure(c => c.Voice = true); }
-                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-                }, null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
-                System.Media.SystemSounds.Hand.Play();
-                return null; // muted: nothing to say
+                _computer.MuteSpeechFor(TimeSpan.FromMinutes(10));
+                return null;
             case "unmute":
-                _unmute?.Dispose();
-                _computer.Configure(c => c.Voice = true);
-                return "Voice on.";
+                _computer.ResumeSpeech();
+                return "Speech resumed.";
             case "session":
                 if (session?.Current(now) is not { } cur) return "No session running.";
                 return PilotSession.Speak(cur, null).Replace("Session report. ", "So far: ");
@@ -283,7 +274,6 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     public void Dispose()
     {
         _disposed = true;
-        _unmute?.Dispose();
         _engine?.Dispose();
         if (Handle != IntPtr.Zero)
         {

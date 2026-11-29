@@ -1,10 +1,36 @@
 using EveBoardComputer.Computer;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Computer;
 
 public sealed class SpeechServiceTests
 {
+    [Fact]
+    public void TemporaryMute_ExpiresOrClearsWithoutChangingOptIn()
+    {
+        using var settings = new SettingsStore(null);
+        var options = new ComputerOptions();
+        var time = new FakeTimeProvider();
+        var speech = new SpeechService(settings, options, NullLogger<SpeechService>.Instance, time);
+        settings.Update(c => c.Voice = true);
+
+        speech.MuteFor(TimeSpan.FromMinutes(10));
+        Assert.True(speech.IsMuted);
+        Assert.True(settings.Current.Voice);
+        Assert.False(new SpeechService(settings, options, NullLogger<SpeechService>.Instance, time).IsMuted);
+
+        settings.Update(c => c.Voice = false);
+        time.Advance(TimeSpan.FromMinutes(10));
+        Assert.False(speech.IsMuted);
+        Assert.False(settings.Current.Voice);
+
+        speech.MuteFor(TimeSpan.FromMinutes(10));
+        speech.ResumeSpeech();
+        Assert.False(speech.IsMuted);
+        Assert.False(settings.Current.Voice);
+    }
+
     [Theory]
     [InlineData("tray")]
     [InlineData("computer")]

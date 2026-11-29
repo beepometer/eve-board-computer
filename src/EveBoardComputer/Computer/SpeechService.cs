@@ -19,6 +19,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private AudioSession? _session;
     private readonly Dictionary<string, DateTime> _ambientSent = [];
     private long _lastCombatTicks = DateTime.MinValue.Ticks;
+    private long _mutedUntilTicks;
     private Ambient? _ambient;
 
     private readonly TimeProvider _time;
@@ -54,11 +55,29 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         lock (_audio)
         {
             if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Audio.");
+            if (IsMuted) throw new ToolUserException("Speech is muted.");
             if (_session is not { Stop.IsCancellationRequested: false } session)
                 throw new ToolUserException("Audio is unavailable. Open the active instance or wait for startup.");
             session.Queue.Writer.TryWrite(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? Now));
         }
     }
+
+    internal bool IsMuted => Now.Ticks < Interlocked.Read(ref _mutedUntilTicks);
+
+    internal void MuteFor(TimeSpan duration)
+    {
+        lock (_audio)
+        {
+            Interlocked.Exchange(ref _mutedUntilTicks, (Now + duration).Ticks);
+            if (_session is { } session)
+            {
+                session.Arbiter.Clear();
+                StopPlayback(session);
+            }
+        }
+    }
+
+    internal void ResumeSpeech() => Interlocked.Exchange(ref _mutedUntilTicks, 0);
 
     /// <summary>Combat seen in the game log at this time (keeps lesser lines for quiet moments).</summary>
     public void NoteCombat(DateTime at)
@@ -224,6 +243,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         while (await session.Queue.Reader.WaitToReadAsync(stop))
             while (!stop.IsCancellationRequested && session.Queue.Reader.TryRead(out var item))
             {
+                if (IsMuted) continue;
                 if (SpeechArbiter.Stale(item, Now))
                 {
                     _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
@@ -238,14 +258,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private async Task SpeakLoop(AudioSession session, CancellationToken stop)
     {
         using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
-        using var cut = stop.Register(() =>
-        {
-            lock (session.Playback)
-            {
-                VoiceOutput.Stop();
-                Ambient.RestoreEve();
-            }
-        });
+        using var cut = stop.Register(() => StopPlayback(session));
         while (!stop.IsCancellationRequested)
         {
             await Cadence.WaitOrWake(session.Signal, session.Arbiter.WaitHint(Now), stop, _time);
@@ -254,14 +267,14 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             async Task<bool> PlayLine(string text, int priority)
             {
                 var config = _settings.Current;
-                if (!config.Voice || stop.IsCancellationRequested) return false;
+                if (!config.Voice || IsMuted || stop.IsCancellationRequested) return false;
                 try
                 {
                     voice.Prepare(config, stop);
                     long generation;
                     lock (session.Playback)
                     {
-                        if (stop.IsCancellationRequested || !_settings.Current.Voice) return false;
+                        if (stop.IsCancellationRequested || IsMuted || !_settings.Current.Voice) return false;
                         generation = VoiceOutput.Generation; // interrupts after this snapshot count
                         session.PlayingPriority = priority;
                         if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
@@ -279,6 +292,15 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                     session.PlayingPriority = -1;
                 }
             }
+        }
+    }
+
+    private void StopPlayback(AudioSession session)
+    {
+        lock (session.Playback)
+        {
+            VoiceOutput.Stop();
+            Ambient.RestoreEve();
         }
     }
 

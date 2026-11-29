@@ -90,6 +90,11 @@ public sealed class SpeechArbiter
         get { lock (_lock) return _queue.Count; }
     }
 
+    internal void Clear()
+    {
+        lock (_lock) _queue.Clear();
+    }
+
     /// <summary>
     /// Urgent lines one by one (up to three); a pile of lesser alerts becomes one short
     /// summary sentence. Test phrases are always spoken individually.
