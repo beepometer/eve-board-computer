@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Dogma;
@@ -28,13 +29,13 @@ public sealed class RefineCrossCheckTests
         string[]? boosters = null, double[]? profile = null)
     {
         if (Data.Value is not { } d) return null;
-        var fit = FitTools.Parse(eft, d.Sde, d.Dogma);
+        var fit = FitParser.Parse(eft, d.Sde, d.Dogma);
         var e = new FitEngine(d.Dogma, d.Sde, fit.ShipTypeId);
         if (mode is not null)
             e.SetMode(d.Sde.Types.First(kv => kv.Value.GroupId == 1306 && kv.Value.Name == $"{d.Sde.Types[fit.ShipTypeId].Name} {mode} Mode").Key);
         foreach (var m in fit.Modules)
             e.AddModule(m.TypeId, m.Flag, overheat && m.State == ModuleState.Active ? ModuleState.Overload : m.State, m.ChargeTypeId);
-        if (environment is not null) e.AddSystemEffect(FitTools.ResolveEnvironment(environment, d.Sde));
+        if (environment is not null) e.AddSystemEffect(FitParser.ResolveEnvironment(environment, d.Sde));
         foreach (var b in boosters ?? []) e.AddBooster(d.Sde.TypeByName[b]);
         foreach (var s in d.Sde.Skills.Keys.Where(s => d.Sde.Types[s].Published)) e.AddSkill(s, 5);
         e.Wire();
@@ -118,9 +119,9 @@ public sealed class RefineCrossCheckTests
     {
         var d = Data.Value ?? throw TestData.NoData();
         var c4 = d.Sde.TypeByName["Class 4 Wolf Rayet Effects"];
-        Assert.Equal(c4, FitTools.ResolveEnvironment("Wolf-Rayet C4", d.Sde));
-        Assert.Equal(c4, FitTools.ResolveEnvironment("c4 wolf rayet", d.Sde));
-        Assert.Equal(c4, FitTools.ResolveEnvironment("Class 4 Wolf Rayet Effects", d.Sde));
-        Assert.Throws<ArgumentException>(() => FitTools.ResolveEnvironment("Pulsar", d.Sde));
+        Assert.Equal(c4, FitParser.ResolveEnvironment("Wolf-Rayet C4", d.Sde));
+        Assert.Equal(c4, FitParser.ResolveEnvironment("c4 wolf rayet", d.Sde));
+        Assert.Equal(c4, FitParser.ResolveEnvironment("Class 4 Wolf Rayet Effects", d.Sde));
+        Assert.Throws<ArgumentException>(() => FitParser.ResolveEnvironment("Pulsar", d.Sde));
     }
 }

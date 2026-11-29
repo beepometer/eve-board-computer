@@ -1,0 +1,141 @@
+using EveBoardComputer.Dogma;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Tools;
+
+namespace EveBoardComputer.Services;
+
+/// <summary>What to simulate: a fit (EFT text or "current"), whose skills, against what damage, in what conditions.</summary>
+/// <param name="Fit">EFT text, or "current" for the ship the character is flying.</param>
+/// <param name="Skills">"mine" (active levels), "trained" (what Omega gives) or "all5".</param>
+/// <param name="Profile">Incoming damage weights em, thermal, kinetic, explosive (null: omni).</param>
+/// <param name="Boosters">Booster type names.</param>
+public sealed record FitAnalysisRequest(
+    string Fit,
+    string Skills = "mine",
+    double[]? Profile = null,
+    string? CompareWith = null,
+    string? TacticalMode = null,
+    string? Character = null,
+    bool Overheat = false,
+    string? Environment = null,
+    IReadOnlyList<string>? Boosters = null,
+    bool BoosterSideEffects = false);
+
+/// <summary>A tactical destroyer mode in brief.</summary>
+public sealed record ModeSummary(double Dps, string? WeaponRange, double Ehp, double SpeedWithProp, double AlignSeconds, double SignatureM, double LockRangeKm);
+
+/// <summary>One simulated fit; for tactical destroyers the chosen mode plus every mode in brief.</summary>
+public sealed record FitVariant(string Name, List<string> Unknown, string? Mode, IReadOnlyDictionary<string, ModeSummary>? Modes, FitReport Stats);
+
+/// <summary>The fit (and the one compared with it, if any), and whose skills were used.</summary>
+public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? CompareWith);
+
+/// <summary>
+/// Fit simulation through the fitting engine: shared by eve_fit_stats, the duel and mission
+/// planners and the board computer's ship profile, which read the typed <see cref="FitReport"/>.
+/// </summary>
+public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sdeService, CharacterDataService me)
+{
+    /// <exception cref="ArgumentException">An unreadable fit, environment, booster or mode (the pilot's mistake).</exception>
+    public async Task<FitAnalysis> AnalyzeAsync(FitAnalysisRequest request, CancellationToken ct)
+    {
+        var dogma = await dogmaService.GetAsync(ct);
+        var sde = await sdeService.GetAsync(ct);
+        var environmentType = request.Environment is null ? (long?)null : FitParser.ResolveEnvironment(request.Environment, sde);
+        var boosterTypes = (request.Boosters ?? []).Select(b => sde.ResolveType(b, kind: "booster").Id).ToList();
+
+        // Skills
+        SkillLevels? levels = null;
+        List<long> implants = [];
+        var mode = request.Skills.Trim().ToLowerInvariant();
+        Auth.StoredCharacter? who = null;
+        if (mode != "all5")
+        {
+            try
+            {
+                who = me.ResolveCharacter(request.Character);
+                levels = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
+                implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
+            }
+            catch (NotLoggedInException)
+            {
+                mode = "all5";
+            }
+        }
+        var skillNote = mode switch
+        {
+            "all5" => "all skills V",
+            "trained" => $"{who?.Name}'s trained levels (as Omega)",
+            _ => $"{who?.Name}'s active levels"
+        };
+
+        var profile = request.Profile;
+
+        // Tactical destroyer modes are separate items: "<Hull> Defense Mode" etc. (group 1306)
+        Dictionary<string, long> ModesFor(long shipTypeId)
+        {
+            var hull = sde.Types.GetValueOrDefault(shipTypeId)?.Name;
+            return hull is null ? [] : sde.Types
+                .Where(kv => kv.Value.GroupId == 1306 && kv.Value.Name.StartsWith(hull + " ") && kv.Value.Name.EndsWith(" Mode"))
+                .ToDictionary(kv => kv.Value.Name[(hull.Length + 1)..^5].ToLowerInvariant(), kv => kv.Key);
+        }
+
+        FitEngine Build(FitParser.ParsedFit parsed, long? modeType)
+        {
+            var engine = new FitEngine(dogma, sde, parsed.ShipTypeId);
+            if (modeType is { } mt) engine.SetMode(mt);
+            foreach (var m in parsed.Modules)
+                engine.AddModule(m.TypeId, m.Flag, request.Overheat && m.State == ModuleState.Active ? ModuleState.Overload : m.State, m.ChargeTypeId);
+            if (environmentType is { } env) engine.AddSystemEffect(env);
+            foreach (var b in boosterTypes) engine.AddBooster(b, request.BoosterSideEffects);
+            foreach (var d in parsed.Drones)
+                engine.AddDrone(d.TypeId, d.Quantity);
+            foreach (var skill in sde.Skills.Keys.Where(s => sde.Types.GetValueOrDefault(s)?.Published == true))
+            {
+                var lvl = mode switch
+                {
+                    "all5" => 5,
+                    "trained" => levels?.Trained.GetValueOrDefault(skill) ?? 0,
+                    _ => levels?.Active.GetValueOrDefault(skill) ?? 0
+                };
+                engine.AddSkill(skill, lvl);
+            }
+            if (mode != "all5")
+                foreach (var i in implants)
+                    engine.AddImplant(i);
+            engine.Wire();
+            // Reactive Armor Hardeners settle to the incoming damage (uniform when no enemy is given, like Pyfa)
+            engine.AdaptReactiveHardeners(profile ?? [1, 1, 1, 1]);
+            return engine;
+        }
+
+        async Task<FitVariant> Run(string eft)
+        {
+            var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
+                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct)
+                : FitParser.Parse(eft, sde, dogma);
+            var modes = ModesFor(parsed.ShipTypeId);
+            if (modes.Count == 0)
+                return new FitVariant(parsed.Name, parsed.Unknown, null, null, FitStats.Compute(Build(parsed, null), profile));
+
+            var chosen = request.TacticalMode?.Trim().ToLowerInvariant() ?? "defense";
+            if (!modes.TryGetValue(chosen, out var chosenType))
+                throw new ArgumentException($"mode must be one of: {string.Join(", ", modes.Keys)}.");
+            var summary = modes.OrderBy(m => m.Key).ToDictionary(m => m.Key, m =>
+            {
+                var s = FitStats.Compute(Build(parsed, m.Value), profile);
+                return new ModeSummary(s.Damage.Dps, s.Damage.Weapons.Select(w => w.Range).FirstOrDefault(), s.Tank.Ehp,
+                    s.Navigation.Speed(), s.Navigation.AlignTimeSeconds, s.Navigation.SignatureM, s.Targeting.LockRangeKm);
+            });
+            return new FitVariant(parsed.Name, parsed.Unknown, chosen, summary, FitStats.Compute(Build(parsed, chosenType), profile));
+        }
+
+        var a = await Run(request.Fit);
+        var b = request.CompareWith is null ? null : await Run(request.CompareWith);
+        return new FitAnalysis(skillNote, a, b);
+    }
+
+    /// <summary>The ship being flown with the character's active skills (and implants).</summary>
+    public async Task<FitVariant> CurrentShipAsync(string? character, double[]? profile, CancellationToken ct)
+        => (await AnalyzeAsync(new FitAnalysisRequest("current", "mine", profile, Character: character), ct)).Fit;
+}

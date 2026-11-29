@@ -1,5 +1,6 @@
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Dogma;
@@ -19,7 +20,7 @@ public class FitEngineTests
     private static FitEngine Engine(string eft, bool allFive)
     {
         var (sde, dogma) = Data.Value!.Value;
-        var fit = FitTools.Parse(eft, sde, dogma);
+        var fit = FitParser.Parse(eft, sde, dogma);
         var e = new FitEngine(dogma, sde, fit.ShipTypeId);
         foreach (var m in fit.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
         foreach (var d in fit.Drones) e.AddDrone(d.TypeId, d.Quantity);
@@ -88,7 +89,7 @@ public class FitEngineTests
             """;
         double Dps(string? mode)
         {
-            var parsed = FitTools.Parse(fit, sde);
+            var parsed = FitParser.Parse(fit, sde);
             var e = new FitEngine(dogma, sde, parsed.ShipTypeId);
             if (mode is not null) e.SetMode(sde.Types.First(kv => kv.Value.Name == $"Confessor {mode} Mode").Key);
             foreach (var m in parsed.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
