@@ -56,12 +56,18 @@ public sealed class ActionToolsTests : IDisposable
             else _handler.QueueResponse(HttpStatusCode.Forbidden);
             _handler.Queue404().Queue404().Queue404(); // skills, location, ship
             if (assets)
+                _handler.QueueJsonResponse(new[] { new { item_id = 1, type_id = 587, quantity = 1 } });
+            else
+                _handler.Queue500();
+            _handler.QueueJsonResponse(new[]
             {
-                _handler.QueueJsonResponse(new[] { new { type_id = 587, quantity = 1 } });
-                _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 900_000_000 } });
-            }
-            else _handler.Queue500();
-            _handler.QueueJsonResponse(Array.Empty<object>());
+                new { order_id = 1, type_id = 587, volume_remain = 2, is_buy_order = false, escrow = 0, is_corporation = false },
+                new { order_id = 2, type_id = 587, volume_remain = 3, is_buy_order = true, escrow = 50_000_000, is_corporation = false },
+                new { order_id = 3, type_id = 587, volume_remain = 9, is_buy_order = false, escrow = 0, is_corporation = true }
+            });
+            _handler.QueueJsonResponse(new[] { new { type_id = 587, adjusted_price = 900_000_000 } });
+            _handler.QueueJsonResponse(Array.Empty<object>()); // fills
+            _handler.QueueJsonResponse(Array.Empty<object>()); // journal
             return await EveBoardComputer.Computer.HistoryStore.CaptureAsync(captureStore, _me, pilot, default);
         }
 
@@ -80,7 +86,9 @@ public sealed class ActionToolsTests : IDisposable
         Assert.False(net.TryGetProperty("change", out _));
         Assert.False(net.TryGetProperty("now", out _));
         var rows = root.GetProperty("worth_by_day");
-        Assert.Equal(1_000_000_000, rows[0].GetProperty("worth").GetDouble());
+        Assert.Equal(2_850_000_000, rows[0].GetProperty("worth").GetDouble());
+        Assert.Equal(50_000_000, rows[0].GetProperty("buy_escrow").GetDouble());
+        Assert.Equal(1_800_000_000, rows[0].GetProperty("sell_stock").GetDouble());
         Assert.Equal(100_000_000, rows[1].GetProperty("wallet").GetDouble());
         Assert.False(rows[1].TryGetProperty("assets", out _));
         Assert.True(rows[1].GetProperty("partial").GetBoolean());
@@ -423,35 +431,155 @@ public sealed class ActionToolsTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TradingSummary_UsesCoveredDaysAndRequiresCompleteBasis(bool unmatched)
+    public async Task TradingSummary_BackfillsAndRestartsWithOpeningLotsAndPostedFees(bool unmatched)
     {
         var day = DateTime.UtcNow.Date;
-        var purchase = new { transaction_id = 1, type_id = 34, quantity = 10, unit_price = 3, is_buy = true,
-            is_personal = true, date = day.AddDays(-5) };
-        var sale = new { transaction_id = 2, type_id = 34, quantity = unmatched ? 12 : 10, unit_price = 8, is_buy = false,
-            is_personal = true, date = day.AddDays(-2) };
-        _handler.QueueJsonResponse(Array.Empty<object>());
-        _handler.QueueJsonResponse(new[] { sale });
-        _handler.QueueJsonResponse(new[] { sale, purchase });
+        WalletTransaction Fill(long id, int daysAgo, bool buy, long quantity, decimal price) => new()
+        {
+            Id = id, JournalRefId = 100 + id, TypeId = 34, Quantity = quantity, UnitPrice = price,
+            IsBuy = buy, IsPersonal = true, Date = day.AddDays(-daysAgo)
+        };
+        var purchase = Fill(1, 9, true, 10, 3);
+        var firstSale = Fill(2, 4, false, 4, 8);
+        var secondSale = Fill(3, 2, false, unmatched ? 8 : 6, 8);
+        var journal = new WalletJournalEntry[]
+        {
+            new() { Id = 102, Date = firstSale.Date.UtcDateTime, RefType = "market_transaction", Amount = 32 },
+            new() { Id = 103, Date = secondSale.Date.UtcDateTime, RefType = "market_transaction", Amount = (double)(secondSale.Quantity * 8) },
+            new() { Id = 107, Date = secondSale.Date.UtcDateTime, RefType = "transaction_tax", Amount = -6,
+                ContextIdType = "market_transaction_id", ContextId = 3 },
+            new() { Id = 108, Date = day.AddDays(-5), RefType = "brokers_fee", Amount = -4, ContextIdType = "type_id", ContextId = 34 },
+            new() { Id = 109, Date = day.AddDays(-1), RefType = "contract_brokers_fee", Amount = -100 }
+        };
+        _handler.QueueJsonResponse(new[] { secondSale, firstSale });
+        _handler.QueueJsonResponse(new[] { firstSale, purchase });
         _handler.QueueJsonResponse(new[] { purchase });
-        _handler.QueueJsonResponse(125);
+        _handler.QueueJsonResponse(journal);
         var who = _me.ResolveCharacter(null);
-        var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
-        history.Add(new Snapshot(day.AddDays(-2), who.CharacterId, 100, null, null, 200, null, null));
-        history.Add(new Snapshot(day, who.CharacterId, 125, null, null, 200, null, null, AssetsIncomplete: true));
-        var trading = new TradingOrderService(_me, _sso, history);
+        var options = new ComputerOptions { DataPath = _dir };
+        var history = new HistoryStore(options);
+        history.Add(new Snapshot(day.AddDays(-2), who.CharacterId, 100, null, null, 200, null, null, BuyEscrow: 30, SellStock: 10));
+        history.Add(new Snapshot(day, who.CharacterId, 125, null, null, null, null, null));
+        var ledger = new TradingLedger(_me, history);
+        var from = day.AddDays(-7);
+        var first = await ledger.GetPerformanceAsync([who], from, day, default);
+        Assert.Contains(_handler.Requests, r => r.RequestUri!.Query.Contains("from_id=2"));
+        Assert.Contains(_handler.Requests, r => r.RequestUri!.Query.Contains("from_id=1"));
+        Assert.Equal(3, history.ReadTradingArchive(who.CharacterId).Transactions.Count);
+        Assert.Empty(history.ReadTradingArchive(who.CharacterId + 1).Transactions);
 
-        var result = await trading.ReviewAsync([who], default, includeSummary: true);
+        // A second process sees persisted fills, carries the opening lot, and stops at the overlap.
+        _handler.QueueJsonResponse(Array.Empty<object>()); // open orders
+        _handler.QueueJsonResponse(new[] { secondSale, firstSale });
+        _handler.QueueJsonResponse(journal);
+        _handler.QueueJsonResponse(125);
+        _handler.Queue404(); // type name
+        var reopened = new HistoryStore(options);
+        var trading = new TradingOrderService(_me, _sso, reopened);
+        var result = await trading.ReviewAsync([who], default, includeSummary: true, days: 7);
 
         Assert.NotNull(result.Summary);
         Assert.Equal(125m, result.Summary.Wallet);
         Assert.Equal(0m, result.Summary.BuyEscrow);
-        Assert.Equal(day.AddDays(-4), result.Summary.ProfitFrom);
-        Assert.Equal(day, result.Summary.ProfitUntil);
-        Assert.Equal(unmatched ? null : 50d, result.Summary.Gross);
-        Assert.Equal(unmatched ? null : 12.5d, result.Summary.ProfitPerDay);
+        var report = result.Summary.Performance;
+        Assert.Equal(first.Items, report.Items);
+        Assert.Equal(from, report.From);
+        Assert.Equal(day, report.Until);
+        Assert.Equal(unmatched ? null : 40m, report.Net);
+        Assert.Equal(unmatched ? null : 40m / 7, report.PerDay);
+        Assert.Equal(unmatched ? 2 : 0, report.MissingBasis);
+        Assert.Equal(10m, Assert.Single(report.Items).Fees);
+        Assert.Equal(unmatched ? null : 50m, Assert.Single(report.Items).Gross);
         Assert.Null(result.Summary.NetWorth);
-        Assert.Equal([300d, null, null], result.Summary.WorthByDay.TakeLast(3));
+        Assert.Equal([340d, null, null], result.Summary.WorthByDay.TakeLast(3));
+        Assert.Equal(5, reopened.Journal(who.CharacterId).Count);
+    }
+
+    [Fact]
+    public async Task TradingLedger_RetriesBackfillAfterAnInterruptedPage()
+    {
+        var until = DateTime.UtcNow.Date;
+        var from = until.AddDays(-7);
+        var sale = new WalletTransaction
+        {
+            Id = 2, JournalRefId = 102, Date = from.AddDays(1), TypeId = 34, UnitPrice = 10,
+            Quantity = 1, IsPersonal = true
+        };
+        var buy = new WalletTransaction
+        {
+            Id = 1, Date = from.AddDays(-1), TypeId = 34, UnitPrice = 4, Quantity = 1,
+            IsBuy = true, IsPersonal = true
+        };
+        WalletJournalEntry[] journal =
+        [
+            new() { Id = 102, Date = sale.Date.UtcDateTime, RefType = "market_transaction", Amount = 10 }
+        ];
+        var who = _me.ResolveCharacter(null);
+        var options = new ComputerOptions { DataPath = _dir };
+        var store = new HistoryStore(options);
+        var ledger = new TradingLedger(_me, store);
+
+        _handler.QueueJsonResponse(new[] { sale }).Queue404().QueueJsonResponse(journal);
+        var interrupted = await ledger.GetPerformanceAsync([who], from, until, default);
+        Assert.False(interrupted.FillsCovered);
+        Assert.Null(interrupted.Net);
+        Assert.Single(store.ReadTradingArchive(who.CharacterId).Transactions);
+
+        _handler.QueueJsonResponse(new[] { sale }).QueueJsonResponse(new[] { sale, buy })
+            .QueueJsonResponse(new[] { buy }).QueueJsonResponse(journal);
+        var recovered = await new TradingLedger(_me, new HistoryStore(options))
+            .GetPerformanceAsync([who], from, until, default);
+        Assert.True(recovered.FillsCovered);
+        Assert.Equal(6m, recovered.Net);
+        Assert.Equal(2, _handler.Requests.Count(r => r.RequestUri!.Query.Contains("from_id=2")));
+    }
+
+    [Fact]
+    public async Task MarketFees_UsesSuppliedUpwellRateWithSurcharge()
+    {
+        var skills = new CharSkills
+        {
+            Skills =
+            [
+                new() { SkillId = 16622, ActiveLevel = 5 },
+                new() { SkillId = 3446, ActiveLevel = 5 },
+                new() { SkillId = 16597, ActiveLevel = 4 }
+            ]
+        };
+        var rates = new TradingFeeService(_me);
+        _handler.QueueJsonResponse(skills);
+        using var known = JsonDocument.Parse(await EconomyTools.MarketFees(_me, rates, 1_000_000_000_001, 1.2m));
+        Assert.Equal(1.7m, known.RootElement.GetProperty("broker_pct").GetDecimal());
+        Assert.Equal(74m, known.RootElement.GetProperty("relist_discount_pct").GetDecimal());
+        Assert.Equal(3.375m, known.RootElement.GetProperty("sales_tax_pct").GetDecimal());
+
+        _handler.QueueJsonResponse(skills);
+        using var unknown = JsonDocument.Parse(await EconomyTools.MarketFees(_me, rates, 1_000_000_000_001));
+        Assert.False(unknown.RootElement.GetProperty("available").GetBoolean());
+        Assert.False(unknown.RootElement.TryGetProperty("broker_pct", out _));
+    }
+
+    [Fact]
+    public async Task OrderHistory_WeightsVolumeAndKeepsPersonalSidesSeparate()
+    {
+        _handler.QueueJsonResponse(new[]
+        {
+            new { type_id = 34, order_id = 1, is_buy_order = true, volume_total = 10, volume_remain = 0, state = "expired", is_corporation = false },
+            new { type_id = 34, order_id = 2, is_buy_order = true, volume_total = 90, volume_remain = 60, state = "expired", is_corporation = false },
+            new { type_id = 34, order_id = 3, is_buy_order = false, volume_total = 100, volume_remain = 20, state = "cancelled", is_corporation = false },
+            new { type_id = 34, order_id = 4, is_buy_order = false, volume_total = 100, volume_remain = 100, state = "cancelled", is_corporation = true }
+        });
+        _handler.Queue404(); // type name
+        var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
+        using var json = JsonDocument.Parse(await MeAnalyticsTools.OrderHistory(_me, trading));
+        Assert.Equal(60, json.RootElement.GetProperty("overall_fill_rate_pct").GetDecimal());
+        var rows = json.RootElement.GetProperty("by_item");
+        Assert.Equal(2, rows.GetArrayLength());
+        Assert.Equal("buy", rows[0].GetProperty("side").GetString());
+        Assert.Equal(40, rows[0].GetProperty("fill_rate_pct").GetDecimal());
+        Assert.Equal(1, rows[0].GetProperty("expired").GetInt32());
+        Assert.Equal(80, rows[1].GetProperty("fill_rate_pct").GetDecimal());
+        Assert.Equal(1, rows[1].GetProperty("cancelled").GetInt32());
     }
 
     [Fact]

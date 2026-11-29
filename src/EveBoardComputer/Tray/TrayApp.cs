@@ -100,6 +100,12 @@ public static class TrayApp
             Capture("trading-all");
             window.ShowTradingDemo("empty");
             Capture("trading-empty");
+            window.ShowTradingDemo("performance");
+            Capture("trading-performance");
+            window.ShowTradingDemo("partial");
+            Capture("trading-partial");
+            window.ShowTradingDemo("closed");
+            Capture("trading-closed");
             window.ShowRouteDemo();
             Capture("route");
             window.ShowRouteDemo("confirm");

@@ -10,7 +10,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class HistoryTools
 {
-    [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet + assets) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. Takes a fresh snapshot first if the last is over an hour old. History grows while the board computer runs.")]
+    [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet, buy escrow, assets and listed sell stock) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. Takes a fresh snapshot first if the last is over an hour old. History grows while the board computer runs.")]
     public static Task<string> History(
         HistoryStore store,
         CharacterDataService me,
@@ -29,10 +29,11 @@ public static class HistoryTools
             var journal = store.Journal(who.CharacterId, since);
             var sde = await sdeService.GetAsync(ct);
 
-            var daily = snaps.GroupBy(s => s.Time.Date).OrderBy(g => g.Key).Select(g => g.Last()).ToList();
+            var daysWithSamples = snaps.GroupBy(s => s.Time.Date).OrderBy(g => g.Key).ToArray();
+            var daily = daysWithSamples.Select(g => g.LastOrDefault(s => s.NetWorth.HasValue) ?? g.Last()).ToList();
             var trend = NetWorthTrend(snaps);
             var first = daily.FirstOrDefault();
-            var latest = daily.LastOrDefault();
+            var latest = snaps.LastOrDefault();
             var spanDays = first is not null && latest is not null ? Math.Max(1, (latest.Time - first.Time).TotalDays) : 1;
 
             var byDay = journal.GroupBy(j => j.Date.Date).Select(g => (Day: g.Key, Net: g.Sum(j => j.Amount ?? 0))).OrderBy(d => d.Day).ToList();
@@ -48,6 +49,8 @@ public static class HistoryTools
                     partial = latest.NetWorth is null,
                     wallet = latest.Wallet,
                     assets = latest.AssetValue,
+                    buy_escrow = latest.BuyEscrow,
+                    sell_stock = latest.SellStock,
                     change = trend.Change,
                     per_day = trend.PerDay
                 },
@@ -68,8 +71,8 @@ public static class HistoryTools
                 time_spent = snaps.Where(s => s.SystemId is not null).GroupBy(s => s.SystemId!.Value)
                     .Select(g => new { system = sde.Systems.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(), snapshots = g.Count() })
                     .OrderByDescending(x => x.snapshots).Take(5).ToList(),
-                worth_by_day = daily.Select(d => new { day = d.Time.ToString("yyyy-MM-dd"), worth = d.NetWorth, partial = d.NetWorth is null, wallet = d.Wallet, assets = d.AssetValue, sp = d.TotalSp }).TakeLast(60).ToList(),
-                note = "Net worth uses CCP average prices for assets. Snapshots are taken hourly while the board computer runs (and whenever this tool is called)."
+                worth_by_day = daily.Select(d => new { day = d.Time.ToString("yyyy-MM-dd"), worth = d.NetWorth, partial = d.NetWorth is null, wallet = d.Wallet, assets = d.AssetValue, buy_escrow = d.BuyEscrow, sell_stock = d.SellStock, sp = d.TotalSp }).TakeLast(60).ToList(),
+                note = "Net worth marks inventory and listed stock at CCP average prices, with adjusted prices as a fallback. Snapshots are taken hourly while the board computer runs (and whenever this tool is called)."
             };
         });
 

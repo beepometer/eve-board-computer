@@ -15,12 +15,17 @@ internal sealed partial class MainWindow
     private (long Pilot, long Order)? _tradingSelection;
     private bool _locatingTradingOrder;
     private readonly Dictionary<(long Pilot, long Order), decimal> _exitPrices = [];
+    private enum TradingView { Orders, Trades, Closed }
+    private TradingView _tradingView;
+    private int _tradingDays = 7;
     private TradingReview? _tradingDemo;
+    private ClosedTradingOrders? _closedTradingDemo;
 
     internal void OpenTradingOrder(long pilotId, long orderId)
     {
         _allTraders = TradingPilot()?.CharacterId != pilotId;
         _allOrders = true;
+        _tradingView = TradingView.Orders;
         _tradingSelection = (pilotId, orderId);
         _locatingTradingOrder = true;
         ShowPage("Trading");
@@ -58,7 +63,7 @@ internal sealed partial class MainWindow
         strip.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         for (var i = 0; i < 4; i++) strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
         var (wallet, escrow) = SummaryCell("Wallet");
-        var (gross, period) = SummaryCell("Realized P&L · Gross");
+        var (net, period) = SummaryCell("Net realized P&L");
         var (profit, days) = SummaryCell("Profit / day");
         var (worth, worthBasis) = SummaryCell("Est. net worth");
         var worthCell = (TableLayoutPanel)worthBasis.Parent!;
@@ -71,25 +76,44 @@ internal sealed partial class MainWindow
         worthCell.Controls.Add(worthFooter, 0, 2);
         page.Controls.Add(strip, 0, 1);
 
-        var reviewFilter = ActionButton("Needs review", primary: !_allOrders);
-        var allFilter = ActionButton("All orders", primary: _allOrders);
-        reviewFilter.Margin = new Padding(0, 0, 4, 0);
-        allFilter.Margin = Padding.Empty;
-        reviewFilter.Height = allFilter.Height = 29;
-        var tab = Theme.Label("Orders", Theme.Heading, Theme.Gold);
-        tab.Margin = new Padding(0, 0, 0, 2);
+        var ordersTab = TabButton("Orders", _tradingView == TradingView.Orders);
+        var performanceTab = TabButton("Performance", _tradingView != TradingView.Orders);
         var listState = Theme.Label("", Theme.Small, Theme.Warn);
-        var tabLabel = Row(tab, listState);
-        listState.Margin = new Padding(12, 4, 0, 0);
-        page.Controls.Add(TradingBar(tabLabel, reviewFilter, allFilter).Also(p => p.Padding = new Padding(0, 8, 0, 4)), 0, 2);
+        listState.Margin = new Padding(8, 6, 0, 0);
+        var tabs = Row(ordersTab, performanceTab, listState);
+        var reviewFilter = TabButton("Needs review", !_allOrders);
+        var allFilter = TabButton("All orders", _allOrders);
+        var orderFilters = Row(reviewFilter, allFilter);
+        var tradesFilter = TabButton("Trades", _tradingView == TradingView.Trades);
+        var closedFilter = TabButton("Closed orders", _tradingView == TradingView.Closed);
+        var sevenDays = TabButton("7D", _tradingDays == 7);
+        var thirtyDays = TabButton("30D", _tradingDays == 30);
+        sevenDays.Margin = new Padding(14, 0, 4, 0);
+        var ninetyDays = Theme.Label("90D", Theme.Small, Theme.Dim);
+        ninetyDays.Margin = new Padding(14, 6, 0, 0);
+        var performanceFilters = Row(tradesFilter, closedFilter, sevenDays, thirtyDays, ninetyDays);
+        page.Controls.Add(TradingBar(tabs, orderFilters, performanceFilters).Also(p => p.Padding = new Padding(0, 8, 0, 4)), 0, 2);
 
         var grid = OrdersGrid();
+        var tradesGrid = PerformanceGrid(("Item", 150), ("Bought / sold", 140), ("Sales with basis %", 127),
+            ("Gross", 95), ("Fees", 88), ("Net", 96));
+        var closedGrid = PerformanceGrid(("Item", 176), ("Side", 66), ("Closed", 71), ("Volume filled %", 126),
+            ("Expired", 85), ("Cancelled", 93));
+        tradesGrid.SortCompare += (_, e) =>
+        {
+            if (e.Column.Index != 1) return;
+            if (tradesGrid.Rows[e.RowIndex1].Tag is not TradingItemPerformance first
+                || tradesGrid.Rows[e.RowIndex2].Tag is not TradingItemPerformance second) return;
+            e.SortResult = Nullable.Compare(first.Bought, second.Bought);
+            if (e.SortResult == 0) e.SortResult = Nullable.Compare(first.Sold, second.Sold);
+            e.Handled = true;
+        };
         var emptyLabel = Theme.Label("", Theme.Heading);
         var connect = Action("Connect pilot", () => ShowSetting("Characters"));
         var empty = Column();
         empty.Controls.AddRange([emptyLabel, connect]);
         var list = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Panel };
-        list.Controls.AddRange([grid, empty]);
+        list.Controls.AddRange([grid, tradesGrid, closedGrid, empty]);
         list.Resize += (_, _) => CenterEmpty();
         empty.SizeChanged += (_, _) => CenterEmpty();
         page.Controls.Add(list, 0, 3);
@@ -106,11 +130,23 @@ internal sealed partial class MainWindow
         actions.Dock = DockStyle.Fill;
         actions.Margin = Padding.Empty;
         actions.Padding = new Padding(0, 5, 0, 0);
-        page.Controls.Add(actions, 0, 4);
         tooltips.SetToolTip(exit, "Gross immediate resale price per unit");
         tooltips.SetToolTip(copy, "Copy suggested ISK per unit");
 
+        var ledgerState = Theme.Label("", Theme.Small, Theme.Warn);
+        var unallocated = Theme.Label("", Theme.Small, Theme.Dim);
+        var missingBasis = Theme.Label("", Theme.Small, Theme.Dim);
+        foreach (var label in new[] { ledgerState, unallocated, missingBasis })
+            label.Margin = new Padding(0, 12, 18, 0);
+        var performanceFooter = Row(ledgerState, unallocated, missingBasis);
+        performanceFooter.Dock = DockStyle.Fill;
+        performanceFooter.Margin = Padding.Empty;
+        var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        footer.Controls.AddRange([actions, performanceFooter]);
+        page.Controls.Add(footer, 0, 4);
+
         TradingReview? review = _tradingDemo;
+        ClosedTradingOrders? closed = _closedTradingDemo;
         var shown = Array.Empty<TradingOrderReview>();
         var loading = false;
         var updatingRows = false;
@@ -140,9 +176,16 @@ internal sealed partial class MainWindow
             _tradingSelection = null;
             _locatingTradingOrder = false;
             review = _tradingDemo;
+            closed = _closedTradingDemo;
             RenderSummary();
             _ = Load();
         };
+        BindAction(ordersTab, () => SetView(TradingView.Orders));
+        BindAction(performanceTab, () => SetView(TradingView.Trades));
+        BindAction(tradesFilter, () => SetView(TradingView.Trades));
+        BindAction(closedFilter, () => SetView(TradingView.Closed));
+        BindAction(sevenDays, () => SetDays(7));
+        BindAction(thirtyDays, () => SetDays(30));
         BindAction(reviewFilter, () => SetOrderFilter(false));
         BindAction(allFilter, () => SetOrderFilter(true));
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
@@ -156,6 +199,22 @@ internal sealed partial class MainWindow
             RenderOrders();
             return Task.CompletedTask;
         }
+        Task SetView(TradingView view)
+        {
+            if (_tradingView == view) return Task.CompletedTask;
+            _tradingView = view;
+            RenderView();
+            return view == TradingView.Closed && closed is null ? Load() : Task.CompletedTask;
+        }
+
+        Task SetDays(int count)
+        {
+            if (_tradingDays == count) return Task.CompletedTask;
+            _tradingDays = count;
+            RenderSummary();
+            return Load();
+        }
+
         exit.TextChanged += (_, _) =>
         {
             if (updatingRows || Selected() is not { } row) return;
@@ -171,11 +230,13 @@ internal sealed partial class MainWindow
 
         _refreshPage = () =>
         {
-            if (firstLoad || !loading && !_computer.IsDemo && followedId != TradingPilot()?.CharacterId)
+            if (firstLoad || !loading && !_computer.IsDemo && (followedId != TradingPilot()?.CharacterId
+                || review?.Summary?.Performance.Until < DateTime.UtcNow.Date))
             {
-                if (!firstLoad && !_allTraders)
+                if (!firstLoad && !_allTraders && followedId != TradingPilot()?.CharacterId)
                 {
                     review = null;
+                    closed = null;
                     _tradingSelection = null;
                     _locatingTradingOrder = false;
                     RenderSummary();
@@ -191,13 +252,22 @@ internal sealed partial class MainWindow
                     || o.BookUntil <= now && o.Coverage is TradingBookCoverage.Complete or TradingBookCoverage.Partial))
                 {
                     lastMinute = minute;
-                    RenderOrders();
+                    if (_tradingView == TradingView.Orders) RenderOrders();
                     RenderSummary();
                 }
             }
         };
         RenderSummary();
+        RenderView();
         return page;
+
+        Button TabButton(string label, bool selected)
+        {
+            var button = ActionButton(label, primary: selected);
+            button.Margin = new Padding(0, 0, 4, 0);
+            button.Height = 29;
+            return button;
+        }
 
         (Label Value, Label Note) SummaryCell(string label)
         {
@@ -240,6 +310,7 @@ internal sealed partial class MainWindow
             var focusOrder = _tradingSelection?.Order;
             loading = true;
             picker.Enabled = refresh.Enabled = false;
+            tabs.Enabled = orderFilters.Enabled = performanceFilters.Enabled = false;
             if (picker.Items.Count == 0 || !Equals(picker.Items[0], followed?.Name ?? "No pilot"))
             {
                 picker.Items.Clear();
@@ -247,12 +318,12 @@ internal sealed partial class MainWindow
                 picker.Items.Add("All trading characters");
             }
             picker.SelectedIndex = _allTraders ? 1 : 0;
-            RenderOrders();
+            RenderView();
             try
             {
                 if (!_computer.IsDemo)
                 {
-                    var report = await Task.Run(() => service.ReviewAsync(target, ct, includeSummary: true, focusOrderId: focusOrder), ct);
+                    var report = await Task.Run(() => service.ReviewAsync(target, ct, includeSummary: true, focusOrderId: focusOrder, days: _tradingDays), ct);
                     if (review is not null)
                     {
                         var before = review.Orders.ToDictionary(o => (o.PilotId, o.OrderId));
@@ -264,6 +335,10 @@ internal sealed partial class MainWindow
                         };
                     }
                     review = report;
+                    if (_tradingView == TradingView.Closed)
+                        closed = await Task.Run(() => service.GetClosedAsync(target, ct), ct);
+                    else
+                        closed = null;
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -274,8 +349,9 @@ internal sealed partial class MainWindow
                 {
                     picker.Enabled = roster.Count > 0 || followed is not null;
                     refresh.Enabled = hasTarget;
+                    tabs.Enabled = orderFilters.Enabled = performanceFilters.Enabled = true;
                     RenderSummary();
-                    RenderOrders();
+                    RenderView();
                 }
             }
         }
@@ -285,18 +361,93 @@ internal sealed partial class MainWindow
             var summary = review?.Summary;
             wallet.Text = Isk(summary?.Wallet);
             escrow.Text = "Buy escrow  " + Isk(summary?.BuyEscrow);
-            gross.Text = Isk((decimal?)summary?.Gross);
-            gross.ForeColor = summary?.Gross switch { > 0 => Theme.Good, < 0 => Theme.Bad, _ => Theme.Text };
-            var covered = summary?.ProfitUntil - summary?.ProfitFrom;
-            days.Text = covered?.Days is > 0 ? $"{covered.Value.Days} days" : "";
-            period.Text = days.Text.Length == 0 ? "" : $"{summary!.ProfitFrom:MMM d}–{summary.ProfitUntil!.Value.AddDays(-1):MMM d}";
-            profit.Text = Isk((decimal?)summary?.ProfitPerDay);
+            var report = ActiveReport();
+            net.Text = Isk(report?.Net);
+            net.ForeColor = ProfitTone(report?.Net);
+            days.Text = report?.PerDay is not null ? $"{_tradingDays} days" : "";
+            period.Text = report is null ? "" : $"{report.From:MMM d}–{report.Until.AddDays(-1):MMM d}";
+            profit.Text = Isk(report?.PerDay);
+            profit.ForeColor = ProfitTone(report?.PerDay);
             var worthAge = DateTime.UtcNow - summary?.WorthAt;
             worth.Text = worthAge > TimeSpan.FromHours(2) ? "—" : Isk((decimal?)summary?.NetWorth);
-            worthBasis.Text = worthAge > TimeSpan.FromHours(2) ? $"Stale · {Age(worthAge!.Value)}" : "Wallet + assets";
+            worthBasis.Text = worthAge > TimeSpan.FromHours(2) ? $"Stale · {Age(worthAge!.Value)}" : "";
             trend.SetValues(summary?.WorthByDay ?? []);
-            tooltips.SetToolTip(worth, summary?.WorthAt is { } at ? $"{at:MMM d, HH:mm} UTC · Wallet + assets" : "Wallet + assets");
+            tooltips.SetToolTip(worth, summary?.WorthAt is { } at ? $"{at:MMM d, HH:mm} UTC" : "");
         }
+
+        TradingPerformance? ActiveReport() => review?.Summary?.Performance is { } report
+            && report.Until == DateTime.UtcNow.Date && (report.Until - report.From).Days == _tradingDays ? report : null;
+
+        void RenderView()
+        {
+            var orders = _tradingView == TradingView.Orders;
+            var trades = _tradingView == TradingView.Trades;
+            Theme.Emphasize(ordersTab, orders);
+            Theme.Emphasize(performanceTab, !orders);
+            Theme.Emphasize(tradesFilter, trades);
+            Theme.Emphasize(closedFilter, !trades && !orders);
+            Theme.Emphasize(sevenDays, _tradingDays == 7);
+            Theme.Emphasize(thirtyDays, _tradingDays == 30);
+            orderFilters.Visible = orders;
+            performanceFilters.Visible = !orders;
+            sevenDays.Visible = thirtyDays.Visible = trades;
+            ninetyDays.Visible = !orders && !trades;
+            tradesGrid.Visible = closedGrid.Visible = false;
+            performanceFooter.Visible = trades;
+            if (orders)
+            {
+                RenderOrders();
+                return;
+            }
+            grid.Visible = actions.Visible = false;
+            listState.Text = "";
+            RenderPerformance(trades);
+        }
+
+        void RenderPerformance(bool trades)
+        {
+            var report = ActiveReport();
+            var table = trades ? tradesGrid : closedGrid;
+            var column = table.SortedColumn;
+            var descending = table.SortOrder == SortOrder.Descending;
+            table.Rows.Clear();
+            ledgerState.Text = report is { FillsCovered: false } or { FeesCovered: false } ? "Partial ledger" : "";
+            unallocated.Text = report?.UnallocatedFees is { } fees ? $"Unallocated fees  {Isk(fees)}" : "";
+            missingBasis.Text = report?.MissingBasis is > 0 ? $"Missing basis  {report.MissingBasis:N0} units" : "";
+            foreach (var label in new[] { ledgerState, unallocated, missingBasis }) label.Visible = label.Text.Length > 0;
+            if (trades && report is not null)
+            {
+                foreach (var item in report.Items.OrderBy(i => i.Net is null).ThenByDescending(i => i.Net)
+                             .ThenBy(i => ItemName(review!.Summary!.ItemNames, i.TypeId), StringComparer.CurrentCultureIgnoreCase))
+                {
+                    var volume = item.Bought is { } bought && item.Sold is { } sold ? $"{bought:N0} / {sold:N0}" : null;
+                    var row = AddPerformanceRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
+                        volume, item.SalesWithBasisPercent, item.Gross, item.Fees, item.Net);
+                    row.Tag = item;
+                    row.Cells[4].ToolTipText = "Attributed fees · ISK";
+                }
+            }
+            else if (!trades && closed is not null)
+            {
+                foreach (var item in closed.Items)
+                    AddPerformanceRow(table, ItemName(closed.ItemNames, item.TypeId), item.Buy ? "Buy" : "Sell",
+                        item.Closed, item.FillPercent, item.Expired, item.Cancelled);
+            }
+            if (column is not null && table.Rows.Count > 0)
+                table.Sort(column, descending ? System.ComponentModel.ListSortDirection.Descending : System.ComponentModel.ListSortDirection.Ascending);
+            table.ClearSelection();
+            table.Visible = table.Rows.Count > 0;
+            empty.Visible = !table.Visible;
+            connect.Visible = !hasTarget && !loading;
+            emptyLabel.Visible = !connect.Visible;
+            emptyLabel.Text = loading ? "Loading…" : trades
+                ? report is null || !report.FillsCovered ? "Trades unavailable" : "No trades"
+                : closed is null ? "Closed orders unavailable" : "No closed orders";
+        }
+
+        static string ItemName(IReadOnlyDictionary<long, string> names, long id) => names.GetValueOrDefault(id) ?? $"Type {id}";
+
+        static Color ProfitTone(decimal? amount) => amount switch { > 0 => Theme.Good, < 0 => Theme.Bad, _ => Theme.Text };
 
         void RenderOrders()
         {
@@ -474,6 +625,69 @@ internal sealed partial class MainWindow
 
     private DataGridView OrdersGrid()
     {
+        var grid = TradingGrid(42);
+        AddTradingColumn(grid, "Item / side", 128);
+        AddTradingColumn(grid, "Station / pilot", 135);
+        AddTradingColumn(grid, "Status", 108);
+        AddTradingColumn(grid, "Price / rival", 110, right: true);
+        AddTradingColumn(grid, "Qty / expiry", 91, right: true);
+        AddTradingColumn(grid, "Suggested / fee", 111, right: true);
+        return grid;
+    }
+
+    private static DataGridViewRow AddPerformanceRow(DataGridView grid, params object?[] values)
+    {
+        var row = grid.Rows[grid.Rows.Add()];
+        for (var i = 0; i < values.Length; i++) row.Cells[i].Value = values[i];
+        return row;
+    }
+
+    private DataGridView PerformanceGrid(params (string Header, int Weight)[] headings)
+    {
+        var grid = TradingGrid(38);
+        var trades = headings[1].Header == "Bought / sold";
+        grid.AccessibleName = trades ? "Trade performance" : "Closed orders";
+        for (var i = 0; i < headings.Length; i++)
+        {
+            var (header, weight) = headings[i];
+            var column = AddTradingColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
+            column.SortMode = DataGridViewColumnSortMode.Automatic;
+            column.ValueType = i < 2 ? typeof(string) : trades || i == 3 ? typeof(decimal) : typeof(long);
+            if (trades && i > 2) column.ToolTipText = i == 4 ? "Attributed fees · ISK" : "ISK";
+        }
+        grid.DefaultCellStyle.ForeColor = grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
+        grid.DefaultCellStyle.Font = Theme.Body;
+        grid.DefaultCellStyle.Padding = new Padding(Px(8), 0, Px(8), 0);
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.Value is null)
+            {
+                e.Value = "—";
+                e.CellStyle!.ForeColor = e.CellStyle.SelectionForeColor = Theme.Dim;
+            }
+            else if (trades && e.Value is decimal value)
+            {
+                e.Value = e.ColumnIndex == 2 ? $"{value:0.#}%" : Isk(value);
+                var tone = e.ColumnIndex switch
+                {
+                    2 when value < 100 => Theme.Warn,
+                    3 or 5 when value < 0 => Theme.Bad,
+                    5 when value > 0 => Theme.Good,
+                    _ => Theme.Text
+                };
+                e.CellStyle!.ForeColor = e.CellStyle.SelectionForeColor = tone;
+            }
+            else if (!trades && e.ColumnIndex == 3 && e.Value is decimal filled)
+                e.Value = $"{filled:0.#}%";
+            else if (e.Value is long count)
+                e.Value = count.ToString("N0");
+            e.FormattingApplied = true;
+        };
+        return grid;
+    }
+
+    private DataGridView TradingGrid(int rowHeight)
+    {
         var grid = new DataGridView
         {
             Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
@@ -482,7 +696,7 @@ internal sealed partial class MainWindow
             CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
             ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-            ColumnHeadersHeight = Px(32), RowTemplate = { Height = Px(42) },
+            ColumnHeadersHeight = Px(32), RowTemplate = { Height = Px(rowHeight) },
             EnableHeadersVisualStyles = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
             MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
         };
@@ -493,23 +707,19 @@ internal sealed partial class MainWindow
         };
         grid.DefaultCellStyle.BackColor = Theme.Back;
         grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(43, 39, 30);
-        Add("Item / side", 128);
-        Add("Station / pilot", 135);
-        Add("Status", 108);
-        Add("Price / rival", 110, right: true);
-        Add("Qty / expiry", 91, right: true);
-        Add("Suggested / fee", 111, right: true);
         return grid;
+    }
 
-        void Add(string header, int weight, bool right = false)
+    private static DataGridViewTextBoxColumn AddTradingColumn(DataGridView grid, string header, int weight, bool right = false)
+    {
+        var column = new DataGridViewTextBoxColumn
         {
-            var column = new DataGridViewTextBoxColumn
-            {
-                HeaderText = header, FillWeight = weight, SortMode = DataGridViewColumnSortMode.NotSortable
-            };
-            column.HeaderCell.Style.Alignment = right ? DataGridViewContentAlignment.MiddleRight : DataGridViewContentAlignment.MiddleLeft;
-            grid.Columns.Add(column);
-        }
+            HeaderText = header, FillWeight = weight, SortMode = DataGridViewColumnSortMode.NotSortable
+        };
+        var alignment = right ? DataGridViewContentAlignment.MiddleRight : DataGridViewContentAlignment.MiddleLeft;
+        column.HeaderCell.Style.Alignment = column.DefaultCellStyle.Alignment = alignment;
+        grid.Columns.Add(column);
+        return column;
     }
 
     private sealed record OrderCell(string Bottom, Color TopColor, Color BottomColor);
@@ -579,6 +789,13 @@ internal sealed partial class MainWindow
                 BookUntil: now.AddMinutes(4), Fees: fees, SellBasis: basis);
 
         _allTraders = _allOrders = state == "all";
+        _tradingView = state switch
+        {
+            "performance" or "partial" => TradingView.Trades,
+            "closed" => TradingView.Closed,
+            _ => TradingView.Orders
+        };
+        _tradingDays = 7;
         _locatingTradingOrder = false;
         _tradingSelection = state switch { "review" => (1L, 1L), "buy" => (1L, 2L), "all" => (2L, 6L), _ => null };
         _exitPrices[(1, 2)] = 41_000_000m;
@@ -603,10 +820,36 @@ internal sealed partial class MainWindow
             ],
             _ => []
         };
+        var names = new Dictionary<long, string>
+        {
+            [1] = "Large Skill Injector", [2] = "Mexallon", [3] = "Warp Disruptor II",
+            [4] = "Oxygen Isotopes", [5] = "Nanite Repair Paste", [6] = "Vexor"
+        };
+        var isPartial = state == "partial";
+        TradingItemPerformance[] items =
+        [
+            new(1, 17, 14, 100, 520_600_000, 82_500_000, isPartial ? null : 438_100_000, 520_600_000),
+            new(2, 80_000, 70_000, isPartial ? 72.4m : 100, isPartial ? null : 13_000_000, 4_000_000, isPartial ? null : 9_000_000, 13_000_000),
+            new(3, 26, 44, 100, 2_100_000, 1_300_000, isPartial ? null : 800_000, 2_100_000),
+            new(4, 188_000, 200_000, 100, 1_000_000, 1_600_000, isPartial ? null : -600_000, 1_000_000),
+            new(5, 5_210, 4_864, 100, -11_200_000, 2_000_000, isPartial ? null : -13_200_000, -11_200_000),
+            new(6, 8, 0, null, 0, 250_000, isPartial ? null : -250_000, null)
+        ];
+        var performance = new TradingPerformance(day.AddDays(-7), day, true, true, isPartial ? 19_320 : 0,
+            isPartial ? null : items.Sum(i => i.Net), isPartial ? 1_820_000 : null, items);
         var summary = state == "empty" ? null : new TradingSummary(4_283_000_000m, 1_180_000_000m,
-            412_600_000, 17_191_667, day.AddDays(-24), day, 17_860_000_000, now.UtcDateTime.AddMinutes(-12),
-            [12, 12.5, 11, 12, 13, 12.5, 14, 13, 14.5, null, 15, 16, 15.5, 17, 17.86]);
+            performance, names, 17_860_000_000, now.UtcDateTime.AddMinutes(-12),
+            [12, 12.6, 13.1, 12.9, null, 15.2, 16.8, 17.86]);
         _tradingDemo = new(rows, summary?.BuyEscrow, [], summary);
+        _closedTradingDemo = new(
+        [
+            new(4, false, 9, 240_000, 52_000, 2, 1),
+            new(2, true, 15, 100_000, 20_500, 3, 1),
+            new(5, false, 7, 8_000, 512, 0, 1),
+            new(3, false, 11, 106, 35, 2, 2),
+            new(6, true, 4, 24, 4, 1, 0),
+            new(1, false, 6, 18, 0, 0, 0)
+        ], names);
         ShowPage("Trading");
     }
 
