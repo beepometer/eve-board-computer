@@ -55,8 +55,9 @@ public abstract record Evidence(DateTime Time)
     /// <summary>A kill (killfeed or the pilot's ESI killmails), at its killmail time.</summary>
     /// <param name="GangKeys">The attackers' groups as the threat field keys them ("a99000123", "c98000123").</param>
     /// <param name="JumpsFromPilot">Jumps from the pilot when it was seen (null: far or unknown).</param>
+    /// <param name="Attackers">"3 attackers (Thrasher, Atron)", for the loss autopsy.</param>
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
-        string? VictimShip, IReadOnlyCollection<string> GangKeys, int? JumpsFromPilot, long KillmailId = 0) : Evidence(Time);
+        string? VictimShip, IReadOnlyCollection<string> GangKeys, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId) : Evidence(Time);

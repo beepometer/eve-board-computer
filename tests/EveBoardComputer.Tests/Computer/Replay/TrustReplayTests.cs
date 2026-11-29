@@ -85,6 +85,47 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Evening_WhenTheRifterDies_TheAutopsyExplainsIt()
+    {
+        using var replay = Evening();
+        // The pilot logs in with ESI after the fight; the loss reaches ESI's killmails a little later
+        replay.At(At(21, 6, 50), () =>
+        {
+            replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+            replay.PilotKillmails.Add(new EveBoardComputer.Models.Killmail
+            {
+                KillmailId = 131009999, KillmailTime = At(21, 6, 41), SolarSystemId = ReplayEngine.Nourvukaiken,
+                Victim = new EveBoardComputer.Models.KillmailVictim { CharacterId = 90000001, ShipTypeId = 587 },
+                Attackers = [new EveBoardComputer.Models.KillmailAttacker { CharacterId = 2120000009, CorporationId = 98000123, ShipTypeId = 22456 }]
+            });
+        });
+        await replay.RunAsync(until: At(21, 30, 0));
+
+        var a = Assert.Single(replay.Trust.Autopsies.All());
+        foreach (var e in a.Timeline) output.WriteLine($"{e.At:HH:mm:ss} {e.Text}");
+        output.WriteLine(string.Join(" ", a.Verdict) + " " + a.Counterfactual);
+        Assert.Equal(("131009999", "Rifter", "Nourvukaiken", "1 attacker (Sabre)"), (a.Id, a.Ship, a.System, a.Attackers));
+        Assert.Equal("Lost 10 s into the fight to 1 attacker (Sabre).", a.Verdict[0]);
+        Assert.Equal("“Warp out now.” came 9 s before the loss.", a.Verdict[1]);
+        // Scrammed before the call: leaving was never possible, killing the Sabre was the way out
+        Assert.StartsWith("Estimate: At “Warp out now.” you were already tackled by Hostile Pilot", a.Counterfactual);
+        Assert.Contains("committed from 21:06:31", a.Counterfactual);
+        Assert.Equal(At(21, 6, 31), a.PointOfNoReturn);
+        Assert.Contains(a.Timeline, e => e.Text == "Tackled by Hostile Pilot");
+        Assert.Contains(a.Timeline, e => e.Text == "Call: Warp out now.");
+        Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight
+        Assert.Equal("Rifter destroyed", a.Timeline[^1].Text);
+        Assert.True(File.Exists(replay.Trust.Autopsies.FilePath));
+
+        // The debrief knows, and "Warp out now" turns out right
+        var d = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal((true, "131009999"), (d.Lost, d.AutopsyId));
+        Assert.Equal(PredictionOutcome.Right, replay.Trust.Ledger.Outcomes().Single(o => o.Prediction.RuleId == "fight.leave").Outcome);
+        Assert.Contains(replay.Alerts.All, x => x.RuleId == "autopsy.loss" && x.Url == "https://zkillboard.com/kill/131009999/");
+        Assert.Contains("your ESI killmails", replay.Trust.LossSource);
+    }
+
+    [Fact]
     public async Task Debrief_IsOnTheTrustSnapshot()
     {
         using var replay = Evening();

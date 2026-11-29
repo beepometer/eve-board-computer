@@ -56,9 +56,12 @@ public sealed partial class TrustFeature
         track.Ship ??= view.Ship?.Ship;
         // An hour at one a second; a longer fight keeps its last sample updated
         var sample = FightSample.From(track.LastEvent > now ? now : track.LastEvent, view);
-        if (track.Samples.Count > 0 && track.Samples[^1].At == sample.At) track.Samples[^1] = sample;
-        else if (track.Samples.Count < 3600) track.Samples.Add(sample);
-        else track.Samples[^1] = sample;
+        lock (track.Samples) // the loss autopsy may copy them from the killfeed's thread
+        {
+            if (track.Samples.Count > 0 && track.Samples[^1].At == sample.At) track.Samples[^1] = sample;
+            else if (track.Samples.Count < 3600) track.Samples.Add(sample);
+            else track.Samples[^1] = sample;
+        }
     }
 
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now)
@@ -70,8 +73,10 @@ public sealed partial class TrustFeature
         // A brush (a stray hit, a rat on the way past) is not worth a debrief
         if ((track.LastEvent - track.Start).TotalSeconds < 3 && damageIn + damageOut < 200 && calls.Count == 0) return;
         var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(track.SystemId)?.Name;
-        var d = DebriefBuilder.Build($"{track.Start:yyyyMMddHHmmss}", track.Start, track.LastEvent, track.Ship, system, damageIn, damageOut,
-            track.Samples, calls, left, how, leftAt);
+        List<FightSample> samples;
+        lock (track.Samples) samples = track.Samples.ToList();
+        var d = MarkLoss(DebriefBuilder.Build($"{track.Start:yyyyMMddHHmmss}", track.Start, track.LastEvent, track.Ship, system, damageIn, damageOut,
+            samples, calls, left, how, leftAt));
         Debriefs.Put(d);
         ReactionsFrom(d, track);
         _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d), key: "debrief", cooldown: TimeSpan.FromSeconds(20),

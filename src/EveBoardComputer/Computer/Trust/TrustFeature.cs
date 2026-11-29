@@ -108,7 +108,15 @@ public sealed partial class TrustFeature : IBoardFeature
             .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
         var (ship, pod) = Hull(fix, esi.Victim?.ShipTypeId);
         Feed(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true, victim, attacker, pod,
-            ship, keys, jumps, kill.KillmailId));
+            ship, keys, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId))));
+    }
+
+    /// <summary>"3 attackers (Thrasher, Atron)".</summary>
+    private static string AttackersText(PilotFix fix, int count, IEnumerable<long?> ships)
+    {
+        var names = ships.OfType<long>().Select(t => fix.Sde?.Types.GetValueOrDefault(t)?.Name).OfType<string>()
+            .GroupBy(n => n).OrderByDescending(g => g.Count()).Select(g => g.Key).Take(3).ToList();
+        return $"{count} attacker{(count == 1 ? "" : "s")}{(names.Count > 0 ? $" ({string.Join(", ", names)})" : "")}";
     }
 
     private static (string? Name, bool Pod) Hull(PilotFix fix, long? typeId)
@@ -283,7 +291,8 @@ public sealed partial class TrustFeature : IBoardFeature
             var keys = (k.Attackers ?? []).Where(a => a.CharacterId is not null)
                 .Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
             Feed(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, (k.Attackers ?? []).All(a => a.CharacterId is null),
-                victim, !victim, pod, ship, keys, _pilot.JumpsTo(k.SolarSystemId), k.KillmailId));
+                victim, !victim, pod, ship, keys, _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
+                AttackersText(fix, k.Attackers?.Count ?? 0, (k.Attackers ?? []).Select(a => a.ShipTypeId))));
         }
     }
 
