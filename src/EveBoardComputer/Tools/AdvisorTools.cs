@@ -180,7 +180,7 @@ public static class AdvisorTools
                 foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var (text, level) = StrategyTools.SplitLevel(raw);
-                    if (planner.FindType(text) is not { } hit)
+                    if (sde.TryResolveType(text, fuzzy: true) is not { } hit)
                         continue;
                     foreach (var (s, l) in planner.RequiredSkills(hit.Id, sde.Skills.ContainsKey(hit.Id) ? level ?? 5 : null))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
@@ -261,7 +261,7 @@ public static class AdvisorTools
         {
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
-            var hit = planner.FindType(ship) ?? throw new ArgumentException($"Unknown ship '{ship}'.", nameof(ship));
+            var hit = sde.ResolveType(ship, fuzzy: true, kind: "ship");
             if (!sde.Masteries.TryGetValue(hit.Id, out var masteryLevels))
                 throw new ArgumentException($"{hit.Name} has no mastery data.");
             var who = me.ResolveCharacter(character);
@@ -416,9 +416,9 @@ public static class AdvisorTools
                         quantity = mission.CourierQuantity,
                         volume_m3 = cargo.Volume is { } v ? Math.Round(v * (mission.CourierQuantity ?? 1), 1) : (double?)null
                     },
-                    reward = mission.RewardTypeId is { } rt ? $"{sde.Types.GetValueOrDefault(rt)?.Name ?? rt.ToString()} x{mission.RewardQuantity}" : null,
+                    reward = mission.RewardTypeId is { } rt ? $"{sde.TypeName(rt)} x{mission.RewardQuantity}" : null,
                     time_bonus = mission.BonusTypeId is { } bt
-                        ? $"{sde.Types.GetValueOrDefault(bt)?.Name ?? bt.ToString()} x{mission.BonusQuantity:N0} within {mission.BonusSeconds / 60} min" : null
+                        ? $"{sde.TypeName(bt)} x{mission.BonusQuantity:N0} within {mission.BonusSeconds / 60} min" : null
                 };
             }).ToList();
 
@@ -471,7 +471,7 @@ public static class AdvisorTools
             {
                 k.Victim?.CharacterId, k.Victim?.CorporationId, k.Attackers?.FirstOrDefault(a => a.FinalBlow)?.CharacterId
             }).OfType<long>(), ct);
-            string T(long? id) => id is { } v ? sde.Types.GetValueOrDefault(v)?.Name ?? v.ToString() : "?";
+            string T(long? id) => id is { } v ? sde.TypeName(v) : "?";
 
             var rows = mails.Select(k =>
             {

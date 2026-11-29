@@ -39,7 +39,6 @@ public static partial class MarketAdvisorTools
     /// </summary>
     internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde)
     {
-        var planner = new SkillPlanner(sde);
         var lines = new List<Line>();
         var unknown = new List<string>();
         string? ship = null;
@@ -52,7 +51,7 @@ public static partial class MarketAdvisorTools
 
         void Add(string name, long qty, bool charge)
         {
-            var hit = sde.TypeByName.TryGetValue(name, out var id) ? (id, sde.Types[id].Name) : planner.FindType(name);
+            var hit = sde.TryResolveType(name, fuzzy: true);
             if (hit is null) { unknown.Add(name); return; }
             lines.Add(new Line(hit.Value.Item1, hit.Value.Item2, Math.Max(1, qty), charge));
         }
@@ -358,12 +357,12 @@ public static partial class MarketAdvisorTools
                 var daily = volumes.GetValueOrDefault(o.TypeId);
                 return new
                 {
-                    item = sde.Types.GetValueOrDefault(o.TypeId)?.Name ?? o.TypeId.ToString(),
+                    item = sde.TypeName(o.TypeId),
                     quantity = o.Quantity,
                     lp = o.LpCost,
                     isk = o.IskCost,
                     required_items = o.RequiredItems.Count == 0 ? null
-                        : o.RequiredItems.Select(r => $"{sde.Types.GetValueOrDefault(r.TypeId)?.Name ?? r.TypeId.ToString()} x{r.Quantity}").ToList(),
+                        : o.RequiredItems.Select(r => $"{sde.TypeName(r.TypeId)} x{r.Quantity}").ToList(),
                     isk_per_lp_instant_sell = PerLp(q?.BestBuy),
                     isk_per_lp_sell_order = PerLp(q?.BestSell),
                     daily_volume_30d = Math.Round(daily, 1),

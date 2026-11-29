@@ -35,7 +35,7 @@ public static class MeAnalyticsTools
                 var runValue = product.Product != 0 ? prices.GetValueOrDefault(product.Product) * product.ProductQuantity : 0;
                 return new
                 {
-                    blueprint = sde.Types.GetValueOrDefault(b.TypeId)?.Name ?? b.TypeId.ToString(),
+                    blueprint = sde.TypeName(b.TypeId),
                     kind = b.Quantity == -2 ? "copy" : "original",
                     me = b.MaterialEfficiency,
                     te = b.TimeEfficiency,
@@ -74,7 +74,7 @@ public static class MeAnalyticsTools
             static double Filled(HistOrder o) => o.VolumeTotal == 0 ? 0 : (double)(o.VolumeTotal - o.VolumeRemain) / o.VolumeTotal;
             var byItem = orders.GroupBy(o => (o.TypeId, o.IsBuyOrder)).Select(g => new
             {
-                item = sde.Types.GetValueOrDefault(g.Key.TypeId)?.Name ?? g.Key.TypeId.ToString(),
+                item = sde.TypeName(g.Key.TypeId),
                 side = g.Key.IsBuyOrder ? "buy" : "sell",
                 orders = g.Count(),
                 fill_rate_pct = Math.Round(100.0 * g.Sum(o => o.VolumeTotal - o.VolumeRemain) / Math.Max(1, g.Sum(o => o.VolumeTotal)), 1),

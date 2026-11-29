@@ -120,7 +120,7 @@ public static class ContractTools
         var scan = await contracts.ScanAsync(regions, Keep, o.Budget, ct, Priority);
 
         var wantedTypes = (o.Want ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(n => sde.TypeByName.TryGetValue(n, out var id) ? id : throw new ArgumentException($"Unknown item '{n}'.")).ToHashSet();
+            .Select(n => sde.ResolveType(n).Id).ToHashSet();
         var candidates = wantedTypes.Count > 0
             ? scan.Contracts.Where(x => x.Items.Any(i => i.IsIncluded && i.IsBlueprintCopy != true && wantedTypes.Contains(i.TypeId))).ToList()
             : scan.Contracts;

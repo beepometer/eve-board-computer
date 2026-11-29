@@ -33,7 +33,7 @@ public static partial class FitTools
             var sde = await sdeService.GetAsync(ct);
             var environmentType = environment is null ? (long?)null : ResolveEnvironment(environment, sde);
             var boosterTypes = (boosters ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(b => sde.TypeByName.TryGetValue(b, out var id) ? id : throw new ArgumentException($"Unknown booster '{b}'.")).ToList();
+                .Select(b => sde.ResolveType(b, kind: "booster").Id).ToList();
 
             // Skills
             SkillLevels? levels = null;
@@ -220,15 +220,14 @@ public static partial class FitTools
             return null;
         }
         var slotCounters = new Dictionary<string, int>();
-        var planner = new SkillPlanner(sde);
-        long? Find(string n) => sde.TypeByName.TryGetValue(n.Trim(), out var id) ? id : planner.FindType(n.Trim())?.Id;
+        long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
         bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
 
         var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
         var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
                      ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
         var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
-        var shipId = Find(parts[0]) ?? throw new ArgumentException($"Unknown ship '{parts[0]}'.");
+        var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
         string[] sections = ["LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot"];
 
         var modules = new List<ParsedModule>();

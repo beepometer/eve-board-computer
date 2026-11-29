@@ -26,7 +26,7 @@ public static class PriceTrendTools
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
-            var ids = names.Select(n => (Name: n, Id: sde.TypeByName.TryGetValue(n, out var id) ? id : (long?)null)).ToList();
+            var ids = names.Select(n => (Name: n, Id: sde.TryResolveType(n)?.Id)).ToList();
             var unknown = ids.Where(i => i.Id is null).Select(i => i.Name).ToList();
             var known = ids.Where(i => i.Id is not null).Select(i => i.Id!.Value).ToList();
             if (known.Count == 0) throw new ArgumentException("None of those names is a known item.");

@@ -271,7 +271,7 @@ public static partial class IntelTools
                     var t = x.GetProperty("shipTypeID").GetInt64();
                     var group = sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId)?.Name : null;
                     if (group is not null) RecentGroups.Add(group);
-                    return $"{sde.Types.GetValueOrDefault(t)?.Name ?? t.ToString()}{(group is null ? "" : $" ({group})")}";
+                    return $"{sde.TypeName(t)}{(group is null ? "" : $" ({group})")}";
                 }).ToList();
         }
     }

@@ -96,7 +96,7 @@ public static class EconomyTools
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var ids = names.Select(n => sde.TypeByName.TryGetValue(n, out var id) ? id : 0).Where(i => i > 0).ToList();
+            var ids = names.Select(n => sde.TryResolveType(n)?.Id ?? 0).Where(i => i > 0).ToList();
             var skills = await SkillsOrNull(me, character, ct);
             var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(Reprocessing) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
             var quotes = await MarketAdvisorTools.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
@@ -131,9 +131,9 @@ public static class EconomyTools
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var planner = new SkillPlanner(sde);
-            var product = planner.FindType(item) ?? throw new ArgumentException($"Unknown item '{item}'.");
+            var product = sde.ResolveType(item, fuzzy: true);
             var bp = sde.ManufacturedBy.GetValueOrDefault(product.Id) ?? throw new ArgumentException($"{product.Name} is not manufactured from a blueprint.");
-            var systemId = sde.SystemByName.TryGetValue(system.Trim(), out var sid) ? sid : throw new ArgumentException($"Unknown system '{system}'.");
+            var systemId = sde.ResolveSystem(system);
             runs = Math.Clamp(runs, 1, 10000);
 
             // The character's own blueprint, if any
@@ -306,7 +306,7 @@ public static class EconomyTools
                 var avgSell = Avg(sells);
                 return new
                 {
-                    item = sde.Types.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(),
+                    item = sde.TypeName(g.Key),
                     bought = buys.Sum(t => t.Quantity),
                     sold = sells.Sum(t => t.Quantity),
                     avg_buy = buys.Count > 0 ? Math.Round(avgBuy, 2) : (double?)null,
@@ -351,7 +351,7 @@ public static class EconomyTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            long Sys(string n) => sde.SystemByName.TryGetValue(n.Trim(), out var id) ? id : throw new ArgumentException($"Unknown system '{n}'.");
+            long Sys(string n) => sde.ResolveSystem(n);
             long from;
             if (origin is not null) from = Sys(origin);
             else

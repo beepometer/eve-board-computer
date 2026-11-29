@@ -63,7 +63,7 @@ public static class StrategyTools
             foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var (text, level) = SplitLevel(raw);
-                var hit = planner.FindType(text);
+                var hit = sde.TryResolveType(text, fuzzy: true);
                 if (hit is null)
                 {
                     unknown.Add(raw);
@@ -283,15 +283,8 @@ public static class StrategyTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            long System(string text, string param)
-            {
-                var t = text.Trim();
-                if (long.TryParse(t, out var id) && sde.Systems.ContainsKey(id)) return id;
-                if (sde.SystemByName.TryGetValue(t, out id)) return id;
-                throw new ArgumentException($"Unknown solar system '{text}'.", param);
-            }
-            var from = System(origin, nameof(origin));
-            var to = System(destination, nameof(destination));
+            var from = sde.ResolveSystem(origin);
+            var to = sde.ResolveSystem(destination);
             var route = await infra.GetRouteAsync(from, to, flag, null, ct)
                         ?? throw new ArgumentException("No route between those systems.");
             var window = Math.Clamp(hours, 1, 24);
@@ -344,7 +337,7 @@ public static class StrategyTools
                         .Select(g => names.GetValueOrDefault(g.Key, g.Key.ToString())).ToList(),
                     attacker_ships = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers).Select(a => a.ShipTypeId ?? 0)
                         .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).Take(4)
-                        .Select(g => sde.Types.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString()).ToList()
+                        .Select(g => sde.TypeName(g.Key)).ToList()
                 };
             }).ToList();
 
