@@ -114,8 +114,35 @@ public sealed class ReplayTests(ITestOutputHelper output)
         var alerts = replay.Alerts.All;
         Dump(alerts);
         Assert.DoesNotContain(alerts, a => a.RuleId is "killfeed.kill" or "threat.camp" or "threat.gang");
-        Assert.Contains(replay.Killfeed.Threats.Camps(At(21, 10, 0)), c => c.GateId == ReplayEngine.TamaNourvukaikenGate);
+        var camp = Assert.Single(replay.Killfeed.Threats.Camps(At(21, 10, 0)));
+        Assert.Equal((ReplayEngine.TamaNourvukaikenGate, 1, 1), (camp.GateId, camp.Kills, camp.Pods));
+        Assert.Equal(2, replay.Killfeed.KillsSeen); // the third feed entry arrives at 21:12:41
         Assert.Contains(alerts, a => a.RuleId == "intel.report");
+    }
+
+    [Fact]
+    public async Task ReplayStopsAtTheReceiptCutoff()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        var delivered = new List<int>();
+        replay.At(cutoff - replay.ReadLag - TimeSpan.FromSeconds(2), () => delivered.Add(1));
+        replay.At(cutoff - replay.ReadLag, () => delivered.Add(2));
+        replay.At(cutoff - replay.ReadLag + TimeSpan.FromMilliseconds(1), () => delivered.Add(3));
+
+        await replay.RunAsync(cutoff);
+
+        Assert.Equal([1, 2], delivered);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
+    }
+
+    [Fact]
+    public async Task ReplayClampsTheFinalIdleAdvance()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var cutoff = Start.AddSeconds(37);
+        await replay.RunAsync(cutoff);
+        Assert.Equal(cutoff, replay.Time.GetUtcNow().UtcDateTime);
     }
 
     [Fact]
