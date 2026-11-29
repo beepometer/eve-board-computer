@@ -31,6 +31,9 @@ public static class ActionTools
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
+    internal static Task OpenMarketAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long typeId, CancellationToken ct)
+        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/marketdetails?type_id={typeId}", null, "esi-ui.open_window.v1", ct);
+
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
         SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
@@ -87,9 +90,9 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), Description("Set the in-game autopilot destination (or add a waypoint) to a solar system, NPC station or structure, by name or ID. The character must be logged in to the game. Route preference (safest/shortest) is whatever the client's autopilot setting is. The board computer remembers the route and, while the pilot's jumps follow it, warns of camps and gate kills on the next gates (ESI does not show routes set in the client itself).")]
+    [McpServerTool(Name = "eve_set_destination"), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
     public static Task<string> SetDestination(
-        CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
+        CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
         [Description("Add as a waypoint instead of replacing the route (default false)")] bool addWaypoint = false,
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
@@ -100,38 +103,11 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var sde = await TrySde(sdeService, ct);
-            var hit = (await ResolveAsync(search, sde, [destination], ct, placesFirst: true)).Values.FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
-            if (hit.Id == 0)
-                throw new ArgumentException($"Unknown destination '{destination}'.", nameof(destination));
-            var clear = !addWaypoint;
-            await Write(me, sso, who, HttpMethod.Post,
-                $"/ui/autopilot/waypoint?destination_id={hit.Id}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(clear ? "true" : "false")}",
-                null, "esi-ui.write_waypoint.v1", ct);
-            return new { done = addWaypoint ? "waypoint added" : "destination set", destination, id = hit.Id, character = who.Name,
-                route_watch = await WatchRoute(computer, sde, hit, addWaypoint, first, who.CharacterId, ct) };
+            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
+            var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first);
+            return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
+                character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
-
-    /// <summary>Tell the board computer the route, so it checks the gates ahead (best effort: the destination is set either way).</summary>
-    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit,
-        bool addWaypoint, bool first, long characterId, CancellationToken ct)
-    {
-        if (computer is null || sde is null) return null;
-        long? system = sde.Systems.ContainsKey(hit.Id) ? hit.Id : sde.StationSystem.TryGetValue(hit.Id, out var s) ? s : null;
-        if (system is null)
-            return new { watching = false, note = "Route checks need a solar system or an NPC station; a structure's system is not known here." };
-        try
-        {
-            return await computer.RouteAsync(new Computer.RouteRequest(system.Value, addWaypoint, first), ct, characterId);
-        }
-        catch (Computer.EngineOutcomeUncertainException ex)
-        {
-            return new { outcome = "uncertain", note = ex.Message };
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TimeoutException or IOException)
-        {
-            return new { watching = false, note = ex.Message };
-        }
-    }
 
     [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
     public static Task<string> OpenWindow(
@@ -161,14 +137,18 @@ public static class ActionTools
                     hit = (t.Id, "inventory_type");
                 id = hit.Id != 0 ? hit.Id : throw new ArgumentException($"Unknown '{target}'.", nameof(target));
             }
-            var path = w switch
+            if (w == "market")
+                await OpenMarketAsync(me, sso, who, id, ct);
+            else
             {
-                "market" => $"/ui/openwindow/marketdetails?type_id={id}",
-                "info" => $"/ui/openwindow/information?target_id={id}",
-                "contract" => $"/ui/openwindow/contract?contract_id={id}",
-                _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
-            };
-            await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+                var path = w switch
+                {
+                    "info" => $"/ui/openwindow/information?target_id={id}",
+                    "contract" => $"/ui/openwindow/contract?contract_id={id}",
+                    _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
+                };
+                await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+            }
             return new { opened = w, target, id };
         });
 

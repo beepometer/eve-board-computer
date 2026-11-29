@@ -1,25 +1,45 @@
 {
   "status": {
     "Active": true,
+    "CharacterId": 1,
     "Character": "Demo Pilot",
     "Online": true,
     "System": "Amamake",
     "Enabled": true,
     "At": "@0",
     "Combat": "monitoring",
-    "Cue": { "Kind": "scram", "Source": "Hostile Pilot", "Ship": "Svipul", "At": "@-3", "Expires": "@17" },
     "Mission": null,
     "Gate": "Osoggur"
   },
+  "tackle": {
+    "Id": "16700000-0000-0000-0000-000000000001", "Time": "@-3", "RuleId": "fight.tackle", "Kind": "combat",
+    "Text": "Scram attempt from Hostile Pilot (Svipul).",
+    "Delivery": { "Title": "Scram attempt", "Pilot": "Demo Pilot", "Place": "Amamake", "Source": "Hostile Pilot · Svipul",
+      "Observed": "@-3", "Expires": "@17" }
+  },
+  "gate": {
+    "Id": "16700000-0000-0000-0000-000000000002", "Time": "@-4", "RuleId": "route.camp_ahead", "Kind": "intel",
+    "Text": "Camp likely on the Amamake gate in Osoggur (arrival).",
+    "Delivery": { "Title": "Likely gate camp", "Pilot": "Demo Pilot", "Place": "Amamake gate · Osoggur",
+      "NextSystem": 30002546, "Observed": "@-43", "Expires": "@26" }
+  },
+  "deadline": {
+    "Id": "16700000-0000-0000-0000-000000000003", "Time": "@-220", "RuleId": "skills.ending", "Kind": "skills",
+    "Text": "Skill queue ends.",
+    "Delivery": { "Title": "Training ends", "Pilot": "Demo Pilot", "Observed": "@-220", "Deadline": "@22800" }
+  },
   "intel": {
+    "CharacterId": 1,
+    "Character": "Demo Pilot",
     "Route": {
       "Destination": "Hek",
       "State": "watching",
       "JumpsLeft": 3,
       "Ahead": ["Osoggur", "Lustrevik", "Hek"],
+      "Issue": null,
       "Reports": [
         { "System": "Osoggur", "Gate": "Amamake gate", "Jumps": 1, "Side": "arrival", "Kind": "likely_camp",
-          "At": "@-360", "Kills": 7, "Pods": 4, "Pilots": 6, "Evidence": "Repeat attackers, smartbombs" }
+          "At": "@-43", "Kills": 7, "Pods": 4, "Pilots": 6, "Evidence": "Repeat attackers, smartbombs" }
       ]
     },
     "Nearby": {
@@ -40,7 +60,10 @@
         "Findings": [] }
     ]
   },
+  "route-off": { "Destination": "Hek", "State": "off_route", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
+  "route-partial": { "Destination": "Hek", "State": "unavailable", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": "No stargate route" },
   "inbox": {
+    "CharacterId": 1,
     "Character": "Demo Pilot",
     "Watching": true,
     "Deadlines": {
@@ -52,6 +75,16 @@
         { "Kind": "training", "At": "@22800" }
       ]
     },
+    "Orders": [
+      { "PilotId": 1, "Pilot": "Demo Pilot", "Items": [
+        { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
+          "Price": 921500000, "RivalPrice": 919900000, "At": "@-182" }
+      ] },
+      { "PilotId": 2, "Pilot": "Demo Trader", "Items": [
+        { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
+          "Price": 38500, "RivalPrice": 38510, "At": "@-182" }
+      ] }
+    ],
     "Matches": {
       "Want": "Confessor",
       "Checked": "@-600",

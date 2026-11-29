@@ -131,7 +131,7 @@ public class EngineChannelTests
             WriteCache("sde-core.json.gz", data);
             Assert.Contains(ReplayEngine.Tama, (await sde.GetAsync()).Systems.Keys);
 
-            var result = await ActionTools.SetDestination(me, sso, search, sde, ReplayEngine.Tama.ToString(), computer: client);
+            var result = await ActionTools.SetDestination(me, search, sde, ReplayEngine.Tama.ToString(), computer: client);
 
             using var json = JsonDocument.Parse(result);
             Assert.Equal("destination set", json.RootElement.GetProperty("done").GetString());

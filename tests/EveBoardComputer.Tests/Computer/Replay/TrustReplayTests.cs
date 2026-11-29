@@ -15,7 +15,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
 
     internal static ReplayEngine Evening()
     {
-        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false, Voice = true, SpeakPriority = 1, Killfeed = true };
+        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false, Voice = true, Killfeed = true };
         var replay = new ReplayEngine(Start, config);
         replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
         replay.Pilot.SetOnline(true);
@@ -82,7 +82,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Contains("\"outcome\":\"wrong\"", File.ReadAllText(replay.Trust.Debriefs.FilePath!));
         var alert = replay.Alerts.All.Single(a => a.RuleId == "debrief.fight");
         Assert.Equal("Debrief. 9 seconds. Took 1,200, dealt 280. Closest call: hull about 37 percent. Details on the phone.", alert.Speech);
-        Assert.Contains(replay.Speech.All, s => s.Text == alert.Speech);
+        Assert.DoesNotContain(replay.Speech.All, s => s.Text == alert.Speech);
         Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "instructor.why");
         Assert.DoesNotContain(EventRule.Kinds, k => k.Kind == "instructor");
         Assert.DoesNotContain("\"instructor\"", System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("trust")));

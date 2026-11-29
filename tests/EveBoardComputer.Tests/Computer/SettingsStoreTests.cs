@@ -49,14 +49,13 @@ public class SettingsStoreTests
         using var store = new SettingsStore(null);
         var c = store.Update(x =>
         {
-            x.Radius = 99; x.Volume = double.NaN; x.SpeakPriority = -3; x.VoiceEngine = "PIPER ";
+            x.Radius = 99; x.Volume = double.NaN; x.VoiceEngine = "PIPER ";
             x.ContractWatch = "none"; x.ContractMaxPrice = -5; x.VoiceName = "  ";
             x.IntelChannels = ["", " intel ", "INTEL", "fw"];
         });
 
         Assert.Equal(30, c.Radius);
         Assert.Equal(0.8, c.Volume);
-        Assert.Equal(0, c.SpeakPriority);
         Assert.Equal("piper", c.VoiceEngine);
         Assert.Null(c.ContractWatch);
         Assert.Null(c.ContractMaxPrice);

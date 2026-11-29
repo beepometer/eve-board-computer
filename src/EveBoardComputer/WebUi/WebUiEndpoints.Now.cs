@@ -6,33 +6,45 @@ namespace EveBoardComputer.WebUi;
 
 internal static partial class WebUiEndpoints
 {
-    internal static object StatusForPage(BoardComputer computer) => computer.ForCharacter(null, fix =>
+    internal static object StatusForPage(BoardComputer computer) => computer.ForCharacter(null, fix => StatusForPage(computer, fix));
+
+    private static object StatusForPage(BoardComputer computer, PilotFix fix)
     {
         var summary = computer.Summary;
         var config = computer.Config;
         var now = computer.UtcNow;
-        var (cue, mission) = computer.Fight.Live(now);
+        var mission = computer.Fight.LiveMission();
         var session = fix.Who is null ? null : computer.Session;
         var coverage = !config.Enabled ? "paused"
             : !config.CombatAlerts ? "off"
             : session is null ? "unavailable" : "monitoring";
         return new
         {
-            summary.Active, summary.Character, summary.Online, summary.System, config.Enabled, At = now,
+            summary.Active, CharacterId = fix.Who?.CharacterId, Character = fix.Who?.Name, fix.Online,
+            System = fix.SystemName, config.Enabled, At = now,
             Combat = coverage,
-            Cue = summary.Active && config.Enabled && config.CombatAlerts && fix.Who is not null
-                && session?.State != PilotSession.Where.Docked
-                && (summary.Online || session?.InCombat(now) == true) ? cue : null,
+            Cue = summary.Active ? computer.LiveAlert : null,
+            MutedUntil = computer.AlertsMutedUntil,
             Mission = config.Enabled ? mission : null,
-            Gate = computer.Feature<RouteFeature>()?.PhoneNextGate()
+            Gate = computer.Feature<RouteFeature>()?.PhoneNextGate(fix)
         };
-    });
+    }
 
     internal static void MapPhoneEndpoints(this WebApplication app, BoardComputer computer)
     {
-        app.MapGet("/api/status", () => Results.Json(StatusForPage(computer), Json));
-        app.MapGet("/api/intel", () => Results.Json(IntelForPage(computer), Json));
-        app.MapGet("/api/inbox", () => Results.Json(InboxForPage(computer), Json));
-        app.MapGet("/api/history", () => Results.Json(computer.Recent(100), Json));
+        app.MapGet("/api/status", (long? characterId) => Scoped(computer, characterId, fix => StatusForPage(computer, fix)));
+        app.MapGet("/api/intel", (long? characterId) => Scoped(computer, characterId, fix => IntelForPage(computer, fix)));
+        app.MapGet("/api/inbox", (long? characterId) => Scoped(computer, characterId, fix => InboxForPage(computer, fix)));
+        app.MapGet("/api/history", (long? characterId) => Scoped(computer, characterId, fix => computer.Recent(AlertJournal.Keep)
+            .Where(a => a.CharacterId == fix.Who?.CharacterId).TakeLast(100).ToList()));
+        app.MapGet("/api/event/{id:guid}", (Guid id) =>
+            computer.Journal.Find(id) is { } alert ? Results.Json(alert, Json) : Results.NotFound());
+    }
+
+    private static IResult Scoped(BoardComputer computer, long? characterId, Func<PilotFix, object> read)
+    {
+        if (characterId <= 0) return Results.BadRequest();
+        try { return computer.ForCharacter(characterId, fix => Results.Json(read(fix), Json)); }
+        catch (EngineCharacterMismatchException) { return Results.Conflict(); }
     }
 }

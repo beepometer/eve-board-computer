@@ -48,43 +48,33 @@ public sealed class FightStateTests
     {
         var f = New();
         var calls = Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
-        Assert.Contains(calls, c => c.Priority == 2 && c.Speech == "Scrambled. Corpii Herald.");
+        Assert.Contains(calls, c => c.Priority == 2 && c.Speech == "Scram attempt. Corpii Herald.");
         Feed(f, 1, "40 from Corpii Herald - Hits");
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
         // Repeated scram lines within the hold time are not announced again
-        Assert.DoesNotContain(Feed(f, 5, "Warp scramble attempt from Corpii Herald to you!"), c => c.Speech.StartsWith("Scrambled"));
+        Assert.DoesNotContain(Feed(f, 5, "Warp scramble attempt from Corpii Herald to you!"), c => c.Speech.StartsWith("Scram attempt"));
     }
 
     [Fact]
-    public void LiveCue_PrefersFreshTackleAndExpiresByLogTimestamp()
+    public void CombatEvidence_UsesLogTimeAndQualifiesContactAndTackle()
     {
         var f = New();
-        Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
-        Feed(f, 10, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes");
-        var scram = Assert.IsType<FightState.CombatCue>(f.Live(T0.AddSeconds(19)).Cue);
-        Assert.Equal(("scram", "Corpii Herald", T0, T0.AddSeconds(20)), (scram.Kind, scram.Source, scram.At, scram.Expires));
+        var scram = Assert.Single(Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!"), c => c.Cue is not null).Cue!;
+        Assert.Equal(("scram", "Corpii Herald", T0, T0.AddSeconds(20), false),
+            (scram.Kind, scram.Source, scram.At, scram.Expires, scram.Player));
 
-        var contact = Assert.IsType<FightState.CombatCue>(f.Live(T0.AddSeconds(20)).Cue);
-        Assert.Equal(("contact", "Hostile Pilot", "Comet"), (contact.Kind, contact.Source, contact.Ship));
-        Feed(f, 39, "20 from Corpii Herald - Hits");
-        Assert.Null(f.Live(T0.AddSeconds(40)).Cue);
-        Assert.True(f.Active(T0.AddSeconds(40)));
+        var contact = Assert.Single(Feed(f, 10, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes"), c => c.Cue is not null).Cue!;
+        Assert.Equal(("contact", "Hostile Pilot", "Comet", true), (contact.Kind, contact.Source, contact.Ship, contact.Player));
+        Assert.DoesNotContain(Feed(f, 11, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes"), c => c.Cue is not null);
     }
 
     [Fact]
-    public void LiveCue_HidesPreviousLocationAndKeepsArmedTrigger()
+    public void ArmedTriggerRemainsSeparateFromCombatEvidence()
     {
         var f = New();
         f.SetMission("The Blockade", [new("Wave 1", "Pith Destructor", "")]);
         Feed(f, 0, "Warp disruption attempt from Hostile Pilot[ABC](Comet) to you!");
-        f.ClearLiveCue(T0.AddSeconds(2));
-        Feed(f, 1, "Warp scramble attempt from Hostile Pilot[ABC](Comet) to you!");
-        var (cue, mission) = f.Live(T0.AddSeconds(3));
-        Assert.Null(cue);
-        Assert.Equal(new FightState.MissionTrigger("The Blockade", "Pith Destructor"), mission);
-        Feed(f, 4, "Warp disruption attempt from Hostile Pilot[ABC](Comet) to you!");
-        Assert.Equal("point", f.Live(T0.AddSeconds(4)).Cue?.Kind);
-        Assert.Null(f.Live(T0.AddSeconds(24)).Cue);
+        Assert.Equal(new FightState.MissionTrigger("The Blockade", "Pith Destructor"), f.LiveMission());
     }
 
     [Fact]

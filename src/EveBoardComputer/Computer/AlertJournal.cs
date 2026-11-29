@@ -59,6 +59,21 @@ public sealed class AlertJournal
         }
     }
 
+    internal Alert? Find(Guid id)
+    {
+        if (Recent(Keep).Find(a => a.Id == id) is { } recent) return recent;
+        if (_folder is null || Path is not { } path) return null;
+        foreach (var file in new[] { path, System.IO.Path.Combine(_folder, "events.1.jsonl") })
+        {
+            try
+            {
+                if (ReadFile(file).FirstOrDefault(a => a.Id == id) is { } found) return found;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
     /// <summary>Screenshots only: replace what is in memory (nothing is written).</summary>
     internal void ReplaceRecent(IEnumerable<Alert> alerts)
     {

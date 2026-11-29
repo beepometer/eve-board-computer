@@ -68,10 +68,9 @@ public sealed class ComputerConfig
     public bool DuckEve { get; set; }
     /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
     public double DuckLevel { get; set; } = 0.35;
-    /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https). Saved in computer-private.json.</summary>
+    /// <summary>HTTPS ntfy topic URL. Saved in computer-private.json.</summary>
     public string? PushUrl { get; set; }
-    /// <summary>Push only after this many idle minutes at the PC (0 = always).</summary>
-    public int PushIdleMinutes { get; set; } = 5;
+    public AwayAlerts PushEvents { get; set; }
     /// <summary>Philips Hue bridge address and the app key from pairing; lights flash on urgent alerts. Saved in computer-private.json.</summary>
     public string? HueBridge { get; set; }
     public string? HueKey { get; set; }
@@ -94,8 +93,6 @@ public sealed class ComputerConfig
     public bool Notifications { get; set; } = true;
     /// <summary>0.05 … 1.0</summary>
     public double Volume { get; set; } = 0.8;
-    /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
-    public int SpeakPriority { get; set; } = 2;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
     /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded). Saved in computer-private.json.</summary>
@@ -148,11 +145,17 @@ public sealed class ComputerConfig
 /// <param name="Spoken">Queued for speech (voice on, loud enough, not silenced by a rule).</param>
 public sealed record Alert(DateTime Time, int Priority, string Kind, string Text, string? Url = null,
     string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null,
-    System.Text.Json.JsonElement? Payload = null, string? Speech = null, bool Spoken = false);
+    System.Text.Json.JsonElement? Payload = null, string? Speech = null, bool Spoken = false,
+    Guid? Id = null, AlertDelivery? Delivery = null)
+{
+    public long? CharacterId { get; init; }
+    internal string EventPath => $"/#event={Id:N}";
+}
 
 /// <summary>The structured side of an alert, given by the rule that raises it (see <see cref="Alert"/>).</summary>
 /// <param name="Payload">Any object; serialized once into the alert (keep it small: numbers and short strings).</param>
-public sealed record AlertFacts(string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null, object? Payload = null);
+public sealed record AlertFacts(string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null,
+    object? Payload = null, long? CharacterId = null);
 
 public sealed class ComputerOptions
 {

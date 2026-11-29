@@ -93,7 +93,7 @@ public sealed partial class TrustFeature
             {
                 id = d.Id, seconds = Math.Round(d.Duration.TotalSeconds), damage_in = d.DamageIn, damage_out = d.DamageOut,
                 lowest_pct = d.LowestPct, ending = d.Ending, calls = d.Calls.Count
-            }));
+            }, track.Encounter.CharacterId));
     }
 
     /// <summary>A call the debrief listed as pending was settled: show its outcome there.</summary>

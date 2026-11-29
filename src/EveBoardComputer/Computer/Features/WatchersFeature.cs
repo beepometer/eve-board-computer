@@ -13,6 +13,7 @@ public sealed class WatchersFeature : IBoardFeature
 {
     private readonly CharacterDataService _me;
     private readonly HistoryStore _history;
+    private readonly TradingOrderService _trading;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
@@ -26,7 +27,18 @@ public sealed class WatchersFeature : IBoardFeature
     private readonly SemaphoreSlim _wake = new(0);
     private readonly HashSet<long> _seenJobs = [];
     private readonly HashSet<long> _seenNotifications = [];
-    private readonly HashSet<long> _undercutOrders = [];
+    private volatile TradingInboxOrder[] _orderExceptions = [];
+
+    internal sealed record TradingInboxOrder(long PilotId, string Pilot, long OrderId, string Item, string Station,
+        string Status, decimal Price, decimal? RivalPrice, DateTimeOffset At, DateTimeOffset ExpiresAt);
+
+    internal TradingInboxOrder[] OrderExceptions()
+    {
+        if (_settings.Current is not { Enabled: true, Watchers: true }) return [];
+        var ids = _trading.TradingCharacters.Select(c => c.CharacterId).ToHashSet();
+        var now = new DateTimeOffset(Now);
+        return _orderExceptions.Where(o => o.ExpiresAt > now && o.At > now.AddHours(-1) && ids.Contains(o.PilotId)).ToArray();
+    }
     private DateTime _queueWarned = DateTime.MinValue;
     private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue;
     private DateTime _changelogChecked = DateTime.MinValue;
@@ -55,11 +67,13 @@ public sealed class WatchersFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger, TimeProvider? time = null)
+        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger,
+        TradingOrderService trading, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _me = me;
         _history = history;
+        _trading = trading;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -159,21 +173,21 @@ public sealed class WatchersFeature : IBoardFeature
         // Skill queue
         var queueRead = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop);
         var queue = queueRead ?? [];
-        var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
+        var timed = queue.Where(q => q.FinishDate is not null).ToList();
+        var queuePartial = timed.Count > 0 && timed.Count != queue.Count;
+        var end = queuePartial ? null : timed.Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
         if (Now - _queueWarned > TimeSpan.FromHours(12))
         {
-            if (queue.Count == 0)
+            if (queueRead is { Count: 0 })
             {
-                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
-                _queueWarned = Now;
-            }
-            else if (end is { } e && e < Now.AddHours(24) && e > Now)
-            {
-                _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - Now).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
+                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name, CharacterId: who.CharacterId));
                 _queueWarned = Now;
             }
         }
+        if (end is { } e && e <= now.AddHours(24) && e > Now)
+            _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC.",
+                facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }, CharacterId: who.CharacterId),
+                delivery: DeadlineDelivery(who, "training", "Training ends", e, now));
 
         // Industry jobs finished
         var jobsRead = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop);
@@ -182,10 +196,10 @@ public sealed class WatchersFeature : IBoardFeature
             if (_seenJobs.Add(j.JobId) && !first)
                 _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
-                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
+                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }, CharacterId: who.CharacterId));
 
         var deadlines = new List<Deadline>();
-        if (queueRead is not null)
+        if (queueRead is not null && !queuePartial)
         {
             if (queue.Count == 0) deadlines.Add(new("queue_empty", null));
             else if (end is null) deadlines.Add(new("training_paused", null));
@@ -196,7 +210,7 @@ public sealed class WatchersFeature : IBoardFeature
         if (ready > 0) deadlines.Add(new("jobs_ready", null, ready));
         if (activeJobs.Where(j => j.EndDate > now).MinBy(j => j.EndDate) is { } next)
             deadlines.Add(new("job_due", next.EndDate));
-        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || jobsRead is null);
+        _deadlines = new DeadlineCheck(who.CharacterId, now, deadlines, queueRead is null || queuePartial || jobsRead is null);
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
         List<NotificationRow> notes = [];
@@ -211,29 +225,25 @@ public sealed class WatchersFeature : IBoardFeature
                 var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
                 if (important)
                     _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.",
-                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }));
+                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }, CharacterId: who.CharacterId));
             }
 
         // Market orders undercut (every 15 minutes)
         if (Cadence.JobDue(_ordersAt, now, Cadence.OrdersEvery))
         {
             _ordersAt = now;
-            var orders = await _me.GetAsync<List<CharOrder>>(who, "orders", stop) ?? [];
-            foreach (var g in orders.GroupBy(o => (o.RegionId, o.TypeId)).Take(15))
+            var report = await _trading.ReviewAsync(_trading.TradingCharacters, stop, includePricing: false);
+            var previous = _orderExceptions.Select(o => (o.PilotId, o.OrderId)).ToHashSet();
+            var exceptions = report.Orders.Where(o => o.Beaten).Select(o =>
+                new TradingInboxOrder(o.PilotId, o.Pilot, o.OrderId, o.Item, o.Station, o.Buy ? "Outbid" : "Undercut",
+                    o.Price, o.RivalPrice, o.BookAt ?? new DateTimeOffset(now), o.ExpiresAt)).ToArray();
+            _orderExceptions = exceptions;
+            foreach (var order in exceptions.Where(o => !previous.Contains((o.PilotId, o.OrderId))))
             {
-                var book = (await _me.Market.GetAllOrdersForTypeAsync(g.Key.RegionId, g.Key.TypeId, 2, stop)).Orders;
-                foreach (var o in g)
-                {
-                    var isBuy = o.IsBuyOrder == true;
-                    var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
-                    var beaten = rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price);
-                    if (beaten && _undercutOrders.Add(o.OrderId))
-                        _alerts.Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
-                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.",
-                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }));
-                    else if (!beaten)
-                        _undercutOrders.Remove(o.OrderId);
-                }
+                _alerts.Raise(1, "market", $"{order.Pilot} · {order.Item} · {order.Status}",
+                    facts: new AlertFacts(order.Status == "Outbid" ? "market.outbid" : "market.undercut",
+                        Subject: order.Item, Payload: new { pilot_id = order.PilotId, order_id = order.OrderId },
+                        CharacterId: order.PilotId));
             }
         }
 
@@ -250,13 +260,17 @@ public sealed class WatchersFeature : IBoardFeature
                     {
                         extractors.Add(new("extractor", exp));
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
-                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
-                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
+                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }, CharacterId: who.CharacterId),
+                            delivery: DeadlineDelivery(who, $"extractor:{pin.PinId}", "Extractor expires", exp, now, Name(p.PlanetId)));
                     }
             }
             _extractors = new DeadlineCheck(who.CharacterId, now, extractors);
         }
     }
+
+    private static AlertDelivery DeadlineDelivery(StoredCharacter who, string key, string title, DateTime due, DateTime observed, string? place = null)
+        => new($"deadline:{who.CharacterId}:{key}:{due.Ticks}", 1, title, who.CharacterId, who.Name,
+            place, observed, due, due, AwayAlerts.Deadlines, Deadline: due);
 
     private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");
 }

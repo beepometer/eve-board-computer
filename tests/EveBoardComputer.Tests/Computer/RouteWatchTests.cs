@@ -1,8 +1,12 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.Logging.Abstractions;
+using Killmail = EveBoardComputer.Models.Killmail;
 using LiveKill = EveBoardComputer.Models.LiveKill;
+using ZkillKill = EveBoardComputer.Models.ZkillKill;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -201,9 +205,75 @@ public sealed class RouteWatchTests
             [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]);
 
     [Fact]
-    public async Task OnAutopilot_ACampOnTheGatesAhead_IsSpokenBeforeTheJump()
+    public async Task PreviewUsesThePilotsOriginAndOnlyReportsGatesOnThePath()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true, SpeakPriority = 1 });
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var _ = esi;
+        var at = DateTime.UtcNow.AddMinutes(-9);
+        const string hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        handler.QueueJsonResponse(new Killmail { KillmailId = 1, SolarSystemId = Charlie, KillmailTime = at });
+        var kills = new MockHttpMessageHandler().QueueJsonResponse(Array.Empty<ZkillKill>()).QueueJsonResponse(new[]
+        {
+            new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = CharlieToBravo, Hash = hash } },
+            new ZkillKill { KillmailId = 2, Zkb = new() { LocationId = CharlieToBravo } },
+            new ZkillKill { KillmailId = 3, Zkb = new() { LocationId = CharlieToDelta }, KillmailTime = at.AddMinutes(1) }
+        });
+        using var http = new HttpClient(kills);
+        var pilot = new StoredCharacter(11, "Test Pilot", "", [], DateTimeOffset.UtcNow);
+        var fix = new PilotFix(pilot, Bravo, true, new Dictionary<long, int>(), Sde);
+        var preview = await RouteService.CheckAsync(fix, "", "Charlie", Sde, new SearchService(esi),
+            new ZkillClient(http), new GameplayService(esi), default);
+
+        Assert.Equal(pilot.CharacterId, preview.CharacterId);
+        Assert.Equal([Bravo, Charlie], preview.Path);
+        Assert.False(preview.Complete);
+        var gate = Assert.Single(preview.Reports);
+        Assert.Equal(("the Bravo gate", "arrival", "gate_kill", (DateTime?)at), (gate.Gate, gate.Side, gate.Kind, gate.At));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public void FailedReplacementRemovesTheOldWatchAndReportsTheAcceptedDestination()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var sde = Map();
+        sde.Systems[999] = new("Isolated", 0.4, 1, 1);
+        replay.Pilot.SetSde(sde);
+        replay.Pilot.MoveTo(Bravo, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta));
+        Assert.Equal("watching", route.View(replay.Pilot.Now)?.State);
+
+        route.Apply(new RouteRequest(999));
+        var failed = route.View(replay.Pilot.Now)!;
+        Assert.Equal(("Isolated", "unavailable", "No stargate route"), (failed.Destination, failed.State, failed.Issue));
+        Assert.Null(failed.JumpsLeft);
+        Assert.Empty(failed.Ahead);
+        Assert.Null(route.Watch.Current);
+    }
+
+    [Fact]
+    public void OffRouteHidesTentativeJumpsAndGateReports()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta));
+        replay.Pilot.MoveTo(Echo, 5);
+        route.Step();
+
+        var paused = route.View(replay.Pilot.Now)!;
+        Assert.Equal("off_route", paused.State);
+        Assert.Null(paused.JumpsLeft);
+        Assert.Empty(paused.Reports);
+    }
+
+    [Fact]
+    public async Task OnAutopilot_OnlyTheNextGateCampInterrupts()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         replay.Pilot.SetOnline(true);
@@ -231,13 +301,17 @@ public sealed class RouteWatchTests
         Assert.Equal("arrival", camp.Payload!.Value.GetProperty("side").GetString());
         var kill = Assert.Single(replay.Alerts.All, a => a.RuleId == "route.gate_kill_ahead");
         Assert.StartsWith("Gate kill on the Charlie gate in Delta, three jumps ahead on your route: Rifter 5 minutes ago", kill.Text);
-        Assert.Contains(replay.Speech.All, s => s.Text == "Camp likely on the Bravo gate in Charlie, two jumps ahead.");
+        Assert.Empty(replay.Speech.All);
 
         // One jump on: the last warning before the jump into it
         replay.Time.Advance(TimeSpan.FromMinutes(1));
         replay.Pilot.MoveTo(Bravo, 5);
         route.Step();
-        Assert.Contains(replay.Alerts.All, a => a is { RuleId: "route.camp_ahead", Speech: "Camp likely on the Bravo gate in Charlie, one jump ahead." });
+        route.Step();
+        var live = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
+        Assert.Equal((Bravo, Charlie, "Likely gate camp"), (live.Delivery!.FromSystem, live.Delivery.NextSystem, live.Delivery.Title));
+        Assert.True(live.Spoken);
+        Assert.Single(replay.Speech.All);
 
         // Off the route and not explained by either preference: no warnings until the jumps follow again
         replay.Pilot.MoveTo(Alpha, 5);
@@ -247,6 +321,41 @@ public sealed class RouteWatchTests
         route.Step();
         Assert.False(route.Watch.Current?.Following ?? false);
         Assert.Equal(count, replay.Alerts.All.Count);
+    }
+
+    [Fact]
+    public void NextJumpUsesBothGateSidesAndEscalatesOnlyOnFreshEvidence()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Charlie, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-8), Delta, DeltaToCharlie));
+        threats.Add(GateKill(T0.AddMinutes(-6), Delta, DeltaToCharlie));
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToDelta));
+        threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
+        route.Step();
+        route.Step();
+
+        var warning = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
+        Assert.Equal("exit", warning.Payload!.Value.GetProperty("side").GetString());
+        Assert.Equal(1, warning.Delivery!.Stage);
+        Assert.Contains(replay.Alerts.All, a => a.SystemId == Delta && a.Delivery is null);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(5));
+        var smartbomb = GateKill(T0.AddSeconds(3), Charlie, CharlieToDelta, pod: true);
+        smartbomb.Attackers[0] = smartbomb.Attackers[0] with { Smartbomb = true };
+        threats.Add(smartbomb);
+        route.Step();
+        route.Step();
+
+        var escalated = Assert.Single(replay.Alerts.All, a => a.Delivery?.Stage == 2);
+        Assert.Equal(warning.Delivery.Incident, escalated.Delivery!.Incident);
+        Assert.Equal(smartbomb.Time, escalated.Delivery.Observed);
+        Assert.NotEqual(warning.Id, escalated.Id);
     }
 
     [Fact]

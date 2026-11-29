@@ -1,10 +1,10 @@
 using System.Drawing;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -25,7 +25,11 @@ internal sealed partial class MainWindow
     private Alert? _inboxEvent;
     private string? _routeOrigin;
     private string _routeDestination = "";
-    private RouteResult? _routeResult;
+    private RouteService.Preview? _routeResult;
+    private RouteService.Preview? _routeConfirmation;
+    private bool _routeSaving;
+    private (long CharacterId, string Destination, string Issue)? _routeWarning;
+    private RouteFeature.WatchedRoute? _demoRoute;
 
     internal void ShowFirstRunDemo(bool failed)
     {
@@ -67,8 +71,9 @@ internal sealed partial class MainWindow
                 {
                     if (picker.SelectedItem is StoredCharacter selected && Set(c => c.Character = selected.Name))
                     {
-                        _routeResult = null;
+                        _routeResult = _routeConfirmation = null;
                         _routeOrigin = null;
+                        _routeDestination = "";
                         _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
                         ShowPage("Home");
                     }
@@ -118,15 +123,10 @@ internal sealed partial class MainWindow
             _refreshPage += () =>
             {
                 var alert = TopWarning(pilot);
-                cue.Text = alert switch
-                {
-                    { RuleId: "route.camp_ahead" or "threat.camp", Subject: { } gate } => $"Likely camp · {gate}",
-                    { RuleId: "fight.player" } => "Player contact",
-                    { RuleId: "fight.tackle" } => "Warp tackle attempt",
-                    _ => "No active warning"
-                };
+                var delivery = alert?.Delivery;
+                cue.Text = delivery?.Title ?? "No active warning";
                 cue.ForeColor = alert is null ? Theme.Dim : Theme.Warn;
-                evidence.Text = alert is null ? "" : WarningEvidence(alert);
+                evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, Age(delivery.Observed) }.OfType<string>());
                 evidence.Visible = warningAction.Visible = alert is not null;
             };
         }
@@ -218,41 +218,15 @@ internal sealed partial class MainWindow
     }
 
     private Alert? TopWarning(StoredCharacter pilot)
-    {
-        if (_computer.IsDemo) return DemoCamp();
-        var fix = _computer.ForCharacter(null, value => value);
-        if (fix.Who?.CharacterId != pilot.CharacterId || !fix.Online) return null;
-        var ahead = _computer.Feature<RouteFeature>()?.Watch.Ahead(1).FirstOrDefault()?.System;
-        var now = DateTime.UtcNow;
-        return _computer.Recent(80, now.AddMinutes(-10))
-            .Where(a => a.Priority >= 2 && (a.RuleId switch
-            {
-                "fight.player" or "fight.tackle" => a.Time >= now.AddSeconds(-20),
-                "route.camp_ahead" => ahead is not null && a.SystemId == ahead,
-                "threat.camp" => a.SystemId == fix.SystemId,
-                _ => false
-            }))
-            .OrderByDescending(a => a.RuleId is "fight.player" or "fight.tackle")
-            .ThenByDescending(a => a.Time)
-            .FirstOrDefault();
-    }
+        => _computer.IsDemo ? DemoCamp() : _computer.LiveAlert is { Delivery: { } cue } alert && cue.PilotId == pilot.CharacterId ? alert : null;
 
-    private static Alert DemoCamp() => new(DateTime.UtcNow.AddMinutes(-2), 2, "intel",
-        "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead", SystemId: 30002537, Subject: "Amamake gate",
-        Payload: JsonSerializer.SerializeToElement(new { kills = 3, jumps = 1 }));
-
-    private string WarningEvidence(Alert alert)
+    private static Alert DemoCamp()
     {
-        var age = Age(alert.Time);
-        if (alert.RuleId is "route.camp_ahead" or "threat.camp"
-            && alert.Payload is { ValueKind: JsonValueKind.Object } fields
-            && fields.TryGetProperty("kills", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var kills))
-        {
-            var system = _computer.IsDemo ? "Auga" : alert.SystemId is { } id
-                ? _computer.ForCharacter(null, pilot => pilot.Sde?.Systems.GetValueOrDefault(id)?.Name) : null;
-            if (system is not null) return $"{system} · {kills} {(kills == 1 ? "ship loss" : "ship losses")} · {age}";
-        }
-        return $"{alert.Subject ?? alert.Text} · {age}";
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        return new(at, 2, "intel", "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead",
+            SystemId: 30002537, Subject: "Amamake gate",
+            Delivery: new("demo-camp", 1, "Likely gate camp", 1, "Demo Pilot", "Amamake gate · Auga",
+                at, at.AddMinutes(3), at.AddMinutes(5)));
     }
 
     internal static string Age(DateTime time)
@@ -263,36 +237,61 @@ internal sealed partial class MainWindow
             : time.ToLocalTime().ToString(age.TotalDays < 1 ? "HH:mm" : "MMM d, HH:mm");
     }
 
-    private sealed record RouteResult(string From, string To, int Jumps,
-        [property: JsonPropertyName("window_coverage")] string Coverage, RouteSystem[] Systems);
+    private RouteFeature.WatchedRoute? WatchedRoute(long characterId)
+    {
+        if (_computer.IsDemo) return _demoRoute;
+        try { return _computer.ForCharacter(characterId, fix => _computer.Feature<RouteFeature>()?.View(fix)); }
+        catch (EngineCharacterMismatchException) { return null; }
+    }
 
-    private sealed record RouteSystem(int Jump, string System, double? Security, string Risk,
-        [property: JsonPropertyName("last_kill")] DateTime? LastKill,
-        [property: JsonPropertyName("window_coverage")] string Coverage);
+    private static string WatchLabel(string state) => state switch
+    {
+        "watching" => "Watching",
+        "off_route" => "Off route",
+        "paused" => "Watch paused",
+        "pending" => "Awaiting position",
+        "arrived" => "Arrived",
+        _ => "Watch unavailable"
+    };
 
     private Control RoutePage()
     {
         var page = Page();
         page.Controls.Add(Heading("Check route"));
+        var pilot = Followed(Characters());
+        if (pilot is null)
+        {
+            page.Controls.Add(Action("Connect EVE", LoginAsync, primary: true));
+            return page;
+        }
+        var liveFix = _computer.FollowedPilot;
+        var from = liveFix.Who?.CharacterId == pilot.CharacterId ? liveFix.SystemName : null;
         var launch = Column(card: true);
-        var summary = _computer.Summary;
-        var system = string.Equals(summary.Character, Followed(Characters())?.Name, StringComparison.OrdinalIgnoreCase)
-            ? summary.System : null;
-        var origin = Input("Origin", _routeOrigin ?? system, 206);
-        var destination = Input("Destination", _routeDestination, 206);
+        launch.Controls.Add(Section(pilot.Name));
+        var origin = Input("Origin", _routeOrigin ?? (_computer.IsDemo ? "Amamake" : from), 206);
+        var destination = Input("Destination", _routeDestination, 360);
+        var watch = Column(card: true);
+        var watchTitle = RouteTitle("");
+        var watchState = Caption("");
+        var watchPath = Caption("");
+        var watchEvidence = Caption("", color: Theme.Warn);
+        watch.Controls.AddRange([watchTitle, watchState, watchPath, watchEvidence]);
+        Button? set = null;
+        var routeHint = Caption("", color: Theme.Warn);
+        var previewReports = new List<(Label Label, GateReport Report)>();
         Button check = null!;
         check = Action("Check", CheckAsync, primary: true);
         launch.Controls.Add(Row(Field("Origin"), origin));
         launch.Controls.Add(Row(Field("Destination"), destination, check));
         page.Controls.Add(launch);
-        if (_routeResult is { } result) AddResult(result);
+        page.Controls.Add(watch);
 
-        void Update()
-        {
-            check.Enabled = origin.Enabled && origin.Text.Trim().Length > 0 && destination.Text.Trim().Length > 0;
-        }
-        origin.TextChanged += (_, _) => Update();
-        destination.TextChanged += (_, _) => Update();
+        Control? results = null;
+        if (_routeResult is { } result && result.CharacterId == pilot.CharacterId)
+            page.Controls.Add(results = PreviewCard(result));
+
+        origin.TextChanged += (_, _) => Edited();
+        destination.TextChanged += (_, _) => Edited();
         destination.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter && check.Enabled)
@@ -301,29 +300,107 @@ internal sealed partial class MainWindow
                 check.PerformClick();
             }
         };
-        Update();
+        _refreshPage = Update;
+
+        void Edited()
+        {
+            _routeOrigin = origin.Text.Trim();
+            _routeDestination = destination.Text.Trim();
+            _routeResult = _routeConfirmation = null;
+            if (results is not null) results.Visible = false;
+            Feedback(null);
+            Update();
+        }
+
+        PilotFix? CurrentFix()
+        {
+            var fix = _computer.FollowedPilot;
+            return fix.Who?.CharacterId == pilot.CharacterId ? fix : null;
+        }
+
+        string? Blocked(RouteService.Preview preview)
+        {
+            if (_computer.IsDemo) return null;
+            if (!_computer.Summary.Active) return "Open the active instance";
+            var fix = CurrentFix();
+            if (fix is null) return "Followed pilot changed";
+            if (!fix.Online) return "Pilot offline";
+            if (fix.SystemId != preview.Path[0]) return "Origin differs from pilot location";
+            if (!fix.Who!.Scopes.Contains(CharacterDataService.WaypointScope)) return "Reconnect EVE for waypoint access";
+            return null;
+        }
+
+        void Update()
+        {
+            var current = CurrentFix();
+            if (_routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
+                origin.Text = known;
+            check.Enabled = origin.Enabled && !_routeSaving && destination.Text.Trim().Length > 0
+                && (origin.Text.Trim().Length > 0 || current?.SystemId > 0);
+            if (set is not null && _routeResult is { } preview)
+            {
+                var why = Blocked(preview);
+                set.Enabled = why is null && !_routeSaving;
+                routeHint.Text = why ?? "";
+                routeHint.Visible = why is not null;
+            }
+            foreach (var (label, evidence) in previewReports) label.Text = GateText(evidence);
+
+            var armed = WatchedRoute(pilot.CharacterId);
+            var warning = _routeWarning is { } issue && issue.CharacterId == pilot.CharacterId ? issue : ((long, string, string)?)null;
+            watch.Visible = armed is not null || warning is not null;
+            watchTitle.Text = warning?.Item2 ?? armed?.Destination ?? "";
+            var state = warning is not null ? "unavailable" : armed?.State;
+            var feed = _computer.Feature<KillfeedFeature>()?.PhoneCoverage();
+            watchState.Text = state is null ? "" : string.Join(" · ", new[]
+            {
+                state is "unavailable" or "pending" or "paused" ? "Destination set" : null,
+                WatchLabel(state), warning?.Item3 ?? armed?.Issue,
+                state == "watching" && !_computer.IsDemo && feed?.State == "gap" ? "Killfeed gap" : null
+            }.OfType<string>().Distinct());
+            watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
+            watchPath.Text = armed is { State: "watching", Ahead.Count: > 0 }
+                ? string.Join(" → ", armed.Ahead) : "";
+            watchPath.Visible = watchPath.Text.Length > 0;
+            watchEvidence.Text = armed?.Reports.FirstOrDefault() is { } report ? GateText(report) : "";
+            watchEvidence.Visible = watchEvidence.Text.Length > 0;
+        }
 
         async Task CheckAsync()
         {
+            var fix = CurrentFix();
+            if (fix is null)
+            {
+                Feedback("Locating pilot…", Theme.Warn);
+                return;
+            }
+            _routeOrigin = origin.Text.Trim();
             _routeDestination = destination.Text.Trim();
-            var from = _routeOrigin = origin.Text.Trim();
+            var from = _routeOrigin;
+            var to = _routeDestination;
             origin.Enabled = destination.Enabled = check.Enabled = false;
             Feedback("Checking route…");
             try
             {
-                var (answer, failed) = await ToolRunner.WithErrorTrackingAsync(() => new ValueTask<string>(Task.Run(() => StrategyTools.RouteDanger(
-                    _services.GetRequiredService<SdeService>(), _services.GetRequiredService<InfrastructureService>(),
-                    _services.GetRequiredService<UniverseService>(), _services.GetRequiredService<SearchService>(),
-                    _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<HazardPriorService>(),
-                    from, _routeDestination, ct: _lifetime.Token), _lifetime.Token)));
-                if (page.IsDisposed) return;
-                if (failed)
+                var preview = await Task.Run(async () =>
                 {
-                    Feedback(answer, Theme.Bad);
+                    var ct = _lifetime.Token;
+                    var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
+                    return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
+                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct);
+                }, _lifetime.Token);
+                if (page.IsDisposed) return;
+                if (CurrentFix() is null)
+                {
+                    Feedback("Followed pilot changed", Theme.Warn);
                     return;
                 }
-                _routeResult = JsonSerializer.Deserialize<RouteResult>(answer, JsonSerializerOptions.Web);
+                _routeResult = preview;
                 ShowPage("Route");
+            }
+            catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
+            {
+                if (!page.IsDisposed) Feedback(ex is ToolUserException ? ex.Message : "Route check unavailable", Theme.Bad);
             }
             finally
             {
@@ -335,35 +412,126 @@ internal sealed partial class MainWindow
             }
         }
 
-        void AddResult(RouteResult route)
+        Control PreviewCard(RouteService.Preview route)
         {
             var results = Column(card: true);
-            results.Controls.Add(Section($"{route.From} → {route.To}"));
-            results.Controls.Add(Caption($"{route.Jumps} {(route.Jumps == 1 ? "jump" : "jumps")} · {(route.Coverage == "complete" ? "Complete coverage" : "Partial coverage")}"));
-            foreach (var leg in route.Systems.Skip(1))
+            results.Controls.Add(RouteTitle($"{route.Stops[0].Name} → {route.Target.Name}"));
+            results.Controls.Add(Caption($"{route.Path.Count - 1} {((route.Path.Count == 2) ? "jump" : "jumps")} · Shorter route · {(route.Complete ? "Last hour" : "Partial killfeed")}"));
+            foreach (var report in route.Reports)
             {
-                var risk = leg.Risk.Length == 0 ? leg.Coverage : char.ToUpperInvariant(leg.Risk[0]) + leg.Risk[1..];
-                var color = leg.Risk is "likely gate camp" or "high" ? Theme.Warn : Theme.Dim;
-                var stamp = leg.LastKill is { } time ? $" · Last kill {Age(time).ToLowerInvariant()}" : "";
-                results.Controls.Add(Row(Field($"{leg.Jump}   {leg.System}  {leg.Security:0.0}", 218),
-                    Caption(risk + stamp, 360, color).Also(l => l.Margin = new Padding(0, 12, 0, 0))));
+                var label = Caption(GateText(report), color: Theme.Warn);
+                previewReports.Add((label, report));
+                results.Controls.Add(label);
             }
-            page.Controls.Add(results);
+            if (route.Path.Count > 1 && route.Reports.Count == 0 && route.Complete)
+                results.Controls.Add(Caption("No gate reports"));
+
+            if (_routeConfirmation == route)
+            {
+                results.Controls.Add(Section("Replace waypoints"));
+                results.Controls.Add(Caption($"{route.Pilot} → {route.Target.Name}", color: Theme.Text));
+                results.Controls.Add(Row(set = Action("Replace & watch", () => ConfirmAsync(route), primary: true),
+                    Action("Cancel", () => { _routeConfirmation = null; ShowPage("Route"); })));
+            }
+            else
+            {
+                set = Action("Set destination & watch", () => { _routeConfirmation = route; ShowPage("Route"); }, primary: true);
+                results.Controls.Add(set);
+            }
+            results.Controls.Add(routeHint);
+            foreach (var stop in route.Stops.Skip(1))
+                results.Controls.Add(stop.Checked
+                    ? Row(Field(stop.Name, 210), Field(stop.Security.ToString("0.0"), 58))
+                    : Row(Field(stop.Name, 210), Field(stop.Security.ToString("0.0"), 58), Field("Partial coverage", 170)));
+            return results;
+        }
+
+        async Task ConfirmAsync(RouteService.Preview preview)
+        {
+            if (_routeSaving || _routeConfirmation != preview || Blocked(preview) is not null) return;
+            if (_computer.IsDemo) return;
+            if (Followed(Characters())?.CharacterId != preview.CharacterId)
+            {
+                Feedback("Followed pilot changed", Theme.Warn);
+                return;
+            }
+            _routeSaving = true;
+            _routeWarning = null;
+            origin.Enabled = destination.Enabled = false;
+            Update();
+            Feedback("Setting destination…");
+            var accepted = false;
+            try
+            {
+                var outcome = await RouteService.SetAndWatchAsync(_services.GetRequiredService<CharacterDataService>(),
+                    _services.GetRequiredService<IBoardComputerView>(), preview.CharacterId, preview.Target, _lifetime.Token, path: preview.Path);
+                if (outcome is RouteService.WatchFailure error)
+                    _routeWarning = (preview.CharacterId, preview.Target.Name, error.Outcome == "uncertain" ? "Watch unconfirmed" : error.Note);
+                _routeResult = _routeConfirmation = null;
+                _routeOrigin = null;
+                accepted = true;
+            }
+            catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
+            {
+                if (!page.IsDisposed)
+                    Feedback(ex switch
+                    {
+                        NotLoggedInException => "Reconnect EVE for waypoint access",
+                        EsiApiException { StatusCode: 0 or >= 500 } or TaskCanceledException => "Waypoint unconfirmed",
+                        _ => "Waypoint failed"
+                    }, Theme.Bad);
+            }
+            finally
+            {
+                _routeSaving = false;
+                if (accepted && !IsDisposed && _page == "Route") ShowPage("Route");
+                else if (!page.IsDisposed)
+                {
+                    origin.Enabled = destination.Enabled = true;
+                    Update();
+                }
+            }
         }
 
         return page;
     }
 
-    internal void ShowRouteDemo()
+    private static Label RouteTitle(string text) => Section(text).Also(l => l.MaximumSize = new Size(PageWidth - 40, 0));
+
+    private static string GateText(GateReport report)
+    {
+        var kind = report.Kind switch
+        {
+            "likely_camp" => "Likely camp",
+            "possible_camp" => "Possible camp",
+            "repeated_kills" => "Repeated kills",
+            _ => "Gate kill"
+        };
+        var distance = report.Jumps == 0 ? "Here" : $"{report.Jumps} {(report.Jumps == 1 ? "jump" : "jumps")}";
+        var gate = report.Gate.StartsWith("the ", StringComparison.Ordinal) ? report.Gate[4..] : report.Gate;
+        return $"{kind} · {report.System}, {gate} · {report.Side} · {distance} · {(report.At is { } at ? Age(at) : "Time unavailable")}";
+    }
+
+    internal void ShowRouteDemo(string state = "preview")
     {
         _routeDestination = "Rens";
-        _routeResult = new RouteResult("Amamake", "Rens", 3, "partial",
-        [
-            new(0, "Amamake", 0.4, "high", DateTime.UtcNow.AddMinutes(-15), "complete"),
-            new(1, "Osoggur", 0.5, "likely gate camp", DateTime.UtcNow.AddMinutes(-4), "complete"),
-            new(2, "Abudban", 0.7, "limited data", null, "partial"),
-            new(3, "Rens", 0.9, "quiet", null, "complete")
-        ]);
+        _routeResult = _routeConfirmation = null;
+        _demoRoute = null;
+        var camp = new GateReport("Auga", "the Amamake gate", 1, "arrival", "repeated_kills", DateTime.UtcNow.AddMinutes(-4));
+        if (state is "preview" or "confirm")
+        {
+            _routeResult = new RouteService.Preview(1, "Demo Pilot", new(30002510, 30002510, "Rens"),
+                [30002544, 30002537, 30002510],
+                [new("Amamake", 0.4, true), new("Auga", 0.4, true), new("Rens", 0.9, false)], [camp], false);
+            if (state == "confirm") _routeConfirmation = _routeResult;
+        }
+        else
+        {
+            _demoRoute = new("Rens", state, state == "watching" ? 2 : null,
+                state == "watching" ? ["Auga", "Rens"] : [],
+                state == "watching" ? [camp with { Kind = "likely_camp" }] : [],
+                state == "unavailable" ? "No stargate route" : null);
+        }
         ShowPage("Route");
     }
 
@@ -421,10 +589,17 @@ internal sealed partial class MainWindow
                     _ => char.ToUpperInvariant(alert.Kind[0]) + alert.Kind[1..]
                 };
                 var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
-                card.Controls.Add(Caption($"{label}  ·  {alert.Time.ToLocalTime():MMM d, HH:mm}", color: color));
-                card.Controls.Add(Caption(alert.Text, color: Theme.Text));
+                var delivery = _inboxEvent is not null ? alert.Delivery : null;
+                var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
+                card.Controls.Add(Caption($"{delivery?.Title ?? label}  ·  {when.ToLocalTime():MMM d, HH:mm}", color: color));
+                if (delivery is not null)
+                    card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
+                if (delivery?.Deadline is null)
+                    card.Controls.Add(Caption(alert.Text, color: Theme.Text));
                 if (AlertActionFor(alert) is { } action)
                     card.Controls.Add(Action(action.Label, () => OpenAlert(alert)));
+                if (TradingTarget(alert) is { } target)
+                    card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
                 if (alert.RuleId == "debrief.fight")
                     card.Controls.Add(Action("Review fight", () => ShowReviewEvent(alert)));
                 events.Controls.Add(card);
@@ -453,7 +628,17 @@ internal sealed partial class MainWindow
         }
     }
 
-    internal void OpenEvent(Alert alert) => ShowInboxEvent(alert);
+    internal void OpenEvent(Alert alert)
+    {
+        if (TradingTarget(alert) is { } target) OpenTradingOrder(target.Pilot, target.Order);
+        else ShowInboxEvent(alert);
+    }
+
+    private static (long Pilot, long Order)? TradingTarget(Alert alert)
+        => alert.RuleId is "market.outbid" or "market.undercut" && alert.Payload is { ValueKind: JsonValueKind.Object } payload
+            && payload.TryGetProperty("pilot_id", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var pilot)
+            && payload.TryGetProperty("order_id", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt64(out var order)
+            ? (pilot, order) : null;
 
     private Debrief? _reviewEvent;
 

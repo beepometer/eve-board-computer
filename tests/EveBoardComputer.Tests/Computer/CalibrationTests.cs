@@ -107,14 +107,15 @@ public sealed class CalibrationTests
         => Assert.Equal(expected, Calibration.Soften(speech, steps));
 
     [Fact]
-    public async Task ADemotedRule_SpeaksMoreCarefully_TheTextStaysAsItWas()
+    public async Task ADemotedRule_KeepsQualifiedSpeechAndTheOriginalText()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         // Camps said "likely" twenty times and were right half of them
         replay.Trust.Ledger.ReplaceOutcomes(Outcomes("threat.camp", 0.9, 10, 10));
         var bus = replay.Get<AlertBus>();
         var camp = bus.Raise(2, "intel", "Probable gate camp on the Nourvukaiken gate in Tama (90%).", "Probable camp on the Nourvukaiken gate in Tama.",
-            facts: new AlertFacts("threat.camp", 0.9, 30002813, "the Nourvukaiken gate", new { gate_id = 50001248 }))!;
+            facts: new AlertFacts("threat.camp", 0.9, 30002813, "the Nourvukaiken gate", new { gate_id = 50001248 }),
+            delivery: new("sample", 1, "Likely gate camp", 1, "Demo Pilot", "Tama", T0, T0.AddSeconds(30), T0.AddMinutes(5)))!;
         var other = bus.Raise(1, "intel", "Intel: Tama.", "Intel. Tama, likely hostile.", facts: new AlertFacts("intel.report", null, 30002813, "Tama"))!;
 
         Assert.Equal("Probable gate camp on the Nourvukaiken gate in Tama (90%).", camp.Text);

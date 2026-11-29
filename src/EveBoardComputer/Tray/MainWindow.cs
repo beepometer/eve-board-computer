@@ -91,7 +91,7 @@ internal sealed partial class MainWindow : Form
         Controls.Add(_header);
         _nav.Width = 148;
         _nav.Padding = new Padding(12, 16, 12, 0);
-        foreach (var label in new[] { "Home", "Settings" })
+        foreach (var label in new[] { "Home", "Trading", "Settings" })
         {
             var button = Action(label, () => ShowPage(label), 124);
             button.Name = label;
@@ -167,6 +167,7 @@ internal sealed partial class MainWindow : Form
             var body = page switch
             {
                 "Home" => HomePage(),
+                "Trading" => TradingPage(),
                 "Settings" => SettingsPage(),
                 "Route" => RoutePage(),
                 "Inbox" => InboxPage(),
@@ -183,7 +184,7 @@ internal sealed partial class MainWindow : Form
             _content.Controls.Add(_notice);
             Theme.Apply(_content);
             foreach (Button nav in _nav.Controls)
-                Theme.Emphasize(nav, nav.Name == (page == "Settings" ? "Settings" : "Home"));
+                Theme.Emphasize(nav, nav.Name == (page is "Settings" or "Trading" ? page : "Home"));
         }
         finally
         {
@@ -275,12 +276,24 @@ internal sealed partial class MainWindow : Form
 
     private Button Action(string text, Func<Task> work, int width = 0, bool primary = false)
     {
+        var button = ActionButton(text, width, primary);
+        BindAction(button, work);
+        return button;
+    }
+
+    private static Button ActionButton(string text, int width = 0, bool primary = false)
+    {
         var button = new Button
         {
             Text = text, Width = Math.Max(width, Theme.TextWidth(text, Theme.Body) + 28), Height = 34,
             Margin = new Padding(0, 4, 8, 4), Font = Theme.Body, UseMnemonic = false
         };
         if (primary) Theme.Emphasize(button, true);
+        return button;
+    }
+
+    private void BindAction(Button button, Func<Task> work)
+    {
         button.Click += async (_, _) =>
         {
             try { await work(); }
@@ -290,7 +303,6 @@ internal sealed partial class MainWindow : Form
                 Feedback("Action failed", Theme.Bad);
             }
         };
-        return button;
     }
 
     private Button Action(string text, Action work, int width = 0, bool primary = false)
@@ -323,7 +335,6 @@ internal sealed partial class MainWindow : Form
         _notice.Visible = !string.IsNullOrEmpty(text);
     }
 
-    internal event Action<string>? LoginFinished;
     private Task? _signIn;
 
     private Task LoginAsync()
@@ -356,11 +367,7 @@ internal sealed partial class MainWindow : Form
                 message = ex.Message;
             }
 
-            if (IsDisposed)
-            {
-                LoginFinished?.Invoke(success ? $"Connected · {message}" : message);
-                return;
-            }
+            if (IsDisposed) return;
             if (success)
             {
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();

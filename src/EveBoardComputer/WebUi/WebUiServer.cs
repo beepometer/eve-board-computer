@@ -48,6 +48,9 @@ public sealed class WebUiServer : BackgroundService
         return fresh;
     }
 
+    internal static string EventOrigin(int port) =>
+        Addresses(port).OrderByDescending(a => a.Kind == "Tailscale").FirstOrDefault().Url ?? $"http://127.0.0.1:{port}";
+
     private static List<(string Url, string Kind)> ScanAddresses(int port)
     {
         var list = new List<(string, string)>();
@@ -172,6 +175,7 @@ public sealed class WebUiServer : BackgroundService
     // ---- HTTP ----
 
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
+    internal event Action<long, long>? TradingOrderRequested;
 
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app, int port)
@@ -180,6 +184,12 @@ public sealed class WebUiServer : BackgroundService
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
+        app.MapTradingInbox(_computer, (pilotId, orderId) =>
+        {
+            if (TradingOrderRequested is not { } request) return false;
+            request(pilotId, orderId);
+            return true;
+        });
 
         MapEvents(app);
         MapPage(app);
@@ -206,7 +216,13 @@ public sealed class WebUiServer : BackgroundService
             http.Response.Headers.ContentType = "text/event-stream";
             http.Response.Headers.CacheControl = "no-cache";
             var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropOldest });
-            void OnAlert(Alert a) => queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
+            void OnAlert(Alert a)
+            {
+                if (a.CharacterId == _computer.FollowedPilot.Who?.CharacterId)
+                    queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
+                else if (a.RuleId is "market.undercut" or "market.outbid")
+                    queue.Writer.TryWrite("event: order-exceptions\ndata: {}\n\n");
+            }
             _computer.AlertRaised += OnAlert;
             var ticking = TickAsync();
             try

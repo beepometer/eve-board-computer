@@ -13,7 +13,7 @@ public sealed class WebUiDemoTests
     public void Demo_AnswersTheThreeTabs()
     {
         Assert.Equal("Demo Pilot", (string?)Demo["status"]!["Character"]);
-        Assert.Equal("scram", (string?)Demo["status"]!["Cue"]!["Kind"]);
+        Assert.Equal("Scram attempt", (string?)Demo["tackle"]!["Delivery"]!["Title"]);
         Assert.NotEmpty(Demo["intel"]!["Route"]!["Reports"]!.AsArray());
         Assert.NotEmpty(Demo["intel"]!["Scans"]!.AsArray());
         Assert.NotEmpty(Demo["inbox"]!["Deadlines"]!["Items"]!.AsArray());
@@ -24,7 +24,8 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverTheTabsAndPairing()
     {
-        Assert.Equal(["web-now", "web-intel", "web-inbox", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-now", "web-intel", "web-intel-off-route", "web-intel-partial", "web-inbox",
+            "web-gate-alert", "web-muted", "web-notification-event", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.Equal("web-pair", Assert.Single(WebUiDemo.Shots, s => s.Pairing).Name);
         Assert.True(WebUiDemo.Width < 500);
     }
@@ -37,7 +38,7 @@ public sealed class WebUiDemoTests
         WebUiDemo.Map(demo, null!, Demo);
         live.MapPhoneEndpoints(null!);
 
-        string[] paths = ["/api/history", "/api/inbox", "/api/intel", "/api/status"];
+        string[] paths = ["/api/event/{id:guid}", "/api/history", "/api/inbox", "/api/intel", "/api/status"];
         Assert.Equal(paths, ApiRoutes(live));
         Assert.Equal(paths, ApiRoutes(demo).Where(r => r != "/api/events"));
 

@@ -12,6 +12,7 @@ namespace EveBoardComputer.Computer;
 /// <summary>Where spoken lines go (the <see cref="SpeechService"/> queue in the app).</summary>
 public interface ISpeechOutput
 {
+    bool AlertsMuted => false;
     void Enqueue(SpeechArbiter.Item item);
 }
 

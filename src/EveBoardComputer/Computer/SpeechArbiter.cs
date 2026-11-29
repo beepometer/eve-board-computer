@@ -13,7 +13,10 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public sealed class SpeechArbiter
 {
-    public sealed record Item(string Text, int Priority, string Kind, DateTime At);
+    public sealed record Item(string Text, int Priority, string Kind, DateTime At)
+    {
+        internal DateTime? Expires { get; init; }
+    }
 
     public static readonly TimeSpan UrgentLife = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan NotableLife = TimeSpan.FromMinutes(2);
@@ -30,6 +33,7 @@ public sealed class SpeechArbiter
     /// </summary>
     public static bool Stale(Item item, DateTime now)
     {
+        if (item.Expires is { } expires) return now >= expires;
         var life = item.Kind == "say" ? SayLife : item.Priority >= 2 ? UrgentLife : NotableLife;
         return now - item.At > life;
     }

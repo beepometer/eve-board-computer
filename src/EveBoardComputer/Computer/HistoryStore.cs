@@ -322,6 +322,7 @@ public sealed class HistoryStore
             if (holdings.Count == 0) return (0, incomplete);
             var prices = await me.GetReferencePricesAsync(ct);
             if (prices.Count == 0) return null;
+            incomplete |= holdings.Any(a => prices.GetValueOrDefault(a.TypeId) <= 0);
             return (Math.Round(holdings.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity))), incomplete);
         });
         var journal = await Try(async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct));

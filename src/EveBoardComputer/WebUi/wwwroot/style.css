@@ -80,6 +80,14 @@ main {
 .item:last-child { padding-bottom: 0; }
 .identity { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .identity + .dim { margin-top: 6px; }
+.order-group + .order-group { margin-top: 8px; }
+.order-item { position: relative; padding-inline-end: 28px; }
+.order-open {
+  display: block; border: 0; padding: 0; color: var(--text); background: none; text-align: left;
+}
+.order-open::after { content: ""; position: absolute; inset: 0; }
+.order-arrow { position: absolute; right: 1px; top: 6px; color: var(--mint); }
+.order-item [role="status"]:empty { display: none; }
 
 .pilot { padding-block: 17px; }
 .pilot h2 { font-size: 1.5rem; letter-spacing: -.03em; color: var(--text); margin: 0; }
@@ -92,6 +100,13 @@ main {
 .cue.contact { background: #28231e; border-color: #66533c; border-inline-start-color: var(--amber); }
 .cue.contact h2 { color: var(--amber); }
 .cue-source { font-size: 1.3rem; }
+.cue-link { display: block; color: var(--text); text-decoration: none; }
+.cue-link .row > span { color: var(--amber); font-size: 1.4rem; line-height: 1; }
+.cue-sticky { position: sticky; z-index: 1; top: calc(65px + env(safe-area-inset-top)); margin-bottom: 10px; }
+.cue-sticky .cue { padding-block: 8px; }
+.cue-sticky .cue h2 { margin-bottom: 3px; }
+.cue-sticky .cue-source { font-size: 1.05rem; }
+.event-detail { margin-top: 8px; }
 .watch-link { color: var(--text); text-decoration: none; min-height: 44px; align-items: center; }
 .watch-link > span { color: var(--mint); font-size: 1.4rem; }
 .route { display: flex; flex-wrap: wrap; gap: 2px 8px; list-style: none; padding: 0; margin: 4px 0; color: var(--muted); font-size: .83rem; }

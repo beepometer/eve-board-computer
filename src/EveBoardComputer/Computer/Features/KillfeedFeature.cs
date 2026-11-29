@@ -1,9 +1,13 @@
 using System.Text.Json;
 using EveBoardComputer.Models;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
+
+internal sealed record GateReport(string System, string Gate, int Jumps, string Side, string Kind,
+    DateTime? At, string? Evidence = null);
 
 /// <summary>
 /// Live kills near the pilot (zKillboard R2Z2), and the threats they add up to before contact
@@ -28,14 +32,40 @@ public sealed class KillfeedFeature : IBoardFeature
     internal FeedCoverage? Coverage => _coverage;
     private volatile FeedCoverage? _lastCoverage;
 
-    internal object PhoneCoverage()
+    internal sealed record CoverageStatus(string State, DateTime? From, DateTime? Through);
+
+    internal CoverageStatus PhoneCoverage()
     {
         var config = _settings.Current;
         var coverage = _coverage;
         var state = !config.Enabled || !config.Killfeed ? "off"
             : _pilot.Now.Near.Count == 0 ? "unavailable"
             : coverage is not null && Now - coverage.Through <= TimeSpan.FromSeconds(45) ? "live" : "gap";
-        return new { State = state, From = coverage?.From, Through = _lastCoverage?.Through };
+        return new(state, coverage?.From, _lastCoverage?.Through);
+    }
+
+    internal List<GateReport> GateReports(IEnumerable<RouteWatch.Leg> legs, SdeLite sde, DateTime now)
+    {
+        var camps = Threats.Camps(now);
+        var kills = Threats.Recent(now.AddMinutes(-20));
+        var reports = new List<GateReport>();
+        foreach (var leg in legs)
+        {
+            var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
+            var onRoute = camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && leg.Side(sde, c.GateId) is not null)
+                .ToDictionary(c => c.GateId);
+            foreach (var camp in onRoute.Values)
+                reports.Add(new(system, sde.GateName(camp.GateId)!, leg.Jumps, leg.Side(sde, camp.GateId)!,
+                    camp.Probability >= 0.7 ? "likely_camp" : "possible_camp", camp.LastKill, camp.Reasons));
+            foreach (var group in kills.Where(k => k.SystemId == leg.System && k.GateId is { } gate
+                && !onRoute.ContainsKey(gate) && leg.Side(sde, gate) is not null).GroupBy(k => k.GateId!.Value))
+            {
+                if (group.All(k => k.Pod)) continue;
+                reports.Add(new(system, sde.GateName(group.Key)!, leg.Jumps, leg.Side(sde, group.Key)!, "gate_kill",
+                    group.Max(k => k.Time)));
+            }
+        }
+        return reports.OrderByDescending(r => r.Kind == "likely_camp").ThenBy(r => r.Jumps).ThenByDescending(r => r.At).ToList();
     }
 
     private readonly TimeProvider _time;
@@ -65,7 +95,7 @@ public sealed class KillfeedFeature : IBoardFeature
     public ThreatField Threats => _threats;
 
     /// <summary>Try to deliver a route warning for a camp.</summary>
-    internal Func<ThreatField.Camp, bool>? WarnRouteCamp { get; set; }
+    internal Func<ThreatField.Camp, long?, bool>? WarnRouteCamp { get; set; }
     /// <summary>Every kill read from the feed, before any filtering (the trust ledger takes its evidence here).</summary>
     public event Action<LiveKill>? KillSeen;
 
@@ -234,7 +264,7 @@ public sealed class KillfeedFeature : IBoardFeature
 
         // A camp in or next to the pilot's system
         if (gate is { } g && _threats.Camps(now).FirstOrDefault(c => c.SystemId == esi.SolarSystemId && c.GateId == g) is { Probability: >= 0.7 } camp
-            && WarnRouteCamp?.Invoke(camp) != true && jumps <= 2)
+            && WarnRouteCamp?.Invoke(camp, fix.Who?.CharacterId) != true && jumps <= 2)
         {
             var where = $"on {GateName(g)} in {system}";
             _alerts.Raise(jumps == 0 ? 2 : 1, "intel",
@@ -242,7 +272,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 $"Probable camp {where}. {camp.Kills} kills, {(camp.Smartbombs ? "smartbombs" : $"{camp.Pilots} pilots")}.",
                 key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20),
                 facts: new AlertFacts("threat.camp", camp.Probability, esi.SolarSystemId, GateName(g),
-                    new { gate_id = g, jumps, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots, smartbombs = camp.Smartbombs }));
+                    new { gate_id = g, jumps, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots, last_kill = camp.LastKill, smartbombs = camp.Smartbombs }, fix.Who?.CharacterId));
         }
 
         // Gangs on this kill heading the pilot's way
@@ -256,7 +286,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
                 key: $"gang:{gang.Key}:{gang.FirstPilot}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
                 facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
-                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }));
+                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }, fix.Who?.CharacterId));
         }
     }
 
@@ -313,6 +343,6 @@ public sealed class KillfeedFeature : IBoardFeature
         _alerts.Raise(priority, "kill", text, speech, key: $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
             url: $"https://zkillboard.com/kill/{kill.KillmailId}/",
             facts: new AlertFacts("killfeed.kill", null, esi.SolarSystemId, victim,
-                new { killmail_id = kill.KillmailId, jumps, value_isk = Math.Round(value), attackers, main_ship = mainShip, on_gate = onGate }));
+                new { killmail_id = kill.KillmailId, jumps, value_isk = Math.Round(value), attackers, main_ship = mainShip, on_gate = onGate }, fix.Who?.CharacterId));
     }
 }

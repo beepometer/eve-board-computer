@@ -33,13 +33,18 @@ internal static class WebUiDemo
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
 
     /// <param name="Hash">The phone tab.</param>
-    internal sealed record Shot(string Name, string Hash, bool Pairing = false);
+    internal sealed record Shot(string Name, string Hash, bool Pairing = false, string? Route = null, string? Scenario = null);
 
     internal static readonly Shot[] Shots =
     [
-        new("web-now", "now"),
+        new("web-now", "now", Scenario: "tackle"),
         new("web-intel", "intel"),
+        new("web-intel-off-route", "intel", Route: "route-off"),
+        new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-inbox", "inbox"),
+        new("web-gate-alert", "intel", Scenario: "gate"),
+        new("web-muted", "now", Scenario: "muted"),
+        new("web-notification-event", "event=16700000000000000000000000000003"),
         new("web-pair", "now", Pairing: true),
     ];
 
@@ -51,19 +56,29 @@ internal static class WebUiDemo
     }
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
-    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false)
+    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false, string? route = null)
     {
-        IResult Demo(string key)
+        IResult Demo(string key, Action<JsonNode>? customize = null)
         {
             var sample = demo[key]!.DeepClone();
+            if (route is not null && key == "intel") sample["Route"] = demo[route]!.DeepClone();
+            if (route is not null && key == "status") sample["Gate"] = null;
+            customize?.Invoke(sample);
             ResolveTimes(sample, computer.UtcNow);
             return Results.Json(sample, WebUiEndpoints.Json);
         }
 
-        app.MapGet("/api/status", () => pairing ? Results.Unauthorized() : Demo("status"));
+        app.MapGet("/api/status", (string? scenario) => pairing ? Results.Unauthorized() : Demo("status", snapshot =>
+        {
+            if (scenario is "tackle" or "gate") snapshot["Cue"] = demo[scenario]!.DeepClone();
+            if (scenario == "muted") snapshot["MutedUntil"] = "@1500";
+        }));
         app.MapGet("/api/intel", () => Demo("intel"));
         app.MapGet("/api/inbox", () => Demo("inbox"));
         app.MapGet("/api/history", () => Demo("history"));
+        app.MapGet("/api/event/{id:guid}", (Guid id) =>
+            new[] { "tackle", "gate", "deadline" }.FirstOrDefault(key => id.ToString("D") == (string?)demo[key]!["Id"]) is { } match
+                ? Demo(match) : Results.NotFound());
         app.MapGet("/api/events", () => Results.StatusCode(204)); // the demo uses snapshots
 
         // Headless Chrome takes its picture at the load event, before the page's own fetches have drawn
@@ -81,9 +96,9 @@ internal static class WebUiDemo
             return Results.StatusCode(204);
         });
         // The page at exactly phone size, for the pictures (see Width)
-        app.MapGet("/demo-frame", (string? page) => Results.Content(
+        app.MapGet("/demo-frame", (string? page, string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive#{WebUtility.HtmlEncode(page ?? "now")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}#{WebUtility.HtmlEncode(page ?? "now")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }
@@ -111,7 +126,7 @@ internal static class WebUiDemo
         return node;
     }
 
-    private static WebApplication Start(IServiceProvider services, bool pairing = false)
+    private static WebApplication Start(IServiceProvider services, bool pairing = false, string? route = null)
     {
         var computer = services.GetRequiredService<BoardComputer>();
         computer.UseDemoData();
@@ -119,7 +134,7 @@ internal static class WebUiDemo
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
         var app = builder.Build();
-        Map(app, computer, LoadDemo(), pairing);
+        Map(app, computer, LoadDemo(), pairing, route);
         app.StartAsync().GetAwaiter().GetResult();
         return app;
     }
@@ -128,7 +143,7 @@ internal static class WebUiDemo
     internal static int Serve(IServiceProvider services, int minutes)
     {
         var app = Start(services);
-        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive#now");
+        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackle#now");
         Console.Out.Flush();
         Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
         app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
@@ -145,9 +160,9 @@ internal static class WebUiDemo
         }
         Directory.CreateDirectory(dir);
         var failed = 0;
-        foreach (var group in Shots.GroupBy(shot => shot.Pairing))
+        foreach (var group in Shots.GroupBy(shot => (shot.Pairing, shot.Route)))
         {
-            var app = Start(services, group.Key);
+            var app = Start(services, group.Key.Pairing, group.Key.Route);
             try
             {
                 var origin = app.Urls.First().TrimEnd('/');
@@ -155,7 +170,7 @@ internal static class WebUiDemo
                 {
                     var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
                     File.Delete(file);
-                    Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}", file);
+                    Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}&scenario={Uri.EscapeDataString(shot.Scenario ?? "")}", file);
                     var ok = File.Exists(file) && CropToPhone(file);
                     if (!ok) failed++;
                     Console.WriteLine(ok ? file : $"FAILED {shot.Name}");

@@ -52,25 +52,52 @@ public sealed class MarketService
     public async Task<(List<MarketOrder> Orders, int TotalPages, bool Truncated)> GetAllOrdersForTypeAsync(
         long regionId, long typeId, int maxPages = 5, CancellationToken ct = default, bool keepPartial = false)
     {
+        var book = await GetOrderBookAsync(regionId, typeId, maxPages, ct, keepPartial);
+        return (book.Orders, book.TotalPages, book.Partial);
+    }
+
+    internal sealed record OrderBook(List<MarketOrder> Orders, int TotalPages, bool Partial,
+        DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil);
+
+    internal async Task<OrderBook> GetOrderBookAsync(
+        long regionId, long typeId, int maxPages, CancellationToken ct, bool keepPartial = true)
+    {
         var first = await GetOrdersPageAsync(regionId, "all", typeId, 1, ct);
-        if (first.Data is not { } initial) return ([], 0, false);
+        if (first.Data is not { } initial) return new([], 0, false, null, null);
         var orders = new List<MarketOrder>(initial);
+        var observed = first.ModifiedAt ?? first.ObservedAt;
+        var freshUntil = BookExpiry(first);
+        var partial = first.TotalPages > maxPages;
         var lastPage = Math.Min(first.TotalPages, maxPages);
         for (var page = 2; page <= lastPage; page++)
         {
             try
             {
                 var next = await GetOrdersPageAsync(regionId, "all", typeId, page, ct);
-                if (next.Data is null) return (orders, first.TotalPages, true);
+                if (next.Data is null || next.TotalPages != first.TotalPages
+                    || first.ModifiedAt is { } generation && next.ModifiedAt is { } modified && generation != modified)
+                {
+                    partial = true;
+                    break;
+                }
                 orders.AddRange(next.Data);
+                if (BookExpiry(next) is { } expiry && (freshUntil is null || expiry < freshUntil))
+                    freshUntil = expiry;
+                if ((next.ModifiedAt ?? next.ObservedAt) is { } at && (observed is null || at < observed))
+                    observed = at;
             }
             catch (EsiApiException) when (keepPartial)
             {
-                return (orders, first.TotalPages, true);
+                partial = true;
+                break;
             }
         }
-        return (orders, first.TotalPages, first.TotalPages > maxPages);
+        var unique = orders.DistinctBy(o => o.OrderId).ToList();
+        return new(unique, first.TotalPages, partial || unique.Count != orders.Count, observed, freshUntil);
     }
+
+    private static DateTimeOffset? BookExpiry(EsiPage<List<MarketOrder>> page)
+        => page.FreshUntil ?? page.ExpiresAt ?? page.ObservedAt?.AddMinutes(5);
 
     public Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
         => _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);

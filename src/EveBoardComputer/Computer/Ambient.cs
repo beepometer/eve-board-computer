@@ -10,7 +10,7 @@ namespace EveBoardComputer.Computer;
 /// Alerts beyond the speakers, all outside the game client:
 /// <list type="bullet">
 /// <item>Ducking: EVE's own audio is turned down (through Windows' per-app volume) while the computer speaks, then restored.</item>
-/// <item>Away push: urgent alerts go to the pilot's phone (ntfy topic or Discord webhook URL they chose) when the PC has been idle.</item>
+/// <item>Away push: notifications go to the pilot's ntfy topic when the PC has been idle.</item>
 /// <item>Philips Hue: lights flash on urgent alerts (local bridge API, paired by the pilot).</item>
 /// </list>
 /// </summary>
@@ -212,37 +212,31 @@ public sealed class Ambient
     // ---- phone push ----
 
     internal static bool IsPushUrl(string url)
-        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0;
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0
+            && System.Text.RegularExpressions.Regex.IsMatch(uri.AbsolutePath, @"^/[a-zA-Z0-9_-]{1,64}$");
 
-    /// <summary>Send a notification to the pilot's ntfy topic or Discord webhook.</summary>
-    public async Task<bool> PushAsync(string url, string title, string text, bool urgent, CancellationToken ct)
+    internal static bool IsAway() => Idle() >= TimeSpan.FromMinutes(5);
+
+    /// <summary>Publish to an ntfy topic.</summary>
+    public async Task<bool> PushAsync(string url, string title, string text, bool urgent, CancellationToken ct, string? link = null)
     {
-        if (!IsPushUrl(url))
-            return false;
+        if (!IsPushUrl(url)) return false;
         var uri = new Uri(url);
         try
         {
-            HttpResponseMessage response;
-            if (uri.Host.EndsWith("discord.com", StringComparison.OrdinalIgnoreCase) && uri.AbsolutePath.Contains("/webhooks/"))
-                response = await _http.PostAsJsonAsync(uri, new { content = $"**{title}** {text}", allowed_mentions = new { parse = Array.Empty<string>() } }, ct);
-            else
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(text, Encoding.UTF8) };
-                request.Headers.Add("Title", title);
-                request.Headers.Add("Priority", urgent ? "high" : "default");
-                request.Headers.Add("Tags", urgent ? "warning" : "rocket");
-                response = await _http.SendAsync(request, ct);
-            }
-            using (response)
-            {
-                if (!response.IsSuccessStatusCode)
-                    _logger.LogInformation("Push to {Host} failed: {Status}", uri.Host, (int)response.StatusCode);
-                return response.IsSuccessStatusCode;
-            }
+            using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new StringContent(text, Encoding.UTF8) };
+            request.Headers.Add("Title", title);
+            request.Headers.Add("Priority", urgent ? "high" : "default");
+            if (link is not null) request.Headers.Add("Click", link);
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+                _logger.LogInformation("Push to {Host} failed: {Status}", uri.Host, (int)response.StatusCode);
+            return response.IsSuccessStatusCode;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            _logger.LogInformation("Push failed: {Message}", ex.Message);
+            _logger.LogInformation("Push to {Host} failed: {Error}", uri.Host, ex.GetType().Name);
             return false;
         }
     }

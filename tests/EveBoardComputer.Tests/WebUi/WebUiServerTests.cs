@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text.Json;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Builder;
@@ -109,6 +110,53 @@ public sealed class WebUiServerTests : IDisposable
             page.EnsureSuccessStatusCode();
             return page.Content.Headers.ContentType?.MediaType;
         }
+    }
+
+    [Fact]
+    public async Task PilotSwitchRejectsStaleRequestsAndHidesThePreviousPilotsRouteAndHistory()
+    {
+        using var services = CreateServices();
+        var computer = services.GetRequiredService<BoardComputer>();
+        var pilot = services.GetRequiredService<PilotTracker>();
+        var route = services.GetRequiredService<IBoardComputerView>();
+        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        app.MapPhoneEndpoints(computer);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
+        pilot.SetWho(new StoredCharacter(101, "First", "", [], DateTimeOffset.UtcNow));
+        await route.RouteAsync(new RouteRequest(0, DestinationName: "First destination"), stop.Token, 101);
+        var alerts = services.GetRequiredService<AlertBus>();
+        alerts.Raise(1, "intel", "First report");
+        var now = DateTime.UtcNow;
+        var due = now.AddHours(1);
+        var deadline = Assert.IsType<Alert>(alerts.Raise(1, "skills", "Training ends", delivery:
+            new("first:training", 1, "Training ends", 101, "First", null, now, due, due, AwayAlerts.Deadlines, Deadline: due)));
+        var eventUrl = $"/api/event/{deadline.Id:N}";
+        using (var intel = JsonDocument.Parse(await client.GetStringAsync("/api/intel?characterId=101", stop.Token)))
+        {
+            Assert.Equal(101, intel.RootElement.GetProperty("CharacterId").GetInt64());
+            Assert.Equal("unavailable", intel.RootElement.GetProperty("Route").GetProperty("State").GetString());
+        }
+        Assert.Contains("First report", await client.GetStringAsync("/api/history?characterId=101", stop.Token));
+
+        pilot.SetWho(new StoredCharacter(202, "Second", "", [], DateTimeOffset.UtcNow));
+        foreach (var page in new[] { "status", "intel", "inbox", "history" })
+        {
+            using var stale = await client.GetAsync($"/api/{page}?characterId=101", stop.Token);
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        }
+        using var current = JsonDocument.Parse(await client.GetStringAsync("/api/intel?characterId=202", stop.Token));
+        Assert.Equal(202, current.RootElement.GetProperty("CharacterId").GetInt64());
+        Assert.Equal(JsonValueKind.Null, current.RootElement.GetProperty("Route").ValueKind);
+        Assert.Equal("[]", await client.GetStringAsync("/api/history?characterId=202", stop.Token));
+
+        using var linked = JsonDocument.Parse(await client.GetStringAsync(eventUrl, stop.Token));
+        Assert.Equal(101, linked.RootElement.GetProperty("CharacterId").GetInt64());
+        Assert.Equal(deadline.Id, linked.RootElement.GetProperty("Id").GetGuid());
     }
 
     private ServiceProvider CreateServices()
