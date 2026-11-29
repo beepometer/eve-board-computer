@@ -52,6 +52,17 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
         return this;
     }
 
+    /// <summary>Queue a 200 OK JSON response carrying ESI's rate-limit headers.</summary>
+    public MockHttpMessageHandler QueueWithRateLimit<T>(T body, string group, int remaining, string limit)
+    {
+        QueueResponse(HttpStatusCode.OK, body);
+        var response = _responses.Last();
+        response.Headers.TryAddWithoutValidation("X-Ratelimit-Group", group);
+        response.Headers.TryAddWithoutValidation("X-Ratelimit-Remaining", remaining.ToString());
+        response.Headers.TryAddWithoutValidation("X-Ratelimit-Limit", limit);
+        return this;
+    }
+
     /// <summary>Queue a 200 OK response with a JSON body.</summary>
     public MockHttpMessageHandler QueueJsonResponse<T>(T body, string? etag = null, TimeSpan? expiresIn = null, int? pages = null)
         => QueueResponse(HttpStatusCode.OK, body, etag, expiresIn, pages);

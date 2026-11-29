@@ -41,7 +41,53 @@ public sealed partial class BoardComputer
                 first = false;
                 round++;
             }
+            if (_config.Enabled)
+                await CheckEsiChangelogAsync(stop);
             await Task.Delay(TimeSpan.FromMinutes(5), stop);
+        }
+    }
+
+    private DateTime _changelogChecked = DateTime.MinValue;
+
+    /// <summary>
+    /// Once a day: has CCP published breaking ESI changes since the date this build pins?
+    /// Logged (not spoken) so a broken tool can be traced to its cause quickly.
+    /// </summary>
+    private async Task CheckEsiChangelogAsync(CancellationToken stop)
+    {
+        if (DateTime.UtcNow - _changelogChecked < TimeSpan.FromHours(24)) return;
+        _changelogChecked = DateTime.UtcNow;
+        try
+        {
+            var log = await _me.Client.GetAsync<JsonElement>("/meta/changelog", stop);
+            if (log.ValueKind != JsonValueKind.Object || !log.TryGetProperty("changelog", out var days)) return;
+            var pinned = _me.Client.CompatibilityDate;
+            var marker = Path.Combine(_options.Folder, "esi-changelog-seen.txt");
+            var seen = File.Exists(marker) ? File.ReadAllText(marker).Trim() : pinned;
+            var newest = seen;
+            var breaking = new List<string>();
+            foreach (var day in days.EnumerateObject().Where(d => string.CompareOrdinal(d.Name, seen) > 0))
+            {
+                if (string.CompareOrdinal(day.Name, newest) > 0) newest = day.Name;
+                foreach (var e in day.Value.EnumerateArray())
+                    if (e.TryGetProperty("is_breaking", out var b) && b.ValueKind == JsonValueKind.True
+                        && e.TryGetProperty("compatibility_date", out var cd) && string.CompareOrdinal(cd.GetString(), pinned) > 0)
+                        breaking.Add($"{e.GetProperty("method").GetString()} {e.GetProperty("path").GetString()}");
+            }
+            if (breaking.Count > 0)
+            {
+                _logger.LogWarning("ESI published breaking changes after our pinned date {Pinned}: {Routes}", pinned, string.Join("; ", breaking.Take(20)));
+                Raise(0, "system", $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
+            }
+            if (newest != seen)
+            {
+                Directory.CreateDirectory(_options.Folder);
+                File.WriteAllText(marker, newest);
+            }
+        }
+        catch (Exception ex) when (ex is EsiApiException or HttpRequestException or IOException or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            _logger.LogDebug(ex, "ESI changelog check failed");
         }
     }
 

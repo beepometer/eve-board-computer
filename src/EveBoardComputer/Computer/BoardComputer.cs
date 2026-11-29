@@ -173,6 +173,12 @@ public sealed partial class BoardComputer : BackgroundService
         combat_alerts = _config.CombatAlerts,
         watchers = _config.Watchers,
         alert_log = AlertLogPath,
+        esi = new
+        {
+            compatibility_date = _me.Client.CompatibilityDate,
+            budgets = _me.Client.Budgets.Select(b => $"{b.Group}: {b.Remaining}/{b.Limit} per {b.Window}").ToList(),
+            unhealthy_routes = _me.Client.UnhealthyRoutes
+        },
         last_alerts = Recent(5)
     };
 

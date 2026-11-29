@@ -32,6 +32,9 @@ public sealed class EsiClientOptions
     /// <summary>Per-request HTTP timeout in seconds.</summary>
     public int TimeoutSeconds { get; set; } = 30;
 
+    /// <summary>Check CCP's per-route health (/meta/status) and fail fast on routes reported down.</summary>
+    public bool CheckRouteHealth { get; set; } = true;
+
     /// <summary>Upper bound on memory used by the response cache, in bytes.</summary>
     public long MaxCacheSizeBytes { get; set; } = 32 * 1024 * 1024;
 }

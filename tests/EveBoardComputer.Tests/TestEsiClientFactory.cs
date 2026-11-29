@@ -16,7 +16,8 @@ public static class TestEsiClientFactory
         {
             BaseUrl = "https://esi.evetech.net",
             UserAgent = "eve-mcp-server-tests/1.0.0",
-            Datasource = "tranquility"
+            Datasource = "tranquility",
+            CheckRouteHealth = false // tests queue exact responses
         };
         var logger = NullLogger<EsiClient>.Instance;
         var client = new EsiClient(httpClient, options, logger);

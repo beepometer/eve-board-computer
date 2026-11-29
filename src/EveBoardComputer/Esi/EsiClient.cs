@@ -12,7 +12,7 @@ namespace EveBoardComputer.Esi;
 /// and bounded 429 retries. Only 404 maps to a null result; other 4xx,
 /// 5xx, and exhausted retries surface as <see cref="EsiApiException"/>.
 /// </summary>
-public sealed class EsiClient : IDisposable
+public sealed partial class EsiClient : IDisposable
 {
     private const int MaxRetries = 2;
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
@@ -29,6 +29,9 @@ public sealed class EsiClient : IDisposable
     private readonly object _errorLimitLock = new();
     private int _errorLimitRemaining = 100;
     private DateTimeOffset _errorLimitReset = DateTimeOffset.MinValue;
+
+    /// <summary>The ESI compatibility date this build pins.</summary>
+    public string CompatibilityDate => _options.CompatibilityDate;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -87,6 +90,7 @@ public sealed class EsiClient : IDisposable
 
         for (var attempt = 0; ; attempt++)
         {
+            await GuardAsync("GET", path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -102,7 +106,7 @@ public sealed class EsiClient : IDisposable
             using var response = await SendAsync(request, url, ct);
 
             TrackErrorLimits(response);
-            TrackRateLimits(response);
+            TrackRateLimits(response, url);
 
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
@@ -147,6 +151,7 @@ public sealed class EsiClient : IDisposable
 
         for (var attempt = 0; ; attempt++)
         {
+            await GuardAsync("POST", path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
@@ -158,7 +163,7 @@ public sealed class EsiClient : IDisposable
             using var response = await SendAsync(request, url, ct);
 
             TrackErrorLimits(response);
-            TrackRateLimits(response);
+            TrackRateLimits(response, url);
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
@@ -186,6 +191,7 @@ public sealed class EsiClient : IDisposable
         var url = AppendDatasource(path);
         for (var attempt = 0; ; attempt++)
         {
+            await GuardAsync(method.Method, path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
@@ -194,7 +200,7 @@ public sealed class EsiClient : IDisposable
 
             using var response = await SendAsync(request, url, ct);
             TrackErrorLimits(response);
-            TrackRateLimits(response);
+            TrackRateLimits(response, url);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 await DelayForRetryOrThrowAsync(response, url, attempt, ct);
@@ -328,18 +334,7 @@ public sealed class EsiClient : IDisposable
         }
     }
 
-    private void TrackRateLimits(HttpResponseMessage response)
-    {
-        if (response.Headers.TryGetValues("X-Ratelimit-Remaining", out var remainValues)
-            && int.TryParse(remainValues.FirstOrDefault(), out var remaining) && remaining < 10)
-        {
-            _logger.LogWarning("ESI rate limit low: {Remaining} tokens remaining for group {Group}",
-                remaining,
-                response.Headers.TryGetValues("X-Ratelimit-Group", out var groupValues)
-                    ? groupValues.FirstOrDefault()
-                    : "unknown");
-        }
-    }
+    private void TrackRateLimits(HttpResponseMessage response, string url) => LearnBudget(response, url);
 
     private static int? ReadPages(HttpResponseMessage response)
         => response.Headers.TryGetValues("X-Pages", out var values)
