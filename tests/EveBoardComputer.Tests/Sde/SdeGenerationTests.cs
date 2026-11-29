@@ -121,7 +121,54 @@ public sealed class SdeGenerationTests : IDisposable
         Assert.Equal(200, matching.TypeAttributes[587][263]);
     }
 
-    internal static void WriteArchive(string path, int build)
+    [Fact]
+    public async Task ConcurrentColdDogmaBuildersPublishAReadableCache()
+    {
+        var sde = Service();
+        WriteArchive(sde.ZipPath, 1);
+        var core = await sde.GetAsync();
+        using var barrier = new Barrier(2);
+        DogmaService Builder() => new(sde, new OnDogmaBuild(() =>
+        {
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException("The other cold builder did not start.");
+        }));
+        var first = Builder();
+        var second = Builder();
+        var built = await Task.WhenAll(Task.Run(() => first.GetAsync(core, default)), Task.Run(() => second.GetAsync(core, default)));
+        Assert.All(built, dogma => Assert.Equal(100, dogma.TypeAttributes[587][263]));
+        Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+
+        // Without the archive a successful read must come from the published cache.
+        File.Delete(sde.ZipPath);
+        var cached = await new DogmaService(sde, NullLogger<DogmaService>.Instance).GetAsync(core, default);
+        Assert.Equal(core.Source, cached.Source);
+        Assert.Equal(100, cached.TypeAttributes[587][263]);
+    }
+
+    [Fact]
+    public async Task FailedDogmaCachePublishDoesNotDiscardTheBuild()
+    {
+        var sde = Service();
+        WriteArchive(sde.ZipPath, 1);
+        var core = await sde.GetAsync();
+        var cache = Path.Combine(_folder, "sde-dogma.json.gz");
+        Directory.CreateDirectory(cache); // a directory at the destination prevents atomic replacement
+
+        var result = await new DogmaService(sde, NullLogger<DogmaService>.Instance).GetAsync(core, default);
+        Assert.Equal(core.Source, result.Source);
+        Assert.Equal(100, result.TypeAttributes[587][263]);
+        Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
+        Assert.True(Directory.Exists(cache));
+
+        Directory.Delete(cache);
+        _ = await new DogmaService(sde, NullLogger<DogmaService>.Instance).GetAsync(core, default);
+        File.Delete(sde.ZipPath);
+        var cached = await new DogmaService(sde, NullLogger<DogmaService>.Instance).GetAsync(core, default);
+        Assert.Equal(100, cached.TypeAttributes[587][263]);
+    }
+
+    private static void WriteArchive(string path, int build)
     {
         var next = path + ".next";
         using (var zip = ZipFile.Open(next, ZipArchiveMode.Create))
