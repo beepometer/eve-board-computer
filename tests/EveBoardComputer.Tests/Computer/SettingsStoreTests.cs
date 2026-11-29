@@ -1,5 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -24,6 +28,7 @@ public class SettingsStoreTests
     public void Update_ThatThrows_LeavesTheSettingsAsTheyWere()
     {
         using var store = new SettingsStore(null);
+        var before = store.Current;
         var changed = 0;
         store.Changed += () => changed++;
 
@@ -33,7 +38,7 @@ public class SettingsStoreTests
             throw new InvalidOperationException("half way");
         }));
 
-        Assert.True(store.Current.Voice);
+        Assert.Same(before, store.Current);
         Assert.Equal(0, changed);
     }
 
@@ -80,6 +85,9 @@ public class SettingsStoreTests
 
         Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "loud" } }, SettingsScope.Claude, strict: true));
         Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["weather"] = "off" } }, SettingsScope.Claude, strict: true));
+        Assert.Throws<ArgumentException>(() => store.Apply(
+            new JsonObject { ["_events"] = new JsonObject { ["market"] = "off", ["Market"] = "urgent" } },
+            SettingsScope.Claude, strict: true));
         Assert.Equal("silent", EventRule.ModeOf(store.Current.Events["market"]));
     }
 
@@ -179,53 +187,153 @@ public class SettingsStoreTests
 
     private static JsonObject ReadObject(string path) => JsonNode.Parse(File.ReadAllText(path))!.AsObject();
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DuplicateEventsAreReportedAndTheNextValidEditLoads(bool atStartup)
+    {
+        const string bad = """{"Radius":2,"Events":{"kill":{"Priority":2},"Kill":{"Priority":0}}}""";
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "computer.json");
+        try
+        {
+            File.WriteAllText(path, atStartup ? bad : """{"Radius":7}""");
+            var logger = new SettingsLogger();
+            using var store = new SettingsStore(path, logger);
+            var before = store.Current;
+            if (!atStartup)
+                File.WriteAllText(path, bad);
+            var problem = await logger.Problem.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("Duplicate event setting", problem.Message);
+            Assert.Equal(atStartup ? new ComputerConfig().Radius : 7, store.Current.Radius);
+            Assert.Same(before, store.Current);
+            Assert.Equal(bad, File.ReadAllText(path));
+
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.Changed += () => changed.TrySetResult();
+            File.WriteAllText(path, """{"Radius":9,"Events":{"kill":{"Priority":2}}}""");
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(9, store.Current.Radius);
+            Assert.Equal("urgent", EventRule.ModeOf(store.Current.Events["KILL"]));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
-    public void File_OldComputerJson_IsMigratedOnce_SecretsMoveToTheirOwnFile()
+    public void FailedPrivateWriteRollsBackPublicWriteAndRevocationCanBeRetried()
     {
         var dir = TempDir();
         var path = Path.Combine(dir, "computer.json");
-        var secret = Path.Combine(dir, SettingsStore.PrivateFileName);
         try
         {
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(path, """
-                {"Radius": 7, "PushUrl": "https://ntfy.sh/my-topic", "PushIdleMinutes": 3, "HueBridge": "192.168.1.20",
-                 "HueKey": "hue-app-key", "HueGroup": "2", "OptionalModules": true, "ApprovedModules": {"reader": "ABC123"}}
-                """);
+            using var store = new SettingsStore(path, watch: false);
+            var before = store.Update(c => { c.ApprovedModules["reader"] = "AA"; c.Radius = 4; });
+            var changed = 0;
+            store.Changed += () => changed++;
+            using (File.Open(store.PrivatePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.Throws<IOException>(() => store.Update(c => { c.ApprovedModules.Remove("reader"); c.Radius = 10; }));
 
-            using (var store = new SettingsStore(path, watch: false))
+            Assert.Same(before, store.Current);
+            Assert.Equal(0, changed);
+            using (var restarted = new SettingsStore(path, watch: false))
             {
-                Assert.Equal(secret, store.PrivatePath);
-                Assert.Equal("https://ntfy.sh/my-topic", store.Current.PushUrl);
-                Assert.Equal("192.168.1.20", store.Current.HueBridge);
-                Assert.Equal("hue-app-key", store.Current.HueKey);
-                Assert.Equal("ABC123", store.Current.ApprovedModules["READER"]);
-                Assert.Equal(7, store.Current.Radius);
+                Assert.Equal(4, restarted.Current.Radius);
+                Assert.Equal("AA", restarted.Current.ApprovedModules["reader"]);
             }
 
-            var main = ReadObject(path);
-            foreach (var key in SettingsStore.PrivateKeys)
-                Assert.False(main.ContainsKey(key), $"{key} is still in computer.json");
-            Assert.Equal(7, (int)main["Radius"]!);
-            Assert.Equal(3, (int)main["PushIdleMinutes"]!); // not a secret: stays
-            Assert.Equal("2", (string)main["HueGroup"]!);
-            var moved = ReadObject(secret);
-            Assert.Equal("https://ntfy.sh/my-topic", (string)moved["PushUrl"]!);
-            Assert.Equal("hue-app-key", (string)moved["HueKey"]!);
-            Assert.Equal("ABC123", (string)moved["ApprovedModules"]!["reader"]!);
-
-            var mainText = File.ReadAllText(path);
-            using (var again = new SettingsStore(path, watch: false))
-            {
-                Assert.Equal("https://ntfy.sh/my-topic", again.Current.PushUrl);
-                Assert.Equal("ABC123", again.Current.ApprovedModules["reader"]);
-            }
-            Assert.Equal(mainText, File.ReadAllText(path)); // nothing left to migrate: not rewritten
-            Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+            store.Update(c => { c.ApprovedModules.Remove("reader"); c.Radius = 10; });
+            Assert.Equal(1, changed);
+            using var after = new SettingsStore(path, watch: false);
+            Assert.Empty(after.Current.ApprovedModules);
+            Assert.Equal(10, after.Current.Radius);
         }
-        finally
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StartupRecoversAnInterruptedTwoFileSave(bool privateWriteFinished)
+    {
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "computer.json");
+        var secretPath = Path.Combine(dir, SettingsStore.PrivateFileName);
+        var journalPath = path + ".pending";
+        const string oldPublic = """{"Radius":4}""";
+        const string oldPrivate = """{"ApprovedModules":{"reader":"AA"}}""";
+        const string newPrivate = """{"ApprovedModules":{}}""";
+        try
         {
-            try { Directory.Delete(dir, true); } catch (IOException) { }
+            File.WriteAllText(path, """{"Radius":10}""");
+            File.WriteAllText(secretPath, privateWriteFinished ? newPrivate : oldPrivate);
+            File.WriteAllText(journalPath, JsonSerializer.Serialize(new
+            {
+                PreviousPublic = oldPublic,
+                PrivateHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(newPrivate)))
+            }));
+
+            using var restarted = new SettingsStore(path, watch: false);
+
+            Assert.Equal(privateWriteFinished ? 10 : 4, restarted.Current.Radius);
+            Assert.Equal(!privateWriteFinished, restarted.Current.ApprovedModules.ContainsKey("reader"));
+            Assert.False(File.Exists(journalPath));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task ReloadCannotPublishAnOlderRadiusAfterAnUpdate()
+    {
+        var dir = TempDir();
+        var path = Path.Combine(dir, "computer.json");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var store = new SettingsStore(path, watch: false);
+            store.Update(c => c.Radius = 5);
+            File.WriteAllText(path, """{"Radius":2}""");
+            var timeout = TimeSpan.FromSeconds(10);
+            var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var updateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var resume = new ManualResetEventSlim();
+            var reload = Task.Run(() => store.Reload(() =>
+            {
+                read.SetResult();
+                Assert.True(resume.Wait(timeout));
+            }));
+            await read.Task.WaitAsync(timeout);
+            var update = Task.Run(() =>
+            {
+                updateStarted.SetResult();
+                store.Update(c => c.Radius = 10);
+            });
+            try
+            {
+                await updateStarted.Task.WaitAsync(timeout);
+                Assert.NotSame(update, await Task.WhenAny(update, Task.Delay(250)));
+            }
+            finally { resume.Set(); }
+            await Task.WhenAll(reload, update).WaitAsync(timeout);
+
+            store.Update(c => c.Character = "Pilot");
+            Assert.Equal(10, store.Current.Radius);
+            using var restarted = new SettingsStore(path, watch: false);
+            Assert.Equal(10, restarted.Current.Radius);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class SettingsLogger : ILogger
+    {
+        public TaskCompletionSource<Exception> Problem { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null) Problem.TrySetResult(exception);
         }
     }
 
@@ -252,59 +360,23 @@ public class SettingsStoreTests
     }
 
     [Fact]
-    public void File_PrivateFileWins_OverEmptyLeftoversInComputerJson()
+    public void File_OnlyThePrivateFileCanGrantModuleApproval()
     {
         var dir = TempDir();
         var path = Path.Combine(dir, "computer.json");
         try
         {
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, SettingsStore.PrivateFileName), """{"HueKey": "kept", "ApprovedModules": {"reader": "AA"}}""");
-            // An older version wrote every property, empty ones too
-            File.WriteAllText(path, """{"Radius": 6, "HueKey": null, "PushUrl": "", "ApprovedModules": {}}""");
+            File.WriteAllText(path, """{"Radius":6,"ApprovedModules":{"untrusted":"AA"}}""");
+            File.WriteAllText(Path.Combine(dir, SettingsStore.PrivateFileName), """{"ApprovedModules":{"reader":"BB"}}""");
 
             using var store = new SettingsStore(path, watch: false);
 
-            Assert.Equal("kept", store.Current.HueKey);
-            Assert.Equal("AA", store.Current.ApprovedModules["reader"]);
-            Assert.Null(store.Current.PushUrl);
-            Assert.False(ReadObject(path).ContainsKey("HueKey"));
-            Assert.False(ReadObject(path).ContainsKey("ApprovedModules"));
+            Assert.Equal(6, store.Current.Radius);
+            Assert.Equal("BB", store.Current.ApprovedModules["reader"]);
+            Assert.False(store.Current.ApprovedModules.ContainsKey("untrusted"));
         }
-        finally
-        {
-            try { Directory.Delete(dir, true); } catch (IOException) { }
-        }
-    }
-
-    [Fact]
-    public void File_HandEditOfASecretInComputerJson_AppliesAndMoves()
-    {
-        var dir = TempDir();
-        var path = Path.Combine(dir, "computer.json");
-        try
-        {
-            using var store = new SettingsStore(path, watch: false);
-            store.Update(c => c.HueKey = "old");
-            var changed = 0;
-            store.Changed += () => changed++;
-
-            File.WriteAllText(path, """{"Radius": 9, "HueKey": "new"}""");
-            store.Reload();
-
-            Assert.Equal(1, changed);
-            Assert.Equal("new", store.Current.HueKey);
-            Assert.Equal(9, store.Current.Radius);
-            Assert.False(ReadObject(path).ContainsKey("HueKey"));
-            Assert.Equal("new", (string)ReadObject(Path.Combine(dir, SettingsStore.PrivateFileName))["HueKey"]!);
-
-            store.Reload(); // its own writes: nothing to do
-            Assert.Equal(1, changed);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, true); } catch (IOException) { }
-        }
+        finally { Directory.Delete(dir, true); }
     }
 
     [Fact]

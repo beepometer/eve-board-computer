@@ -143,6 +143,14 @@ internal sealed class MainWindow : Form
         finally { _selfChange = false; }
     }
 
+    private void SetModuleApproval(Action<ComputerConfig> change, string? success = null)
+    {
+        try { Set(change); }
+        catch (IOException ex) { Toast(ex.Message); return; }
+        ShowPage("Data");
+        if (success is not null) Toast(success);
+    }
+
     private IReadOnlyList<StoredCharacter> Characters() => _computer.IsDemo
         ? [new StoredCharacter(1, "Demo Pilot", "", Enumerable.Range(0, 75).Select(i => $"scope{i}").ToList(), DateTimeOffset.UtcNow)]
         : _sso.Characters;
@@ -627,8 +635,8 @@ internal sealed class MainWindow : Form
             var running = _computer.Modules.Any(m => m.Path == f.Path);
             page.Controls.Add(Row(Theme.Label($"{f.Name}: {(running ? "running" : approved ? "approved (restart to load)" : "not approved")} · SHA-256 {f.Sha256[..12]}…", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
                 approved
-                    ? Action("Revoke", () => { Set(x => x.ApprovedModules.Remove(f.Name)); ShowPage("Data"); })
-                    : Action("Approve", () => { Set(x => x.ApprovedModules[f.Name] = f.Sha256); Toast("Approved. Restart the app to load it."); ShowPage("Data"); })));
+                    ? Action("Revoke", () => SetModuleApproval(x => x.ApprovedModules.Remove(f.Name)))
+                    : Action("Approve", () => SetModuleApproval(x => x.ApprovedModules[f.Name] = f.Sha256, "Approved. Restart to load."))));
         }
         page.Controls.Add(P("Optional modules are not part of releases: built from source and copied to modules\\<Name>\\ in the data folder, then approved here. They run with your rights; grey-area modules are your own risk under CCP's rules.").Also(l => l.Margin = new Padding(0, 0, 0, 10)));
         page.Controls.Add(Toggle("Danger baseline from CCP's monthly economic report (about 70 MB once a month, about 2 MB kept)", _computer.Config.DangerBaseline, v => Set(x => x.DangerBaseline = v)));
