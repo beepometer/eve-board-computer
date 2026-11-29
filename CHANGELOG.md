@@ -9,7 +9,8 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Live kills nearby (zKillboard R2Z2), intel channel watching with system-name detection, tackle warnings from the combat log, jump reports with real player-kill activity.
 - Watchers: skill queue, industry jobs, important notifications, undercut market orders, planetary extractors.
 - Hourly history snapshots (wallet, assets, SP, location) and a persistent wallet journal.
-- Tray menu for every switch; start with Windows; one active instance shared with Claude.
+- Board computer window (dark theme, high-DPI): live status and recent alerts, and pages for alerts, voice, characters, Claude setup and data. Opens on first run; launching the app again brings it up.
+- Dark tray menu with quick switches; start with Windows; one active instance shared with Claude.
 - First-run download of CCP's static data and the wormhole statics table.
 
 ### MCP server (108 tools, 7 prompts)
