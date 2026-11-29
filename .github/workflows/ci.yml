@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    # Windows-only app (WinForms tray, System.Speech, DPAPI)
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
@@ -23,21 +24,22 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore EveBoardComputer.sln
 
       - name: Check for vulnerable packages
+        shell: pwsh
         run: |
-          dotnet list package --vulnerable --include-transitive | tee vulnerable.txt
-          if grep -q 'has the following vulnerable packages' vulnerable.txt; then
-            echo "::error::Vulnerable NuGet packages detected"
-            exit 1
-          fi
+          dotnet list EveBoardComputer.sln package --vulnerable --include-transitive | Tee-Object vulnerable.txt
+          if (Select-String -Path vulnerable.txt -Pattern 'has the following vulnerable packages' -Quiet) {
+            Write-Error "Vulnerable NuGet packages detected"; exit 1
+          }
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        run: dotnet build EveBoardComputer.sln --no-restore --configuration Release
 
+      # Tests needing CCP's static data skip without EVEBC_SDE_ZIP
       - name: Test
-        run: dotnet test --no-build --configuration Release --verbosity normal --collect:"XPlat Code Coverage" --results-directory TestResults
+        run: dotnet test EveBoardComputer.sln --no-build --configuration Release --verbosity normal --collect:"XPlat Code Coverage" --results-directory TestResults
 
       - name: Upload coverage
         if: always()

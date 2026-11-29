@@ -1,0 +1,26 @@
+# Third-party notices
+
+EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downloads or uses the following.
+
+## Code
+
+- **pfh59/eve-mcp-server** — MIT, Copyright (c) 2026 pfh59. The original public ESI MCP tool layer this project started from.
+- **ModelContextProtocol C# SDK**, **Microsoft.Extensions.\***, **System.Speech**, **System.Security.Cryptography.ProtectedData** — MIT, Microsoft / .NET Foundation.
+
+## Data downloaded at runtime
+
+- **EVE Online static data export (SDE), ESI and SSO** — CCP hf. Used under CCP's developer terms; not redistributed with this software.
+- **Wormhole statics table** (`system_static.csv`) — from [Pathfinder](https://github.com/exodus4d/pathfinder), MIT, Copyright (c) 2017 Mark Friedrich. Its license is saved next to the file (`PATHFINDER-LICENSE.txt`).
+- **Killmails and pilot statistics** — [zKillboard](https://zkillboard.com).
+- **Thera / Turnur connections** — [EVE-Scout](https://www.eve-scout.com).
+- **Market aggregates** — [Fuzzwork](https://market.fuzzwork.co.uk).
+- **Wiki text** — [EVE University wiki](https://wiki.eveuniversity.org), CC BY-SA 4.0.
+
+## Optional natural voice (user-initiated download)
+
+- **Piper** text-to-speech engine — [rhasspy/piper](https://github.com/rhasspy/piper), MIT, including espeak-ng data (GPL-3.0, used as a separate program).
+- **Voice models** (`en_GB-jenny_dioco-medium`, `en_GB-alan-medium`, `en_US-amy-medium`, `en_US-lessac-medium`) — from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices); each voice has its own dataset license, listed in its model card there. Downloads are verified against pinned SHA-256 hashes.
+
+## Trademarks
+
+EVE Online and the EVE logo are the registered trademarks of CCP hf. This is a fan-made tool, not affiliated with or endorsed by CCP hf.

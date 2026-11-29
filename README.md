@@ -1,185 +1,111 @@
-# EVE MCP Server
+<p align="center"><img src="src/EveBoardComputer/Assets/app-256.png" width="96" alt="EVE Board Computer"></p>
 
-[![CI](https://github.com/pfh59/eve-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/pfh59/eve-mcp-server/actions/workflows/ci.yml)
+<h1 align="center">EVE Board Computer</h1>
 
-A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for [EVE Online's ESI API](https://esi.evetech.net/ui/), built in C# with .NET 10.
+<p align="center"><b>A ship's computer for EVE Online.</b> Spoken intel, live kill and tackle alerts, a fitting simulator, skill and money planning — and an MCP server so Claude can be your strategist.</p>
 
-This server exposes **52 MCP tools** covering the public ESI endpoints, enabling AI assistants (Claude, Copilot, etc.) to query EVE Online data — regions, market orders, killmails, sovereignty, industry, and more.
+<p align="center"><i>Fan-made, unofficial. Not affiliated with or endorsed by CCP Games.</i></p>
 
-## Features
+---
 
-- **52 MCP tools** across 6 domains, all prefixed `eve_` (e.g. `eve_get_market_orders`)
-- **ESI best practices**: identifying User-Agent, `X-Compatibility-Date` versioning, Expires + ETag caching (If-None-Match/304), error limit throttling, bounded 429 retry with Retry-After
-- **Clean architecture**: Esi → Models → Services → Tools
-- **Stdio transport** for seamless integration with MCP-compatible clients
+## What it does
 
-## Tool Domains
+**The board computer** runs in your notification area and talks to you while you play:
 
-| Domain | Tools | Examples |
-|--------|-------|---------|
-| **Universe** | 21 | Regions, constellations, solar systems, stars, stations, stargates, planets, moons, types, groups, categories, factions, races, bloodlines, ancestries, system jumps/kills |
-| **Market** | 6 | Prices, orders by region/type, history, market groups, types in region |
-| **Character** | 6 | Character/corporation/alliance public info, affiliations |
-| **Search** | 2 | Name → ID resolution, ID → name resolution |
-| **Gameplay** | 7 | Server status, killmails, wars, war killmails, incursions, insurance |
-| **Infrastructure** | 10 | Routes, industry facilities/systems, sovereignty map/structures, dogma attributes/effects, loyalty store offers |
+- 🔊 **Spoken alerts** with soft chimes — Windows voices, or optional natural offline voices (Piper)
+- ☠️ **Kills near you, live** (zKillboard stream): gate camps, your own losses, kills within N jumps
+- 📡 **Intel channels**: reads your intel chat as it is written, spots system names, tells you how many jumps away (*"Intel. Tama, two jumps out."*)
+- ⚠️ **Tackle warnings** from your combat log (*"Warning. Warp scramble attempt from …"*)
+- 🌌 **Jump reports**: security and real player-kill activity of every system you enter
+- ⏰ **Watchers**: skill queue running out, industry jobs done, wars and attacks, undercut market orders, planetary extractors expiring
+- 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
 
-## Project Structure
+**With Claude** (Claude Code or Claude Desktop, via MCP) you get 108 tools and 7 ready-made prompts, including:
+
+- **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes — checked against the game client
+- **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
+- **Your character**: overview, ships and fits (EFT), assets with values, wallet and trading P&L, orders (undercut check), industry, PI, killmails, notifications
+- **Intel**: threat score for a pasted Local list (zKillboard history, alts, red list), d-scan analysis, route danger, hottest systems, faction warfare status
+- **Money**: price checks and appraisals by name, hub comparison, hauling planner, LP store ISK/LP, ore and reprocessing values, build cost and profit
+- **Travel**: multi-stop routes, Thera/Turnur shortcuts (EVE-Scout), wormhole classes and statics
+- **Missions**: usable agents nearby by standing, mission intel, epic arcs
+- **In-game actions** through CCP's API: set autopilot destination, open market/info windows, save fits, send mail, set contacts, fleet invites
+- **Knowledge**: EVE news and patch notes, static-data changes per patch, EVE University wiki
+
+It never plays the game for you: no input automation, no reading the game's memory or screen.
+
+## Quick start
+
+1. Download `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and unzip it anywhere.
+2. Run `eve-board-computer.exe`. A radar icon appears in the notification area.
+   *Windows SmartScreen may warn about an unsigned app: "More info" → "Run anyway".*
+3. On first start it downloads EVE's static data (about 100 MB).
+4. Right-click the icon → **Characters → Log in a character…** and approve in your browser.
+5. Optional: **Start with Windows**, and **Voice → Voice engine** for a natural voice.
+
+### Use it with Claude
+
+Right-click the icon → **Connect to Claude…** copies the command for Claude Code:
 
 ```
-eve-mcp-server/
-├── Esi/
-│   ├── EsiClient.cs           # Central HTTP client (caching, rate limits, retries)
-│   ├── EsiClientOptions.cs    # ESI configuration (base URL, User-Agent, datasource, ...)
-│   └── EsiApiException.cs     # Typed error surfaced to tools for 4xx/5xx/rate limits
-├── Models/
-│   ├── UniverseModels.cs      # Region, Constellation, SolarSystem, EveType, etc.
-│   ├── MarketModels.cs        # MarketOrder, MarketPrice, MarketHistory, etc.
-│   ├── CharacterModels.cs     # CharacterPublicInfo, CorporationPublicInfo, etc.
-│   ├── SearchModels.cs        # UniverseIdsResult, UniverseName
-│   ├── GameplayModels.cs      # ServerStatus, Killmail, War, Incursion
-│   └── InfrastructureModels.cs # IndustryFacility, SovereigntyMap, DogmaAttribute, etc.
-├── Services/
-│   ├── UniverseService.cs
-│   ├── MarketService.cs
-│   ├── CharacterService.cs
-│   ├── SearchService.cs
-│   ├── GameplayService.cs
-│   └── InfrastructureService.cs
-├── Tools/
-│   ├── ToolRunner.cs          # Shared serialization / error-mapping wrapper
-│   ├── UniverseTools.cs
-│   ├── MarketTools.cs
-│   ├── CharacterTools.cs
-│   ├── SearchTools.cs
-│   ├── GameplayTools.cs
-│   └── InfrastructureTools.cs
-└── Program.cs                 # Host setup, DI, MCP server bootstrap
+claude mcp add eve-board-computer -s user -- "C:\path\to\eve-board-computer.exe"
 ```
 
-## Prerequisites
-
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or later
-
-## Build & Run
-
-```bash
-dotnet build
-dotnet run --project eve-mcp-server
-```
-
-## Docker
-
-Images are published to GHCR for every release and every push to `main`:
-
-| Tag | Meaning |
-|-----|---------|
-| `latest`, `X.Y.Z`, `X.Y` | Latest / specific release (from `v*` tags) |
-| `dev` | Current build of `main` (unstable) |
-
-```bash
-docker run -i --rm ghcr.io/pfh59/eve-mcp-server:latest
-```
-
-The `-i` flag is required: the MCP stdio transport needs stdin to stay open.
-
-MCP client configuration:
+For **Claude Desktop**, add to `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "eve-online": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-e", "ESI__UserAgent=my-eve-assistant/1.0 (you@example.com)",
-        "ghcr.io/pfh59/eve-mcp-server:latest"
-      ]
-    }
+    "eve-board-computer": { "command": "C:\\path\\to\\eve-board-computer.exe" }
   }
 }
 ```
 
-To build locally: `docker build -t eve-mcp-server:local .`
+Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*, *"plan my skills to fly a Paladin"*, *"who's in Local?"* (paste the list), or pick a prompt (`sitrep`, `undock_check`, `plan_for_ship`, `check_fit`, `pilot_check`, `money_plan`, `weekly_review`). See [docs/strategist-prompt.md](docs/strategist-prompt.md) for a system prompt that makes Claude use the tools well.
 
-## Testing
+The tray app and Claude share one board computer: whichever starts first speaks, the other stays quiet and takes over if the first one exits.
 
-```bash
-dotnet test
+## Tray menu
+
+| Menu | What it does |
+|---|---|
+| Voice | Speak alerts, chimes, test, volume, what to speak (urgent / notable / everything), Windows or natural voice |
+| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, range in jumps |
+| Recent alerts | Last ten alerts (click a kill to open it on zKillboard), alert log |
+| Characters | Log in / out, which character to follow |
+| Data | Update EVE static data, open the data folder |
+| Start with Windows | Per-user startup entry |
+| Connect to Claude | Copies the MCP setup command |
+
+## Privacy and data
+
+- Everything runs **on your PC**. Data lives in `%LOCALAPPDATA%\EVE Board Computer`.
+- EVE logins use CCP's SSO with PKCE; refresh tokens are encrypted with **Windows DPAPI** (only your Windows account can read them).
+- Read permissions are requested for your character; the action permissions are used only when you (or Claude, at your request) take an action.
+- Outgoing connections: CCP (ESI, SSO, static data), zKillboard, EVE-Scout, Fuzzwork market aggregates, EVE University wiki, and the optional voice downloads. No telemetry.
+- Your game logs (`Documents\EVE\logs`) are read locally and never uploaded.
+
+## Building from source
+
+Requires the .NET 10 SDK on Windows.
+
+```
+dotnet build EveBoardComputer.sln -c Release
+dotnet test  EveBoardComputer.sln -c Release
+dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
 ```
 
-## Configuration
+Tests that need EVE's static data use `EVEBC_SDE_ZIP` (path to the SDE zip) and skip without it.
+Modes: no arguments = tray, stdin pipe = MCP server (or `--mcp`), `--computer` = headless board computer.
 
-All ESI client settings can be overridden through the `ESI` configuration section
-(environment variables use the `ESI__` prefix):
+## Credits
 
-| Environment variable | Default | Purpose |
-|----------------------|---------|---------|
-| `ESI__UserAgent` | `eve-mcp-server/1.0.0 (+https://github.com/pfh59/eve-mcp-server)` | Identifies your app to CCP. **Set this to include your own contact email** — CCP throttles unidentifiable agents. |
-| `ESI__BaseUrl` | `https://esi.evetech.net` | ESI base URL (unversioned routes). |
-| `ESI__Datasource` | `tranquility` | `tranquility` or `singularity`. |
-| `ESI__CompatibilityDate` | `2026-08-15` | [ESI compatibility date](https://developers.eveonline.com/blog/changing-versions-v42-was-getting-out-of-hand) sent as `X-Compatibility-Date`. |
-| `ESI__TimeoutSeconds` | `30` | Per-request HTTP timeout. |
-| `ESI__MaxCacheSizeBytes` | `33554432` | Upper bound of the in-memory response cache. |
+- Built on [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (MIT) — the original public ESI tool layer.
+- Wormhole statics: [Pathfinder](https://github.com/exodus4d/pathfinder) (MIT). Natural voices: [Piper](https://github.com/rhasspy/piper) (MIT) and its voice models.
+- Data: CCP Games (ESI, SSO, static data export), [zKillboard](https://zkillboard.com), [EVE-Scout](https://www.eve-scout.com), [Fuzzwork](https://market.fuzzwork.co.uk), [EVE University wiki](https://wiki.eveuniversity.org) (CC BY-SA).
 
-Example for Claude Desktop:
+See [NOTICE.md](NOTICE.md) for third-party notices and [LICENSE](LICENSE) (MIT).
 
-```json
-{
-  "mcpServers": {
-    "eve-online": {
-      "command": "dotnet",
-      "args": ["run", "--project", "/path/to/eve-mcp-server/eve-mcp-server"],
-      "env": {
-        "ESI__UserAgent": "my-eve-assistant/1.0 (you@example.com; +https://github.com/you/your-fork)"
-      }
-    }
-  }
-}
-```
+## Legal
 
-## MCP Client Configuration
-
-### Claude Desktop / VS Code
-
-Add to your MCP settings (`claude_desktop_config.json` or VS Code MCP settings):
-
-```json
-{
-  "mcpServers": {
-    "eve-online": {
-      "command": "dotnet",
-      "args": ["run", "--project", "/path/to/eve-mcp-server/eve-mcp-server"]
-    }
-  }
-}
-```
-
-### Using the compiled binary
-
-```json
-{
-  "mcpServers": {
-    "eve-online": {
-      "command": "/path/to/eve-mcp-server/eve-mcp-server/bin/Debug/net10.0/eve-mcp-server"
-    }
-  }
-}
-```
-
-## ESI Best Practices
-
-This server follows [EVE ESI best practices](https://developers.eveonline.com/docs/services/esi/best-practices/):
-
-- **User-Agent**: Every request identifies the application (configurable, see above)
-- **Versioning**: Unversioned routes with the `X-Compatibility-Date` header (the legacy `/latest` routes are being removed by CCP)
-- **Expires caching**: A resource is never re-requested before its `Expires` timestamp — CCP can ban applications that bypass ESI caching
-- **ETag caching**: Responses are cached with ETags; revalidation uses `If-None-Match` to get cheap 304 responses. The cache is size-bounded (LRU)
-- **Error limit**: Tracks `X-ESI-Error-Limit-Remain` (shared across all tools) and pauses requests when near the limit
-- **Rate limiting**: Monitors `X-Ratelimit-Remaining` per bucket group and logs warnings when running low
-- **429 handling**: Retries after `Retry-After` (capped at 60s), at most twice, then reports the failure
-- **Error semantics**: 404 → "not found"; 5xx and other 4xx are reported to the model as explicit ESI errors, never as "not found"
-
-## License
-
-MIT
+EVE Online and the EVE logo are the registered trademarks of CCP hf. All rights are reserved worldwide. All other trademarks are the property of their respective owners. EVE Online, the EVE logo, EVE and all associated logos and designs are the intellectual property of CCP hf. All artwork, screenshots, characters, vehicles, storylines, world facts or other recognizable features of the intellectual property relating to these trademarks are likewise the intellectual property of CCP hf. CCP hf. has granted permission to EVE Board Computer to use EVE Online and all associated logos and designs for promotional and information purposes but does not endorse, and is not in any way affiliated with, EVE Board Computer. CCP is in no way responsible for the content on or functioning of this software, nor can it be liable for any damage arising from its use.
