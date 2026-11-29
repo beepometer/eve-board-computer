@@ -147,7 +147,7 @@ public sealed class EveSsoService
     public (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin()
     {
         if (!Configured)
-            throw new InvalidOperationException("EveSso__ClientId is not set.");
+            throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
 
         lock (_loginLock)
         {
@@ -174,8 +174,8 @@ public sealed class EveSsoService
             }
             catch (HttpListenerException ex)
             {
-                throw new InvalidOperationException(
-                    $"Cannot listen on {_options.CallbackUrl} ({ex.Message}). Is another login or program using port {_options.CallbackPort}?");
+                listener.Close();
+                throw new InvalidOperationException($"Cannot use sign-in port {_options.CallbackPort}. Free the port and try again.", ex);
             }
 
             var completion = RunCallbackAsync(listener, state, verifier);
@@ -201,7 +201,7 @@ public sealed class EveSsoService
                 }
                 catch (Exception) when (timeout.IsCancellationRequested)
                 {
-                    return new LoginResult(false, "Login timed out after 5 minutes. Run eve_auth_login again.", null);
+                    return new LoginResult(false, "Sign-in timed out. Start again.", null);
                 }
 
                 if (ctx.Request.Url?.AbsolutePath.TrimEnd('/') != "/callback")
@@ -213,44 +213,50 @@ public sealed class EveSsoService
                 var query = System.Web.HttpUtility.ParseQueryString(ctx.Request.Url.Query);
                 if (query["state"] != state)
                 {
-                    await Respond(ctx, 400, "This login link is stale. Close this tab and start the login again.");
+                    await Respond(ctx, 400, "Sign-in link expired. Start again.");
                     continue;
                 }
                 if (query["error"] is { } error)
                 {
-                    await Respond(ctx, 400, $"Login was not completed: {WebUtility.HtmlEncode(error)}.");
-                    return new LoginResult(false, $"EVE SSO returned an error: {error}", null);
+                    var message = error == "access_denied"
+                        ? "Consent declined. Sign in again to grant access."
+                        : "EVE rejected sign-in. Start again.";
+                    await Respond(ctx, 400, message);
+                    return new LoginResult(false, message, null);
                 }
                 var code = query["code"];
                 if (string.IsNullOrEmpty(code))
                 {
-                    await Respond(ctx, 400, "No authorization code received.");
+                    await Respond(ctx, 400, "No sign-in code. Start again.");
                     continue;
                 }
 
+                StoredCharacter character;
                 try
                 {
-                    var character = await ExchangeCodeAsync(code, verifier, timeout.Token);
-                    await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab.");
-                    return new LoginResult(true, $"Logged in as {character.Name} ({character.Scopes.Count} scopes).", character);
+                    character = await ExchangeCodeAsync(code, verifier, timeout.Token);
                 }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested)
                 {
                     return new LoginResult(false, "Sign-in timed out. Start again.", null);
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or SsoException
+                    or JsonException or IOException or UnauthorizedAccessException or CryptographicException or FormatException)
                 {
-                    const string message = "EVE sign-in timed out. Try again.";
-                    await Respond(ctx, 504, message);
+                    _logger.LogWarning(ex, "EVE sign-in failed");
+                    var message = ex switch
+                    {
+                        SsoException => ex.Message,
+                        IOException or UnauthorizedAccessException or CryptographicException => "Could not save the EVE login. Check the token file and try again.",
+                        OperationCanceledException => "EVE sign-in timed out. Try again.",
+                        _ => "EVE sign-in failed. Try again."
+                    };
+                    await Respond(ctx, 500, WebUtility.HtmlEncode(message));
                     return new LoginResult(false, message, null);
                 }
-                catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException
-                    or IOException or UnauthorizedAccessException or CryptographicException)
-                {
-                    _logger.LogError(ex, "SSO token exchange failed");
-                    await Respond(ctx, 500, "Token exchange failed. Try logging in again.");
-                    return new LoginResult(false, $"Token exchange failed: {ex.Message}", null);
-                }
+
+                await Respond(ctx, 200, $"Signed in as {WebUtility.HtmlEncode(character.Name)}. Close this tab.");
+                return new LoginResult(true, $"Signed in as {character.Name}.", character);
             }
         }
         finally
@@ -320,7 +326,7 @@ public sealed class EveSsoService
                         ["client_id"] = _options.ClientId ?? throw new SsoException("EveSso__ClientId is not set.")
                     }, ct);
                 }
-                catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
+                catch (SsoException ex) when (ex.InvalidGrant)
                 {
                     // Another process may be rotating this grant. Retry once if it has saved a new token.
                     if (attempt == 0)
@@ -409,10 +415,30 @@ public sealed class EveSsoService
 
             var body = await response.Content.ReadAsStringAsync(deadline.Token);
             if (!response.IsSuccessStatusCode)
-                throw new SsoException($"SSO token endpoint returned {(int)response.StatusCode}: {(body.Length > 300 ? body[..300] : body)}");
-            return JsonSerializer.Deserialize<TokenResponse>(body) ?? throw new SsoException("Empty token response.");
+            {
+                if (IsInvalidGrant(body))
+                    throw new SsoException("EVE rejected this grant. Sign in again.") { InvalidGrant = true };
+                throw new SsoException($"EVE sign-in returned HTTP {(int)response.StatusCode}. Try again.");
+            }
+            var tokens = JsonSerializer.Deserialize<TokenResponse>(body);
+            if (tokens is null || string.IsNullOrWhiteSpace(tokens.AccessToken) || string.IsNullOrWhiteSpace(tokens.RefreshToken)
+                || tokens.ExpiresIn <= 0)
+                throw new SsoException("EVE sent an incomplete token. Sign in again.");
+            return tokens;
         }
         finally { _tokenRequests.Release(); }
+    }
+
+    private static bool IsInvalidGrant(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String && error.GetString() == "invalid_grant";
+        }
+        catch (JsonException) { return false; }
     }
 
     private static string Base64Url(byte[] bytes)
@@ -426,7 +452,10 @@ public sealed class EveSsoService
     }
 }
 
-public sealed class SsoException(string message) : Exception(message);
+public sealed class SsoException(string message) : Exception(message)
+{
+    internal bool InvalidGrant { get; init; }
+}
 
 /// <summary>
 /// Claims read from an SSO access token. The token comes straight from the

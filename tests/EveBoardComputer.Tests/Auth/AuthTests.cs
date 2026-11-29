@@ -208,6 +208,37 @@ public sealed class AuthTests : IDisposable
         Assert.Equal(2, calls);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("publicData esi-skills.read_skills.v1")]
+    public async Task LoginGuidanceListsConfiguredPermissions(string? scopes)
+    {
+        var options = new SsoOptions { ClientId = "client-123", Scopes = scopes, TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var completion = Task.FromResult(new EveSsoService.LoginResult(true, "Signed in.", null));
+        using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
+        var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
+        Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
+        var writes = scopes is null ? SsoOptions.ActionScopes.ToArray() : [];
+        Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
+    }
+
+    [Fact]
+    public async Task AuthStatusListsExactGrantedScopes()
+    {
+        var options = new SsoOptions { ClientId = "client-123", Scopes = "publicData missing", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        string[] scopes = ["publicData", "esi-skills.read_skills.v1"];
+        store.Upsert(new StoredCharacter(1, "Pilot", "token", scopes.ToList(), DateTimeOffset.UtcNow));
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        using var result = JsonDocument.Parse(await AuthTools.Status(sso));
+        var character = result.RootElement.GetProperty("characters")[0];
+        Assert.Equal(scopes, character.GetProperty("scopes_granted").Deserialize<string[]>());
+        Assert.Equal(new[] { "missing" }, character.GetProperty("scopes_missing").Deserialize<string[]>());
+    }
+
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;
