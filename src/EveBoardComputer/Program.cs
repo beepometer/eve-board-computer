@@ -10,9 +10,13 @@ using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 using EveBoardComputer.Services;
 
-// Data folder (default %LOCALAPPDATA%\EVE Board Computer) can be overridden in settings
-// --computer: run only the board computer (voice/intel engine), without MCP, e.g. from Windows startup
-var computerOnly = args.Contains("--computer");
+// Modes:
+//   (double-click, no args)        → tray app: the board computer with a menu in the notification area
+//   started by an MCP client       → MCP server over stdio (detected: stdin is a pipe), or --mcp
+//   --computer                     → headless board computer, no tray, no MCP
+var mcpMode = args.Contains("--mcp") || (!args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
+var trayMode = !mcpMode && !args.Contains("--computer");
+var computerOnly = !mcpMode;
 
 // Settings (appsettings.json) live next to the executable, whatever the working directory is
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
@@ -25,6 +29,9 @@ builder.Logging.AddConsole(consoleLogOptions =>
     // stdout carries the JSON-RPC stream; all logs must go to stderr
     consoleLogOptions.LogToStandardErrorThreshold = LogLevel.Trace;
 });
+if (trayMode)
+    builder.Logging.AddProvider(new EveBoardComputer.Tray.FileLoggerProvider(Path.Combine(
+        builder.Configuration["DataPath"] is { Length: > 0 } dp ? dp : DataPaths.Root, "app.log")));
 DataPaths.Root = builder.Configuration["DataPath"] ?? "";
 
 if (!computerOnly)
@@ -83,11 +90,12 @@ builder.Services.AddSingleton<CharacterDataService>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
 builder.Services.AddSingleton<SdeService>();
 builder.Services.AddSingleton<EveBoardComputer.Dogma.DogmaService>();
-builder.Services.AddHttpClient(nameof(SdeService), http =>
+builder.Services.AddHttpClient(nameof(EveBoardComputer.Setup.DataSetup), http =>
 {
-    http.Timeout = TimeSpan.FromMinutes(10);
+    http.Timeout = TimeSpan.FromMinutes(15);
     http.DefaultRequestHeaders.UserAgent.ParseAdd(esiOptions.UserAgent);
 });
+builder.Services.AddSingleton<EveBoardComputer.Setup.DataSetup>();
 
 // zKillboard (recent kills for route danger)
 builder.Services.AddHttpClient(nameof(ZkillClient), http =>
@@ -106,4 +114,8 @@ builder.Services.AddSingleton<EveBoardComputer.Computer.HistoryStore>();
 builder.Services.AddSingleton<EveBoardComputer.Computer.BoardComputer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.Computer.BoardComputer>());
 
-await builder.Build().RunAsync();
+var host = builder.Build();
+if (trayMode)
+    return EveBoardComputer.Tray.TrayApp.Run(host);
+await host.RunAsync();
+return 0;

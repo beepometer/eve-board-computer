@@ -550,28 +550,19 @@ public static class AdvisorTools
     [McpServerTool(Name = "eve_sde_update"), Description("Check CCP's static data export (SDE) for a newer build and download it if there is one (~100 MB), then rebuild the local cache. Run after big EVE patches.")]
     public static Task<string> SdeUpdate(
         SdeService sdeService,
-        IHttpClientFactory httpFactory,
+        Dogma.DogmaService dogma,
+        Setup.DataSetup setup,
         [Description("Download even if the build number is unchanged")] bool force = false,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            using var http = httpFactory.CreateClient(nameof(SdeService));
             int? local = null;
             try { local = (await sdeService.GetAsync(ct)).Build; } catch (ArgumentException) { /* none yet */ }
-
-            var latestJson = await http.GetStringAsync("https://developers.eveonline.com/static-data/tranquility/latest.jsonl", ct);
-            using var doc = JsonDocument.Parse(latestJson.Split('\n')[0]);
-            var latest = doc.RootElement.GetProperty("buildNumber").GetInt32();
+            var latest = await setup.LatestSdeBuildAsync(ct);
             if (!force && local == latest)
                 return new { status = "up to date", build = local };
-
-            Directory.CreateDirectory(Path.GetDirectoryName(sdeService.ZipPath)!);
-            var tmp = sdeService.ZipPath + ".download";
-            await using (var src = await http.GetStreamAsync("https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip", ct))
-            await using (var dst = File.Create(tmp))
-                await src.CopyToAsync(dst, ct);
-            File.Move(tmp, sdeService.ZipPath, overwrite: true);
-            sdeService.Invalidate();
+            await setup.DownloadSdeAsync(ct);
+            dogma.Invalidate();
             var fresh = await sdeService.GetAsync(ct);
             return new { status = "updated", from_build = local, to_build = fresh.Build };
         });

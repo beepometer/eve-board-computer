@@ -29,6 +29,8 @@ public sealed class ComputerConfig
     public string? PiperPath { get; set; }
     /// <summary>Soft chime before each spoken alert (tone depends on priority).</summary>
     public bool Chimes { get; set; } = true;
+    /// <summary>Windows notifications (tray balloons) for urgent alerts.</summary>
+    public bool Notifications { get; set; } = true;
     /// <summary>0.05 … 1.0</summary>
     public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
@@ -76,6 +78,7 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly ILogger<BoardComputer> _logger;
     private readonly ComputerOptions _options;
     private readonly HistoryStore _history;
+    private readonly Setup.DataSetup _setup;
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
@@ -95,8 +98,9 @@ public sealed partial class BoardComputer : BackgroundService
     private DateTime _started = DateTime.UtcNow;
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
-        UniverseService universe, ComputerOptions options, HistoryStore history, ILogger<BoardComputer> logger)
+        UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger)
     {
+        _setup = setup;
         _history = history;
         _sso = sso;
         _me = me;
@@ -107,7 +111,62 @@ public sealed partial class BoardComputer : BackgroundService
         _options = options;
         _logger = logger;
         _config = LoadConfig();
+        WatchConfig();
     }
+
+    // The tray and Claude's MCP instances share computer.json: reload when another process changes it
+    private FileSystemWatcher? _configWatcher;
+    private string? _lastWrittenConfig;
+    private Timer? _reloadDebounce;
+
+    private void WatchConfig()
+    {
+        try
+        {
+            Directory.CreateDirectory(_options.Folder);
+            _configWatcher = new FileSystemWatcher(_options.Folder, "computer.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                EnableRaisingEvents = true
+            };
+            void Changed(object? _, FileSystemEventArgs __) =>
+                (_reloadDebounce ??= new Timer(_ => ReloadConfig())).Change(300, Timeout.Infinite);
+            _configWatcher.Changed += Changed;
+            _configWatcher.Created += Changed;
+            _configWatcher.Renamed += (s, e) => Changed(s, e);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or PlatformNotSupportedException)
+        {
+            _logger.LogWarning(ex, "Cannot watch the config file; changes from other instances apply after restart");
+        }
+    }
+
+    private void ReloadConfig()
+    {
+        string text;
+        try { text = File.ReadAllText(ConfigPath); }
+        catch (IOException) { return; }
+        lock (_lock)
+        {
+            if (text == _lastWrittenConfig) return; // our own write
+            try { _config = JsonSerializer.Deserialize<ComputerConfig>(text) ?? _config; }
+            catch (JsonException) { return; }
+            _lastWrittenConfig = text;
+        }
+        if (_sde is not null && _systemId != 0)
+            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+        ConfigChanged?.Invoke();
+    }
+
+    /// <summary>Raised after settings changed (here or in another process).</summary>
+    public event Action? ConfigChanged;
+
+    /// <summary>Raised for every alert (the tray shows urgent ones as Windows notifications).</summary>
+    public event Action<Alert>? AlertRaised;
+
+    /// <summary>Compact state for the tray menu.</summary>
+    public (bool Active, string? Character, bool Online, string? System, int KillsSeen, string? Setup) Summary =>
+        (_active, _who?.Name, _online, _sde?.Systems.GetValueOrDefault(_systemId)?.Name, _killsSeen, _setup.Progress);
 
     // ---- public surface for the tools ----
 
@@ -171,7 +230,10 @@ public sealed partial class BoardComputer : BackgroundService
     private void SaveConfig(ComputerConfig c)
     {
         Directory.CreateDirectory(_options.Folder);
-        File.WriteAllText(ConfigPath, JsonSerializer.Serialize(c, new JsonSerializerOptions { WriteIndented = true }));
+        var json = JsonSerializer.Serialize(c, new JsonSerializerOptions { WriteIndented = true });
+        _lastWrittenConfig = json;
+        File.WriteAllText(ConfigPath, json);
+        ConfigChanged?.Invoke();
     }
 
     // ---- alerts ----
@@ -203,6 +265,7 @@ public sealed partial class BoardComputer : BackgroundService
         catch (IOException) { /* log is best effort */ }
         if (_config.Voice && priority >= _config.SpeakPriority)
             _speech.Writer.TryWrite((speech ?? text, priority, kind));
+        AlertRaised?.Invoke(alert);
     }
 
     private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
@@ -236,6 +299,18 @@ public sealed partial class BoardComputer : BackgroundService
         _active = true;
         _started = DateTime.UtcNow;
         _logger.LogInformation("Board computer: active");
+
+        // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
+        if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
+        {
+            Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
+                "First start. Downloading EVE static data.");
+            try { await _setup.EnsureRequiredAsync(stop); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException)
+            {
+                Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.");
+            }
+        }
 
         try { _sde = await _sdeService.GetAsync(stop); }
         catch (Exception ex) when (ex is ArgumentException or IOException)
