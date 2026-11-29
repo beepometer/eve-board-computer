@@ -439,7 +439,7 @@ public sealed partial class BoardComputer : BackgroundService
 
     private readonly SpeechArbiter _arbiter = new();
     private Ambient? _ambient;
-    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }));
+    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
     private readonly Dictionary<string, DateTime> _ambientSent = [];
     private volatile int _playingPriority = -1;
     private readonly SemaphoreSlim _speechSignal = new(0);
@@ -475,6 +475,7 @@ public sealed partial class BoardComputer : BackgroundService
     {
         using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
         using var cut = stop.Register(VoiceOutput.Stop);
+        using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
         while (!stop.IsCancellationRequested)
         {
             await _speechSignal.WaitAsync(_arbiter.WaitHint(DateTime.UtcNow), stop);
