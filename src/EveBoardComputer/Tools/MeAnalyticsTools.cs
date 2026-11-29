@@ -27,7 +27,7 @@ public static class MeAnalyticsTools
             var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             // Blueprint → product (the SDE indexes product → blueprint)
             var productOf = sde.ManufacturedBy.ToDictionary(kv => kv.Value.BlueprintId, kv => (Product: kv.Key, kv.Value.ProductQuantity));
-            var locations = await me.GetLocationNamesAsync(who, bps.Select(b => b.LocationId).Distinct(), ct);
+            var names = await me.LookupNamesAsync(who, bps.Select(b => b.LocationId).Concat(bps.Select(b => b.TypeId)), ct);
 
             var rows = bps.Select(b =>
             {
@@ -35,7 +35,7 @@ public static class MeAnalyticsTools
                 var runValue = product.Product != 0 ? prices.GetValueOrDefault(product.Product) * product.ProductQuantity : 0;
                 return new
                 {
-                    blueprint = sde.TypeName(b.TypeId),
+                    blueprint = names.DisplayName(b.TypeId),
                     kind = b.Quantity == -2 ? "copy" : "original",
                     me = b.MaterialEfficiency,
                     te = b.TimeEfficiency,
@@ -43,7 +43,7 @@ public static class MeAnalyticsTools
                     makes = product.Product != 0 ? sde.Types.GetValueOrDefault(product.Product)?.Name : null,
                     value_per_run = Math.Round(runValue),
                     research = b.Quantity != -2 && (b.MaterialEfficiency < 10 || b.TimeEfficiency < 20) ? $"ME {b.MaterialEfficiency}/10, TE {b.TimeEfficiency}/20 — can be researched further" : null,
-                    location = locations.GetValueOrDefault(b.LocationId, b.LocationId.ToString())
+                    location = names.DisplayName(b.LocationId)
                 };
             }).OrderByDescending(r => r.value_per_run).ToList();
 
@@ -53,6 +53,7 @@ public static class MeAnalyticsTools
                 originals = rows.Count(r => r.kind == "original"),
                 copies = rows.Count(r => r.kind == "copy"),
                 blueprints = rows.Take(100).ToList(),
+                unavailable = names.Unavailable,
                 note = "value_per_run = CCP average price of one run's output (before material costs); use eve_build_cost for profit."
             };
         });

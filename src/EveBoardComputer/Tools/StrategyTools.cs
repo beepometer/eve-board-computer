@@ -120,7 +120,7 @@ public static class StrategyTools
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
             var ships = assets.Where(a => IsShip(a.TypeId)).ToList();
-            var names = await me.GetLocationNamesAsync(who, ships.Select(s => s.LocationId), ct);
+            var names = await me.LookupNamesAsync(who, ships.Select(s => s.LocationId), ct);
 
             object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
             {
@@ -141,7 +141,7 @@ public static class StrategyTools
                 return new
                 {
                     ship = planner.Name(s.TypeId),
-                    location = names.GetValueOrDefault(s.LocationId, s.LocationId.ToString()),
+                    location = names.DisplayName(s.LocationId),
                     can_fly_now = shipMissing.Count == 0,
                     ship_blockers = shipMissing.Count > 0 ? Blockers(shipMissing) : null,
                     unusable_modules = modules.Count > 0
@@ -156,7 +156,8 @@ public static class StrategyTools
                 alpha_clone = SkillService.LooksAlpha(levels),
                 flyable = rows.Count(r => r.can_fly_now),
                 total = rows.Count,
-                ships = rows
+                ships = rows,
+                unavailable = names.Unavailable
             };
         });
 

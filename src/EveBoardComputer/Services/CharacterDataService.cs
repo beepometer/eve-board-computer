@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Services;
 
@@ -125,34 +126,97 @@ public sealed class CharacterDataService
     }
 
     /// <summary>
-    /// Names for stations, systems, types, etc.; player structures (IDs beyond
-    /// the int range) are looked up with the character's token, which only
-    /// works for structures the character has docking access to.
+    /// Resolve static names locally, public names through ESI, and player structures
+    /// with the character's token and the structure's access controls.
     /// </summary>
-    public async Task<Dictionary<long, string>> GetLocationNamesAsync(StoredCharacter who, IEnumerable<long> ids, CancellationToken ct)
+    internal async Task<NameLookup> LookupNamesAsync(StoredCharacter who, IEnumerable<long> ids, CancellationToken ct)
     {
-        var list = ids.Distinct().ToList();
-        var names = await _search.TryGetNamesAsync(list, ct);
-        var structures = list.Where(id => id > 1_000_000_000_000L).Take(20).ToList();
-        if (structures.Count > 0)
+        var distinct = ids.Distinct().ToArray();
+        var publicIds = distinct.Where(id => id < SearchService.FirstPlayerItemId).ToArray();
+        var staticNames = new NameLookup();
+        string? staticProblem = null;
+        try
         {
-            var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
-            foreach (var id in structures)
+            if (publicIds.Length > 0 && await _universe.LiteAsync(ct) is { } lite)
             {
-                try
+                foreach (var id in publicIds)
                 {
-                    var s = await _client.GetAsync<JsonElement>($"/universe/structures/{id}/", auth, ct);
-                    if (s.ValueKind == JsonValueKind.Object && s.TryGetProperty("name", out var n))
-                        names[id] = n.GetString() ?? id.ToString();
+                    ct.ThrowIfCancellationRequested();
+                    var (name, category) = await StaticNameAsync(lite, id, ct);
+                    if (!string.IsNullOrWhiteSpace(name))
+                        staticNames.Add(id, name, category);
                 }
-                catch (EsiApiException)
-                {
-                    names[id] = $"Structure {id} (no access)";
-                }
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException || SdeService.IsInvalidArchive(ex))
+        {
+            staticProblem = $"Static data name lookup failed ({ex.Message})";
+        }
+
+        var unresolved = publicIds.Where(id => !staticNames.Entries.ContainsKey(id)).ToArray();
+        var names = await _search.LookupPublicNamesAsync(unresolved, ct);
+        foreach (var (id, entry) in staticNames.Entries)
+            names.Entries[id] = entry;
+        if (staticProblem is not null)
+            names.Report(unresolved, staticProblem);
+
+        const int maxStructures = 20;
+        // Spawned item IDs cover player structures as well as other items.
+        var structures = distinct.Where(id => id >= SearchService.FirstPlayerItemId).ToArray();
+        names.Report(structures.Skip(maxStructures), "Structure name lookup limit reached");
+        if (structures.Length == 0)
+            return names;
+
+        EsiAuth auth;
+        try
+        {
+            auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        }
+        catch (Exception ex) when (ex is SsoException or HttpRequestException or JsonException
+                                   || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            names.Report(structures.Take(maxStructures), $"Structure name lookup could not authenticate ({ex.Message})");
+            return names;
+        }
+
+        foreach (var id in structures.Take(maxStructures))
+        {
+            try
+            {
+                var structure = await _client.GetAsync<StructureName>($"/universe/structures/{id}/", auth, ct);
+                if (!string.IsNullOrWhiteSpace(structure?.Name))
+                    names.Add(id, structure.Name, "structure");
+                else
+                    names.Report([id], "ESI structure lookup returned no name");
+            }
+            catch (EsiApiException ex)
+            {
+                names.Report([id], $"ESI structure name lookup failed ({ex.Message})");
+            }
+            catch (JsonException)
+            {
+                names.Report([id], "ESI structure name lookup returned unreadable JSON");
             }
         }
         return names;
     }
+
+    private async Task<(string? Name, string Category)> StaticNameAsync(SdeLite sde, long id, CancellationToken ct)
+    {
+        if (sde.Types.TryGetValue(id, out var type))
+            return (type.Name, "inventory_type");
+        if (sde.Systems.TryGetValue(id, out var system))
+            return (system.Name, "solar_system");
+        if (sde.CorpNames.TryGetValue(id, out var corp))
+            return (corp, "corporation");
+        if (sde.RegionNames.TryGetValue(id, out var region))
+            return (region, "region");
+        if (sde.StationSystem.ContainsKey(id))
+            return ((await _universe.GetStationAsync(id, ct))?.Name, "station");
+        return (null, "");
+    }
+
+    private sealed record StructureName(string? Name);
 
     /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
     public Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)

@@ -1,16 +1,22 @@
+using System.Text.Json;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
+using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Services;
 
 /// <summary>
 /// Service for resolving EVE names ↔ IDs.
 /// </summary>
-public sealed class SearchService
+public sealed class SearchService(EsiClient client, ILogger<SearchService>? logger = null)
 {
-    private readonly EsiClient _client;
+    internal const int MaxIdsPerRequest = 1000;
+    // CCP reserves this range for spawned items, including player structures.
+    internal const long FirstPlayerItemId = 1_000_000_000_000;
 
-    public SearchService(EsiClient client) => _client = client;
+    // At most 20 follow-up calls isolate one invalid ID in a full 1,000-ID batch.
+    // Bound the total work if many IDs are invalid or the route is returning 404s.
+    private const int MaxSplitRequests = 24;
 
     /// <summary>
     /// Resolve a set of names to IDs. Only exact matches are returned.
@@ -18,39 +24,71 @@ public sealed class SearchService
     /// corporations, factions, inventory_types, regions, stations, systems.
     /// </summary>
     public Task<UniverseIdsResult?> ResolveNamesToIdsAsync(List<string> names, CancellationToken ct = default)
-        => _client.PostAsync<UniverseIdsResult>("/universe/ids/", names, ct);
+        => client.PostAsync<UniverseIdsResult>("/universe/ids/", names, ct);
 
     /// <summary>
     /// Resolve a set of IDs to names and categories.
     /// Supported: Characters, Corporations, Alliances, Stations, Solar Systems,
     /// Constellations, Regions, Types, Factions.
     /// </summary>
-    public Task<List<UniverseName>?> ResolveIdsToNamesAsync(List<long> ids, CancellationToken ct = default)
-        => _client.PostAsync<List<UniverseName>>("/universe/names/", ids, ct);
+    private Task<List<UniverseName>?> ResolveIdsToNamesAsync(long[] ids, CancellationToken ct)
+        => client.PostAsync<List<UniverseName>>("/universe/names/", ids, ct);
 
     /// <summary>
-    /// Best-effort ID → name lookup for decorating tool output. Chunks by the
-    /// ESI limit of 1000 IDs; on an ESI failure returns what it has so far
-    /// (names are a convenience, never a reason to fail the calling tool).
+    /// Best-effort lookup for callers that only need names. Reports misses in the app log.
     /// </summary>
     public async Task<Dictionary<long, string>> TryGetNamesAsync(IEnumerable<long> ids, CancellationToken ct = default)
     {
-        var result = new Dictionary<long, string>();
-        // /universe/names/ rejects the whole batch if any ID is unresolvable;
-        // player structures (IDs above int range) never resolve there, so skip them
-        var distinct = ids.Where(id => id is > 0 and < 2_147_483_648).Distinct().ToList();
-        for (var i = 0; i < distinct.Count; i += 1000)
+        var result = await LookupPublicNamesAsync(ids.Where(id => id > 0), ct);
+        if (logger is not null && result.Unavailable is { } problems)
+            logger.LogWarning("ESI name lookup incomplete: {Problems}", string.Join(" | ", problems));
+        return result.Entries.ToDictionary(pair => pair.Key, pair => pair.Value.Name);
+    }
+
+    internal async Task<NameLookup> LookupPublicNamesAsync(IEnumerable<long> ids, CancellationToken ct)
+    {
+        var result = new NameLookup();
+        var distinct = ids.Distinct().ToArray();
+        static bool IsPublicId(long id) => id is > 0 and < FirstPlayerItemId;
+        result.Report(distinct.Where(id => !IsPublicId(id)), "Public ESI name lookup does not support this ID");
+        var pending = new Queue<long[]>(distinct.Where(IsPublicId).Chunk(MaxIdsPerRequest));
+        var splitRequests = 0;
+        while (pending.TryDequeue(out var batch))
         {
+            ct.ThrowIfCancellationRequested();
+            List<UniverseName>? names;
             try
             {
-                var names = await ResolveIdsToNamesAsync(distinct.Skip(i).Take(1000).ToList(), ct);
-                foreach (var n in names ?? [])
-                    result[n.Id] = n.Name;
+                names = await ResolveIdsToNamesAsync(batch, ct);
             }
-            catch (EsiApiException)
+            catch (EsiApiException ex)
             {
-                break;
+                result.Report(batch, $"ESI /universe/names failed ({ex.Message})");
+                continue;
             }
+            catch (JsonException)
+            {
+                result.Report(batch, "ESI /universe/names returned unreadable JSON");
+                continue;
+            }
+
+            // EsiClient maps 404 to null. ESI can reject the entire batch if just one ID is unknown.
+            if (names is null && batch.Length > 1 && splitRequests < MaxSplitRequests)
+            {
+                var middle = batch.Length / 2;
+                pending.Enqueue(batch[..middle]);
+                pending.Enqueue(batch[middle..]);
+                splitRequests += 2;
+                continue;
+            }
+
+            foreach (var name in names ?? [])
+                if (name is not null && !string.IsNullOrWhiteSpace(name.Name))
+                    result.Entries[name.Id] = name;
+            result.Report(batch.Where(id => !result.Entries.ContainsKey(id)),
+                names is null && batch.Length > 1
+                    ? "ESI /universe/names rejected the batch and the lookup retry limit was reached"
+                    : "ESI /universe/names returned no name");
         }
         return result;
     }
