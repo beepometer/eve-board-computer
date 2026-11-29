@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using EveBoardComputer.Esi;
 using Microsoft.Extensions.Time.Testing;
 
@@ -246,6 +247,26 @@ public class EsiClientTests
 
         Assert.NotNull(result);
         Assert.Equal(HttpMethod.Post, handler.LastRequest.Method);
+    }
+
+    [Fact]
+    public async Task WriteAsync_SendsFittingJsonBodyWithContentLength()
+    {
+        var (client, handler) = TestEsiClientFactory.Create();
+        handler.QueueResponse(HttpStatusCode.Created, new { fitting_id = 42 });
+        var fitting = new
+        {
+            name = "Test fit",
+            description = "Saved by your board computer",
+            ship_type_id = 587,
+            items = new[] { new { type_id = 34, flag = "Cargo", quantity = 100 } }
+        };
+        const string expectedBody = """{"name":"Test fit","description":"Saved by your board computer","ship_type_id":587,"items":[{"type_id":34,"flag":"Cargo","quantity":100}]}""";
+
+        await client.WriteAsync(HttpMethod.Post, "/characters/1/fittings", fitting, new EsiAuth(1, "token"));
+
+        Assert.Equal(expectedBody, Assert.Single(handler.RequestBodies));
+        Assert.Equal((long)Encoding.UTF8.GetByteCount(expectedBody), Assert.Single(handler.RequestContentLengths));
     }
 
     [Fact]
