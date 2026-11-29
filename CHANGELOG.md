@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Threats ahead
+- Camps on your route: set a destination with `eve_set_destination` (or the phone page) and, while your jumps follow the route, the board computer checks the next three gates and warns before you jump into a camp ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or of a recent kill on one of them. CCP's API does not show a route set in the game itself, so only routes set through EVE Board Computer are watched; it works out from your jumps whether the client flies the shorter or the safer route. `eve_computer action=route` shows what it is watching.
+- Usually busy at this hour: zKillboard's kill heatmap per system (by weekday and hour) becomes a weekly-cached profile for the systems you frequent or route through. Camps in usually busy systems count as likelier, and `eve_route_danger` says which systems on the route are usually busy (or quiet) at this hour. At most one lookup per system a week and 40 a day; never a crawl. Kept in `hazard-prior.json` in the data folder.
+- Intel reporters: the board computer learns how often each intel-channel reporter's reports were confirmed (a kill in that system soon after, or another reporter) and gives intel alerts that confidence; reports from someone seldom right interrupt less. `eve_computer action=intel` lists them. The names stay on this PC (`intel-reporters.json`).
+
 ### One engine, one settings path
 - The tray (or `--computer`) is the only host of the board computer. Claude's MCP process no longer runs the engine: it asks the tray over a per-user named pipe (`EveBoardComputer-<your SID>`, current user only). `eve_session`, `eve_computer status/alerts/say/test`, `eve://pilot/now` and `eve://alerts/recent` now show the tray's live state, and `say` speaks through the tray.
 - When no board computer answers, Claude's process starts `eve-board-computer.exe --computer --on-demand` in the background; it exits if another one is already active and hands over when the tray starts.

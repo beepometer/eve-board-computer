@@ -95,6 +95,12 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
 
+        // Hour-of-week hazard prior (zKillboard heatmaps, cached weekly in the data folder): the engine's threat field and route danger
+        services.AddSingleton(sp => new HazardPriorStore(sp.GetRequiredService<ComputerOptions>().Folder));
+        services.TryAddSingleton<IHazardSource>(sp => new ZkillHazardSource(sp.GetRequiredService<ZkillClient>()));
+        services.AddSingleton(sp => new HazardPriorService(sp.GetRequiredService<HazardPriorStore>(), sp.GetRequiredService<IHazardSource>(),
+            sp.GetService<TimeProvider>()));
+
         // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
         services.AddSingleton<MissionService>();
 
@@ -142,12 +148,16 @@ public static class Composition
         services.AddSingleton(_ => new EveClientProbe());
         // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
         services.AddSingleton<ScanMemory>();
+        // How often each intel reporter's reports were confirmed (intel-reporters.json in the data folder, local only)
+        services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
         // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
         services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
         services.AddBoardFeature<SpeechService>();
         services.AddBoardFeature<PositionFeature>();
         services.AddBoardFeature<KillfeedFeature>();
+        services.AddBoardFeature<HazardPriorFeature>();
+        services.AddBoardFeature<RouteFeature>();
         services.AddBoardFeature<ChatIntelFeature>();
         services.AddBoardFeature<GameLogFeature>();
         services.AddBoardFeature<WatchersFeature>();
@@ -156,7 +166,8 @@ public static class Composition
         services.AddBoardFeature<ModuleHostFeature>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
-        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>()));
+        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>(),
+            sp.GetRequiredService<ReporterReliability>()));
         services.AddHostedService<EngineChannelServer>();
         return builder;
     }

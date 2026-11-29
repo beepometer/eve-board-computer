@@ -63,12 +63,45 @@ public sealed class ZkillClient
         using var response = await _http.GetAsync($"https://r2z2.zkillboard.com/ephemeral/{sequence}.json", ct);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             return null;
-        // Throttled or the service is struggling: the caller must back off, not move on
+        ThrowIfBusy(response);
+        response.EnsureSuccessStatusCode();
+        return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+    }
+
+    /// <summary>Throttled or the service is struggling: the caller must back off, not move on.</summary>
+    private static void ThrowIfBusy(HttpResponseMessage response)
+    {
         if ((int)response.StatusCode is 403 or 420 or 429 || (int)response.StatusCode >= 500)
             throw new ZkillBusyException((int)response.StatusCode, response.Headers.RetryAfter?.Delta
                 ?? (response.Headers.RetryAfter?.Date is { } d ? d - DateTimeOffset.UtcNow : null));
-        response.EnsureSuccessStatusCode();
-        return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// zKillboard's activity heatmap for one system: kills per day of week (0 = Sunday) and UTC hour
+    /// over roughly the last 90 days, as the stats endpoint gives it (days as arrays or as objects
+    /// keyed by hour), or null when it has none. Not cached here: <see cref="HazardPriorStore"/>
+    /// keeps the result for a week. At most one call a second, through the same gate as the others.
+    /// </summary>
+    public async Task<JsonElement?> SystemActivityAsync(long systemId, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var wait = _last.AddMilliseconds(1000) - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, ct);
+            _last = DateTimeOffset.UtcNow;
+            using var response = await _http.GetAsync($"https://zkillboard.com/api/stats/solarSystemID/{systemId}/", ct);
+            ThrowIfBusy(response);
+            response.EnsureSuccessStatusCode();
+            using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("activity", out var a) && a.ValueKind == JsonValueKind.Object
+                ? a.Clone() : null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>

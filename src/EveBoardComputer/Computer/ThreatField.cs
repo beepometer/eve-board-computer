@@ -4,9 +4,16 @@ namespace EveBoardComputer.Computer;
 /// Threats before contact (flight assistant phase B), from the live killfeed: probable gate camps
 /// and roaming gangs with an earliest arrival time. Pure: fed kills, asked questions; the board
 /// computer supplies jump distances. Numbers are starting values to tune on real data.
+/// The hour-of-week hazard prior (<see cref="Services.HazardProfile"/>), when given, shifts the camp
+/// and gang scores: a gate in a system that is usually busy at this hour starts likelier.
 /// </summary>
 public sealed class ThreatField
 {
+    /// <param name="hazard">System and time → the prior's log-odds shift (0 = no opinion); null: no prior.</param>
+    public ThreatField(Func<long, DateTime, double>? hazard = null) => _hazard = hazard;
+
+    private readonly Func<long, DateTime, double>? _hazard;
+
     public sealed record Attacker(long? CharacterId, long? CorporationId, long? AllianceId, long? ShipGroupId, string? Ship, bool Smartbomb);
 
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers);
@@ -14,8 +21,18 @@ public sealed class ThreatField
     public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
         List<string> Ships, DateTime LastKill, string Reasons);
 
+    /// <param name="Probability">That this is a live roaming gang still hunting (pilots, kills, trail, recency, the hour's prior).</param>
     public sealed record Gang(string Key, long? AllianceId, long? CorporationId, int Pilots, List<string> Ships, long LastSystem,
-        DateTime LastSeen, List<(long System, DateTime Time)> Trail, double SecondsPerJump);
+        DateTime LastSeen, List<(long System, DateTime Time)> Trail, double SecondsPerJump, double Probability = 0);
+
+    /// <summary>The prior's shift for a system now (0 without a prior or a profile).</summary>
+    private double Prior(long systemId, DateTime now) => _hazard?.Invoke(systemId, now) ?? 0;
+
+    /// <summary>Kills remembered since a time (the last hour at most), oldest first.</summary>
+    public List<Kill> Recent(DateTime since)
+    {
+        lock (_kills) return _kills.Where(k => k.Time >= since).OrderBy(k => k.Time).ToList();
+    }
 
     // Hull groups (SDE): fast roamers jump quicker; gate-gun tankers say "camp"
     private static readonly HashSet<long> Fast = [25, 324, 420, 541, 830, 831, 834, 893, 1283, 1305, 1527, 1534];
@@ -66,6 +83,10 @@ public sealed class ThreatField
             if (ships.Select(k => k.VictimGroupId).Distinct().Count() >= 2) { score += 0.7; reasons.Add("mixed victims"); }
             var quiet = now - list[^1].Time;
             if (quiet > TimeSpan.FromMinutes(40)) { score -= 2.5; reasons.Add("quiet for 40 minutes"); }
+            var prior = Prior(g.Key.SystemId, now);
+            score += prior;
+            if (prior >= 0.5) reasons.Add("usually busy at this hour");
+            else if (prior <= -0.5) reasons.Add("usually quiet at this hour");
             var p = 1 / (1 + Math.Exp(-score));
             var pilots = list.SelectMany(k => k.Attackers).Where(a => a.CharacterId is not null).Select(a => a.CharacterId).Distinct().Count();
             var hulls = list.SelectMany(k => k.Attackers).Where(a => a.Ship is not null).GroupBy(a => a.Ship!)
@@ -117,8 +138,25 @@ public sealed class ThreatField
             var groups = g.Hulls.Where(h => h.Group is not null).Select(h => h.Group!.Value).ToList();
             var perJump = groups.Count == 0 ? 60 : groups.All(Fast.Contains) ? 45 : groups.Any(x => !Fast.Contains(x) && !Cruisers.Contains(x)) ? 75 : 60;
             var ships = g.Hulls.Where(h => h.Ship is not null).GroupBy(h => h.Ship!).OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
-            return new Gang(kv.Key, g.Al, g.Corp, g.Pilots.Count, ships, g.Trail[^1].Item1, g.Trail[^1].Item2, g.Trail, perJump);
+            var last = g.Trail[^1];
+            return new Gang(kv.Key, g.Al, g.Corp, g.Pilots.Count, ships, last.Item1, last.Item2, g.Trail, perJump,
+                GangProbability(g.Pilots.Count, g.Trail.Count, now - last.Item2, Prior(last.Item1, now)));
         }).OrderByDescending(x => x.LastSeen).ToList();
+    }
+
+    /// <summary>
+    /// A logistic over the signs of a live roam: more pilots, a trail over several systems, seen
+    /// recently; plus half the hour's prior where it was last seen (busy space keeps gangs around).
+    /// </summary>
+    internal static double GangProbability(int pilots, int systems, TimeSpan sinceSeen, double prior)
+    {
+        var score = -1.0 + Math.Min(1.5, 0.5 * (pilots - 1));
+        if (systems >= 2) score += 0.8;
+        if (systems >= 3) score += 0.5;
+        if (sinceSeen > TimeSpan.FromMinutes(20)) score -= 1.5;
+        else if (sinceSeen < TimeSpan.FromMinutes(5)) score += 0.5;
+        score += 0.5 * prior;
+        return Math.Round(1 / (1 + Math.Exp(-score)), 2);
     }
 
     /// <summary>

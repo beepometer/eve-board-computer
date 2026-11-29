@@ -19,8 +19,13 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public ChatIntelFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null)
+    private readonly ReporterReliability? _reporters;
+
+    /// <param name="reporters">Learned reliability of the reporters (none: reports carry no confidence).</param>
+    public ChatIntelFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null,
+        ReporterReliability? reporters = null)
     {
+        _reporters = reporters;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;
@@ -49,6 +54,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var config = _settings.Current;
         if (!config.Enabled || !config.ChatIntel || _pilot.Now.Sde is null)
             return;
+        _reporters?.Expire(Now);
         var channels = config.IntelChannels;
         _source ??= _sources.Open(LogKind.Chat);
         var read = _source.Read(Now, f => f.Channel is { } ch && channels.Any(c => ch.Contains(c, StringComparison.OrdinalIgnoreCase)));
@@ -80,8 +86,22 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
         var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
         var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
+        // How far this reporter's reports usually hold (clears are not scored)
+        double? confidence = null, evidence = null;
+        if (!clear && _reporters is { } reporters)
+        {
+            var now = Now;
+            evidence = Math.Round(reporters.Evidence(speaker, now), 1);
+            confidence = reporters.Report(speaker, nearest, now);
+            if (evidence >= 3)
+                text += $" [reporter confirmed {confidence:P0} of the time]";
+            // A reporter whose reports seldom hold is not worth an interruption
+            if (evidence >= 6 && confidence < 0.3)
+                priority = Math.Max(0, priority - 1);
+        }
         _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45),
-            facts: new AlertFacts(clear ? "intel.clear" : "intel.report", null, nearest, name, new { channel, speaker, jumps }));
+            facts: new AlertFacts(clear ? "intel.clear" : "intel.report", confidence, nearest, name,
+                new { channel, speaker, jumps, reporter_evidence = evidence }));
     }
 
     /// <summary>System names mentioned in a message (1–3 word names, any case).</summary>

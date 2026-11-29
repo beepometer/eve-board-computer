@@ -34,6 +34,34 @@ public class EngineChannelTests
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
         public Task FightRepairerAsync(bool running, CancellationToken ct) => Task.CompletedTask;
         public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct) => Task.CompletedTask;
+        public readonly List<RouteRequest?> Routes = [];
+        public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
+        {
+            lock (Routes) Routes.Add(request);
+            return Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
+        }
+        public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
+    }
+
+    [Fact]
+    public async Task Route_CrossesTheChannel()
+    {
+        var (engine, client, stop, _) = await Start();
+        using var _s = stop;
+
+        // Under a loaded test run the pipe may open after the first connect attempt gives up
+        for (var i = 0; i < 20 && engine.Routes.Count == 0; i++)
+            try { await client.RouteAsync(null, default); }
+            catch (InvalidOperationException) { await Task.Delay(100); }
+        engine.Routes.Clear();
+
+        var set = JsonSerializer.Serialize(await client.RouteAsync(new RouteRequest(30002537, AddWaypoint: true, First: true), default));
+        await client.RouteAsync(null, default);
+
+        Assert.Equal("""{"route":{"destination":"Amamake","jumps_left":4}}""", set);
+        Assert.Equal(2, engine.Routes.Count);
+        Assert.Equal(new RouteRequest(30002537, true, true), engine.Routes[0] with { Systems = null });
+        Assert.Null(engine.Routes[1]);
     }
 
     private static string NewPipe() => $"EveBoardComputer-test-{Guid.NewGuid():N}";
