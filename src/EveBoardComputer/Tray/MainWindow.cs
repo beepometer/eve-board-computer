@@ -237,6 +237,8 @@ internal sealed class MainWindow : Form
         }
         if (alerts.Count == 0)
             _alertList.Items.Add(new ListViewItem(["", "", s.Active ? "No alerts yet. They appear here as they happen." : "Alerts appear in the active instance."]) { ForeColor = Theme.Dim });
+        // Last column fills the rest, so no unpainted header strip remains
+        _alertList.Columns[2].Width = Math.Max(Px(200), _alertList.ClientSize.Width - _alertList.Columns[0].Width - _alertList.Columns[1].Width);
         _alertList.EndUpdate();
     }
 

@@ -168,7 +168,33 @@ public sealed partial class BoardComputer : BackgroundService
 
     /// <summary>Compact state for the tray menu.</summary>
     public (bool Active, string? Character, bool Online, string? System, int KillsSeen, string? Setup) Summary =>
-        (_active, _who?.Name, _online, _sde?.Systems.GetValueOrDefault(_systemId)?.Name, _killsSeen, _setup.Progress);
+        _demo ? (true, "Demo Pilot", true, "Amamake", 1284, null)
+              : (_active, _who?.Name, _online, _sde?.Systems.GetValueOrDefault(_systemId)?.Name, _killsSeen, _setup.Progress);
+
+    private bool _demo;
+
+    /// <summary>Screenshots only (--render-ui): sample state and alerts, nothing personal, nothing spoken.</summary>
+    internal void UseDemoData()
+    {
+        _demo = true;
+        lock (_lock) _config = new ComputerConfig(); // defaults, in memory only
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            _alerts.Clear();
+            foreach (var a in new Alert[]
+            {
+                new(now.AddMinutes(-41), 0, "system", "Jumped to Hek (0.5): 2 ship kills in the last hour."),
+                new(now.AddMinutes(-38), 1, "skills", "Skill queue ends tomorrow 18:20 UTC (in 26 h)."),
+                new(now.AddMinutes(-22), 1, "intel", "Intel 2 jumps out (Tama): \"Tama +4 neuts on gate\"."),
+                new(now.AddMinutes(-17), 0, "system", "Jumped to Amamake (0.4): 14 ship kills in the last hour, busy low-sec hub."),
+                new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
+                new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
+                new(now.AddMinutes(-3), 2, "combat", "Warp scramble attempt from Hostile Pilot [Svipul]."),
+            })
+                _alerts.AddLast(a);
+        }
+    }
 
     // ---- public surface for the tools ----
 

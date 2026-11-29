@@ -6,6 +6,8 @@
 
 <p align="center"><i>Fan-made, unofficial. Not affiliated with or endorsed by CCP Games.</i></p>
 
+<p align="center"><img src="docs/images/window-status.png" width="720" alt="The board computer window: status and recent alerts"></p>
+
 ---
 
 ## What it does
@@ -40,12 +42,12 @@ It never plays the game for you: no input automation, no reading the game's memo
 2. Run `eve-board-computer.exe`. A radar icon appears in the notification area.
    *Windows SmartScreen may warn about an unsigned app: "More info" → "Run anyway".*
 3. On first start it downloads EVE's static data (about 100 MB).
-4. Right-click the icon → **Characters → Log in a character…** and approve in your browser.
-5. Optional: **Start with Windows**, and **Voice → Voice engine** for a natural voice.
+4. The window opens on **Characters**: click **Log in a character…** and approve in your browser.
+5. Optional: **Data → Start with Windows**, and **Voice → Which voice** for a natural voice.
 
 ### Use it with Claude
 
-Right-click the icon → **Connect to Claude…** copies the command for Claude Code:
+The window's **Claude** page has both of these ready to copy. For Claude Code:
 
 ```
 claude mcp add eve-board-computer -s user -- "C:\path\to\eve-board-computer.exe"
@@ -65,17 +67,23 @@ Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*,
 
 The tray app and Claude share one board computer: whichever starts first speaks, the other stays quiet and takes over if the first one exits.
 
-## Tray menu
+## The window and the tray menu
 
-| Menu | What it does |
+Click the tray icon to open the board computer window; right-click it for quick switches.
+
+| Page | What it does |
 |---|---|
-| Voice | Speak alerts, chimes, test, volume, what to speak (urgent / notable / everything), Windows or natural voice |
-| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, range in jumps |
-| Recent alerts | Last ten alerts (click a kill to open it on zKillboard), alert log |
+| Status | Who is followed and where, what is being watched, recent alerts (double-click a kill to open it on zKillboard) |
+| Alerts | Killfeed, intel channels (and which), tackle warnings, jump reports, watchers, Windows notifications, range in jumps, your red list |
+| Voice | Speak alerts, chimes, what to speak (urgent / notable / everything), volume, speed, Windows or natural voice |
 | Characters | Log in / out, which character to follow |
-| Data | Update EVE static data, open the data folder |
-| Start with Windows | Per-user startup entry |
-| Connect to Claude | Copies the MCP setup command |
+| Claude | The setup command for Claude Code and the config for Claude Desktop, ready to copy |
+| Data | Update EVE static data, open the data folder, start with Windows |
+
+<p align="center">
+  <img src="docs/images/window-alerts.png" width="400" alt="Alert settings">
+  <img src="docs/images/window-voice.png" width="400" alt="Voice settings">
+</p>
 
 ## Privacy and data
 

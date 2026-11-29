@@ -122,3 +122,50 @@ internal static class Theme
         Text = text, AutoSize = true, Font = font ?? Body, ForeColor = color ?? Text, BackColor = Color.Transparent
     };
 }
+
+/// <summary>Dark tray menu matching the window.</summary>
+internal sealed class DarkMenuRenderer() : ToolStripProfessionalRenderer(new DarkMenuColors())
+{
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = e.Item.Enabled ? Theme.Text : Theme.Dim;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = Theme.Dim;
+        base.OnRenderArrow(e);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        var r = e.ImageRectangle;
+        using var pen = new Pen(Theme.Gold, Math.Max(1.5f, r.Height / 8f));
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        e.Graphics.DrawLines(pen, [
+            new PointF(r.Left + r.Width * 0.2f, r.Top + r.Height * 0.55f),
+            new PointF(r.Left + r.Width * 0.42f, r.Top + r.Height * 0.75f),
+            new PointF(r.Left + r.Width * 0.8f, r.Top + r.Height * 0.28f)]);
+    }
+
+    private sealed class DarkMenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => Theme.Panel;
+        public override Color ImageMarginGradientBegin => Theme.Panel;
+        public override Color ImageMarginGradientMiddle => Theme.Panel;
+        public override Color ImageMarginGradientEnd => Theme.Panel;
+        public override Color MenuBorder => Theme.Border;
+        public override Color MenuItemBorder => Theme.Border;
+        public override Color MenuItemSelected => Color.FromArgb(34, 44, 58);
+        public override Color MenuItemSelectedGradientBegin => Color.FromArgb(34, 44, 58);
+        public override Color MenuItemSelectedGradientEnd => Color.FromArgb(34, 44, 58);
+        public override Color MenuItemPressedGradientBegin => Theme.Panel;
+        public override Color MenuItemPressedGradientEnd => Theme.Panel;
+        public override Color SeparatorDark => Theme.Border;
+        public override Color SeparatorLight => Theme.Border;
+        public override Color CheckBackground => Theme.Panel;
+        public override Color CheckSelectedBackground => Theme.Panel;
+        public override Color CheckPressedBackground => Theme.Panel;
+    }
+}

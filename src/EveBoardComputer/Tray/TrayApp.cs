@@ -67,6 +67,7 @@ public static class TrayApp
         {
             InitWinForms();
             var s = host.Services;
+            s.GetRequiredService<BoardComputer>().UseDemoData();
             using var window = new MainWindow(s.GetRequiredService<BoardComputer>(), s.GetRequiredService<EveSsoService>(), s.GetRequiredService<DataSetup>())
             {
                 StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false
@@ -107,6 +108,7 @@ public static class TrayApp
             _sde = services.GetRequiredService<SdeService>();
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
+            ToolStripManager.Renderer = new DarkMenuRenderer();
             _menu.Opening += (_, e) => { Build(); e.Cancel = false; };
             _icon = new NotifyIcon
             {
