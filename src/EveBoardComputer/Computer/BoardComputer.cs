@@ -142,6 +142,7 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-17), 0, "system", "Jumped to Amamake (0.4): 14 ship kills in the last hour, busy low-sec hub."),
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
+            new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
             new(now.AddMinutes(-3), 2, "combat", "Warp scramble attempt from Hostile Pilot [Svipul]."),
         });
     }

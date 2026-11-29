@@ -16,20 +16,17 @@
 <body>
 <header class="top">
   <div class="brand"><img src="/icon.svg" alt=""><span>Board Computer</span></div>
-  <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="who">connecting…</span></div>
-  <button class="icon-btn" id="mute" title="Mute voice" aria-label="Mute voice">🔊</button>
+  <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="who">Connecting…</span></div>
 </header>
 
 <nav class="nav" id="nav">
-  <a href="#dash" data-page="dash"><span class="i">◈</span><span>Bridge</span></a>
-  <a href="#fight" data-page="fight"><span class="i">✦</span><span>Fight</span></a>
-  <a href="#alerts" data-page="alerts"><span class="i">⚠</span><span>Alerts</span></a>
-  <a href="#intel" data-page="intel"><span class="i">◎</span><span>Intel</span></a>
-  <a href="#trust" data-page="trust"><span class="i">◆</span><span>Trust</span></a>
-  <a href="#contracts" data-page="contracts"><span class="i">⇄</span><span>Contracts</span></a>
-  <a href="#pilot" data-page="pilot"><span class="i">☰</span><span>Pilot</span></a>
-  <a href="#settings" data-page="settings"><span class="i">⚙</span><span>Settings</span></a>
-  <a href="#tools" data-page="tools" class="wide-only"><span class="i">⌘</span><span>Tools</span></a>
+  <a href="#now" data-page="now"><span class="i" aria-hidden="true">◈</span><span>Now</span></a>
+  <a href="#fight" data-page="fight"><span class="i" aria-hidden="true">✦</span><span>Fight</span></a>
+  <a href="#alerts" data-page="alerts"><span class="i" aria-hidden="true">⚠</span><span>Alerts</span></a>
+  <a href="#intel" data-page="intel"><span class="i" aria-hidden="true">◎</span><span>Intel</span></a>
+  <a href="#contracts" data-page="contracts"><span class="i" aria-hidden="true">⇄</span><span>Contracts</span></a>
+  <a href="#pilot" data-page="pilot"><span class="i" aria-hidden="true">☰</span><span>Pilot</span></a>
+  <a href="#settings" data-page="settings"><span class="i" aria-hidden="true">⚙</span><span>Settings</span></a>
 </nav>
 
 <main id="main"></main>
@@ -40,7 +37,7 @@
   <section class="pair card">
     <img src="/icon.svg" alt="" class="pair-logo">
     <h1>Pair this device</h1>
-    <p class="dim">Scan the QR code in the board computer window (Phone page), or type the pairing code shown there.</p>
+    <p class="dim">Use the QR code or pairing code from Phone on the PC.</p>
     <form id="pair-form" class="row">
       <input id="pair-code" autocomplete="one-time-code" placeholder="Pairing code" required>
       <button class="btn primary">Pair</button>

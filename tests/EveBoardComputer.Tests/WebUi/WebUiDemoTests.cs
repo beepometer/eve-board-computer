@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using EveBoardComputer.WebUi;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -12,9 +14,11 @@ public sealed class WebUiDemoTests
     public void Demo_AnswersWhatThePhotographedPagesRead()
     {
         // Fight screen, threats, mission plan and contract deals: the fields app.js draws
-        Assert.Equal("thinning", (string?)Demo["fight"]!["verdict"]);
+        Assert.Equal("tackled", (string?)Demo["fight"]!["verdict"]);
         Assert.NotEmpty(Demo["fight"]!["attackers"]!.AsArray());
         Assert.NotNull(Demo["fight"]!["hp"]!["armor"]!["mid"]);
+        Assert.NotNull(Demo["fight"]!["mission"]!["title"]);
+        Assert.NotNull(Demo["fight"]!["mission"]!["next_wave"]);
         Assert.NotEmpty(Demo["threats"]!["camps"]!.AsArray());
         Assert.NotEmpty(Demo["threats"]!["gangs"]!.AsArray());
         Assert.NotEmpty(Demo["mission"]!["waves"]!.AsArray());
@@ -22,12 +26,6 @@ public sealed class WebUiDemoTests
         Assert.NotEmpty(Demo["tools"]!["eve_contract_deals"]!["results"]!.AsArray());
         Assert.NotNull(Demo["tools"]!["eve_briefing"]);
         Assert.NotNull(Demo["config"]!["ContractWatch"]);
-        // Trust page: calibration lines, a rule speaking more carefully, a debrief, an autopsy, a proposal
-        Assert.NotEmpty(Demo["trust"]!["trust"]!["summary"]!.AsArray());
-        Assert.Contains(Demo["trust"]!["trust"]!["rules"]!.AsArray(), r => (int)r!["demoted"]! > 0);
-        Assert.NotEmpty(Demo["trust"]!["debriefs"]!.AsArray());
-        Assert.NotEmpty(Demo["trust"]!["autopsies"]!.AsArray());
-        Assert.NotEmpty(Demo["trust"]!["trust"]!["proposals"]!.AsArray());
     }
 
     [Fact]
@@ -42,8 +40,25 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverThePagesTheReadmeShows()
     {
-        Assert.Equal(["web-bridge", "web-fight", "web-mission", "web-intel", "web-contracts", "web-trust"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.All(WebUiDemo.Shots, s => Assert.DoesNotContain(' ', s.Hash));
         Assert.True(WebUiDemo.Width < 500, "a phone-sized frame (headless Chrome's own windows are wider)");
+    }
+
+    [Fact]
+    public async Task DemoRoutes_MatchTheDedicatedWorkflows()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        WebUiDemo.Map(app, null!, Demo);
+        var routes = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>().Select(endpoint => endpoint.RoutePattern.RawText).ToHashSet();
+
+        Assert.Contains("/api/mission", routes);
+        Assert.Contains("/api/mission/clear", routes);
+        Assert.Contains("/api/contracts/{id:long}/open", routes);
+        Assert.DoesNotContain("/api/tools", routes);
+        Assert.DoesNotContain("/api/trust", routes);
+        Assert.DoesNotContain("/api/say", routes);
+        Assert.DoesNotContain("/api/mute", routes);
     }
 }

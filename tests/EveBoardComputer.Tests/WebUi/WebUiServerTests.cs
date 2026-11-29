@@ -52,6 +52,11 @@ public sealed class WebUiServerTests : IDisposable
         using var secondStream = new StreamReader(await secondResponse.Content.ReadAsStreamAsync(stop.Token));
         Assert.Equal("retry: 3000", await firstStream.ReadLineAsync(stop.Token));
         Assert.Equal("retry: 3000", await secondStream.ReadLineAsync(stop.Token));
+        using var status = JsonDocument.Parse(await ReadEvent(secondStream, "status", stop.Token));
+        Assert.False(status.RootElement.GetProperty("Active").GetBoolean());
+        Assert.True(status.RootElement.GetProperty("Enabled").GetBoolean());
+        Assert.True(status.RootElement.TryGetProperty("Setup", out _));
+        Assert.False(status.RootElement.TryGetProperty("muted", out _));
 
         WebUiAccess.SignOut(WebUiAccess.Sessions().Single(s => s.Device == "First").Hash);
         services.GetRequiredService<AlertBus>().Raise(0, "status", "New alert");

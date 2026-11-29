@@ -63,23 +63,23 @@ public sealed class ReactionLearningTests
         Assert.Null(replay.Get<SettingsStore>().Current.ReactionSeconds);
         Assert.Equal(exitBefore, fight.ExitSeconds);
 
-        replay.Trust.Accept(p.Id, replay.Get<SettingsStore>(), SettingsScope.Web);
+        replay.Trust.Accept(p.Id, replay.Get<SettingsStore>(), SettingsScope.Claude);
         Assert.Equal(5, replay.Get<SettingsStore>().Current.ReactionSeconds);
         await replay.Trust.StepAsync(CancellationToken.None);
         Assert.Equal(exitBefore + 2, fight.ExitSeconds);
         Assert.Empty(replay.Trust.Proposals());
-        Assert.Throws<ArgumentException>(() => replay.Trust.Accept("reaction:9", replay.Get<SettingsStore>(), SettingsScope.Web));
+        Assert.Throws<ArgumentException>(() => replay.Trust.Accept("reaction:9", replay.Get<SettingsStore>(), SettingsScope.Claude));
     }
 
     [Fact]
-    public void Setting_IsClampedAndOpenToThePhoneAndClaude()
+    public void Setting_IsClampedAndOpenToClaude()
     {
         var store = new SettingsStore(null);
-        store.Apply(new JsonObject { ["ReactionSeconds"] = 99 }, SettingsScope.Web, strict: true);
+        store.Apply(new JsonObject { ["ReactionSeconds"] = 99 }, SettingsScope.Claude, strict: true);
         Assert.Equal(20, store.Current.ReactionSeconds);
         store.Apply(new JsonObject { ["ReactionSeconds"] = 4.5 }, SettingsScope.Claude, strict: true);
         Assert.Equal(4.5, store.Current.ReactionSeconds);
-        store.Apply(new JsonObject { ["ReactionSeconds"] = null }, SettingsScope.Web, strict: true);
+        store.Apply(new JsonObject { ["ReactionSeconds"] = null }, SettingsScope.Claude, strict: true);
         Assert.Null(store.Current.ReactionSeconds);
     }
 }

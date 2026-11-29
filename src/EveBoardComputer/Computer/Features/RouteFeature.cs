@@ -4,7 +4,7 @@ using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>What to do with the remembered route (from eve_set_destination, also on the phone page).</summary>
+/// <summary>What to do with the remembered route from eve_set_destination.</summary>
 /// <param name="DestinationSystemId">The destination's solar system (a station's or structure's system).</param>
 /// <param name="Systems">The planned systems, origin first, when the caller has them; else the engine plans over the stargate map.</param>
 /// <param name="Clear">Forget the route.</param>
@@ -20,7 +20,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 /// </summary>
 public sealed class RouteFeature : IBoardFeature
 {
-    public const string Limit = "ESI does not expose the in-game autopilot route: only a destination set through EVE Board Computer (eve_set_destination or the phone page) is known, planned over the stargate map and re-planned from the pilot's jumps (the client's safer/shorter preference is inferred).";
+    public const string Limit = "Live warnings cover routes set with eve_set_destination while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
 
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
@@ -79,7 +79,7 @@ public sealed class RouteFeature : IBoardFeature
         return Status();
     }
 
-    /// <summary>The remembered route for the tools and the phone.</summary>
+    /// <summary>The remembered route for the tools.</summary>
     public object Status()
     {
         var now = Now;

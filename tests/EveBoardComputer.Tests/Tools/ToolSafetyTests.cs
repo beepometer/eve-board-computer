@@ -55,7 +55,7 @@ public sealed class ToolSafetyTests
             Assert.DoesNotContain(blocked, tools.Keys);
         foreach (var (name, tool) in tools)
             Assert.Equal(ToolSafetyAttribute.Of(tool.Method) == ToolSafety.InGameAction, tool.Action);
-        Assert.True(tools["eve_set_destination"].Action);
+        Assert.Equal("eve_open_window", Assert.Single(tools.Values, t => t.Action).Name);
     }
 
     [Fact]

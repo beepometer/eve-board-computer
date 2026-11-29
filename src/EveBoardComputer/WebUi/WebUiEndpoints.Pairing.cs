@@ -7,7 +7,7 @@ namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// The web control center's endpoints, one file per area: pairing and the request guard (here),
-/// fight, intel (alerts, threats, mission), config (status, settings, voice) and tools.
+/// fight, intel (alerts, threats, mission), config (status and settings) and tools.
 /// </summary>
 internal static partial class WebUiEndpoints
 {

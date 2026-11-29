@@ -183,7 +183,6 @@ public sealed class WebUiServer : BackgroundService
         app.MapConfigEndpoints(_computer, () => Problem);
         app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
         app.MapFightEndpoints(_computer);
-        if (_computer.Feature<TrustFeature>() is { } trust) app.MapTrustEndpoints(_computer, trust);
         app.MapToolEndpoints(_tools!, _toolGate);
 
         MapEvents(app);
@@ -248,7 +247,7 @@ public sealed class WebUiServer : BackgroundService
                     {
                         wasFighting = SendFight(includeIdle: wasFighting);
                         if (n++ % 10 == 0)
-                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
+                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");
                     }
 
                     bool SendFight(bool includeIdle)
@@ -269,6 +268,8 @@ public sealed class WebUiServer : BackgroundService
     {
         app.MapGet("/{**path}", (string? path) =>
         {
+            if (path is "api" || path?.StartsWith("api/", StringComparison.OrdinalIgnoreCase) == true)
+                return Results.NotFound();
             var file = string.IsNullOrEmpty(path) || !path.Contains('.') ? "index.html" : path;
             var stream = typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file)
                          ?? typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file.Replace('/', '\\'));

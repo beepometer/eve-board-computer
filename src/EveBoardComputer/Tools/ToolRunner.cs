@@ -36,7 +36,7 @@ internal static class ToolRunner
         return ids;
     }
 
-    /// <summary>Set by the MCP filter for one tool call; the outermost <see cref="RunAsync{T}"/> reports a failure into it.</summary>
+    /// <summary>The outermost <see cref="RunAsync{T}"/> reports a tool call's failure into this flag.</summary>
     private sealed class ErrorFlag
     {
         public bool Failed;
@@ -47,12 +47,18 @@ internal static class ToolRunner
     /// <summary>Run one MCP tool call and flag its result as an error when the tool's run failed.</summary>
     internal static async ValueTask<CallToolResult> TrackErrorsAsync(Func<ValueTask<CallToolResult>> call)
     {
+        var (result, failed) = await WithErrorTrackingAsync(call);
+        if (failed)
+            result.IsError = true;
+        return result;
+    }
+
+    internal static async ValueTask<(T Result, bool Failed)> WithErrorTrackingAsync<T>(Func<ValueTask<T>> call)
+    {
         var flag = new ErrorFlag();
         CurrentCall.Value = flag;
         var result = await call();
-        if (flag.Failed)
-            result.IsError = true;
-        return result;
+        return (result, flag.Failed);
     }
 
     public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null)
