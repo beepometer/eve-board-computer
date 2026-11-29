@@ -65,9 +65,124 @@ public sealed partial class BoardComputer
         }
     }
 
+    // ---- threats before contact (flight assistant phase B) ----
+
+    private readonly ThreatField _threats = new();
+    private (long System, Dictionary<long, int> Jumps) _wide = (0, []);
+
+    public ThreatField Threats => _threats;
+
+    /// <summary>Last Local and d-scan pastes, to report what changed.</summary>
+    public ScanMemory Scans { get; } = new();
+
+    /// <summary>Camps and gangs within 10 jumps, for the phone and voice.</summary>
+    public object ThreatSnapshot()
+    {
+        var now = DateTime.UtcNow;
+        string Sys(long id) => _sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && JumpsTo(c.SystemId) is <= 10)
+            .Select(c => new
+            {
+                system = Sys(c.SystemId), gate = GateName(c.GateId), jumps = JumpsTo(c.SystemId), probability = c.Probability,
+                verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
+                kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
+                minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), why = c.Reasons
+            }).ToList();
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
+            .Select(g => (g, ap: ThreatField.Approach(g, JumpsTo, now)))
+            .Where(x => x.ap is { Jumps: <= 10 })
+            .OrderBy(x => x.ap!.Value.Jumps)
+            .Select(x => new
+            {
+                pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps,
+                closing = x.ap.Value.Closing, earliest_arrival_min = Math.Round(x.ap.Value.Earliest.TotalMinutes, 1),
+                trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes)
+            }).Take(10).ToList();
+        return new { kills_tracked = _threats.Count, camps, gangs };
+    }
+
+    /// <summary>One spoken line for "threats".</summary>
+    public string ThreatSpoken()
+    {
+        var now = DateTime.UtcNow;
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && JumpsTo(c.SystemId) is <= 5).ToList();
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, JumpsTo, now)))
+            .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
+        if (camps.Count == 0 && gangs.Count == 0) return "No camps or gangs within five jumps.";
+        var parts = new List<string>();
+        if (camps.FirstOrDefault() is { } c)
+            parts.Add($"Camp on {GateName(c.GateId)} in {_sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {JumpsTo(c.SystemId)} jumps");
+        if (gangs.FirstOrDefault() is { } g)
+            parts.Add($"{g.g.Pilots} man gang {g.ap!.Value.Jumps} jumps out{(g.ap.Value.Closing ? ", closing" : "")}");
+        return string.Join(". ", parts) + ".";
+    }
+
+    /// <summary>The pilot's current system (0 = unknown).</summary>
+    public long SystemId => _systemId;
+
+    /// <summary>Jumps from the pilot to a system, up to 12 (null: farther or unknown).</summary>
+    public int? JumpsTo(long systemId)
+    {
+        if (_sde is null || _systemId == 0) return null;
+        if (_wide.System != _systemId) _wide = (_systemId, Galaxy.Distances(_sde, _systemId, 12, false));
+        return _wide.Jumps.TryGetValue(systemId, out var j) ? j : null;
+    }
+
+    /// <summary>"the Amamake gate" from a stargate's ID.</summary>
+    public string GateName(long gateId)
+    {
+        if (_tables?.Find("mapStargates", gateId) is { } g && g.TryGetProperty("destination", out var d)
+            && SdeTables.Long(d, "solarSystemID") is { } to && _sde?.Systems.GetValueOrDefault(to)?.Name is { } name)
+            return $"the {name} gate";
+        return "a stargate";
+    }
+
+    private void TrackThreats(LiveKill kill, LiveKillEsi esi, int jumps, bool speak)
+    {
+        if (_sde is null || kill.Zkb?.Npc == true) return;
+        long Group(long? type) => type is { } t && _sde.Types.TryGetValue(t, out var ty) ? ty.GroupId : 0;
+        var victimGroup = Group(esi.Victim?.ShipTypeId);
+        var attackers = esi.Attackers.Select(a => new ThreatField.Attacker(a.CharacterId, a.CorporationId, a.AllianceId,
+            a.ShipTypeId is null ? null : Group(a.ShipTypeId), a.ShipTypeId is { } st ? _sde.Types.GetValueOrDefault(st)?.Name : null,
+            Group(a.WeaponTypeId) == 72)).ToList();
+        var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
+        _threats.Add(new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
+            _sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers));
+        var now = DateTime.UtcNow;
+        var system = _sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
+        if (!speak) return;
+
+        // A camp in or next to the pilot's system
+        if (gate is { } g && jumps <= 2 && _threats.Camps(now).FirstOrDefault(c => c.GateId == g) is { Probability: >= 0.7 } camp)
+        {
+            var where = $"on {GateName(g)} in {system}";
+            Raise(jumps == 0 ? 2 : 1, "intel",
+                $"Probable gate camp {where} ({camp.Probability:P0}): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
+                $"Probable camp {where}. {camp.Kills} kills, {(camp.Smartbombs ? "smartbombs" : $"{camp.Pilots} pilots")}.",
+                key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20));
+        }
+
+        // Gangs on this kill heading the pilot's way
+        var keys = attackers.Where(a => a.CharacterId is not null).Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
+        foreach (var gang in _threats.Gangs(now).Where(x => keys.Contains(x.Key) && x.Pilots >= 2))
+        {
+            if (ThreatField.Approach(gang, JumpsTo, now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
+            var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
+            var eta = ap.Earliest.TotalMinutes < 1 ? "under a minute" : $"about {Math.Ceiling(ap.Earliest.TotalMinutes):0} minutes";
+            Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
+                $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
+                $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
+                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10));
+        }
+    }
+
     private void ProcessKill(LiveKill kill)
     {
-        if (_sde is null || kill.Esi is not { } esi || !_near.TryGetValue(esi.SolarSystemId, out var jumps))
+        if (_sde is null || kill.Esi is not { } wideEsi) return;
+        if (JumpsTo(wideEsi.SolarSystemId) is { } far && far <= 10)
+            TrackThreats(kill, wideEsi, far, speak: _online);
+        // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on
+        if (!_online || kill.Esi is not { } esi || !_near.TryGetValue(esi.SolarSystemId, out var jumps))
             return;
         if (kill.Zkb?.Npc == true)
             return;

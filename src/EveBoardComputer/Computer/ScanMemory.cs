@@ -1,0 +1,67 @@
+using EveBoardComputer.Tools;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// Remembers the last Local and d-scan pastes so the next one can say what changed: who arrived
+/// in Local, what is new on scan, and what is closing in (the distance column of two scans a few
+/// seconds apart gives a speed: a ship covering AU per second is in warp, most likely toward you
+/// if it was far and is now near). Pure; the clipboard watcher feeds it.
+/// </summary>
+public sealed class ScanMemory
+{
+    public const double KmPerAu = 149_597_870.7;
+
+    private (HashSet<string> Names, long System, DateTime Time)? _local;
+    private (List<(string Name, string Type, double? Km)> Entries, DateTime Time)? _scan;
+
+    public sealed record LocalDiff(List<string> Arrived, List<string> Left, TimeSpan Since);
+
+    /// <summary>Remember a Local paste; the difference to the previous one in the same system within 30 minutes.</summary>
+    public LocalDiff? Local(IEnumerable<string> names, long systemId, DateTime now)
+    {
+        var set = names.Select(n => n.Trim()).Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        LocalDiff? diff = null;
+        if (_local is { } prev && prev.System == systemId && now - prev.Time < TimeSpan.FromMinutes(30))
+            diff = new LocalDiff(set.Except(prev.Names, StringComparer.OrdinalIgnoreCase).Order().ToList(),
+                prev.Names.Except(set, StringComparer.OrdinalIgnoreCase).Order().ToList(), now - prev.Time);
+        _local = (set, systemId, now);
+        return diff;
+    }
+
+    public sealed record Closing(string Name, string Type, double FromAu, double ToAu, double AuPerSecond);
+    public sealed record ScanDiff(List<string> NewTypes, List<Closing> Closing, bool CombatProbes, TimeSpan Since);
+
+    /// <summary>Remember a d-scan paste; what is new and what is closing compared with the previous one (within 3 minutes).</summary>
+    public ScanDiff Scan(string text, DateTime now)
+    {
+        var entries = new List<(string Name, string Type, double? Km)>();
+        foreach (var line in text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cols = line.Split('\t');
+            var off = cols.Length >= 4 && long.TryParse(cols[0], out _) ? 1 : 0;
+            if (cols.Length < off + 2) continue;
+            entries.Add((cols[off].Trim(), cols[off + 1].Trim(), cols.Length > off + 2 ? IntelTools.ParseDistance(cols[off + 2]) : null));
+        }
+        var probes = entries.Any(e => e.Type.Contains("Combat Scanner Probe", StringComparison.OrdinalIgnoreCase));
+        var diff = new ScanDiff([], [], probes, TimeSpan.Zero);
+        if (_scan is { } prev && now - prev.Time < TimeSpan.FromMinutes(3))
+        {
+            var dt = Math.Max(1, (now - prev.Time).TotalSeconds);
+            var before = prev.Entries.GroupBy(e => e.Type).ToDictionary(g => g.Key, g => g.Count());
+            var newTypes = entries.GroupBy(e => e.Type).Where(g => g.Count() > before.GetValueOrDefault(g.Key))
+                .Select(g => g.Count() - before.GetValueOrDefault(g.Key) is var n && n > 1 ? $"{n}× {g.Key}" : g.Key).ToList();
+            // Same name and type in both scans (player ship names are usually unique enough)
+            var closing = new List<Closing>();
+            foreach (var e in entries.Where(e => e.Km is not null))
+                if (prev.Entries.FirstOrDefault(p => p.Name == e.Name && p.Type == e.Type && p.Km is not null) is { Km: { } was } && was - e.Km!.Value > 0.5 * KmPerAu)
+                {
+                    var auPerS = (was - e.Km.Value) / KmPerAu / dt;
+                    closing.Add(new Closing(e.Name, e.Type, Math.Round(was / KmPerAu, 1), Math.Round(e.Km.Value / KmPerAu, 1), Math.Round(auPerS, 2)));
+                }
+            diff = new ScanDiff(newTypes, closing.OrderBy(c => c.ToAu).ToList(), probes, now - prev.Time);
+        }
+        _scan = (entries, now);
+        return diff;
+    }
+}

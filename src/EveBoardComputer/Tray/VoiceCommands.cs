@@ -37,6 +37,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         ["time"] = "time", ["eve time"] = "time",
         // Fight (flight assistant): the pilot as a sensor, and quick questions
         ["why"] = "why", ["why is that"] = "why",
+        ["threats"] = "threats", ["any camps"] = "threats", ["any gangs"] = "threats", ["who is around"] = "threats",
         ["stay or go"] = "stay", ["can I stay"] = "stay", ["should I leave"] = "stay",
         ["who's on me"] = "who", ["who is on me"] = "who", ["who is shooting me"] = "who",
         ["rep on"] = "rep:on", ["repairer on"] = "rep:on", ["rep off"] = "rep:off", ["repairer off"] = "rep:off",
@@ -181,6 +182,8 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "rep:off":
                 _computer.FightRepairer(false);
                 return "Copy. Repairer off.";
+            case "threats":
+                return _computer.ThreatSpoken();
             case "why":
                 return _computer.Fight.LastWhy ?? "Nothing to explain yet.";
             case "stay":

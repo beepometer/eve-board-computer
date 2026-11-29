@@ -19,6 +19,12 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Phone Fight screen: state colour for peripheral vision, tank bands, damage rates, attackers, armor pad, the reasoning behind the current call.
 - Optional modules (not in releases) can report measured shield/armor/hull, which then replaces the estimate.
 
+### Flight assistant (phase B: threats before contact)
+- Probable gate camps from the live killfeed (same gate, same attackers, pods, smartbombs), spoken when in or next to your system.
+- Roaming gangs tracked across kills with an earliest arrival time: "Three man gang, two jumps out, heading your way. Earliest arrival about two minutes."
+- Local repeat paste names only who arrived; d-scan pastes warn about combat probes and ships closing in warp, and list new contacts.
+- Phone "Threats near you" (also while you are logged off, around where you logged off) and voice "threats".
+
 ### Web control center
 - Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
 - Pairing by QR code or code from the tray window (Phone page); random token, HTTP-only cookie, renewable. Never runs in Claude's MCP instance.

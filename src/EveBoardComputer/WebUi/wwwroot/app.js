@@ -298,8 +298,32 @@ pages.intel = async main => {
           e.preventDefault(); route.replaceChildren(loading("Checking the route…"));
           try { route.replaceChildren(render(await tool("eve_route_danger", { origin: from.value, destination: to.value }))); } catch (er) { handle(er, route); }
         } }, from, to, h("button", { class: "btn primary" }, "Check")), route)),
+    h("div", { style: "margin-top:12px" }, threatsCard()),
     h("div", { style: "margin-top:12px" }, toolCard("Hottest systems near you", "eve_hot_systems", {}, { cacheKey: "hot", maxAge: 120000 })));
 };
+
+/** Camps and roaming gangs near you, from the live killfeed (refreshes every 30 s). */
+function threatsCard() {
+  const body = h("div", {}, loading());
+  const draw = t => {
+    const items = [];
+    for (const c of t.camps) items.push(h("div", { class: "item" },
+      h("div", { class: "row" }, h("strong", { class: c.verdict === "avoid" ? "bad" : "warn" }, c.verdict === "avoid" ? "CAMP" : "MAYBE CAMP"),
+        h("span", {}, `${c.gate} in ${c.system}`), h("span", { class: "spacer" }), h("span", { class: "dim" }, `${c.jumps} j · ${c.minutes_ago} min ago`)),
+      h("div", { class: "dim" }, `${c.kills} kills${c.pods ? `, ${c.pods} pods` : ""}, ${c.pilots} pilots${c.ships.length ? " · " + c.ships.join(", ") : ""} · ${Math.round(c.probability * 100)}%`),
+      c.why ? h("div", { class: "dim small" }, c.why) : null));
+    for (const g of t.gangs) items.push(h("div", { class: "item" },
+      h("div", { class: "row" }, h("strong", { class: g.closing ? "bad" : "warn" }, g.closing ? "CLOSING" : "GANG"),
+        h("span", {}, `${g.pilots} pilots · ${g.ships.join(", ") || "ships unknown"}`), h("span", { class: "spacer" }),
+        h("span", { class: "dim" }, `${g.jumps} j · ETA ${g.earliest_arrival_min < 1 ? "<1" : Math.ceil(g.earliest_arrival_min)} min`)),
+      h("div", { class: "dim small" }, `Trail: ${g.trail.join(" → ")} · last kill ${g.minutes_ago} min ago`)));
+    body.replaceChildren(...(items.length ? items : [h("div", { class: "empty" }, `No camps or gangs within 10 jumps (${t.kills_tracked} recent kills tracked).`)]));
+  };
+  const refresh = () => api("/api/threats").then(draw).catch(e => handle(e, body));
+  refresh();
+  const timer = setInterval(() => { if (!document.body.contains(body)) clearInterval(timer); else refresh(); }, 30000);
+  return h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Threats near you"), h("button", { class: "btn small", onclick: refresh }, "Refresh")), body);
+}
 
 pages.contracts = async main => {
   const cfg = await getConfig();

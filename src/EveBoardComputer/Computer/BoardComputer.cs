@@ -541,6 +541,17 @@ public sealed partial class BoardComputer : BackgroundService
                                 await ReportSystem(stop);
                         }
                     }
+                    else if (_systemId == 0)
+                    {
+                        // Offline: ESI still knows where the pilot logged off, so the threat picture
+                        // around their undock system is ready before they log in (tracked silently)
+                        var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
+                        if (loc is not null && loc.SolarSystemId != 0)
+                        {
+                            _systemId = loc.SolarSystemId;
+                            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException)
                 {

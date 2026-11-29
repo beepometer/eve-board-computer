@@ -227,6 +227,8 @@ public sealed class WebUiServer : BackgroundService
             return Results.Json(_computer.FightSnapshot(), Json);
         });
 
+        app.MapGet("/api/threats", () => Results.Json(_computer.ThreatSnapshot(), Json));
+
         app.MapGet("/api/tools", () => Results.Json(_tools!.Tools.Values.Select(t => new { t.Name, t.Description, t.Action, t.Params }), Json));
         app.MapPost("/api/tool/{name}", async (string name, HttpContext http) =>
         {

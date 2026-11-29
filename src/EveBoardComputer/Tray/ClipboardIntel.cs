@@ -75,6 +75,16 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             {
                 case Kind.Local:
                 {
+                    // A repeat paste in the same system: only who arrived matters
+                    var names = text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(n => n.Trim()).ToList();
+                    var diff = _computer.Scans.Local(names, _computer.SystemId, DateTime.UtcNow);
+                    if (diff is { Arrived.Count: 0 })
+                    {
+                        _computer.Announce(0, "intel", $"Local: no new pilots{(diff.Left.Count > 0 ? $", {diff.Left.Count} left" : "")} ({names.Count} now).");
+                        break;
+                    }
+                    if (diff is not null)
+                        text = string.Join("\n", diff.Arrived);
                     var json = await IntelTools.Pilots(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
                         s.GetRequiredService<CharacterDataService>(), s.GetRequiredService<ZkillClient>(), s.GetRequiredService<SdeService>(),
                         s.GetRequiredService<EsiClient>(), _computer, s.GetRequiredService<IHttpClientFactory>(), text, ct: cts.Token);
@@ -86,9 +96,21 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                         .Select(p => p.GetProperty("name").GetString()!).ToList();
                     var red = r.GetProperty("pilots_detail").EnumerateArray()
                         .Count(p => p.TryGetProperty("flags", out var f) && f.ToString().Contains("RED LIST", StringComparison.Ordinal));
-                    var summary = dangerous.Count == 0
-                        ? $"Local: {count} pilots, nobody dangerous."
-                        : $"Local: {count} pilots, {dangerous.Count} dangerous: {string.Join(", ", dangerous.Take(3))}{(dangerous.Count > 3 ? " and more" : "")}.";
+                    string Who(JsonElement p)
+                    {
+                        // "Kador Zealot (dangerous, Hecate)": the name, the rating and what they fly
+                        var ships = p.TryGetProperty("recent_ships", out var rs) && rs.ValueKind == JsonValueKind.Array
+                            ? rs.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : x.TryGetProperty("ship", out var sh) ? sh.GetString() : null).FirstOrDefault(x => x is not null) : null;
+                        return $"{p.GetProperty("name").GetString()} ({p.GetProperty("threat").GetString()}{(ships is null ? "" : $", {ships}")})";
+                    }
+                    var worst = r.GetProperty("pilots_detail").EnumerateArray()
+                        .Where(p => p.TryGetProperty("threat", out var t) && t.GetString() is "dangerous" or "very dangerous").Take(2).Select(Who).ToList();
+                    var summary = diff is not null
+                        ? $"Local: plus {diff.Arrived.Count}{(diff.Left.Count > 0 ? $", minus {diff.Left.Count}" : "")}. " +
+                          (worst.Count > 0 ? $"Dangerous: {string.Join("; ", worst)}." : $"New: {string.Join(", ", diff.Arrived.Take(3))}{(diff.Arrived.Count > 3 ? " and more" : "")}, nobody dangerous.")
+                        : dangerous.Count == 0
+                            ? $"Local: {count} pilots, nobody dangerous."
+                            : $"Local: {count} pilots, {dangerous.Count} dangerous: {string.Join("; ", worst)}{(dangerous.Count > 2 ? " and more" : "")}.";
                     if (red > 0) summary += $" {red} on your red list.";
                     _computer.Announce(dangerous.Count > 0 || red > 0 ? 2 : 1, "intel", summary);
                     break;
@@ -100,7 +122,15 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                     var r = doc.RootElement;
                     var read = r.TryGetProperty("read", out var rd) ? rd.GetString() : null;
                     var urgent = read is not null && (read.Contains("Capitals") || read.Contains("Bubbles") || read.Contains("Cloaky") || read.Contains("Fleet-sized"));
-                    _computer.Announce(urgent ? 2 : 1, "intel", $"D-scan. {read}");
+                    // Compared with the last scan: probes, ships closing in warp, new contacts
+                    var change = _computer.Scans.Scan(text, DateTime.UtcNow);
+                    if (change.CombatProbes)
+                        _computer.Announce(2, "intel", "Combat scanner probes on d-scan: someone is probing for ships.", "Combat probes on scan. Someone is probing.");
+                    foreach (var c in change.Closing.Take(2))
+                        _computer.Announce(2, "intel", $"{c.Type} ({c.Name}) closing: {c.FromAu} AU to {c.ToAu} AU in {change.Since.TotalSeconds:0} s{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}.",
+                            $"{c.Type} closing{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}. {c.ToAu} AU.");
+                    var added = change.NewTypes.Count > 0 ? $" New: {string.Join(", ", change.NewTypes.Take(4))}." : "";
+                    _computer.Announce(urgent ? 2 : 1, "intel", $"D-scan. {read}{added}");
                     break;
                 }
                 case Kind.Probe:

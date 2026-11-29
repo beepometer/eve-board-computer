@@ -248,7 +248,15 @@ through the live app; still to verify on real combat logs (section 7).
 - Voice grammar v1: status, armor N, quiet, why, say again.
 - Phone Fight screen.
 
-**Phase B: forecasting, about 2 days.**
+**Phase B: forecasting — built 2026-11-29** (`Computer/ThreatField.cs`, `Computer/ScanMemory.cs`):
+gate-camp classifier on live kills (same gate, same attackers, pods, smartbombs, gate-gun
+tankers, mixed victims, decay after 40 quiet minutes); gangs by alliance/corp with a trail,
+speed from their hulls and an earliest arrival ("3-man gang, 2 jumps out, heading your way");
+Local repeat paste → who arrived (worst two named with their ship); d-scan → combat-probe
+alarm, ships closing in warp from two pastes, new contacts; phone "Threats near you"; voice
+"threats". Offline, it locates the pilot once and keeps the picture silently for the phone.
+Not yet: hour-of-week hazard prior, route checks on autopilot, intel-reporter reliability.
+**Phase B (original plan), about 2 days.**
 - Local dossier + diff, d-scan radar with probe alarm and closing speed.
 - Hazard field + gate-camp classifier on route; hunter tracks with arrival time.
 

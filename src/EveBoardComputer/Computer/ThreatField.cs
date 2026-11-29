@@ -1,0 +1,136 @@
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// Threats before contact (flight assistant phase B), from the live killfeed: probable gate camps
+/// and roaming gangs with an earliest arrival time. Pure: fed kills, asked questions; the board
+/// computer supplies jump distances. Numbers are starting values to tune on real data.
+/// </summary>
+public sealed class ThreatField
+{
+    public sealed record Attacker(long? CharacterId, long? CorporationId, long? AllianceId, long? ShipGroupId, string? Ship, bool Smartbomb);
+
+    public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers);
+
+    public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
+        List<string> Ships, DateTime LastKill, string Reasons);
+
+    public sealed record Gang(string Key, long? AllianceId, long? CorporationId, int Pilots, List<string> Ships, long LastSystem,
+        DateTime LastSeen, List<(long System, DateTime Time)> Trail, double SecondsPerJump);
+
+    // Hull groups (SDE): fast roamers jump quicker; gate-gun tankers say "camp"
+    private static readonly HashSet<long> Fast = [25, 324, 420, 541, 830, 831, 834, 893, 1283, 1305, 1527, 1534];
+    private static readonly HashSet<long> Cruisers = [26, 358, 832, 833, 894, 906, 963, 1972];
+    private static readonly HashSet<long> GateTankers = [27, 381, 419, 963, 894, 1201];
+    public const long CapsuleGroup = 29;
+
+    private readonly List<Kill> _kills = [];
+    private static readonly TimeSpan Memory = TimeSpan.FromMinutes(60);
+
+    public int Count => _kills.Count;
+
+    public void Add(Kill kill)
+    {
+        lock (_kills)
+        {
+            _kills.Add(kill);
+            _kills.RemoveAll(k => kill.Time - k.Time > Memory);
+        }
+    }
+
+    // ---- gate camps ----
+
+    /// <summary>Gates with recent kills, scored as a camp (logistic over the classic camp signs).</summary>
+    public List<Camp> Camps(DateTime now)
+    {
+        List<Kill> kills;
+        lock (_kills) kills = _kills.Where(k => k.GateId is not null && now - k.Time < TimeSpan.FromMinutes(45)).ToList();
+        var camps = new List<Camp>();
+        foreach (var g in kills.GroupBy(k => (k.SystemId, Gate: k.GateId!.Value)))
+        {
+            var list = g.OrderBy(k => k.Time).ToList();
+            var ships = list.Where(k => !k.Pod).ToList();
+            var pods = list.Count(k => k.Pod);
+            var reasons = new List<string>();
+            double score = -1.5;
+            var recent = list.Where(k => now - k.Time < TimeSpan.FromMinutes(30)).ToList();
+            if (recent.Count >= 2) { score += 2.0; reasons.Add($"{recent.Count} kills on this gate in 30 minutes"); }
+            if (list.Count >= 4) score += 0.8;
+            // The same people on every kill: a camp holds the gate, a roam passes through
+            var sets = list.Select(k => k.Attackers.Where(a => a.CharacterId is not null).Select(a => a.CharacterId!.Value).ToHashSet()).Where(s => s.Count > 0).ToList();
+            if (sets.Count >= 2 && Pairs(sets).Any(p => Jaccard(p.Item1, p.Item2) >= 0.5)) { score += 1.5; reasons.Add("the same attackers each time"); }
+            if (pods > 0 && list.Where(k => k.Pod).Any(p => ships.Any(s => (p.Time - s.Time).Duration() < TimeSpan.FromMinutes(2))))
+            { score += 1.0; reasons.Add("pods killed too"); }
+            var smart = list.Any(k => k.Attackers.Any(a => a.Smartbomb));
+            if (smart) { score += 1.5; reasons.Add("smartbombs"); }
+            if (list.Any(k => k.Attackers.Any(a => a.ShipGroupId is { } sg && GateTankers.Contains(sg)))) score += 0.8;
+            if (ships.Select(k => k.VictimGroupId).Distinct().Count() >= 2) { score += 0.7; reasons.Add("mixed victims"); }
+            var quiet = now - list[^1].Time;
+            if (quiet > TimeSpan.FromMinutes(40)) { score -= 2.5; reasons.Add("quiet for 40 minutes"); }
+            var p = 1 / (1 + Math.Exp(-score));
+            var pilots = list.SelectMany(k => k.Attackers).Where(a => a.CharacterId is not null).Select(a => a.CharacterId).Distinct().Count();
+            var hulls = list.SelectMany(k => k.Attackers).Where(a => a.Ship is not null).GroupBy(a => a.Ship!)
+                .OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
+            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, list[^1].Time, string.Join(", ", reasons)));
+        }
+        return camps.OrderByDescending(c => c.Probability).ToList();
+    }
+
+    private static IEnumerable<(HashSet<long>, HashSet<long>)> Pairs(List<HashSet<long>> sets)
+    {
+        for (var i = 0; i < sets.Count; i++)
+            for (var j = i + 1; j < sets.Count; j++)
+                yield return (sets[i], sets[j]);
+    }
+
+    internal static double Jaccard(HashSet<long> a, HashSet<long> b)
+        => a.Count + b.Count == 0 ? 0 : a.Intersect(b).Count() / (double)a.Union(b).Count();
+
+    // ---- gangs ----
+
+    /// <summary>
+    /// Groups of player attackers (by alliance, else corporation) seen on recent kills, with
+    /// their trail. A gang that killed in three systems in a row is moving; its speed comes from
+    /// its slowest common hull.
+    /// </summary>
+    public List<Gang> Gangs(DateTime now)
+    {
+        List<Kill> kills;
+        lock (_kills) kills = _kills.Where(k => now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
+        var gangs = new Dictionary<string, (long? Al, long? Corp, HashSet<long> Pilots, List<(long? Group, string? Ship)> Hulls, List<(long, DateTime)> Trail)>();
+        foreach (var k in kills)
+            foreach (var grp in k.Attackers.Where(a => a.CharacterId is not null && (a.AllianceId ?? a.CorporationId) is not null)
+                         .GroupBy(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}"))
+            {
+                if (!gangs.TryGetValue(grp.Key, out var gang))
+                    gangs[grp.Key] = gang = (grp.First().AllianceId, grp.First().AllianceId is null ? grp.First().CorporationId : null, [], [], []);
+                foreach (var a in grp)
+                {
+                    gang.Pilots.Add(a.CharacterId!.Value);
+                    gang.Hulls.Add((a.ShipGroupId, a.Ship));
+                }
+                if (gang.Trail.Count == 0 || gang.Trail[^1].Item1 != k.SystemId) gang.Trail.Add((k.SystemId, k.Time));
+                else gang.Trail[^1] = (k.SystemId, k.Time);
+            }
+        return gangs.Select(kv =>
+        {
+            var g = kv.Value;
+            var groups = g.Hulls.Where(h => h.Group is not null).Select(h => h.Group!.Value).ToList();
+            var perJump = groups.Count == 0 ? 60 : groups.All(Fast.Contains) ? 45 : groups.Any(x => !Fast.Contains(x) && !Cruisers.Contains(x)) ? 75 : 60;
+            var ships = g.Hulls.Where(h => h.Ship is not null).GroupBy(h => h.Ship!).OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
+            return new Gang(kv.Key, g.Al, g.Corp, g.Pilots.Count, ships, g.Trail[^1].Item1, g.Trail[^1].Item2, g.Trail, perJump);
+        }).OrderByDescending(x => x.LastSeen).ToList();
+    }
+
+    /// <summary>
+    /// What a gang means for the pilot: jumps away, whether it is closing in (its trail gets
+    /// nearer), and the earliest it could arrive (jumps × seconds per jump − time since last seen).
+    /// </summary>
+    public static (int Jumps, bool Closing, TimeSpan Earliest)? Approach(Gang gang, Func<long, int?> jumpsTo, DateTime now)
+    {
+        if (jumpsTo(gang.LastSystem) is not { } jumps) return null;
+        var distances = gang.Trail.Select(t => jumpsTo(t.System)).Where(d => d is not null).Select(d => d!.Value).ToList();
+        var closing = distances.Count >= 2 && distances[^1] < distances[0];
+        var earliest = TimeSpan.FromSeconds(Math.Max(0, jumps * gang.SecondsPerJump - (now - gang.LastSeen).TotalSeconds));
+        return (jumps, closing, earliest);
+    }
+}
