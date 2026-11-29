@@ -105,7 +105,7 @@ public static class Composition
         services.AddSingleton(sp => new HazardPriorService(sp.GetRequiredService<HazardPriorStore>(), sp.GetRequiredService<IHazardSource>(),
             sp.GetService<TimeProvider>()));
 
-        // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
+        // Mission lookup and desktop tracking.
         services.AddSingleton<MissionService>();
 
         // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)

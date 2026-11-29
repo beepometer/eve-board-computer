@@ -31,8 +31,8 @@ public sealed class ToolSafetyTests
             With(ToolSafety.InGameAction));
 
     [Fact]
-    public void LocalChanges_AreTheRedListAndTheMissionPlan()
-        => Assert.Equal(new HashSet<string> { "eve_redlist", "eve_mission_plan" }, With(ToolSafety.LocalChange));
+    public void LocalChanges_AreTheRedList()
+        => Assert.Equal(new HashSet<string> { "eve_redlist" }, With(ToolSafety.LocalChange));
 
     [Fact]
     public void MethodAttribute_WinsOverItsClass()

@@ -92,6 +92,12 @@ public static class TrayApp
             window.ShowFirstRunDemo(failed: true);
             Capture("first-run-retry");
             window.ShowConnectedDemo();
+            foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
+            {
+                window.ShowPrepDemo(state);
+                Capture($"prep-{state}");
+            }
+            computer.Fight.SetMission("", null);
             window.ShowTradingDemo("review");
             Capture("trading-orders");
             window.ShowTradingDemo("buy");
@@ -149,8 +155,6 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
-            window.Close();
-
             void Capture(string name)
             {
                 Application.DoEvents();
@@ -282,7 +286,7 @@ public static class TrayApp
 
         private void Build() => BuildMenu(_menu, _computer.AlertsMutedUntil is not null,
             () => ShowWindow(),
-            async () => await ShowWindow().AnalyzeClipboardAsync(),
+            () => ShowWindow().AnalyzeClipboard(),
             () => ShowWindow().ReviewLastFight(),
             () =>
             {

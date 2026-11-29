@@ -473,7 +473,6 @@ internal sealed partial class MainWindow
             if (Set(c => { c.IntelChannels = names; c.Radius = (int)radius.Value; })) Feedback("Intel settings saved");
         })));
         intel.Controls.Add(Row(Field("Radius (jumps)"), radius));
-        intel.Controls.Add(Toggle("Watch EVE clipboard", _computer.Config.ClipboardIntel, value => Set(c => c.ClipboardIntel = value)));
         body.Controls.Add(intel);
 
         if (!_computer.IsDemo)

@@ -37,15 +37,18 @@ public sealed class DScanParserTests
     }
 
     [Fact]
-    public void ScanMemory_UsesTheSameParser()
+    public void ScanMemory_ReportsAdditionsOnlyWithinScope()
     {
         var memory = new ScanMemory();
+        var scope = new ScanMemory.Scope(1, 30002187);
         var t0 = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
-        memory.Scan("1\tHunter\tSabre\t10 AU", t0);
-        var diff = memory.Scan("1\tHunter\tSabre\t2 AU\n2\tProbe\tCombat Scanner Probe\t-", t0.AddSeconds(4));
-        var closing = Assert.Single(diff.Closing);
-        Assert.Equal("Sabre", closing.Type);
-        Assert.Equal(2, closing.AuPerSecond);
-        Assert.True(diff.CombatProbes);
+        var first = DScanParser.Parse("1\tHunter\tSabre\t10 AU");
+        var next = DScanParser.Parse("1\tHunter\tSabre\t2 AU\n2\tProbe\tCombat Scanner Probe\t-");
+        Assert.Empty(memory.Scan(scope, first, t0));
+        Assert.Empty(memory.Scan(scope with { PilotId = 2 }, next, t0.AddSeconds(2)));
+        Assert.Empty(memory.Scan(scope with { SystemId = 30000142 }, next, t0.AddSeconds(3)));
+        Assert.Equal(["Combat Scanner Probe"], memory.Scan(scope, next, t0.AddSeconds(4)));
+        Assert.Empty(memory.Scan(scope, first, t0.AddSeconds(1)));
+        Assert.Empty(memory.Scan(scope, next, t0.AddSeconds(5)));
     }
 }

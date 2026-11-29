@@ -278,6 +278,12 @@ public sealed class BoardComputer : BackgroundService
     internal PilotFix FollowedPilot => _pilot.Now;
     internal DateTime UtcNow => Now;
 
+    internal FightState.MissionProgress? FlightMission(PilotFix fix)
+        => Active && Config.Enabled && fix.Online && fix.Who is not null
+            && _gamelog.SessionFor(fix.Who.CharacterId)?.State == PilotSession.Where.InSpace
+            && Fight.TrackedMission() is { Next: not null } tracking ? tracking : null;
+
+
     internal PilotNow PilotState(long? characterId) => ForCharacter(characterId, fix =>
     {
         var s = _gamelog.SessionFor(fix.Who?.CharacterId);

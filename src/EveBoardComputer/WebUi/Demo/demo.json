@@ -11,6 +11,10 @@
     "Mission": null,
     "Gate": "Osoggur"
   },
+  "mission": {
+    "Title": "The Blockade (Guristas Pirates) (Level 3)",
+    "Next": { "Trigger": "Pithior Renegade", "Effect": "Spawns reinforcement 1", "Pocket": "Single Pocket", "Wave": "Initial Group" }
+  },
   "tackle": {
     "Id": "16700000-0000-0000-0000-000000000001", "Time": "@-3", "RuleId": "fight.tackle", "Kind": "combat",
     "Text": "Scram attempt from Hostile Pilot (Svipul).",
@@ -31,6 +35,7 @@
   "intel": {
     "CharacterId": 1,
     "Character": "Demo Pilot",
+    "System": "Amamake",
     "Route": {
       "Destination": "Hek",
       "State": "watching",
@@ -54,10 +59,12 @@
     },
     "Coverage": { "State": "gap", "From": null, "Through": "@-160" },
     "Scans": [
-      { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Count": 8, "Warning": true,
-        "Findings": ["Combat scanner probes", "Stiletto closing · 2.1 AU"] },
-      { "Kind": "Local", "At": "@-200", "System": "Amamake", "Count": 21, "Arrived": 2, "Left": 1, "Warning": false,
-        "Findings": [] }
+      { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships copied", "Warning": true,
+        "Findings": ["Combat scanner probes", "Added · Stiletto"] },
+      { "Kind": "Local", "At": "@-200", "System": "Amamake", "Summary": "21 copied · +2 / −1", "Warning": true,
+        "Findings": ["Hostile Pilot · Red list · Svipul"] },
+      { "Kind": "Probe", "At": "@-300", "System": "Amamake", "Summary": "4 copied", "Warning": false,
+        "Findings": ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"] }
     ]
   },
   "route-off": { "Destination": "Hek", "State": "off_route", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },

@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
@@ -43,7 +42,11 @@ public static partial class MissionTools
     [GeneratedRegex(@"^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*[?+]?\s*$")]
     private static partial Regex CountCell();
     public sealed record Wave(string Pocket, string Title, List<Row> Rows);
-    public sealed record Plan(string Title, string Url, List<Wave> Waves, string? Ewar, string? Blitz);
+    public sealed record Plan(string Title, string Url, List<Wave> Waves, string? Ewar, string? Blitz)
+    {
+        internal int? Level { get; init; }
+        internal string? Faction { get; init; }
+    }
 
     /// <summary>The wiki's NPC tables: {{NPCTableHead|title}} then {{NPCTableRow|class|count|name|trigger=…|ewar=…}}.</summary>
     internal static Plan Parse(string title, string wikitext)
@@ -83,7 +86,13 @@ public static partial class MissionTools
         }
         string? Field(string name) => Regex.Match(wikitext, $@"\|\s*{name}\s*=\s*([^\n|]*)") is { Success: true } m && m.Groups[1].Value.Trim() is { Length: > 0 } v ? v : null;
         var blitz = Regex.Match(wikitext, @"'''Blitz:\s*(.+?)'''") is { Success: true } b ? b.Groups[1].Value.Trim() : null;
-        return new Plan(title, "https://wiki.eveuniversity.org/" + title.Replace(' ', '_'), waves.Where(w => w.Rows.Count > 0).ToList(), Field("EWAR"), blitz);
+        return new Plan(title, "https://wiki.eveuniversity.org/" + Uri.EscapeDataString(title.Replace(' ', '_')),
+            waves.Where(w => w.Rows.Count > 0).ToList(), Field("EWAR"), blitz)
+        {
+            Level = int.TryParse(Field("Level"), out var level) ? level : null,
+            Faction = Field("Faction") ?? (string.Join(", ", new[] { Field("Faction1"), Field("Faction2"), Field("Faction3") }
+                .OfType<string>()) is { Length: > 0 } factions ? factions : null)
+        };
     }
 
     /// <summary>
@@ -117,7 +126,7 @@ public static partial class MissionTools
     [GeneratedRegex(@"^={2,4}\s*(.+?)\s*={2,4}$")]
     private static partial Regex Heading();
 
-    [McpServerTool(Name = "eve_mission_plan"), ToolSafety(ToolSafety.LocalChange), Description("Plan a mission before undocking: its waves and NPCs from the EVE University wiki mission page, each NPC's real stats from CCP's static data (damage per type, range, orbit, ewar, hit points), against your current fit: per wave the incoming damage vs your repairs, how long your tank lasts vs how long the wave takes to clear (all aggressive at once, paper numbers), ewar, a kill order and the trigger. Ends with the most likely way it goes wrong. Give the mission name with level (and faction for missions with several). Also arms the board computer's flight assistant with the waves, so it calls them during the fight.")]
+    [McpServerTool(Name = "eve_mission_plan"), Description("Plan a mission before undocking using EVE University NPC tables and your current fit. Give its name, level and faction to select a variant. Reports the waves, triggers and paper combat estimates.")]
     public static Task<string> PlanMission(
         MissionService missions,
         [Description("Mission name, e.g. 'The Blockade'")] string name,
@@ -125,41 +134,7 @@ public static partial class MissionTools
         [Description("Optional: enemy faction for missions with several, e.g. 'Blood Raiders'")] string? faction = null,
         [Description("Optional: character name or ID")] string? character = null,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            // Also arms the board computer's flight assistant, when available
-            var result = await missions.ArmAsync(name, level, faction, character, ct);
-            var node = JsonSerializer.SerializeToNode(result.Analysis, ToolRunner.OutputOptions)!.AsObject();
-            node["flight_assistant"] = result.Armed switch
-            {
-                true => "Armed",
-                false => $"Tracking declined. {result.Problem}",
-                null => $"Tracking outcome uncertain. {result.Problem}"
-            };
-            return node;
-        });
-
-    internal static async Task<Plan> FetchAsync(IHttpClientFactory httpFactory, string name, int level, string? faction, CancellationToken ct)
-    {
-        using var http = ThirdPartyHttp.Create(httpFactory);
-        const string api = "https://wiki.eveuniversity.org/api.php";
-        var query = name.Trim() + (faction is { Length: > 0 } f ? $" ({f.Trim()})" : "") + (level > 0 ? $" (Level {level})" : "");
-        var titles = new List<string>();
-        using (var open = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=opensearch&search={Uri.EscapeDataString(query)}&limit=10&format=json", ct)))
-            if (open.RootElement.GetArrayLength() > 1)
-                titles.AddRange(open.RootElement[1].EnumerateArray().Select(t => t.GetString()!).Where(t => t is not null));
-        if (titles.Count == 0)
-            using (var open = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=opensearch&search={Uri.EscapeDataString(name.Trim())}&limit=10&format=json", ct)))
-                if (open.RootElement.GetArrayLength() > 1)
-                    titles.AddRange(open.RootElement[1].EnumerateArray().Select(t => t.GetString()!).Where(t => t is not null));
-        var pick = titles.FirstOrDefault(t => (level <= 0 || t.Contains($"Level {level}")) && (faction is null || t.Contains(faction.Trim(), StringComparison.OrdinalIgnoreCase)))
-                   ?? throw new ArgumentException($"No mission page for '{query}'" + (titles.Count > 0 ? $". Close: {string.Join("; ", titles.Take(5))}" : "."));
-        using var doc = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=parse&page={Uri.EscapeDataString(pick)}&prop=wikitext&redirects=1&format=json&formatversion=2", ct));
-        var text = doc.RootElement.GetProperty("parse").GetProperty("wikitext").GetString() ?? "";
-        var plan = Parse(pick, text);
-        if (plan.Waves.Count == 0) throw new ArgumentException($"'{pick}' has no NPC tables to plan from.");
-        return plan;
-    }
+        => ToolRunner.RunAsync<object>(async () => await missions.AnalyzeAsync(name, level, faction, character, ct));
 
     /// <param name="npcs">The NPC catalog (the engine's own); null = the registered one.</param>
     internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, Auth.StoredCharacter who, CancellationToken ct,
@@ -213,7 +188,7 @@ public static partial class MissionTools
             {
                 pocket = w.Pocket, wave = w.Title, partial,
                 npcs = rows.Select(x => $"{x.Row.CountText}× {x.Row.Name}{(x.Row.Trigger is { } t ? $" [trigger: {t}]" : "")}{(x.StatsMissing ? " (missing stats)" : "")}").ToList(),
-                incoming_dps_paper = Math.Round(incoming),
+                incoming_dps_paper = partial ? (double?)null : Math.Round(incoming),
                 clear_s = partial || double.IsInfinity(clearS) ? (double?)null : Math.Round(clearS),
                 tank_lasts_s = partial || double.IsInfinity(tankS) ? (double?)null : Math.Round(tankS),
                 verdict, ewar = ewar.Count > 0 ? ewar : null, kill_order = order.Take(5).ToList(),
@@ -227,8 +202,8 @@ public static partial class MissionTools
         return new
         {
             mission = plan.Title, source = plan.Url, blitz = plan.Blitz, ewar = plan.Ewar, partial = planPartial,
-            your_fit = new { ehp_vs_this_mission = Math.Round(ehp), repairs_ehp_per_s = Math.Round(reps), dps = Math.Round(myDps) },
-            enemy_damage_mix = new { em = weights[0], thermal = weights[1], kinetic = weights[2], explosive = weights[3] },
+            your_fit = new { ehp_vs_this_mission = planPartial ? (double?)null : Math.Round(ehp), repairs_ehp_per_s = planPartial ? (double?)null : Math.Round(reps), dps = Math.Round(myDps) },
+            enemy_damage_mix = planPartial ? null : new { em = weights[0], thermal = weights[1], kinetic = weights[2], explosive = weights[3] },
             waves = waves.Select(w => new { w.pocket, w.wave, w.partial, w.npcs, w.incoming_dps_paper, w.clear_s, w.tank_lasts_s, w.verdict, w.ewar, w.kill_order, w.trigger }),
             most_likely_trouble = planPartial ? null : worst.verdict!.StartsWith("dangerous") || worst.verdict!.StartsWith("tight")
                 ? $"{worst.wave} ({worst.pocket}): {worst.verdict}."

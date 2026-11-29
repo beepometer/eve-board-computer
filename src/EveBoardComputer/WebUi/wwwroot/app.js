@@ -73,15 +73,17 @@ function setConnection(label, tone) {
 
 function acceptStatus(next) {
   const pilotChanged = status?.CharacterId !== next.CharacterId;
-  const contextChanged = pilotChanged || status?.System !== next.System
+  const systemChanged = status?.System !== next.System;
+  const contextChanged = pilotChanged || systemChanged
     || status?.Enabled !== next.Enabled || status?.Gate !== next.Gate;
+  const scansChanged = activeView === "intel" && status?.ScanRevision !== next.ScanRevision;
   status = next;
   statusReceived = performance.now();
   setConnection(next.Active ? "Connected" : "Host inactive", next.Active ? "good" : "warn");
   updateCue();
   if (activeView === "now") updateNow();
-  else if (contextChanged && activeView !== undefined && !activeEvent) {
-    if (pilotChanged) {
+  else if ((contextChanged || scansChanged) && activeView !== undefined && !activeEvent) {
+    if (pilotChanged || (systemChanged && activeView === "intel")) {
       previousPanel = null;
       $("#panel")?.replaceChildren(muted("Loading…"));
     }
@@ -149,8 +151,12 @@ function updateNow() {
   watch.dataset.key = watchKey;
   watch.hidden = !current?.Mission && !current?.Gate;
   if (current?.Mission) {
+    const next = current.Mission.Next;
     watch.replaceChildren(h("h2", {}, "Mission trigger"),
-      row(current.Mission.Trigger.replaceAll("|", " / "), null, muted(current.Mission.Mission)));
+      row(next.Trigger, null, [
+        next.Effect ? h("div", { class: "meta" }, next.Effect) : null,
+        muted([current.Mission.Title, next.Pocket, next.Wave].filter(Boolean).join(" · "))
+      ]));
   } else if (current?.Gate) {
     watch.replaceChildren(h("a", { class: "watch-link row", href: "#intel" },
       h("div", {}, h("h2", {}, "Next watched gate"), h("strong", {}, `${current.Gate} gate`)),
@@ -245,20 +251,20 @@ function threatsSection(nearby, coverage, feedGapOnRoute) {
       coverage?.Through ? h("div", { class: "row" }, "Last checked", time(coverage.Through, true)) : muted("No successful check"))));
 }
 
-function scanSection(scans) {
-  return section("PC scans", !scans.length ? muted("No scans") : scans.map(scan => {
-    const summary = row(scan.Kind, time(scan.At, true), muted([
-      scan.System, plural(scan.Count, scan.Kind === "Local" ? "pilot" : "ship"),
-      scan.Arrived == null ? null : `+${scan.Arrived} / −${scan.Left}`
-    ].filter(Boolean).join(" · ")));
-    return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
-      scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
-  }));
+function scanSection(scans, pilot, system) {
+  return section("PC scans",
+    pilot && system ? muted(`${pilot} · ${system}`) : null,
+    !scans.length ? muted("No scans") : scans.map(scan => {
+      const summary = row(scan.Kind, time(scan.At, true), scan.Summary ? muted(scan.Summary) : null);
+      return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
+        scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
+    }));
 }
 
 function drawIntel(data) {
   const feedGap = data.Route?.State === "watching" && data.Coverage?.State === "gap";
-  return [routeSection(data.Route, feedGap, data.Character), threatsSection(data.Nearby, data.Coverage, feedGap), scanSection(data.Scans)];
+  return [routeSection(data.Route, feedGap, data.Character), threatsSection(data.Nearby, data.Coverage, feedGap),
+    scanSection(data.Scans, data.Character, data.System)];
 }
 
 const deadlineLabels = {
@@ -363,7 +369,8 @@ async function refreshPanel() {
   const request = ++refreshId;
   try {
     const data = await api(pilotRequest(`/api/${page}`));
-    if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId) return;
+    if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId
+      || (page === "intel" && (data.System ?? null) !== (status?.System ?? null))) return;
     const serialized = JSON.stringify(data);
     if (serialized === previousPanel) return;
     const content = views[page](data);

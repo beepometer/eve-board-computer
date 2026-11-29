@@ -43,8 +43,39 @@ public sealed class MissionServiceTests
         var waves = MissionService.Waves(plan);
         var wave = Assert.Single(waves);
         Assert.Equal("Group 1", wave.Title);
+        Assert.Equal("Pocket 1", wave.Pocket);
+        Assert.Equal("Spawns group 2", wave.TriggerEffect);
         Assert.Equal("Pith Commander|Pith General", wave.TriggerName);
         Assert.Equal("3 Pithi Destroyer, 1 Pith Commander/General", wave.Summary);
+    }
+
+    [Fact]
+    public async Task Preview_UsesTheResolvedPageAndRejectsTheWrongLevel()
+    {
+        const string wikitext = """
+            {{Missiondetails
+            |Level=4
+            |Faction=Guristas
+            }}
+            === Single Pocket ===
+            {{NPCTableHead|Group 1}}
+            {{NPCTableRow|Cruiser|1|Pith Commander|trigger=Reinforcements}}
+            """;
+        using var handler = new MockHttpMessageHandler()
+            .QueueJsonResponse(new { parse = new { title = "Mission", wikitext } })
+            .QueueJsonResponse(new { parse = new { title = "Mission", wikitext } });
+        var service = new MissionService(new Factory(handler), null!, null!, null!, null!);
+
+        var plan = await service.PreviewAsync("Alias", 4, "Guristas", default);
+        Assert.Equal("Mission (Guristas) (Level 4)", plan.Title);
+        Assert.Equal("https://wiki.eveuniversity.org/Mission", plan.Url);
+        Assert.Equal("Pith Commander", FightState.NextTrigger(MissionService.Waves(plan))?.Trigger);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.PreviewAsync("Alias", 3, "Guristas", default));
+    }
+
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     [Fact]
