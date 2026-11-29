@@ -89,11 +89,4 @@ internal static class ToolRunner
         IOException or UnauthorizedAccessException => $"Could not read local file: {ex.Message}",
         _ => null
     };
-
-    /// <summary>
-    /// The JSON of another tool's output, for tools built on top of tools. Its error text (anything that
-    /// is not a JSON object) is passed on unchanged as this tool's error.
-    /// </summary>
-    internal static JsonDocument ParseOutput(string output)
-        => output.StartsWith('{') ? JsonDocument.Parse(output) : throw new ToolUserException(output);
 }

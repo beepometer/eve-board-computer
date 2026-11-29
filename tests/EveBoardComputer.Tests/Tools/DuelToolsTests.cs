@@ -1,18 +1,19 @@
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Tools;
 
 public sealed class DuelToolsTests
 {
-    private static DuelTools.Side S(double dps, double ehp, double reps = 0, double speed = 1000) => new(dps, ehp, reps, speed, [0.25, 0.25, 0.25, 0.25]);
+    private static DuelService.Side S(double dps, double ehp, double reps = 0, double speed = 1000) => new(dps, ehp, reps, speed, [0.25, 0.25, 0.25, 0.25]);
 
     [Fact]
     public void TimeToKill_CountsRepairs_AndNeverWhenTheyOutRepair()
     {
-        Assert.Equal(100, DuelTools.Ttk(10_000, 120, 20));
-        Assert.True(double.IsPositiveInfinity(DuelTools.Ttk(10_000, 50, 60)));
+        Assert.Equal(100, DuelService.Ttk(10_000, 120, 20));
+        Assert.True(double.IsPositiveInfinity(DuelService.Ttk(10_000, 50, 60)));
     }
 
     [Theory]
@@ -21,13 +22,13 @@ public sealed class DuelToolsTests
     [InlineData(200, 220, "coin flip")]
     public void Verdict_ComparesBothClocks(double myDps, double theirDps, string expected)
     {
-        var c = DuelTools.Judge("test", DateTime.UtcNow, "", them: S(theirDps, 9000), me: S(myDps, 10_000), false, false, false, false);
+        var c = DuelService.Judge("test", DateTime.UtcNow, "", them: S(theirDps, 9000), me: S(myDps, 10_000), false, false, false, false);
         Assert.Equal(expected, c.Verdict);
     }
 
     [Fact]
     public void Neuts_AreCalledOut_WhenItIsNotAClearWin()
-        => Assert.Contains("neuts", DuelTools.Judge("t", DateTime.UtcNow, "", S(220, 9000), S(200, 10_000), true, false, false, neut: true).Verdict);
+        => Assert.Contains("neuts", DuelService.Judge("t", DateTime.UtcNow, "", S(220, 9000), S(200, 10_000), true, false, false, neut: true).Verdict);
 
     [Fact]
     public void Fit_IsRebuiltFromKillmailSlotFlags()
@@ -58,7 +59,7 @@ public sealed class DuelToolsTests
                 new KillmailItem { ItemTypeId = 3, Flag = 5, QuantityDropped = 100 }, // cargo: not part of the fit
             ]
         };
-        var eft = DuelTools.EftFromKillmail(victim, sde);
+        var eft = DuelService.EftFromKillmail(victim, sde);
         Assert.StartsWith("[Punisher, Lost]", eft);
         Assert.Contains("Damage Control II", eft);
         Assert.Contains("Small Focused Pulse Laser II, Scorch S", eft);

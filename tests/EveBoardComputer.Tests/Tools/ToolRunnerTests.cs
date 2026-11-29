@@ -59,23 +59,4 @@ public sealed class ToolRunnerTests
         }));
         Assert.NotEqual(true, result.IsError);
     }
-
-    [Fact]
-    public async Task McpCall_ToolBuiltOnAFailingTool_PassesItsMessageOn()
-    {
-        var result = await Call(() => ToolRunner.RunAsync<object>(async () =>
-        {
-            using var doc = ToolRunner.ParseOutput(await Fail(new NotLoggedInException("Log in first.")));
-            return new { };
-        }));
-        Assert.True(result.IsError);
-        Assert.Equal("Log in first.", ((TextContentBlock)result.Content[0]).Text);
-    }
-
-    [Fact]
-    public void ParseOutput_ReadsJson()
-    {
-        using var doc = ToolRunner.ParseOutput("{\"a\":1}");
-        Assert.Equal(1, doc.RootElement.GetProperty("a").GetInt32());
-    }
 }

@@ -146,15 +146,11 @@ public static partial class MissionTools
         var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * x.r.Count)).ToArray();
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
-        var json = await FitTools.FitStatsTool(dogma, sdeService, me, "current", "mine", enemy: string.Join(",", weights.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture))), character: who.Name, ct: ct);
-        using var doc = ToolRunner.ParseOutput(json);
-        var stats = doc.RootElement.GetProperty("fit").GetProperty("stats");
-        var ehp = stats.GetProperty("tank").GetProperty("ehp").GetDouble();
-        var reps = stats.GetProperty("tank").TryGetProperty("active_rep_ehp_per_s", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetDouble() : 0;
-        var myDps = stats.GetProperty("damage").GetProperty("dps").GetDouble();
-        var byType = stats.GetProperty("damage").GetProperty("by_type_dps");
-        var myMixRaw = new[] { "em", "thermal", "kinetic", "explosive" }.Select(t => byType.GetProperty(t).GetDouble()).ToArray();
-        var myMix = myMixRaw.Sum() > 0 ? myMixRaw.Select(x => x / myMixRaw.Sum()).ToArray() : [0.25, 0.25, 0.25, 0.25];
+        var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.Name, weights, ct)).Stats;
+        var ehp = stats.Tank.Ehp;
+        var reps = stats.Tank.ActiveRepEhpPerSecond;
+        var myDps = stats.Damage.Dps;
+        var myMix = stats.Damage.ByTypeDps.Shares() ?? [0.25, 0.25, 0.25, 0.25];
 
         var waves = plan.Waves.Select(w =>
         {
