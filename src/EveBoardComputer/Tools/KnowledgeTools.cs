@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using ModelContextProtocol.Server;
 
@@ -176,10 +177,14 @@ public static class EvePrompts
         "mining (eve_ore_values), LP (eve_me_activities + eve_lp_store), hauling (eve_haul_planner), industry (eve_build_cost for things I can build) " +
         "and my history (eve_history, eve_session for my real ISK/hour). Rank 3 options by ISK/hour, risk and effort, with the first concrete step for each.";
 
-    [McpServerPrompt(Name = "post_fight"), Description("What went wrong (or right) in my last fight or ratting session, and what to change.")]
-    public static string PostFight() =>
-        "Review my last fight. Use eve_fight_review (last 2 hours), eve_session for the session numbers, and if I lost a ship eve_me_killmails. " +
-        "Then check my current fit against the main enemy with eve_fit_stats fit='current' enemy=<that faction>, and give me two or three concrete changes (modules, ammo, range or tactical mode, or a different site).";
+    [McpServerPrompt(Name = "post_fight"), Description("Review one recorded encounter and recommend one evidence-backed change.")]
+    public static string PostFight([Description("Evidence for the selected encounter")] string evidence) =>
+        "Review this EVE Online encounter. Use the pilot, UTC timestamps, encounter ID and killmail ID in the evidence to stay on this fight. " +
+        "Distinguish logged events, killmail facts and estimates. For a killmail-only record, avoid inferring timing, tackle or escape opportunities. " +
+        "Use a fit only if it belongs to this encounter. Give one concrete change supported by the evidence, or ask for the missing evidence needed to make a recommendation.\n\n" + evidence;
+
+    internal static string ReviewPrompt(FightReview review)
+        => PostFight(JsonSerializer.Serialize(review, AlertJournal.LineJson));
 
     [McpServerPrompt(Name = "where_to_earn"), Description("Where ISK and LP are being paid this week for what my ship can do.")]
     public static string WhereToEarn() =>

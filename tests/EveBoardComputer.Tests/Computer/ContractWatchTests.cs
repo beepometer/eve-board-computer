@@ -28,6 +28,38 @@ public sealed class ContractWatchTests
             .Select(a => a.Payload!.Value.GetProperty("contract_id").GetInt64()).Order());
     }
 
+    [Fact]
+    public void PartialValuationCanMatchAPriceCapButHasNoDiscount()
+    {
+        var source = Deal(42);
+        source.Appraisal.Included.Add(new("Abyssal Heat Sink", 1, null, null));
+        var config = new ComputerConfig { ContractMinDiscount = 20 };
+        Assert.False(ContractWatchFeature.Qualifies(source, config));
+        config.ContractMaxPrice = 60;
+        Assert.True(ContractWatchFeature.Qualifies(source, config));
+        var detail = ContractWatchFeature.Describe(source, 77, DateTime.UtcNow);
+        Assert.Equal(50, detail.Price);
+        Assert.Null(detail.PartsValue);
+        Assert.Null(detail.DiscountPct);
+    }
+
+    [Fact]
+    public void AContractAlertKeepsTheExactListingAndPilot()
+    {
+        var bus = new AlertBus(new SettingsStore(null), new ComputerOptions(), new RecordingSpeech(), new AlertJournal(null), []);
+        var at = DateTime.UtcNow;
+        ContractWatchFeature.PublishMatches(bus, new SdeLite(), "Rifter", [Deal(41), Deal(42)], [], firstCheck: false,
+            characterId: 77, checkedAt: at);
+        var events = bus.Recent(10);
+        var detail = ContractWatchFeature.FromAlert(events[0]);
+        Assert.NotNull(detail);
+        Assert.Equal(41, detail.ContractId);
+        Assert.Equal(77, detail.PilotId);
+        Assert.Equal(at, detail.Checked);
+        Assert.Equal(42, ContractWatchFeature.FromAlert(events[1])?.ContractId);
+        Assert.Null(ContractWatchFeature.FromAlert(events[0] with { CharacterId = 88 }));
+    }
+
     private static ContractFinder.Deal Deal(long id)
         => new(id, 30000142, "Jita", 0, 0.9, new ContractAppraiser.Appraisal(50, 100, 90, 40, 50,
             [new("Rifter", 1, 100, null)], [], [], false), new PublicContract { ContractId = id });

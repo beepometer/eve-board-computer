@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace EveBoardComputer.Computer;
 
 /// <summary>Debriefs: the fight recorded once a second, summed up when it ends, stored, spoken briefly.</summary>
@@ -16,6 +18,51 @@ public sealed partial class TrustFeature
             return _debriefs;
         }
     }
+
+    internal FightReview? Review(string id)
+    {
+        lock (_reviewLock)
+        {
+            if (id.StartsWith(FightReview.LossPrefix, StringComparison.Ordinal))
+            {
+                if (Autopsies.Find(id[FightReview.LossPrefix.Length..]) is not { } loss) return null;
+                return FightReview.Build(loss.DebriefId is { } key ? Debriefs.Find(key) : null, loss);
+            }
+            var fight = Debriefs.Find(id);
+            var linked = fight?.AutopsyId is { } mail ? Autopsies.Find(mail) : Autopsies.All().LastOrDefault(a => a.DebriefId == id);
+            return fight is not null || linked is not null ? FightReview.Build(fight, linked) : null;
+        }
+    }
+
+    internal FightReview? LatestReview(long? pilotId)
+    {
+        if (pilotId is null) return null;
+        lock (_reviewLock)
+        {
+            var fight = Debriefs.All().Where(d => d.Encounter?.CharacterId == pilotId).MaxBy(d => d.LeftAt ?? d.End);
+            var loss = Autopsies.All().Where(a => a.PilotId == pilotId).MaxBy(a => a.At);
+            if (loss is not null && (fight is null || loss.At >= (fight.LeftAt ?? fight.End)))
+                return FightReview.Build(loss.DebriefId is { } key ? Debriefs.Find(key) : null, loss);
+            return fight is null ? null : FightReview.Build(fight, fight.AutopsyId is { } mail ? Autopsies.Find(mail) : null);
+        }
+    }
+
+    internal static string? ReviewId(Alert alert)
+    {
+        if (alert.Payload is not { ValueKind: JsonValueKind.Object } payload) return null;
+        return alert.RuleId switch
+        {
+            "debrief.fight" when payload.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String => id.GetString(),
+            "autopsy.loss" when payload.TryGetProperty("killmail_id", out var mail) && mail.ValueKind == JsonValueKind.Number
+                && mail.TryGetInt64(out var number) => FightReview.LossPrefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => null
+        };
+    }
+
+    internal static string InboxText(Alert alert)
+        => alert.RuleId == "debrief.fight" && alert.Payload is { ValueKind: JsonValueKind.Object } payload
+            && payload.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.String
+            ? summary.GetString()! : alert.Text;
 
     // The fight's calls: alerts with a fight.* rule, kept a while (a call is often raised in the same
     // moment the fight starts, before this feature's next look)
@@ -43,12 +90,16 @@ public sealed partial class TrustFeature
             _totals = totals ?? (0, 0); // a new session starts from zero
         else if (totals is { } t)
             (_track.In, _track.Out) = t;
+        else
+            _track.DamageObserved = false;
     }
 
     partial void FightStarted(Track track, FightState.View view, DateTime now)
     {
         (track.BaseIn, track.BaseOut) = _totals;
-        (track.In, track.Out) = SessionTotals(now) ?? _totals;
+        var totals = SessionTotals(now);
+        track.DamageObserved = totals is not null;
+        (track.In, track.Out) = totals ?? _totals;
         track.Ship = view.Ship?.Ship;
     }
 
@@ -82,16 +133,20 @@ public sealed partial class TrustFeature
         var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(track.SystemId)?.Name;
         var id = $"{track.Encounter.CharacterId}-{track.SystemId}-{track.Start:yyyyMMddHHmmss}";
         var d = MarkLoss(DebriefBuilder.Build(id, track.Start, track.LastEvent, track.Ship, system, damageIn, damageOut,
-            track.Samples, calls, left, how, leftAt) with { Encounter = track.Encounter });
+            track.Samples, calls, left, how, leftAt) with
+        {
+            Encounter = track.Encounter, Pilot = track.Who?.Name, DamageObserved = track.DamageObserved
+        });
         _debriefs.Put(d);
         ReconcileDebriefs();
         d = _debriefs.Find(d.Id) ?? d;
         track.Reaction = ReactionLearning.FromDebrief(d, track.Samples);
         track.Lost |= d.Lost;
-        _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d), key: "debrief", cooldown: TimeSpan.FromSeconds(20),
+        _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d),
             facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
             {
-                id = d.Id, seconds = Math.Round(d.Duration.TotalSeconds), damage_in = d.DamageIn, damage_out = d.DamageOut,
+                id = d.Id, summary = string.Join(" · ", new[] { d.Ship, d.System, d.Lost ? "Ship lost" : d.Ending }.OfType<string>()),
+                seconds = Math.Round(d.Duration.TotalSeconds), damage_in = d.DamageIn, damage_out = d.DamageOut,
                 lowest_pct = d.LowestPct, ending = d.Ending, calls = d.Calls.Count
             }, track.Encounter.CharacterId));
     }

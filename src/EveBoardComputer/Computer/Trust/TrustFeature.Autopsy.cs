@@ -5,10 +5,8 @@ public sealed partial class TrustFeature
 {
     public const string AutopsiesFile = "autopsies.jsonl";
 
-    private JsonLineStore<Autopsy>? _autopsies;
-
     /// <summary>Loss autopsies (autopsies.jsonl).</summary>
-    public JsonLineStore<Autopsy> Autopsies => _autopsies ??= new JsonLineStore<Autopsy>(_folder, AutopsiesFile, a => a.Id, keep: 50);
+    public JsonLineStore<Autopsy> Autopsies { get; }
 
     partial void OnEvidence(Evidence e)
     {
@@ -21,16 +19,17 @@ public sealed partial class TrustFeature
             && (loss.Encounter is { } matched ? matched == encounter : encounter.Contains(loss, d.End, d.LeftAt)));
         var encounterId = track?.Encounter ?? loss.Encounter ?? debrief?.Encounter;
         var alerts = _bus.Recent(AlertJournal.Keep, loss.Time - AutopsyBuilder.Lookback - TimeSpan.FromSeconds(10))
-            .Where(a => a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) != true)
-            .ToList();
+            .Where(a => a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) != true).ToList();
         if (encounterId is { } fight) alerts.AddRange(CallsFor(fight));
-        var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
-        var autopsy = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system, track is null ? [] : track.Samples, alerts, debrief?.Id);
+        var fix = _pilot.Now;
+        var system = fix.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
+        var autopsy = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system, track is null ? [] : track.Samples, alerts, debrief?.Id)
+            with { Pilot = track?.Who?.Name ?? (fix.Who?.CharacterId == loss.CharacterId ? fix.Who?.Name : null) };
         Autopsies.Put(autopsy);
         if (debrief is not null) Debriefs.Put(debrief with { Lost = true, AutopsyId = id });
 
         var age = Now - loss.Time;
-        if (loss.Encounter is null || loss.CharacterId != _pilot.Now.Who?.CharacterId
+        if (loss.CharacterId != fix.Who?.CharacterId
             || age < TimeSpan.Zero || age > PredictionRules.LossGrace + TimeSpan.FromMinutes(2))
             return;
         _bus.Raise(1, "debrief", $"{autopsy.Ship ?? "Ship"} lost{(system is null ? "" : $" in {system}")}.",
@@ -43,8 +42,13 @@ public sealed partial class TrustFeature
 
     private Debrief MarkLoss(Debrief d)
     {
-        if (d.Encounter is null || Autopsies.All().LastOrDefault(a => a.Encounter == d.Encounter) is not { } loss) return d;
-        Autopsies.Put(loss with { DebriefId = d.Id });
+        if (d.Encounter is not { } encounter) return d;
+        var losses = Autopsies.All();
+        var loss = losses.LastOrDefault(a => a.Encounter == encounter)
+            ?? losses.LastOrDefault(a => a.Encounter is null && a.DebriefId is null
+                && encounter.Contains(a.PilotId, a.SystemId, a.At, d.End, d.LeftAt));
+        if (loss is null) return d;
+        Autopsies.Put(loss with { DebriefId = d.Id, Encounter = encounter });
         return d with { Lost = true, AutopsyId = loss.Id };
     }
 

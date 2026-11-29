@@ -57,8 +57,11 @@ public sealed record PredictionOutcome(Prediction Prediction, string Outcome, Da
 public sealed record FightEncounter(long? CharacterId, long SystemId, DateTime Start)
 {
     public bool Contains(Evidence.Kill kill, DateTime lastEvent, DateTime? leftAt)
-        => CharacterId is not null && CharacterId == kill.CharacterId && SystemId != 0 && SystemId == kill.SystemId
-            && kill.Time >= Start && kill.Time <= (leftAt ?? lastEvent.AddSeconds(15));
+        => Contains(kill.CharacterId, kill.SystemId, kill.Time, lastEvent, leftAt);
+
+    internal bool Contains(long? pilotId, long systemId, DateTime at, DateTime lastEvent, DateTime? leftAt)
+        => CharacterId is not null && CharacterId == pilotId && SystemId != 0 && SystemId == systemId
+            && at >= Start && at <= (leftAt ?? lastEvent.AddSeconds(15));
 }
 
 /// <summary>Something seen after a prediction that may settle it.</summary>

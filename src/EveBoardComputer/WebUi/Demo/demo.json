@@ -90,22 +90,71 @@
       "Checked": "@-600",
       "Partial": false,
       "Items": [
-        { "Name": "Confessor", "Location": "Jita", "Price": 82000000, "DiscountPct": 14, "Expires": "@126100" },
-        { "Name": "Confessor", "Location": "Amarr", "Price": 95000000, "DiscountPct": 8, "Expires": "@194200" }
+        { "PilotId": 1, "ContractId": 710001, "Name": "Confessor", "Location": "Amarr", "Price": 82000000 },
+        { "PilotId": 1, "ContractId": 710002, "Name": "Imperial Navy Heat Sink", "Location": "Jita", "Price": 45000000 }
       ]
     },
     "Fight": {
-      "Ship": "Retribution",
-      "System": "Siseide",
-      "End": "@-4200",
-      "Lost": false,
-      "Ending": "Warped out",
-      "ClosestCall": "Scram attempt · 18 s",
-      "Change": "Clear tackle before aligning"
+      "Id": "1-30002544-20261129190000", "Ship": "Confessor", "System": "Amamake",
+      "At": "@-1037", "Outcome": "Jumped out"
     }
   },
+  "contract": {
+    "ContractId": 710001, "PilotId": 1, "Name": "Confessor", "Location": "Amarr VIII (Oris) – Emperor Family Academy",
+    "Security": 1.0, "PickupRisk": "High-sec pickup", "Jumps": 9,
+    "Price": 82000000, "Buyout": false, "PartsValue": 95400000, "DiscountPct": 14.0,
+    "Checked": "@-360", "Expires": "@126100",
+    "Included": [
+      { "Name": "Confessor", "Quantity": 1, "UnitValue": 58000000 },
+      { "Name": "Small Focused Pulse Laser II", "Quantity": 4, "UnitValue": 4850000 },
+      { "Name": "Heat Sink II", "Quantity": 3, "UnitValue": 6000000 }
+    ]
+  },
+  "contract-partial": {
+    "ContractId": 710002, "PilotId": 1, "Name": "Imperial Navy Heat Sink", "Location": "Jita IV – Moon 4 – Caldari Navy Assembly Plant",
+    "Security": 0.9, "PickupRisk": "High-sec pickup", "Jumps": 15,
+    "Price": 45000000, "Buyout": true, "Checked": "@-360", "Expires": "@194200",
+    "Included": [
+      { "Name": "Imperial Navy Heat Sink", "Quantity": 1, "UnitValue": 45200000 },
+      { "Name": "Abyssal Heat Sink", "Quantity": 1 }
+    ]
+  },
+  "fight": {
+    "Id": "1-30002544-20261129190000", "PilotId": 1, "Pilot": "Demo Pilot",
+    "Ship": "Confessor", "System": "Amamake", "Start": "@-1080", "At": "@-1037",
+    "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
+    "Change": "Align when the first player joins.",
+    "Estimate": { "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16 },
+    "Timeline": [
+      { "At": "@-1075", "Text": "Player contact · Svipul" },
+      { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
+      { "At": "@-1037", "Text": "Jumped out" }
+    ]
+  },
+  "loss": {
+    "Id": "loss-131000999", "PilotId": 1, "Pilot": "Demo Pilot", "Ship": "Vexor", "System": "Auga",
+    "At": "@-2200", "Outcome": "Ship lost", "KillmailId": "131000999", "Attackers": "2 attackers (Thrasher, Atron)",
+    "Timeline": [
+      { "At": "@-2200", "Text": "Ship destroyed" }
+    ]
+  },
+  "loss-event": {
+    "Id": "16700000-0000-0000-0000-000000000004", "CharacterId": 1,
+    "Time": "@-2100", "Kind": "debrief", "RuleId": "autopsy.loss", "Text": "Vexor lost in Auga.",
+    "Payload": { "killmail_id": 131000999 }
+  },
+  "contract-event": {
+    "Id": "16700000-0000-0000-0000-000000000005", "CharacterId": 1,
+    "Time": "@-360", "Kind": "market", "RuleId": "contract.find", "Text": "Confessor · 82M ISK · Amarr",
+    "Payload": { "contract_id": 710001 }
+  },
   "history": [
-    { "Time": "@-4200", "Kind": "debrief", "Text": "Retribution · Siseide · Warped out" },
+    { "Time": "@-2200", "Kind": "debrief", "RuleId": "autopsy.loss", "Text": "Vexor lost in Auga.",
+      "Payload": { "killmail_id": 131000999 } },
+    { "Time": "@-1037", "Kind": "debrief", "RuleId": "debrief.fight", "Text": "Confessor · Amamake · Jumped out",
+      "Payload": { "id": "1-30002544-20261129190000" } },
+    { "Time": "@-360", "Kind": "market", "RuleId": "contract.find", "CharacterId": 1, "Text": "Confessor · 82M ISK · Amarr",
+      "Payload": { "contract_id": 710001 } },
     { "Time": "@-180", "Kind": "combat", "Text": "Warp scramble attempt from Hostile Pilot (Svipul)." }
   ]
 }

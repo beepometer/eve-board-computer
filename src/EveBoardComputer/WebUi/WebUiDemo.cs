@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
@@ -42,6 +43,11 @@ internal static class WebUiDemo
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-inbox", "inbox"),
+        new("web-contract", "contract=1/710001"),
+        new("web-contract-partial", "contract=1/710002"),
+        new("web-contract-expired", "contract=1/710003"),
+        new("web-fight", "fight=1-30002544-20261129190000"),
+        new("web-fight-killmail", "event=16700000000000000000000000000004"),
         new("web-gate-alert", "intel", Scenario: "gate"),
         new("web-muted", "now", Scenario: "muted"),
         new("web-notification-event", "event=16700000000000000000000000000003"),
@@ -54,6 +60,11 @@ internal static class WebUiDemo
                            ?? throw new InvalidOperationException("webui-demo.json is not embedded.");
         return JsonNode.Parse(stream)!;
     }
+
+    internal static T Detail<T>(string key, DateTime now) => Detail<T>(LoadDemo(), key, now);
+
+    private static T Detail<T>(JsonNode demo, string key, DateTime now)
+        => ResolveTimes(demo[key]!.DeepClone(), now)!.Deserialize<T>(WebUiEndpoints.Json)!;
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
     internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false, string? route = null)
@@ -75,9 +86,32 @@ internal static class WebUiDemo
         }));
         app.MapGet("/api/intel", () => Demo("intel"));
         app.MapGet("/api/inbox", () => Demo("inbox"));
+        app.MapGet("/api/inbox/contracts/{pilotId:long}/{contractId:long}", IResult (long pilotId, long contractId) => (pilotId, contractId) switch
+        {
+            (1, 710001) => Demo("contract"),
+            (1, 710002) => Demo("contract-partial"),
+            (1, 710003) => Demo("contract", snapshot =>
+            {
+                snapshot["ContractId"] = 710003;
+                snapshot["Expires"] = "@-180";
+            }),
+            _ => Results.NotFound()
+        });
+        app.MapGet("/api/inbox/fights/{id}", IResult (string id) =>
+        {
+            var key = id switch
+            {
+                "1-30002544-20261129190000" => "fight",
+                "loss-131000999" => "loss",
+                _ => null
+            };
+            if (key is null) return Results.NotFound();
+            var review = Detail<FightReview>(demo, key, computer.UtcNow);
+            return Results.Json(new { Review = review, Prompt = Tools.EvePrompts.ReviewPrompt(review) }, WebUiEndpoints.Json);
+        });
         app.MapGet("/api/history", () => Demo("history"));
         app.MapGet("/api/event/{id:guid}", (Guid id) =>
-            new[] { "tackle", "gate", "deadline" }.FirstOrDefault(key => id.ToString("D") == (string?)demo[key]!["Id"]) is { } match
+            new[] { "tackle", "gate", "deadline", "loss-event", "contract-event" }.FirstOrDefault(key => id.ToString("D") == (string?)demo[key]!["Id"]) is { } match
                 ? Demo(match) : Results.NotFound());
         app.MapGet("/api/events", () => Results.StatusCode(204)); // the demo uses snapshots
 

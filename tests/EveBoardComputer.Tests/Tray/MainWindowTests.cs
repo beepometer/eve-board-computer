@@ -8,10 +8,10 @@ public sealed class MainWindowTests
     [Theory]
     [InlineData("contract.first")]
     [InlineData("contract.find")]
-    public void ContractWatchOpensInbox(string rule)
+    public void ContractWatchHasNoBrowserAction(string rule)
     {
         var contract = new Alert(DateTime.UtcNow, 1, "market", "Contract watch", RuleId: rule);
-        Assert.Equal(("Open web Inbox", "inbox", true), MainWindow.AlertActionFor(contract)!.Value);
+        Assert.Null(MainWindow.AlertActionFor(contract));
         Assert.Null(MainWindow.AlertActionFor(contract with { RuleId = "market.undercut" }));
     }
 
@@ -21,7 +21,7 @@ public sealed class MainWindowTests
         const string url = "https://zkillboard.com/kill/123/";
         var kill = new Alert(DateTime.UtcNow, 2, "kill", "Nearby kill", url);
 
-        Assert.Equal(("Open kill", url, false), MainWindow.AlertActionFor(kill)!.Value);
+        Assert.Equal(("Open kill", url), MainWindow.AlertActionFor(kill)!.Value);
         Assert.Null(MainWindow.AlertActionFor(kill with { Url = "https://example.com/kill/123/" }));
     }
 

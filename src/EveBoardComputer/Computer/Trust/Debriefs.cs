@@ -9,12 +9,19 @@ namespace EveBoardComputer.Computer;
 public sealed record FightSample(DateTime At, double? TankPct, string? Tank, double IncomingDps, double? TimeToHull, double Exit,
     FightState.Verdict Verdict, bool Tackled, string? Tackler, string? Target)
 {
+    public double? OutgoingDps { get; init; }
+    public string? Player { get; init; }
+
     public static FightSample From(DateTime at, FightState.View v)
     {
         var (pct, tank) = TankOf(v);
         var tackle = v.Tackles.FirstOrDefault(t => t.Kind is "scram" or "point");
         return new FightSample(at, pct, tank, Math.Round(v.IncomingDps, 1), v.TimeToHull is { } t ? Math.Round(t, 1) : null, Math.Round(v.ExitSeconds, 1),
-            v.Verdict, tackle is not null, tackle?.Source, v.Target);
+            v.Verdict, tackle is not null, tackle?.Source, v.Target)
+        {
+            OutgoingDps = v.OutgoingDps,
+            Player = v.Attackers.FirstOrDefault(a => a.Player)?.Name
+        };
     }
 
     /// <summary>The tank left, and the layer it is in, from the HP band.</summary>
@@ -50,6 +57,10 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
 
     public string? AutopsyId { get; init; }
     public FightEncounter? Encounter { get; init; }
+    public string? Pilot { get; init; }
+    public bool DamageObserved { get; init; }
+    public List<AutopsyEvent> Timeline { get; init; } = [];
+    public FightEstimate? Estimate { get; init; }
 
     public TimeSpan Duration => End - Start;
 }
@@ -71,7 +82,11 @@ public static partial class DebriefBuilder
         var closest = samples.Where(s => s.TankPct is not null).MinBy(s => s.TankPct);
         var list = calls.Select(a => Call(a, samples, left, how, leftAt)).ToList();
         var change = Changes(samples, calls, closest, left, how, leftAt);
-        return new Debrief(id, start, end, ship, system, damageIn, damageOut, closest?.TankPct, closest?.Tank, closest?.At, how, left, leftAt, list, change);
+        return new Debrief(id, start, end, ship, system, damageIn, damageOut, closest?.TankPct, closest?.Tank, closest?.At, how, left, leftAt, list, change)
+        {
+            Timeline = FightReview.TurningPoints(samples, list),
+            Estimate = FightEstimate.From(samples)
+        };
     }
 
     private static DebriefCall Call(Alert a, IReadOnlyList<FightSample> samples, bool left, string how, DateTime? leftAt)

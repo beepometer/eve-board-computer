@@ -1,6 +1,7 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
 
 namespace EveBoardComputer.Computer;
 
@@ -26,24 +27,41 @@ public sealed class ContractWatchFeature : IBoardFeature
     private readonly HashSet<long> _seen = [];
     private bool _primed;
     private DateTime _checkedAt = DateTime.MinValue;
-    private sealed record MatchCheck(long PilotId, ComputerConfig Config, DateTime At, bool Complete, List<ContractFinder.Deal> Deals);
+    private sealed record MatchCheck(long PilotId, ComputerConfig Config, DateTime At, bool Complete, ContractMatch[] Items);
     private volatile MatchCheck? _matches;
 
-    internal object? PhoneMatches(long? pilotId)
+    internal sealed record ContractMatch(long ContractId, long? PilotId, string Name, string Location, double Security, int? Jumps,
+        double Price, bool Buyout, double? PartsValue, double? DiscountPct, DateTime Expires, DateTime Checked,
+        IReadOnlyList<ContractAppraiser.Line> Included)
+    {
+        public string PickupRisk => Security <= 0 ? "Null-sec pickup" : Security < 0.5 ? "Low-sec pickup" : "High-sec pickup";
+    }
+
+    internal sealed record MatchList(string Want, DateTime? Checked, bool Partial, ContractMatch[]? Items);
+
+    internal MatchList? Matches(long? pilotId)
     {
         var config = _settings.Current;
         if (string.IsNullOrWhiteSpace(config.ContractWatch)) return null;
-        var match = _matches is { } m && m.PilotId == pilotId && m.Config.ContractWatch == config.ContractWatch
+        var match = CurrentCheck(pilotId, config);
+        var now = Now;
+        return new(config.ContractWatch, match?.At, match?.Complete == false,
+            match?.Items.Where(d => d.Expires > now).ToArray());
+    }
+
+    internal ContractMatch? FindMatch(long pilotId, long id)
+        => CurrentCheck(pilotId, _settings.Current)?.Items.FirstOrDefault(m => m.ContractId == id);
+
+    private MatchCheck? CurrentCheck(long? pilotId, ComputerConfig config)
+        => _matches is { } m && m.PilotId == pilotId && m.Config.ContractWatch == config.ContractWatch
             && m.Config.ContractJumps == config.ContractJumps && m.Config.ContractMinDiscount == config.ContractMinDiscount
             && m.Config.ContractMaxPrice == config.ContractMaxPrice ? m : null;
-        return new
-        {
-            Want = config.ContractWatch, Checked = match?.At, Partial = match?.Complete == false,
-            Items = match?.Deals.Where(d => d.Contract.DateExpired > Now).Select(d => new
-            {
-                Name = MatchName(d), d.Location, d.Appraisal.Price, d.Appraisal.DiscountPct, Expires = d.Contract.DateExpired
-            }).ToList()
-        };
+
+    internal static ContractMatch? FromAlert(Alert alert)
+    {
+        if (alert.RuleId != "contract.find" || alert.Payload is not { ValueKind: JsonValueKind.Object } payload
+            || !payload.TryGetProperty("match", out var match) || match.ValueKind != JsonValueKind.Object) return null;
+        return match.Deserialize<ContractMatch>(AlertJournal.LineJson) is { } detail && detail.PilotId == alert.CharacterId ? detail : null;
     }
 
     private readonly TimeProvider _time;
@@ -98,11 +116,12 @@ public sealed class ContractWatchFeature : IBoardFeature
             var o = new ContractFinder.Options(config.ContractWatch, Math.Clamp(config.ContractJumps, 0, 30), "jita,amarr", 0, 0,
                 config.ContractMaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
             var r = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory, o, who.Name, stop);
-            var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
-                    && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
+            var checkedAt = Now;
+            var good = r.Deals.Where(d => Qualifies(d, config))
                 .ToList();
-            _matches = new MatchCheck(who.CharacterId, config, Now, r.Complete, good);
-            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed, who.CharacterId);
+            _matches = new MatchCheck(who.CharacterId, config, checkedAt, r.Complete,
+                good.Select(d => Describe(d, who.CharacterId, checkedAt)).ToArray());
+            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed, who.CharacterId, checkedAt);
             _primed = true;
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)
@@ -114,8 +133,23 @@ public sealed class ContractWatchFeature : IBoardFeature
     private static string MatchName(ContractFinder.Deal deal)
         => deal.Appraisal.Included.MaxBy(l => (l.UnitValue ?? 0) * l.Quantity)!.Name;
 
+    private static bool FullyPriced(ContractFinder.Deal deal)
+        => deal.Appraisal.Included.Count > 0 && deal.Appraisal.Included.All(l => l.UnitValue is > 0)
+            && deal.Appraisal.Asked.Count == 0;
+
+    internal static bool Qualifies(ContractFinder.Deal deal, ComputerConfig config)
+        => deal.Appraisal.Asked.Count == 0 && !deal.Appraisal.Warnings.Any(w => w.StartsWith("The title", StringComparison.Ordinal))
+            && (deal.Contract.Type != "auction" || deal.Contract.Buyout is > 0)
+            && ((FullyPriced(deal) && deal.Appraisal.DiscountPct >= config.ContractMinDiscount)
+                || (config.ContractMaxPrice is { } max && deal.Appraisal.Price <= max));
+
+    internal static ContractMatch Describe(ContractFinder.Deal deal, long? characterId, DateTime checkedAt)
+        => new(deal.ContractId, characterId, MatchName(deal), deal.Location, Math.Round(deal.Security, 1), deal.Jumps,
+            deal.Appraisal.Price, deal.Contract.Type == "auction", FullyPriced(deal) ? deal.Appraisal.Value : null,
+            FullyPriced(deal) ? deal.Appraisal.DiscountPct : null, deal.Contract.DateExpired, checkedAt, deal.Appraisal.Included);
+
     internal static void PublishMatches(AlertBus alerts, Sde.SdeLite sde, string watch,
-        IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck, long? characterId = null)
+        IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck, long? characterId = null, DateTime? checkedAt = null)
     {
         var fresh = deals.Where(d => !seen.Contains(d.ContractId)).DistinctBy(d => d.ContractId).ToList();
         if (firstCheck)
@@ -130,15 +164,16 @@ public sealed class ContractWatchFeature : IBoardFeature
 
         foreach (var d in fresh.Take(3))
         {
-            var what = MatchName(d);
+            var match = Describe(d, characterId, checkedAt ?? DateTime.UtcNow);
+            var what = match.Name;
             var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
             var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
             if (alerts.Raise(1, "market",
-                $"Contract: {what}{(d.Appraisal.Included.Count > 1 ? $" + {d.Appraisal.Included.Count - 1} more" : "")} for {ContractAppraiser.Isk(d.Appraisal.Price)} in {d.Location} ({d.Appraisal.DiscountPct:0}% under parts{jumps}). Contract {d.ContractId}.",
-                $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
+                $"Contract: {what} · {ContractAppraiser.Isk(match.Price)} ISK · {d.Location}",
+                $"Contract find. {what} in {where}{jumps}.",
                 key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
                 facts: new AlertFacts("contract.find", null, d.SystemId, what,
-                    new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps },
+                    new { contract_id = d.ContractId, Match = match },
                     characterId)) is not null)
                 seen.Add(d.ContractId);
         }

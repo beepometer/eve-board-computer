@@ -19,15 +19,17 @@ const badge = (text, tone) => h("span", { class: `badge ${tone || ""}` }, text);
 const section = (title, ...children) => h("section", { class: "card" }, h("h2", {}, title), children);
 const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 const clock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const secondsClock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
 const isk = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const orderIsk = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const titleCase = text => text ? text[0].toUpperCase() + text.slice(1) : "";
 
-function time(at, includeDate = false) {
+function time(at, includeDate = false, includeSeconds = false) {
   if (!at) return null;
   const value = new Date(at);
-  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "") + clock.format(value) + " UTC");
+  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "")
+    + (includeSeconds ? secondsClock : clock).format(value) + " UTC");
 }
 
 function age(at, now = Date.now()) {
@@ -270,8 +272,8 @@ function drawInbox(data) {
   const deadlines = data.Deadlines;
   const match = data.Matches;
   const fight = data.Fight;
-  const matches = (match?.Items || []).map(m => row(m.Name, badge(`${isk.format(m.Price)} ISK`, "good"),
-    h("div", { class: "meta" }, m.Location, ` · ${Math.round(m.DiscountPct)}% below parts`, h("br"), "Expires ", time(m.Expires, true))));
+  const matches = (match?.Items || []).map(m => detailLink(contractLink(m.PilotId, m.ContractId),
+    m.Name, price(m.Price), m.Location));
   const history = details("history", "History", h("div", { id: "history" }));
   history.addEventListener("toggle", () => {
     if (history.open) loadHistory($("#history", history));
@@ -285,20 +287,39 @@ function drawInbox(data) {
     deadlines?.Items.map(item => row(
       item.Kind === "jobs_ready" ? `${plural(item.Count, "job")} ready` : deadlineLabels[item.Kind], time(item.At, true))),
     data.Character && data.Watching && deadlines?.Checked && !deadlines.Partial && !deadlines.Items.length ? muted("No upcoming deadlines") : null),
-    ...(data.Orders?.length ? [section("Order exceptions", data.Orders.map(group =>
-      h("div", { class: "order-group" }, h("div", { class: "row identity" }, h("strong", {}, group.Pilot)),
-        group.Items.map(order => orderException(group.PilotId, order)))))] : []),
     section("Watch matches",
       !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, data.Character),
         match.Partial ? badge("Partial scan", "warn") : time(match.Checked)),
       match && !match.Checked ? muted("Awaiting scan") : null,
-      match?.Checked && !matches.length ? muted("No matches") : null,
+      match?.Checked && !match.Partial && !matches.length ? muted("No matches") : null,
       matches.slice(0, 3), matches.length > 3 ? details("matches", "More matches", matches.slice(3)) : null),
-    section("Last fight", fight ? row(fight.Ship || "Unknown ship", time(fight.End, true),
-      h("div", {}, h("p", { class: "meta" }, [fight.System, fight.Lost ? "Ship lost" : titleCase(fight.Ending)].filter(Boolean).join(" · ")),
-        fight.ClosestCall ? h("p", {}, fight.ClosestCall) : null, fight.Change ? h("p", {}, fight.Change) : null)) : muted("No recorded fight")),
+    section("Last fight", fight ? detailLink(fightLink(fight.Id), fight.Ship || "Unknown ship", titleCase(fight.Outcome),
+      [fight.System, time(fight.At, true)].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])) : muted("No fights")),
+    ...(data.Orders?.length ? [section("Order exceptions", data.Orders.map(group =>
+      h("div", { class: "order-group" }, h("div", { class: "row identity" }, h("strong", {}, group.Pilot)),
+        group.Items.map(order => orderException(group.PilotId, order)))))] : []),
     h("section", { class: "card history" }, history)
   ];
+}
+
+const price = value => `${isk.format(value)} ISK`;
+const contractLink = (pilot, id) => `#contract=${pilot}/${id}`;
+const fightLink = id => `#fight=${encodeURIComponent(id)}`;
+
+function detailLink(href, name, value, meta) {
+  return h("a", { class: "item detail-link", href }, h("div", { class: "row" }, h("strong", {}, name),
+    h("span", {}, value)), h("div", { class: "meta" }, meta));
+}
+
+function inboxTarget(event) {
+  switch (event.RuleId) {
+    case "contract.first": return "#inbox";
+    case "contract.find": return event.CharacterId && event.Payload?.contract_id
+      ? contractLink(event.CharacterId, event.Payload.contract_id) : null;
+    case "debrief.fight": return event.Payload?.id ? fightLink(event.Payload.id) : null;
+    case "autopsy.loss": return event.Payload?.killmail_id ? fightLink(`loss-${event.Payload.killmail_id}`) : null;
+    default: return null;
+  }
 }
 
 function orderException(pilotId, order) {
@@ -333,10 +354,11 @@ async function loadHistory(into) {
     if (!into.isConnected) return;
     into.replaceChildren(...(events.length ? events.reverse().map(event => {
       const kill = event.Kind === "kill" && event.Url?.startsWith("https://zkillboard.com/");
-      const link = eventLink(event);
-      const title = event.Delivery?.Title || (event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind));
+      const link = inboxTarget(event) || eventLink(event);
+      const title = event.Delivery?.Title || (event.RuleId?.startsWith("contract.") ? "Contract watch"
+        : event.Kind === "debrief" ? "Fight review" : titleCase(event.Kind));
       return row(link ? h("a", { href: link }, title) : title,
-        time(event.Time, true), h("div", {}, h("p", {}, event.Text),
+        time(event.Time, true), h("div", {}, h("p", {}, event.Payload?.summary ?? event.Text),
           kill ? h("a", { href: event.Url, target: "_blank", rel: "noopener" }, "Open kill") : null));
     }) : [muted("No events")]));
   } catch (error) {
@@ -425,6 +447,13 @@ async function drawEvent(id, panel) {
   try {
     const event = await api("/api/event/" + id);
     if (!panel.isConnected) return;
+    const target = inboxTarget(event);
+    if (target === "#inbox") {
+      location.replace(target);
+      return;
+    }
+    const detail = inboxDetail(target?.slice(1));
+    if (detail) return drawInboxDetail(detail, panel, id);
     const cue = event.Delivery;
     const meta = [cue?.Pilot, cue?.Place].filter(Boolean).join(" · ");
     panel.replaceChildren(section(cue?.Title || titleCase(event.Kind),
@@ -437,15 +466,114 @@ async function drawEvent(id, panel) {
   }
 }
 
+function inboxDetail(name) {
+  const contract = name?.match(/^contract=(\d+)\/(\d+)$/);
+  if (contract) return { title: "Contract", path: `/api/inbox/contracts/${contract[1]}/${contract[2]}`, draw: drawContract, contract: true };
+  const fight = name?.match(/^fight=([a-z0-9-]+)$/i);
+  if (fight) return { title: "Fight review", path: `/api/inbox/fights/${fight[1]}`, draw: drawFight };
+  return null;
+}
+
+async function drawInboxDetail(detail, panel, eventId) {
+  const back = h("a", { href: "#inbox", class: "inbox-back" }, "‹ Inbox");
+  $("h1", $("#main")).textContent = detail.title;
+  try {
+    const data = await api(detail.path + (eventId && detail.contract ? `?eventId=${eventId}` : ""));
+    if (panel.isConnected) panel.replaceChildren(back, ...detail.draw(data));
+  } catch (error) {
+    if (!panel.isConnected) return;
+    if (error instanceof Unauthorized) showPair();
+    else panel.replaceChildren(back, muted("Unavailable"), retry(() => drawInboxDetail(detail, panel, eventId)));
+  }
+}
+
+function drawContract(match) {
+  const expired = Date.parse(match.Expires) <= Date.now();
+  const difference = match.DiscountPct;
+  const comparison = difference > 0 ? `${difference}% below` : difference < 0 ?
+    `${Math.abs(difference)}% above` : "At estimate";
+  return [
+    h("section", { class: "card detail-card" }, h("h2", {}, match.Name),
+      h("p", { class: "meta" }, `#${match.ContractId}`),
+      h("p", {}, match.Location),
+      h("div", { class: "row" }, badge(match.PickupRisk, match.Security < 0.5 ? "warn" : ""),
+        h("span", { class: "meta" }, `${match.Security.toFixed(1)} sec`,
+          match.Jumps == null ? null : ` · ${plural(match.Jumps, "jump")}`)),
+      row(match.Buyout ? "Buyout" : "Price", h("strong", {}, `${orderIsk.format(match.Price)} ISK`)),
+      match.PartsValue == null ? badge("Valuation incomplete", "warn") :
+        row("Jita parts est.", price(match.PartsValue), muted(comparison)),
+      h("div", { class: "row meta" }, "Scanned", time(match.Checked, true)),
+      h("div", { class: expired ? "row warn" : "row meta" }, expired ? "Expired" : "Expires", time(match.Expires, true))),
+    section("Included", match.Included.map(item => row(`${item.Quantity} × ${item.Name}`,
+      item.UnitValue == null ? badge("Unpriced", "warn") : null)))
+  ];
+}
+
+function drawFight({ Review: fight, Prompt: prompt }) {
+  const estimate = fight.Estimate;
+  const mail = /^\d+$/.test(fight.KillmailId ?? "") ?
+    h("a", { href: `https://zkillboard.com/kill/${fight.KillmailId}/`, rel: "noopener", target: "_blank" }, "zKillboard") : null;
+  const metrics = estimate ? [
+    estimate.Tank, estimate.IncomingDps == null ? null : `${estimate.IncomingDps} incoming DPS`,
+    estimate.OutgoingDps == null ? null : `${estimate.OutgoingDps} outgoing DPS`,
+    estimate.TimeToHull == null ? null : `${estimate.TimeToHull} s to hull`
+  ].filter(Boolean).join(" · ") : null;
+  return [
+    h("section", { class: "card detail-card" },
+      h("h2", {}, [fight.Ship || "Unknown ship", fight.System].filter(Boolean).join(" · ")),
+      h("div", { class: "row meta" }, fight.Pilot, time(fight.At, true)),
+      h("div", { class: "row" }, badge(titleCase(fight.Outcome), fight.KillmailId ? "bad" : ""),
+        badge(fight.KillmailOnly ? "Killmail only" : "Combat log")),
+      fight.Attackers ? h("p", {}, fight.Attackers) : null,
+      fight.DamageTaken == null ? null : muted(`Logged damage · ${orderIsk.format(fight.DamageTaken)} taken · ${orderIsk.format(fight.DamageDealt)} dealt`),
+      fight.Change ? h("p", {}, fight.Change) : null,
+      copyPrompt(prompt, mail)),
+    estimate || fight.Counterfactual ? section("Estimates",
+      estimate ? h("div", { class: "item" }, time(estimate.At, false, true), h("p", {}, metrics)) : null,
+      fight.Counterfactual ? h("p", {}, fight.Counterfactual.replace(/^Estimate: /, "")) : null) : null,
+    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline · UTC", fight.Timeline.map(moment =>
+      h("div", { class: "review-moment" }, h("time", { class: "time", datetime: moment.At }, secondsClock.format(new Date(moment.At))),
+        h("div", {}, moment.Text, moment.Outcome && moment.Outcome !== "fact"
+          ? muted([moment.Outcome, moment.Evidence].filter(Boolean).join(" · ")) : null)))) : null
+  ].filter(Boolean);
+}
+
+function copyPrompt(prompt, link) {
+  const button = h("button", { class: "btn", type: "button" }, "Copy Claude prompt");
+  const result = h("span", { class: "meta", role: "status" });
+  const text = h("textarea", { "aria-label": "Claude prompt", hidden: true, readonly: true });
+  text.value = prompt;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      text.hidden = false;
+      text.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch { /* allow manual copy */ }
+      if (!copied) {
+        result.textContent = "Copy selected text";
+        return;
+      }
+      text.hidden = true;
+      button.focus();
+    }
+    result.textContent = "Copied";
+  });
+  return h("div", { class: "review-actions" }, h("div", { class: "row" }, button, link, result), text);
+}
+
 function route() {
   if (pairing) return;
   const name = location.hash.slice(1);
   const id = name.match(/^event=([0-9a-f]{32})$/i)?.[1];
+  const detail = inboxDetail(name);
   const last = localStorage.getItem("evebc-tab");
-  const page = id ? "inbox" : Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
-  if (page === activeView && id === activeEvent) return;
+  const target = detail ? name : id;
+  const page = target ? "inbox" : Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
+  if (page === activeView && target === activeEvent) return;
   activeView = page;
-  activeEvent = id;
+  activeEvent = target;
   localStorage.setItem("evebc-tab", page);
   previousPanel = null;
   for (const a of document.querySelectorAll("#nav a")) {
@@ -454,10 +582,11 @@ function route() {
   }
   const panel = h("div", { class: "stack", id: "panel" }, muted("Loading…"));
   const content = page === "now" ? [h("div", { class: "stack" }, drawNow())] : [cueSlot(true), panel];
-  $("#main").replaceChildren(h("h1", {}, id ? "Event" : titleCase(page)), ...content);
+  $("#main").replaceChildren(h("h1", {}, detail?.title || (id ? "Event" : titleCase(page))), ...content);
   window.scrollTo(0, 0);
   updateCue();
-  if (id) drawEvent(id, panel);
+  if (detail) drawInboxDetail(detail, panel);
+  else if (id) drawEvent(id, panel);
   else if (page === "now") updateNow();
   else refreshPanel();
 }
