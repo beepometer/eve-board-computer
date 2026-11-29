@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Sde;
 
@@ -182,13 +184,19 @@ public sealed class HazardPriorStore
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     private readonly object _lock = new();
+    private readonly string _mutexName;
     private Shape _data = new();
     private string? _stamp;
     private DateTime _checked = DateTime.MinValue;
     private bool _dirty;
 
     /// <param name="folder">The data folder (the engine's <c>ComputerOptions.Folder</c>).</param>
-    public HazardPriorStore(string folder) => FilePath = Path.Combine(folder, FileName);
+    public HazardPriorStore(string folder)
+    {
+        FilePath = Path.GetFullPath(Path.Combine(folder, FileName));
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())))[..16];
+        _mutexName = $@"Local\EveBoardComputerHazard-{hash}";
+    }
 
     public string FilePath { get; }
 
@@ -250,38 +258,53 @@ public sealed class HazardPriorStore
         lock (_lock)
         {
             if (!_dirty) return;
-            var disk = Read();
-            if (disk is not null)
-            {
-                foreach (var (id, p) in disk.Systems)
-                    if (!_data.Systems.TryGetValue(id, out var mine) || mine.FetchedAt < p.FetchedAt)
-                        _data.Systems[id] = p;
-                foreach (var (id, v) in disk.Visits)
-                    if (!_data.Visits.TryGetValue(id, out var mine) || mine.Count < v.Count)
-                        _data.Visits[id] = v;
-            }
-            foreach (var old in _data.Systems.OrderByDescending(kv => kv.Value.FetchedAt).Skip(KeepProfiles).Select(kv => kv.Key).ToList())
-                _data.Systems.Remove(old);
-            foreach (var old in _data.Visits.OrderByDescending(kv => kv.Value.Last).Skip(KeepVisits).Select(kv => kv.Key).ToList())
-                _data.Visits.Remove(old);
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                var tmp = $"{FilePath}.{Environment.ProcessId}.tmp";
-                File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(_data, Json));
-                File.Move(tmp, FilePath, overwrite: true);
-                _stamp = FileStamp.Of(FilePath);
-                _dirty = false;
+                using var mutex = new Mutex(false, _mutexName);
+                try
+                {
+                    if (!mutex.WaitOne(TimeSpan.FromSeconds(10))) return;
+                }
+                catch (AbandonedMutexException) { /* previous writer died before releasing the mutex */ }
+
+                try { MergeAndSave(); }
+                finally { mutex.ReleaseMutex(); }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* kept in memory; written next time */ }
         }
+    }
+
+    private void MergeAndSave()
+    {
+        if (Read() is { } disk)
+        {
+            foreach (var (id, p) in disk.Systems)
+                if (!_data.Systems.TryGetValue(id, out var mine) || mine.FetchedAt < p.FetchedAt)
+                    _data.Systems[id] = p;
+            foreach (var (id, v) in disk.Visits)
+                if (!_data.Visits.TryGetValue(id, out var mine) || mine.Count < v.Count)
+                    _data.Visits[id] = v;
+        }
+        foreach (var old in _data.Systems.OrderByDescending(kv => kv.Value.FetchedAt).Skip(KeepProfiles).Select(kv => kv.Key).ToList())
+            _data.Systems.Remove(old);
+        foreach (var old in _data.Visits.OrderByDescending(kv => kv.Value.Last).Skip(KeepVisits).Select(kv => kv.Key).ToList())
+            _data.Visits.Remove(old);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        var tmp = $"{FilePath}.{Environment.ProcessId}.tmp";
+        File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(_data, Json));
+        File.Move(tmp, FilePath, overwrite: true);
+        _stamp = FileStamp.Of(FilePath);
+        _dirty = false;
     }
 
     private Shape? Read()
     {
         try
         {
-            if (!File.Exists(FilePath) || JsonSerializer.Deserialize<Shape>(File.ReadAllBytes(FilePath), Json) is not { } saved)
+            if (!File.Exists(FilePath)) return null;
+            using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (JsonSerializer.Deserialize<Shape>(stream, Json) is not { } saved)
                 return null;
             saved.Systems = (saved.Systems ?? []).Where(kv => kv.Value?.IsValid(kv.Key) == true).ToDictionary();
             saved.Visits = (saved.Visits ?? []).Where(kv => kv.Value is not null).ToDictionary();

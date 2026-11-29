@@ -179,6 +179,32 @@ public sealed class HazardPriorTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentStoresBothPreserveTheirNewProfiles()
+    {
+        using var barrier = new Barrier(2);
+        var a = new HazardPriorStore(_folder);
+        var b = new HazardPriorStore(_folder);
+
+        void Save(HazardPriorStore store, long first)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(15)));
+                store.Put(HazardProfile.FromActivity(first + i, Zero, SaturdayNight));
+            }
+        }
+
+        await Task.WhenAll(Task.Run(() => Save(a, Busy)), Task.Run(() => Save(b, Quiet)));
+
+        var reopened = new HazardPriorStore(_folder);
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.NotNull(reopened.Get(Busy + i));
+            Assert.NotNull(reopened.Get(Quiet + i));
+        }
+    }
+
+    [Fact]
     public void Visits_AreCounted_AndDecideWhatIsFrequented()
     {
         var store = new HazardPriorStore(_folder);
