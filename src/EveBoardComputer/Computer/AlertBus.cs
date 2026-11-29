@@ -47,7 +47,7 @@ public sealed class AlertBus
     /// Adjusts the spoken form by rule ID (the trust feature softens the hedge word of a rule whose
     /// record is well under what it says). Returns the line to speak; the journal keeps what was said.
     /// </summary>
-    public Func<string, string, string>? Wording { get; set; }
+    public Func<string, double?, string, string>? Wording { get; set; }
 
     /// <summary>Raised for every alert that passed its rules and cooldown, once it is in the journal.</summary>
     public event Action<Alert>? Raised;
@@ -82,7 +82,7 @@ public sealed class AlertBus
         var spoken = config.Voice && speak && priority >= config.SpeakPriority;
         var said = speech ?? text;
         if (Wording is { } wording)
-            Deliver("wording", kind, () => said = wording(facts?.RuleId ?? kind, said));
+            Deliver("wording", kind, () => said = wording(facts?.RuleId ?? kind, facts?.Confidence, said));
         var alert = new Alert(Now, priority, kind, text, url,
             facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,

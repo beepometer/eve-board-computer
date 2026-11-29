@@ -18,11 +18,8 @@ public sealed record BandStats(string Band, int Scored, int Right, double? HitRa
 public sealed record SourceStats(string Source, int Scored, int Right, double? HitRate);
 
 /// <summary>The calibration on the Trust page: per hedge word, per rule, per intel reporter.</summary>
-public sealed record TrustReport(DateTime At, int Settled, int Scored, List<BandStats> Bands, List<RuleStats> Rules, List<SourceStats> Reporters)
-{
-    /// <summary>Rule → wording steps applied to its speech.</summary>
-    public Dictionary<string, int> Demotions() => Rules.Where(r => r is { Applied: true, Demotion: > 0 }).ToDictionary(r => r.RuleId, r => r.Demotion);
-}
+public sealed record TrustReport(DateTime At, int Settled, int Scored, List<BandStats> Bands, List<RuleStats> Rules, List<SourceStats> Reporters,
+    IReadOnlyDictionary<(string Rule, string Band), int> WordingSteps);
 
 /// <summary>
 /// Scores the ledger: hit rates with an interval per rule and per hedge word, and self-demotion: a
@@ -79,13 +76,18 @@ public static partial class Calibration
             var band = list.GroupBy(o => o.Prediction.Band).OrderByDescending(b => b.Count()).First().Key;
             var (low, high) = Wilson(right, scored.Count);
             var stated = list.Where(o => o.Prediction.Confidence is not null).Select(o => o.Prediction.Confidence!.Value).DefaultIfEmpty(double.NaN).Average();
-            var withP = scored.Where(o => o.Prediction.Confidence is not null && o.Happened is not null).ToList();
+            // Camp, gang and reporter confidence estimate presence, activity or reliability.
+            // The ledger verifies observable signs of those claims rather than measuring those probabilities.
+            var withP = scored.Where(o => o.Prediction.Claim is "duel_win" or "lose_if_stay"
+                && o.Prediction.Confidence is not null && o.Happened is not null).ToList();
             double? brier = withP.Count == 0 ? null : withP.Average(o => Math.Pow(o.Prediction.Confidence!.Value - (o.Happened == true ? 1 : 0), 2));
-            var demotion = Demotion(band, scored.Count, right);
+            var sameBand = scored.Where(o => o.Prediction.Band == band).ToList();
+            var bandRight = sameBand.Count(o => o.Outcome == PredictionOutcome.Right);
+            var demotion = Demotion(band, sameBand.Count, bandRight);
             var applied = demotion > 0 && !NeverSoften.Contains(g.Key);
-            var note = scored.Count < MinScored ? $"{MinScored - scored.Count} more scored calls before its wording can change"
+            var note = sameBand.Count < MinScored ? $"{MinScored - sameBand.Count} more scored '{band}' calls"
                 : demotion > 0 && !applied ? "a safety call: shown, never softened"
-                : demotion > 0 ? $"says '{band}' but is right {(double)right / scored.Count:P0}: spoken as '{Softened(band, demotion)}' until it recovers"
+                : demotion > 0 ? $"'{band}' was right {(double)bandRight / sameBand.Count:P0}; spoken as '{Softened(band, demotion)}'"
                 : null;
             return new RuleStats(g.Key, PredictionRules.Claims.GetValueOrDefault(g.Key), list.Count, scored.Count, right, scored.Count - right,
                 list.Count(o => o.Outcome == PredictionOutcome.Untested), list.Count(o => o.Outcome == PredictionOutcome.Unresolved),
@@ -109,7 +111,11 @@ public static partial class Calibration
                 Math.Round((double)g.Count(o => o.Outcome == PredictionOutcome.Right) / g.Count(), 3)))
             .OrderByDescending(s => s.Scored).Take(20).ToList();
 
-        return new TrustReport(now, all.Count, all.Count(o => o.Scored), bands, rules, reporters);
+        var wording = all.Where(o => o.Scored && !NeverSoften.Contains(o.Prediction.RuleId))
+            .GroupBy(o => (o.Prediction.RuleId, o.Prediction.Band))
+            .Select(g => (Key: g.Key, Steps: Demotion(g.Key.Band, g.Count(), g.Count(o => o.Outcome == PredictionOutcome.Right))))
+            .Where(x => x.Steps > 0).ToDictionary(x => x.Key, x => x.Steps);
+        return new TrustReport(now, all.Count, all.Count(o => o.Scored), bands, rules, reporters, wording);
     }
 
     /// <summary>The hedge word a band becomes after <paramref name="steps"/> demotions.</summary>

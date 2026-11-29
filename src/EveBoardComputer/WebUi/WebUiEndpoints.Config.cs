@@ -43,7 +43,7 @@ internal static partial class WebUiEndpoints
             ["push"] = string.IsNullOrEmpty(computer.Config.PushUrl) ? "Off" : "On",
             ["addresses"] = new JsonArray(WebUiServer.Addresses(computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
             ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
-            ["events"] = new JsonArray(EventRule.Kinds.Where(k => k.Kind != "instructor").Select(k => (JsonNode)new JsonObject
+            ["events"] = new JsonArray(EventRule.Kinds.Select(k => (JsonNode)new JsonObject
             {
                 ["kind"] = k.Kind, ["label"] = k.Label, ["mode"] = EventRule.ModeOf(computer.Config.Events.GetValueOrDefault(k.Kind))
             }).ToArray()),

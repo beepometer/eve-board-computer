@@ -184,11 +184,6 @@ public sealed class SettingsStore : IDisposable
                         {
                             var known = EventRule.Kinds.FirstOrDefault(k => k.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase)).Kind;
                             var m = mode is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim().ToLowerInvariant() : null;
-                            if (scope == SettingsScope.Web && known == "instructor")
-                            {
-                                problems.Add($"'{kind}' cannot be changed from here.");
-                                continue;
-                            }
                             if (known is null || m is null || !EventRule.Modes.Contains(m))
                             {
                                 problems.Add($"'{kind}={mode}': use type=mode with a type from {string.Join(", ", EventRule.Kinds.Select(k => k.Kind))} and a mode from {string.Join(", ", EventRule.Modes)}.");

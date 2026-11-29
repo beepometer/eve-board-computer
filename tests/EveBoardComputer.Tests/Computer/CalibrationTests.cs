@@ -11,8 +11,9 @@ public sealed class CalibrationTests
     private static IEnumerable<PredictionOutcome> Outcomes(string rule, double? confidence, int right, int wrong, string? source = null, int untested = 0)
     {
         var band = PredictionRules.BandOf(confidence);
+        var claim = rule.StartsWith("fight.", StringComparison.Ordinal) ? "lose_if_stay" : rule == "threat.gang" ? "gang_closing" : "camp";
         PredictionOutcome One(int i, string outcome, bool? happened) => new(
-            new Prediction($"{rule}-{outcome}-{i}", T0.AddMinutes(i), rule, "camp", confidence, band, 1, "the gate", T0.AddMinutes(i + 30), "text", Source: source),
+            new Prediction($"{rule}-{outcome}-{i}", T0.AddMinutes(i), rule, claim, confidence, band, 1, "the gate", T0.AddMinutes(i + 30), "text", Source: source),
             outcome, T0.AddMinutes(i + 5), "evidence", happened);
         return Enumerable.Range(0, right).Select(i => One(i, PredictionOutcome.Right, true))
             .Concat(Enumerable.Range(0, wrong).Select(i => One(i, PredictionOutcome.Wrong, false)))
@@ -60,9 +61,39 @@ public sealed class CalibrationTests
         var leave = r.Rules.Single(x => x.RuleId == "fight.leave");
         Assert.Equal((2, false), (leave.Demotion, leave.Applied));
         Assert.Contains("never softened", leave.Note);
-        Assert.Equal(new Dictionary<string, int> { ["fight.losing"] = 1 }, r.Demotions());
+        Assert.Equal(1, r.WordingSteps[("fight.losing", "probably")]);
+        Assert.Single(r.WordingSteps);
         var scout = Assert.Single(r.Reporters);
         Assert.Equal(("Scout Alpha", 8, 6), (scout.Source, scout.Scored, scout.Right));
+    }
+
+    [Fact]
+    public void WordingUsesScoredCallsFromTheSameBand()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var unresolved = Outcomes("threat.camp", 0.9, 0, 0, untested: 30)
+            .Select(o => o with { Outcome = PredictionOutcome.Unresolved });
+        replay.Trust.Ledger.ReplaceOutcomes(unresolved.Concat(Outcomes("threat.camp", 0.4, 0, 20)));
+        var bus = replay.Get<AlertBus>();
+        var likely = bus.Raise(2, "intel", "Camp", "Likely camp.", facts: new AlertFacts("threat.camp", 0.9));
+        Assert.Equal("Likely camp.", likely!.Speech);
+        var rule = Assert.Single(replay.Trust.Report.Rules);
+        Assert.Equal(("likely", 0), (rule.StatedBand, rule.Demotion));
+        Assert.False(replay.Trust.Report.WordingSteps.ContainsKey(("threat.camp", "likely")));
+    }
+
+    [Fact]
+    public void ActiveRoamProbabilityIsNotScoredAgainstGangArrival()
+    {
+        var alert = new Alert(T0, 1, "intel", "Gang closing", RuleId: "threat.gang", Confidence: 0.9,
+            SystemId: 1, Subject: "a1", Payload: System.Text.Json.JsonSerializer.SerializeToElement(new { closing = true, attacker_ids = new long[] { 1 } }));
+        var p = PredictionRules.Open(alert)!;
+        Assert.Null(p.Confidence);
+        var evidence = new Evidence.Kill(T0.AddMinutes(5), 2, null, false, false, false, false, null, [1], 1);
+        var outcome = PredictionRules.Resolve(p, evidence).Done!;
+        Assert.Equal(PredictionOutcome.Right, outcome.Outcome);
+        var stats = Assert.Single(Calibration.Build([outcome], T0).Rules);
+        Assert.Null(stats.Brier);
     }
 
     [Theory]

@@ -1,0 +1,202 @@
+using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
+
+namespace EveBoardComputer.Tests.Computer.Replay;
+
+public sealed class FightEvidenceTests
+{
+    private static readonly DateTime T0 = new(2026, 11, 29, 20, 0, 0, DateTimeKind.Utc);
+    private const long Pilot = 90000001;
+    private const string KillmailScope = "esi-killmails.read_killmails.v1";
+
+    private static ReplayEngine Create(bool esi = true, bool feed = false)
+    {
+        var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Killfeed = feed });
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetWho(new StoredCharacter(Pilot, "Demo Pilot", "", esi ? [KillmailScope] : [], DateTimeOffset.UtcNow));
+        replay.Pilot.SetOnline(true);
+        // Keep the tank healthy so the only exit call is the one the scenario raises.
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 4000, 3000, 2000, 0, 0, 4.5);
+        _ = replay.Trust;
+        return replay;
+    }
+
+    private static async Task At(ReplayEngine replay, int second, bool feed = false)
+    {
+        replay.Time.SetUtcNow(new DateTimeOffset(T0.AddSeconds(second)));
+        if (feed) await replay.Killfeed.StepAsync(CancellationToken.None);
+        await replay.Trust.StepAsync(CancellationToken.None);
+    }
+
+    private static void Hit(ReplayEngine replay, int second)
+    {
+        var at = T0.AddSeconds(second);
+        replay.Time.SetUtcNow(new DateTimeOffset(at));
+        replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
+    }
+
+    private static void LeaveCall(ReplayEngine replay) => replay.Get<AlertBus>().Raise(2, "combat", "Warp out now.", facts: new AlertFacts("fight.leave"));
+
+    private static Killmail Loss(long id, DateTime when) => new()
+    {
+        KillmailId = id, KillmailTime = when, SolarSystemId = ReplayEngine.Tama,
+        Victim = new KillmailVictim { CharacterId = Pilot, ShipTypeId = 587 },
+        Attackers = [new KillmailAttacker { CharacterId = 90000002, ShipTypeId = 22456 }]
+    };
+
+    private static async Task StartFight(ReplayEngine replay, bool feed = false)
+    {
+        Hit(replay, 0);
+        await At(replay, 0, feed);
+        Hit(replay, 10);
+        LeaveCall(replay);
+        await At(replay, 10, feed);
+    }
+
+    private static string? ExitCallOutcome(ReplayEngine replay)
+        => replay.Trust.Ledger.Outcomes().SingleOrDefault(o => o.Prediction.RuleId == "fight.leave")?.Outcome;
+
+    [Fact]
+    public async Task LossOnTheFinalPollSettlesBeforeSurvivalCanBeScored()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        await At(replay, 55);
+        await At(replay, 100);
+        await At(replay, 235);
+        await At(replay, 370);
+
+        Assert.Equal(3, replay.PilotKillmails.Calls);
+        Assert.Null(ExitCallOutcome(replay));
+        replay.PilotKillmails.Add(Loss(1, T0.AddSeconds(11)));
+
+        await At(replay, 385);
+        Assert.Equal(4, replay.PilotKillmails.Calls);
+        Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
+        Assert.True(Assert.Single(replay.Trust.Debriefs.All()).Lost);
+    }
+
+    [Fact]
+    public async Task FailedFinalPollLeavesSurvivalUnresolved()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        await At(replay, 55);
+        await At(replay, 100);
+        await At(replay, 235);
+        replay.PilotKillmails.FailOnCall = 4;
+        await At(replay, 385);
+
+        Assert.Equal(4, replay.PilotKillmails.Calls);
+        Assert.Equal(PredictionOutcome.Unresolved, ExitCallOutcome(replay));
+    }
+
+    [Theory]
+    [InlineData(false, PredictionOutcome.Wrong)]
+    [InlineData(true, PredictionOutcome.Unresolved)]
+    public async Task SurvivalNeedsContinuousFeedCoverage(bool interrupted, string outcome)
+    {
+        using var replay = Create(esi: false, feed: true);
+        await StartFight(replay, feed: true);
+        await At(replay, 40, feed: true);
+        await At(replay, 55, feed: true);
+        if (interrupted)
+        {
+            replay.Feed.BackingOff = true;
+            await At(replay, 60, feed: true);
+            Assert.Null(replay.Killfeed.Coverage);
+            replay.Feed.BackingOff = false;
+        }
+        for (var second = interrupted ? 120 : 90; second < 385; second += 30) await At(replay, second, feed: true);
+        await At(replay, 385, feed: true);
+
+        Assert.Equal(0, replay.PilotKillmails.Calls);
+        Assert.Equal(outcome, ExitCallOutcome(replay));
+    }
+
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 0)]
+    public async Task OnlyAnObservedExitWithoutAnEncounterLossContributesAReaction(bool exit, bool delayedLoss, int expected)
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        if (exit)
+        {
+            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+            await At(replay, 20);
+        }
+        else
+            await At(replay, 55);
+        await At(replay, 100);
+        await At(replay, 235);
+
+        var folder = Path.GetDirectoryName(replay.Trust.Debriefs.FilePath!);
+        Assert.Empty(TrustState.Load(folder).Reactions);
+        if (delayedLoss) replay.PilotKillmails.Add(Loss(2, T0.AddSeconds(15)));
+        await At(replay, 385);
+
+        var state = TrustState.Load(folder);
+        Assert.Equal(expected, state.Reactions.Count);
+        if (expected > 0) Assert.Equal(10, Assert.Single(state.Reactions).Seconds);
+        if (delayedLoss) Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
+    }
+
+    [Fact]
+    public async Task BatchedRoundTripRecordsTheFirstJumpOutOfTheFight()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(20));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5, T0.AddSeconds(25));
+        await At(replay, 30);
+
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal("jumped out", debrief.Ending);
+        Assert.Equal(T0.AddSeconds(20), debrief.LeftAt);
+    }
+
+    [Fact]
+    public async Task ANewFightInTheSameSystemDoesNotSettleAnEarlierExitCall()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        await At(replay, 55);
+
+        Hit(replay, 60);
+        replay.PilotKillmails.Add(Loss(10, T0.AddSeconds(60)));
+        await At(replay, 60);
+        Assert.Null(ExitCallOutcome(replay));
+        Assert.False(Assert.Single(replay.Trust.Debriefs.All()).Lost);
+
+        replay.PilotKillmails.Add(Loss(11, T0.AddSeconds(11)));
+        await At(replay, 100);
+        Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
+        Assert.Equal("11", Assert.Single(replay.Trust.Debriefs.All()).AutopsyId);
+    }
+
+    [Fact]
+    public async Task FirstPollImportsAnOldLossSilentlyAndReconcilesACurrentLossBeforeDebrief()
+    {
+        using var replay = Create();
+        Hit(replay, 0);
+        LeaveCall(replay);
+        replay.PilotKillmails.Add(Loss(3, T0.AddDays(-7)));
+        replay.PilotKillmails.Add(Loss(4, T0));
+        await At(replay, 0);
+
+        Assert.Empty(replay.Trust.Debriefs.All());
+        Assert.Equal(PredictionOutcome.Right, ExitCallOutcome(replay));
+        Assert.Equal(["3", "4"], replay.Trust.Autopsies.All().Select(a => a.Id));
+        var alert = Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "autopsy.loss"));
+        Assert.EndsWith("/4/", alert.Url);
+
+        await At(replay, 45);
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal(PredictionOutcome.Right, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
+        Assert.True(debrief.Lost);
+        Assert.Equal(debrief.Id, replay.Trust.Autopsies.Find("4")?.DebriefId);
+    }
+}

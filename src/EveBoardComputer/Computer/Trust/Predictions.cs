@@ -36,8 +36,9 @@ public sealed record Prediction(
 
     public string? LeftHow { get; init; }
 
-    /// <summary>Fight claims: a loss would have been seen (ESI killmails readable, or the killfeed on with the pilot online).</summary>
-    public bool? LossCheck { get; init; }
+    public FightEncounter? Encounter { get; init; }
+    public long? OpponentId { get; init; }
+    public DateTime? LeftAt { get; init; }
 }
 
 /// <summary>A prediction once settled.</summary>
@@ -52,6 +53,14 @@ public sealed record PredictionOutcome(Prediction Prediction, string Outcome, Da
     public bool Scored => Outcome is Right or Wrong;
 }
 
+/// <summary>A fight recorded for one character in one system.</summary>
+public sealed record FightEncounter(long? CharacterId, long SystemId, DateTime Start)
+{
+    public bool Contains(Evidence.Kill kill, DateTime lastEvent, DateTime? leftAt)
+        => CharacterId is not null && CharacterId == kill.CharacterId && SystemId != 0 && SystemId == kill.SystemId
+            && kill.Time >= Start && kill.Time <= (leftAt ?? lastEvent.AddSeconds(15));
+}
+
 /// <summary>Something seen after a prediction that may settle it.</summary>
 public abstract record Evidence(DateTime Time)
 {
@@ -60,7 +69,8 @@ public abstract record Evidence(DateTime Time)
     /// <param name="JumpsFromPilot">Jumps from the pilot when it was seen (null: far or unknown).</param>
     /// <param name="Attackers">"3 attackers (Thrasher, Atron)", for the loss autopsy.</param>
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
-        string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null) : Evidence(Time);
+        string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null,
+        long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId) : Evidence(Time);
@@ -69,9 +79,10 @@ public abstract record Evidence(DateTime Time)
     public sealed record PlayerEngaged(DateTime Time, long SystemId, string Pilot) : Evidence(Time);
 
     /// <summary>The fight ended at its last combat line.</summary>
-    /// <param name="Left">The pilot left before the end (jumped, docked, or warped out while losing: inferred).</param>
-    /// <param name="LossCheck">A loss would show up (ESI killmails readable, or the killfeed on and the pilot online).</param>
-    public sealed record FightEnded(DateTime Time, bool Left, string How, bool LossCheck) : Evidence(Time);
+    public sealed record FightEnded(DateTime Time, FightEncounter Encounter, string How, DateTime? LeftAt) : Evidence(Time);
+
+    /// <summary>The last applicable loss check returned and any killmails it found have been processed.</summary>
+    public sealed record FightChecked(DateTime Time, FightEncounter Encounter, bool Covered) : Evidence(Time);
 
     /// <summary>Time passing (expiry, grace periods).</summary>
     public sealed record Clock(DateTime Time) : Evidence(Time);
@@ -86,8 +97,11 @@ public static class PredictionRules
     /// <summary>After a fight ends, how long a loss may take to show up (killfeed delay, ESI's 5-minute cache).</summary>
     public static readonly TimeSpan LossGrace = TimeSpan.FromMinutes(6);
 
-    /// <summary>After passing a camp's gate or entering a reported system: how long without a player shooting means "nobody there".</summary>
+    /// <summary>How long an engagement can be associated with a gate crossing.</summary>
     public static readonly TimeSpan PassQuiet = TimeSpan.FromSeconds(90);
+
+    /// <summary>Time allowed for in-window killmails to arrive after the forecast window.</summary>
+    public static readonly TimeSpan IntelDeliveryGrace = ReporterReliability.FeedLag;
 
     /// <summary>Confidence the wording of a fight call implies (the calls carry no number of their own).</summary>
     public static readonly IReadOnlyDictionary<string, double> ImpliedConfidence = new Dictionary<string, double>
@@ -129,27 +143,34 @@ public static class PredictionRules
         _ => "unlikely"
     };
 
+    public static string SpokenBand(string rule, double? confidence) => rule switch
+    {
+        "threat.gang" => "unrated",
+        "fight.duel" when confidence is { } win => BandOf(Math.Max(win, 1 - win)),
+        _ => BandOf(confidence ?? (ImpliedConfidence.TryGetValue(rule, out var implied) ? implied : (double?)null))
+    };
+
     /// <summary>The prediction an alert makes, or null when it makes none the logs can check.</summary>
     /// <param name="gateDestination">A stargate's other side (static data), to see the pilot pass a camp.</param>
     public static Prediction? Open(Alert a, Func<long, long?>? gateDestination = null)
     {
         var rule = a.RuleId ?? a.Kind;
         var id = $"{a.Time:yyyyMMddHHmmss}-{rule}-{(uint)HashCode.Combine(a.Text, a.Subject):x8}";
-        Prediction Make(string claim, double? confidence, TimeSpan window, bool implied = false, string? band = null) =>
-            new(id, a.Time, rule, claim, confidence, band ?? BandOf(confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied);
+        Prediction Make(string claim, double? confidence, TimeSpan window, bool implied = false) =>
+            new(id, a.Time, rule, claim, confidence, SpokenBand(rule, confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied);
         switch (rule)
         {
             case "threat.camp" when Long(a.Payload, "gate_id") is { } gate:
                 return Make("camp", a.Confidence, TimeSpan.FromMinutes(30)) with { GateId = gate, GateTo = gateDestination?.Invoke(gate) };
             case "threat.gang" when Bool(a.Payload, "closing") == true && Longs(a.Payload, "attacker_ids") is { Length: > 0 } pilots:
-                return Make("gang_closing", a.Confidence, TimeSpan.FromMinutes(30)) with { GangPilots = pilots };
+                return Make("gang_closing", null, TimeSpan.FromMinutes(30)) with { GangPilots = pilots };
             case "intel.report" when a.SystemId is not null:
                 return Make("hostiles", a.Confidence, TimeSpan.FromMinutes(20)) with { Source = Str(a.Payload, "speaker") };
             case "intel.clear" when a.SystemId is not null:
                 return Make("clear", a.Confidence, TimeSpan.FromMinutes(15)) with { Source = Str(a.Payload, "speaker") };
             case "fight.duel" when a.Confidence is { } win:
                 // The band is about the more likely side: "about 30 percent" says "you probably lose"
-                return Make("duel_win", win, TimeSpan.FromMinutes(20), band: BandOf(Math.Max(win, 1 - win))) with { Ship = Str(a.Payload, "ship") };
+                return Make("duel_win", win, TimeSpan.FromMinutes(20)) with { Ship = Str(a.Payload, "ship"), OpponentId = Long(a.Payload, "opponent_id") };
             case "fight.losing" or "fight.leave" or "fight.tackled_fading":
                 return Make("lose_if_stay", a.Confidence ?? ImpliedConfidence[rule], TimeSpan.FromMinutes(20), implied: a.Confidence is null);
             default:
@@ -190,13 +211,12 @@ public static class PredictionRules
             case Evidence.Arrived ar when p.PassedAt is null && ar.Time > p.At && ar.Time <= p.Due && p.GateTo is { } other && p.SystemId is { } sys
                                           && ((ar.FromSystemId == sys && ar.SystemId == other) || (ar.FromSystemId == other && ar.SystemId == sys)):
                 return Step.Update(p with { PassedAt = ar.Time });
-            case Evidence.PlayerEngaged pe when p.PassedAt is { } passed && pe.Time >= passed && pe.Time - passed <= PassQuiet
+            case Evidence.PlayerEngaged pe when p.PassedAt is { } passed && pe.Time >= passed && pe.Time <= p.Due && pe.Time - passed <= PassQuiet
                                                 && (pe.SystemId == p.SystemId || pe.SystemId == p.GateTo):
                 return Settle(p, e, PredictionOutcome.Right, $"{pe.Pilot} engaged you {(pe.Time - passed).TotalSeconds:0} s after you went through the gate", true);
-            case Evidence.Clock c when p.PassedAt is { } passed && c.Time - passed > PassQuiet:
-                return Settle(p, e, PredictionOutcome.Wrong, $"you went through the gate at {T(passed)} and no player engaged you", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "no more kills on the gate, and you did not go through it");
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, p.PassedAt is { } crossing
+                    ? $"quiet crossing at {T(crossing)}; no camp confirmed" : "no camp confirmed");
         }
         return Step.None;
     }
@@ -212,10 +232,9 @@ public static class PredictionRules
                 return Settle(p, e, PredictionOutcome.Right, $"{pe.Pilot} engaged you in {p.Subject ?? "the system"} at {T(pe.Time)}", true);
             case Evidence.Arrived ar when p.PassedAt is null && ar.SystemId == p.SystemId && ar.Time >= p.At && ar.Time <= p.Due:
                 return Step.Update(p with { PassedAt = ar.Time });
-            case Evidence.Clock c when p.PassedAt is { } passed && c.Time - passed > PassQuiet:
-                return Settle(p, e, PredictionOutcome.Wrong, $"you were in {p.Subject ?? "the system"} at {T(passed)}: no kill, no player on you", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "no kill there, and you did not go there");
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, p.PassedAt is { } visit
+                    ? $"quiet visit at {T(visit)}; no hostiles confirmed" : "no hostiles confirmed");
         }
         return Step.None;
     }
@@ -228,8 +247,8 @@ public static class PredictionRules
                 return Settle(p, e, PredictionOutcome.Wrong, $"a kill in {p.Subject ?? "the system"} at {T(k.Time)}", false);
             case Evidence.PlayerEngaged pe when pe.SystemId == p.SystemId && pe.Time >= p.At && pe.Time <= p.Due:
                 return Settle(p, e, PredictionOutcome.Wrong, $"{pe.Pilot} engaged you there at {T(pe.Time)}", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Right, $"no kill in {p.Subject ?? "the system"} and nobody on you there for {(p.Due - p.At).TotalMinutes:0} minutes", true);
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, "the system could not be verified clear");
         }
         return Step.None;
     }
@@ -241,26 +260,38 @@ public static class PredictionRules
             case Evidence.Kill k when !k.Npc && k.Time > p.At && k.Time <= p.Due && k.JumpsFromPilot is <= 1
                                       && p.GangPilots is { } pilots && k.AttackerIds.Any(pilots.Contains):
                 return Settle(p, e, PredictionOutcome.Right, $"the gang killed {(k.JumpsFromPilot == 0 ? "in your system" : "one jump from you")} at {T(k.Time)}", true);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Wrong, "the gang did not come within one jump of you in 30 minutes", false);
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, "the gang's arrival was not observed");
         }
         return Step.None;
     }
+
+    private static bool Matches(Prediction p, Evidence.Kill kill)
+        => p.Encounter is { } fight && fight == kill.Encounter && fight.CharacterId is not null
+            && kill.CharacterId == fight.CharacterId && fight.SystemId == kill.SystemId
+            && !kill.Pod && kill.Time >= fight.Start && kill.Time <= p.Due
+            && (p.FightEndedAt is not { } end || fight.Contains(kill, end, p.LeftAt));
+
+    private static Step RecordEnd(Prediction p, Evidence.FightEnded end)
+        => Step.Update(p with { FightEndedAt = end.Time, Left = end.LeftAt is not null, LeftAt = end.LeftAt, LeftHow = end.How });
 
     private static Step Duel(Prediction p, Evidence e)
     {
         var said = p.Confidence ?? 0.5;
         switch (e)
         {
-            case Evidence.Kill k when k.PilotAttacker && !k.PilotVictim && !k.Pod && k.Time >= p.At - TimeSpan.FromMinutes(1) && k.Time <= p.Due
+            case Evidence.Kill k when Matches(p, k) && k.PilotAttacker && !k.PilotVictim
+                                      && p.OpponentId is { } opponent && k.VictimId == opponent
                                       && p.Ship is { } ship && string.Equals(k.VictimShip, ship, StringComparison.OrdinalIgnoreCase):
                 return Settle(p, e, said >= 0.5 ? PredictionOutcome.Right : PredictionOutcome.Wrong, $"you killed the {ship} at {T(k.Time)}", true);
-            case Evidence.Kill k when k.PilotVictim && !k.Pod && k.Time >= p.At - TimeSpan.FromSeconds(10) && k.Time <= p.Due:
+            case Evidence.Kill k when Matches(p, k) && k.PilotVictim
+                                      && p.OpponentId is { } attacker && k.AttackerIds.Contains(attacker):
                 return Settle(p, e, said < 0.5 ? PredictionOutcome.Right : PredictionOutcome.Wrong, $"you lost your {k.VictimShip ?? "ship"} at {T(k.Time)}", false);
-            case Evidence.FightEnded fe when p.FightEndedAt is null && fe.Time >= p.At - TimeSpan.FromMinutes(1):
-                return Step.Update(p with { FightEndedAt = fe.Time, Left = fe.Left, LeftHow = fe.How, LossCheck = fe.LossCheck });
-            case Evidence.Clock c when (p.FightEndedAt is { } end && c.Time - end > LossGrace) || c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "neither ship died (disengaged)");
+            case Evidence.FightEnded end when p.Encounter == end.Encounter:
+                return RecordEnd(p, end);
+            case Evidence.FightChecked check when p.Encounter == check.Encounter:
+            case Evidence.Clock c when p.FightEndedAt is null && c.Time > p.Due:
+                return Settle(p, e, PredictionOutcome.Unresolved, "no matching duel outcome");
         }
         return Step.None;
     }
@@ -269,18 +300,19 @@ public static class PredictionRules
     {
         switch (e)
         {
-            case Evidence.Kill k when k.PilotVictim && !k.Pod && k.Time >= p.At - TimeSpan.FromSeconds(5)
-                                      && (p.FightEndedAt is not { } end || k.Time <= end + TimeSpan.FromSeconds(60)) && k.Time <= p.Due:
+            case Evidence.Kill k when Matches(p, k) && k.PilotVictim && k.Time >= p.At.AddSeconds(-5):
                 return Settle(p, e, PredictionOutcome.Right,
-                    $"you lost your {k.VictimShip ?? "ship"} at {T(k.Time)}, {(k.Time - p.At).TotalSeconds:0} s after the call{(p.Left == true ? $" (you had {p.LeftHow})" : "")}", true);
-            case Evidence.FightEnded fe when p.FightEndedAt is null && fe.Time >= p.At - TimeSpan.FromSeconds(5):
-                return Step.Update(p with { FightEndedAt = fe.Time, Left = fe.Left, LeftHow = fe.How, LossCheck = fe.LossCheck });
-            case Evidence.Clock c when p.FightEndedAt is { } end && c.Time - end >= LossGrace:
-                if (p.Left == true)
-                    return Settle(p, e, PredictionOutcome.Untested, $"you {p.LeftHow} {(end - p.At).TotalSeconds:0} s after the call and kept the ship: the call was heeded, not tested");
-                if (p.LossCheck != true)
-                    return Settle(p, e, PredictionOutcome.Unresolved, "you stayed and the fight ended, but a loss could not be checked (no ESI killmails, killfeed off or offline)");
-                return Settle(p, e, PredictionOutcome.Wrong, "you stayed, the fight ended, and no loss showed up: the tank held", false);
+                    $"you lost your {k.VictimShip ?? "ship"} at {T(k.Time)}", true);
+            case Evidence.FightEnded end when p.Encounter == end.Encounter:
+                return RecordEnd(p, end);
+            case Evidence.FightChecked check when p.Encounter == check.Encounter:
+                if (!check.Covered)
+                    return Settle(p, e, PredictionOutcome.Unresolved, "loss check incomplete");
+                if (p.LeftAt is { } left && left > p.At)
+                    return Settle(p, e, PredictionOutcome.Untested, $"you {p.LeftHow} {(left - p.At).TotalSeconds:0} s after the call");
+                if (p.LeftAt is not null)
+                    return Settle(p, e, PredictionOutcome.Unresolved, "the call came after the exit");
+                return Settle(p, e, PredictionOutcome.Wrong, "the tank held through the recorded fight", false);
             case Evidence.Clock c when p.FightEndedAt is null && c.Time > p.Due:
                 return Settle(p, e, PredictionOutcome.Unresolved, "the fight's end was never seen");
         }

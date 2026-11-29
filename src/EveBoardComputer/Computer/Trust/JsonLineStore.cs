@@ -14,7 +14,9 @@ public sealed class JsonLineStore<T> where T : class
     private readonly Func<T, string> _id;
     private readonly object _lock = new();
     private readonly List<T> _items = [];
+    private readonly List<T> _waiting = [];
     private bool _loaded;
+    private bool _needsRewrite;
 
     public int Keep { get; }
 
@@ -32,7 +34,7 @@ public sealed class JsonLineStore<T> where T : class
     {
         lock (_lock)
         {
-            EnsureLoaded();
+            Recover();
             return _items.ToList();
         }
     }
@@ -41,7 +43,7 @@ public sealed class JsonLineStore<T> where T : class
     {
         lock (_lock)
         {
-            EnsureLoaded();
+            Recover();
             return _items.LastOrDefault(x => _id(x) == id);
         }
     }
@@ -51,22 +53,42 @@ public sealed class JsonLineStore<T> where T : class
     {
         lock (_lock)
         {
-            EnsureLoaded();
+            if (!Recover())
+            {
+                _waiting.Add(item);
+                return;
+            }
             var i = _items.FindIndex(x => _id(x) == _id(item));
             if (i >= 0)
             {
                 _items[i] = item;
-                Rewrite();
+                _needsRewrite = !Rewrite();
                 return;
             }
             _items.Add(item);
             if (_items.Count > Keep)
             {
                 _items.RemoveRange(0, _items.Count - Keep);
-                Rewrite();
+                _needsRewrite = !Rewrite();
             }
             else
-                Append(item);
+                _needsRewrite = !(_needsRewrite ? Rewrite() : Append(item));
+        }
+    }
+
+    internal void UpdateAll(Func<T, T> update)
+    {
+        lock (_lock)
+        {
+            if (!Recover()) return;
+            for (var i = 0; i < _items.Count; i++)
+            {
+                var item = update(_items[i]);
+                if (ReferenceEquals(item, _items[i])) continue;
+                _items[i] = item;
+                _needsRewrite = true;
+            }
+            if (_needsRewrite) _needsRewrite = !Rewrite();
         }
     }
 
@@ -76,18 +98,38 @@ public sealed class JsonLineStore<T> where T : class
         lock (_lock)
         {
             _loaded = true;
+            _waiting.Clear();
+            _needsRewrite = false;
             _items.Clear();
             _items.AddRange(items);
         }
     }
 
-    private void EnsureLoaded()
+    private bool Recover()
     {
-        if (_loaded) return;
-        _loaded = true;
-        if (_path is null || !File.Exists(_path)) return;
+        if (!_loaded && !TryLoad()) return false;
+        foreach (var item in _waiting)
+        {
+            var i = _items.FindIndex(x => _id(x) == _id(item));
+            if (i >= 0) _items[i] = item;
+            else _items.Add(item);
+        }
+        if (_waiting.Count > 0)
+        {
+            if (_items.Count > Keep) _items.RemoveRange(0, _items.Count - Keep);
+            _waiting.Clear();
+            _needsRewrite = true;
+        }
+        if (_needsRewrite) _needsRewrite = !Rewrite();
+        return true;
+    }
+
+    private bool TryLoad()
+    {
+        var items = new List<T>();
         try
         {
+            if (_path is null) return _loaded = true;
             using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (reader.ReadLine() is { } line)
@@ -97,38 +139,58 @@ public sealed class JsonLineStore<T> where T : class
                 {
                     if (JsonSerializer.Deserialize<T>(line, AlertJournal.LineJson) is { } item)
                     {
-                        _items.RemoveAll(x => _id(x) == _id(item));
-                        _items.Add(item);
+                        items.RemoveAll(x => _id(x) == _id(item));
+                        items.Add(item);
+                        if (items.Count > Keep) items.RemoveAt(0);
                     }
                 }
                 catch (JsonException) { /* skip a damaged line */ }
             }
-            if (_items.Count > Keep) _items.RemoveRange(0, _items.Count - Keep);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* starts empty */ }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        _items.AddRange(items);
+        return _loaded = true;
     }
 
-    private void Append(T item)
+    private bool Append(T item)
     {
-        if (_path is null) return;
+        if (_path is null) return true;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.AppendAllText(_path, JsonSerializer.Serialize(item, AlertJournal.LineJson) + "\n");
+            JsonLineAppend.Write(_path, JsonSerializer.Serialize(item, AlertJournal.LineJson));
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private void Rewrite()
+    private bool Rewrite()
     {
-        if (_path is null) return;
+        if (_path is null) return true;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var temp = _path + ".tmp";
             File.WriteAllText(temp, string.Concat(_items.Select(x => JsonSerializer.Serialize(x, AlertJournal.LineJson) + "\n")));
             File.Move(temp, _path, overwrite: true);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+}
+
+internal static class JsonLineAppend
+{
+    public static void Write(string path, string line)
+    {
+        using var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        if (stream.Length > 0)
+        {
+            stream.Seek(-1, SeekOrigin.End);
+            if (stream.ReadByte() != '\n') stream.WriteByte((byte)'\n');
+        }
+        stream.Write(Encoding.UTF8.GetBytes(line + "\n"));
     }
 }

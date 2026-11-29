@@ -70,19 +70,23 @@ public sealed class PredictionRulesTests
     }
 
     [Fact]
-    public void Camp_WrongWhenThePilotWentThroughUnengaged_RightWhenEngaged()
+    public void Camp_QuietPassingDoesNotPreventLaterConfirmation()
     {
         var passed = new Evidence.Arrived(T0.AddMinutes(5), Tama, Nourvukaiken);
-        var wrong = Run(Camp(), passed, new Evidence.Clock(T0.AddMinutes(5).AddSeconds(60)), new Evidence.Clock(T0.AddMinutes(5).AddSeconds(91)))!;
-        Assert.Equal(PredictionOutcome.Wrong, wrong.Outcome);
-        Assert.Contains("went through the gate", wrong.Evidence);
+        var oldSettlement = new Evidence.Clock(T0.AddMinutes(5).AddSeconds(91));
+        Assert.Null(Run(Camp(), passed, oldSettlement));
+        var lateKill = Run(Camp(), passed, oldSettlement, new Evidence.Clock(T0.AddMinutes(31)), Kill(600, Tama, Gate))!;
+        Assert.Equal(PredictionOutcome.Right, lateKill.Outcome);
+        var quiet = Run(Camp(), passed, new Evidence.Clock(T0.AddMinutes(40)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, quiet.Outcome);
+        Assert.Contains("quiet crossing", quiet.Evidence);
 
         var right = Run(Camp(), passed, new Evidence.PlayerEngaged(T0.AddMinutes(5).AddSeconds(12), Nourvukaiken, "Hostile Pilot"))!;
         Assert.Equal(PredictionOutcome.Right, right.Outcome);
 
         // Another gate of the same system does not count as passing the camp
         Assert.Null(Run(Camp(), new Evidence.Arrived(T0.AddMinutes(5), Tama, Kedama), new Evidence.Clock(T0.AddMinutes(8))));
-        var expired = Run(Camp(), new Evidence.Clock(T0.AddMinutes(31)))!;
+        var expired = Run(Camp(), new Evidence.Clock(T0.AddMinutes(40)))!;
         Assert.Equal(PredictionOutcome.Unresolved, expired.Outcome);
         Assert.False(expired.Scored);
     }
@@ -93,60 +97,85 @@ public sealed class PredictionRulesTests
         var report = PredictionRules.Open(A("intel.report", system: Tama, subject: "Tama"))!;
         Assert.Equal(PredictionOutcome.Right, Run(report, Kill(-60, Tama))!.Outcome); // the kill the scout saw
         Assert.Null(Run(report, Kill(-60, Kedama), Kill(-300, Tama), Kill(60, Tama, npc: true)));
-        Assert.Equal(PredictionOutcome.Wrong, Run(report, new Evidence.Arrived(T0.AddMinutes(2), Kedama, Tama), new Evidence.Clock(T0.AddMinutes(4)))!.Outcome);
-        Assert.Equal(PredictionOutcome.Unresolved, Run(report, new Evidence.Clock(T0.AddMinutes(21)))!.Outcome);
+        var visit = new Evidence.Arrived(T0.AddMinutes(2), Kedama, Tama);
+        var oldSettlement = new Evidence.Clock(T0.AddMinutes(4));
+        Assert.Null(Run(report, visit, oldSettlement));
+        Assert.Equal(PredictionOutcome.Right, Run(report, visit, oldSettlement, new Evidence.Clock(T0.AddMinutes(21)), Kill(600, Tama))!.Outcome);
+        Assert.Equal(PredictionOutcome.Unresolved, Run(report, new Evidence.Clock(T0.AddMinutes(30)))!.Outcome);
 
         var clear = PredictionRules.Open(A("intel.clear", system: Tama, subject: "Tama"))!;
         Assert.Equal(PredictionOutcome.Wrong, Run(clear, Kill(120, Tama))!.Outcome);
-        Assert.Equal(PredictionOutcome.Right, Run(clear, Kill(-30, Tama), new Evidence.Clock(T0.AddMinutes(16)))!.Outcome);
+        var unobserved = Run(clear, new Evidence.Clock(T0.AddMinutes(25)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, unobserved.Outcome);
+        Assert.False(unobserved.Scored);
     }
 
     [Fact]
-    public void Gang_RightWhenItKillsNextToYou_WrongWhenItNeverCame()
+    public void Gang_RightWhenItKillsNextToYou_UnresolvedWithoutObservation()
     {
         var p = PredictionRules.Open(A("threat.gang", system: Kedama, subject: "a99000777", payload: new { closing = true, attacker_ids = new long[] { 1, 2 } }))!;
         Assert.Null(Run(p, Kill(60, Kedama, attackerIds: [1, 2], jumps: 2)));
         Assert.Null(Run(p, Kill(120, Tama, attackerIds: [3, 4], jumps: 1)));
         Assert.Equal(PredictionOutcome.Right, Run(p, Kill(120, Tama, attackerIds: [2, 3], jumps: 1))!.Outcome);
-        Assert.Equal(PredictionOutcome.Wrong, Run(p, Kill(120, Tama, attackerIds: [3, 4], jumps: 0), new Evidence.Clock(T0.AddMinutes(31)))!.Outcome);
+        var unobserved = Run(p, Kill(120, Tama, attackerIds: [3, 4], jumps: 0), new Evidence.Clock(T0.AddMinutes(40)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, unobserved.Outcome);
+        Assert.False(unobserved.Scored);
     }
 
+    private static readonly FightEncounter Encounter = new(100, Tama, T0);
+    private const long Opponent = 200;
+
     [Fact]
-    public void Duel_ScoresTheMoreLikelySide()
+    public void DuelRequiresTheSameEncounterAndTheNamedOpponent()
     {
-        var low = PredictionRules.Open(A("fight.duel", 0.3, subject: "Hostile Pilot", payload: new { ship = "Sabre" }))!;
-        var lost = Run(low, Kill(40, Tama, mine: true, ship: "Rifter"))!;
-        Assert.Equal((PredictionOutcome.Right, false), (lost.Outcome, lost.Happened)); // said 30%, lost: right
-        var won = Run(low, Kill(40, Tama, attacker: true, ship: "Sabre"))!;
+        var low = PredictionRules.Open(A("fight.duel", 0.3, Tama, "Hostile Pilot", new { ship = "Sabre", opponent_id = Opponent }))!
+            with { Encounter = Encounter };
+        var win = Kill(40, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter };
+        var sameHull = win with { VictimId = 300 };
+        var wrongSystem = win with { SystemId = Kedama };
+        var laterFight = Kill(60, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter with { Start = T0.AddMinutes(1) } };
+        var wrongCharacter = win with { CharacterId = 101 };
+        var loss = Kill(40, Tama, mine: true) with { CharacterId = 100, AttackerIds = [Opponent], Encounter = Encounter };
+        var unrelatedLoss = loss with { AttackerIds = [300] };
+        Assert.Null(Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss));
+        var won = Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss, win)!;
         Assert.Equal((PredictionOutcome.Wrong, true), (won.Outcome, won.Happened));
-        Assert.Null(Run(low, Kill(40, Tama, attacker: true, ship: "Atron"))); // someone else's hull
-        var apart = Run(low, new Evidence.FightEnded(T0.AddSeconds(50), false, "stayed", true), new Evidence.Clock(T0.AddMinutes(8)))!;
+        var lost = Run(low, unrelatedLoss, loss)!;
+        Assert.Equal((PredictionOutcome.Right, false), (lost.Outcome, lost.Happened));
+        Assert.Null(Run(low, win with { VictimShip = "Atron" }));
+        var apart = Run(low, new Evidence.FightEnded(T0.AddSeconds(50), Encounter, "combat ended", null),
+            new Evidence.FightChecked(T0.AddMinutes(7), Encounter, true))!;
         Assert.Equal(PredictionOutcome.Unresolved, apart.Outcome);
     }
 
     [Fact]
-    public void LoseIfStay_RightOnALoss_WrongWhenTheTankHeld_UntestedWhenHeeded()
+    public void ExitCallChecksOnlyTheOriginalEncounterAndWaitsForCompletedLossChecks()
     {
-        var p = PredictionRules.Open(A("fight.leave"))!;
+        var p = PredictionRules.Open(A("fight.leave", system: Tama))! with { Encounter = Encounter };
         var end = T0.AddSeconds(30);
-        var lost = Run(p, Kill(25, Tama, mine: true), new Evidence.FightEnded(end, false, "stayed", true))!;
+        var ended = new Evidence.FightEnded(end, Encounter, "combat ended", null);
+        var check = new Evidence.FightChecked(end.AddMinutes(6).AddSeconds(15), Encounter, true);
+        var loss = Kill(25, Tama, mine: true) with { CharacterId = 100, Encounter = Encounter };
+        var wrongSystem = loss with { SystemId = Kedama };
+        var wrongCharacter = loss with { CharacterId = 101 };
+        var laterFight = Kill(50, Tama, mine: true) with
+        {
+            CharacterId = 100, Encounter = Encounter with { Start = T0.AddSeconds(45) }
+        };
+        var afterExit = Kill(40, Tama, mine: true) with { CharacterId = 100, Encounter = Encounter };
+        var left = ended with { How = "jumped out", LeftAt = end };
+        Assert.Null(Run(p, wrongSystem, wrongCharacter, laterFight, left, afterExit));
+        var lost = Run(p, wrongSystem, wrongCharacter, laterFight, ended, new Evidence.Clock(end.AddMinutes(6)), loss, check)!;
         Assert.Equal(PredictionOutcome.Right, lost.Outcome);
-        Assert.Contains("25 s after the call", lost.Evidence);
+        Assert.Contains("you lost", lost.Evidence);
 
-        // A loss reported late (ESI) still counts, when it happened during the fight
-        Assert.Equal(PredictionOutcome.Right, Run(p, new Evidence.FightEnded(end, false, "stayed", true), Kill(28, Tama, mine: true))!.Outcome);
-
-        var held = Run(p, new Evidence.FightEnded(end, false, "stayed", true), new Evidence.Clock(end.AddMinutes(3)), new Evidence.Clock(end.AddMinutes(6)))!;
-        Assert.Equal((PredictionOutcome.Wrong, false), (held.Outcome, held.Happened));
-
-        var heeded = Run(p, new Evidence.FightEnded(end, true, "jumped out", true), new Evidence.Clock(end.AddMinutes(6)))!;
+        Assert.Null(Run(p, ended, new Evidence.Clock(end.AddMinutes(6))));
+        Assert.Equal(PredictionOutcome.Wrong, Run(p, ended, check)!.Outcome);
+        var heeded = Run(p, left, check)!;
         Assert.Equal(PredictionOutcome.Untested, heeded.Outcome);
         Assert.Contains("jumped out 30 s after the call", heeded.Evidence);
-
-        // Nothing could have shown a loss: no verdict
-        Assert.Equal(PredictionOutcome.Unresolved, Run(p, new Evidence.FightEnded(end, false, "stayed", false), new Evidence.Clock(end.AddMinutes(6)))!.Outcome);
-        // A pod lost later is not the ship
-        Assert.Null(Run(p, new Evidence.FightEnded(end, false, "stayed", true), Kill(40, Tama, mine: true, pod: true)));
+        Assert.Equal(PredictionOutcome.Unresolved, Run(p, ended, check with { Covered = false })!.Outcome);
+        Assert.Null(Run(p, ended, loss with { Pod = true }));
     }
 
     [Fact]

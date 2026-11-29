@@ -20,7 +20,6 @@ public sealed class EventRule
         ("notification", "EVE notifications"),
         ("session", "Session reports"),
         ("debrief", "Debriefs and autopsies"),
-        ("instructor", "Fight explanations"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),
@@ -131,8 +130,6 @@ public sealed class ComputerConfig
     /// Learned from debriefs and only ever changed when the pilot accepts the Trust page's proposal.
     /// </summary>
     public double? ReactionSeconds { get; set; }
-    /// <summary>Instructor mode: a short spoken "why" after each fight call, retiring rule by rule as the pilot follows them.</summary>
-    public bool Instructor { get; set; }
     /// <summary>Your own KOS list: pilot, corporation or alliance names (case-insensitive).</summary>
     public List<string> RedList { get; set; } = [];
 }

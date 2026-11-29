@@ -38,14 +38,21 @@ public sealed class ReporterReliabilityTests : IDisposable
     public void ARecentKillMatchesRegardlessOfReceiptOrder(bool killFirst)
     {
         var r = new ReporterReliability(null);
+        r.Kill(ReplayEngine.Kedama, T0.AddMinutes(-6), T0.AddMinutes(-4));
         if (killFirst) r.Kill(Tama, T0.AddMinutes(-3), T0.AddMinutes(-2));
+        r.Report("Scout Bravo", ReplayEngine.Kedama, T0, feedEnabled: true);
         r.Report("Scout", Tama, T0, feedEnabled: true);
         if (!killFirst) r.Kill(Tama, T0.AddMinutes(-3), T0.AddMinutes(1));
         r.Report("Scout", Tama, T0.AddMinutes(2), feedEnabled: true);
 
+        Assert.Equal(1, r.Open);
+        r.Expire(T0.AddMinutes(30), feedEnabled: true);
         Assert.Equal(0, r.Open);
-        var row = Assert.Single(r.Rows());
-        Assert.Equal((1, 1, 1), (row.Reports, row.Repeats, row.KillMatches));
+        var rows = r.Rows().ToDictionary(row => row.Reporter);
+        var matched = rows["Scout"];
+        Assert.Equal((1, 1, 1), (matched.Reports, matched.Repeats, matched.KillMatches));
+        var expired = rows["Scout Bravo"];
+        Assert.Equal((0, 1), (expired.KillMatches, expired.Unverified));
     }
 
     [Fact]

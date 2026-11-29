@@ -27,13 +27,6 @@ public sealed partial class TrustFeature
             lock (fight) fight.ReactionSeconds = want;
     }
 
-    partial void ReactionsFrom(Debrief d, Track track)
-    {
-        List<FightSample> samples;
-        lock (track.Samples) samples = track.Samples.ToList();
-        if (ReactionLearning.FromDebrief(d, samples, ReactionSetting) is { } r) Learn(r);
-    }
-
     /// <summary>One more measured reaction (kept in trust-state.json).</summary>
     internal void Learn(ReactionSample r)
     {
@@ -47,7 +40,7 @@ public sealed partial class TrustFeature
     public partial List<Proposal> Proposals()
     {
         lock (_stateLock)
-            return ReactionLearning.Propose(State.Reactions, _settings.Current.ReactionSeconds, State.Dismissed) is { } p ? [p] : [];
+            return ReactionLearning.Propose(State, _settings.Current.ReactionSeconds) is { } p ? [p] : [];
     }
 
     /// <summary>Apply a proposal through the settings store (<paramref name="scope"/>: who accepted it); strict, all or nothing.</summary>
@@ -63,7 +56,7 @@ public sealed partial class TrustFeature
         lock (_stateLock)
         {
             State.Dismissed.RemoveAll(d => d.Id == id);
-            State.Dismissed.Add(new Dismissed(id, State.Reactions.Count));
+            State.Dismissed.Add(new Dismissed(id, State.ReactionObservations));
             if (State.Dismissed.Count > 20) State.Dismissed.RemoveAt(0);
             State.Save(_folder);
         }

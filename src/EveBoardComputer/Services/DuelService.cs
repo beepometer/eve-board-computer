@@ -34,7 +34,10 @@ public static class DuelService
     /// <param name="TheirSkill">The skill multiplier used for them (null: unknown age, drawn from 0.85/0.95/1.0).</param>
     public sealed record Result(string Pilot, string Ship, List<Candidate> Fits, string Verdict, string Spoken,
         double PWin = 0.5, double PWinLow = 0.5, double PWinHigh = 0.5, double PWinDuel = 0.5,
-        DuelModel.Bait? Bait = null, double? TheirSkill = null, int? TheirAgeDays = null);
+        DuelModel.Bait? Bait = null, double? TheirSkill = null, int? TheirAgeDays = null)
+    {
+        internal long? OpponentId { get; init; }
+    }
 
     /// <summary>What the caller knows of the fight: other players shooting you, Local, what they hit you with.</summary>
     public sealed record Context(int OthersInFight = 0, IReadOnlyList<string>? Local = null, DuelModel.Observed? Seen = null);
@@ -130,7 +133,7 @@ public static class DuelService
         var (verdict, spoken) = Summarize(candidates, odds, bait);
         return new Result(pilot ?? "(any pilot)", sde.Types[hull].Name, candidates, verdict, spoken,
             Math.Round(odds.PWin * bait.Penalty, 3), Math.Round(odds.Low * bait.Penalty, 3), Math.Round(odds.High * bait.Penalty, 3),
-            Math.Round(odds.PWin, 3), bait, theirSkill, ageDays);
+            Math.Round(odds.PWin, 3), bait, theirSkill, ageDays) { OpponentId = pilotId };
     }
 
     /// <summary>
