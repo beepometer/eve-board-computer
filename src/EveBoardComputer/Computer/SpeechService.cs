@@ -46,9 +46,6 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     public void Say(string text, int priority = 1, DateTime? raisedAt = null)
         => Enqueue(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? Now));
 
-    /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
-    public List<SpeechArbiter.Item> Digest(DateTime since) => _arbiter.Digest(since);
-
     /// <summary>Combat seen in the game log at this time (keeps lesser lines for quiet moments).</summary>
     public void NoteCombat(DateTime at)
     {

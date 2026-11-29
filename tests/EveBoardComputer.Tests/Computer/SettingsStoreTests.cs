@@ -74,13 +74,31 @@ public class SettingsStoreTests
     {
         using var store = new SettingsStore(null);
 
-        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["Market"] = "silent", ["kill"] = "urgent" } }, SettingsScope.Claude, strict: true);
-        Assert.Equal("silent", EventRule.ModeOf(store.Current.Events["market"]));
+        store.Update(c => c.Events["market"] = new EventRule { Speak = false });
+        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["Market"] = "notable", ["kill"] = "urgent" } }, SettingsScope.Claude, strict: true);
+        Assert.Equal("notable", EventRule.ModeOf(store.Current.Events["market"]));
+        Assert.False(store.Current.Events["market"].Speak);
         Assert.Equal("urgent", EventRule.ModeOf(store.Current.Events["KILL"])); // keys stay case-insensitive
 
         Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "loud" } }, SettingsScope.Claude, strict: true));
         Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { ["_events"] = new JsonObject { ["weather"] = "off" } }, SettingsScope.Claude, strict: true));
-        Assert.Equal("silent", EventRule.ModeOf(store.Current.Events["market"]));
+        Assert.Equal("notable", EventRule.ModeOf(store.Current.Events["market"]));
+        store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = "default" } }, SettingsScope.Claude, strict: true);
+        Assert.Equal("default", EventRule.ModeOf(store.Current.Events["market"]));
+        Assert.False(store.Current.Events["market"].Speak);
+    }
+
+    [Theory]
+    [InlineData("briefing")]
+    [InlineData("info")]
+    [InlineData("silent")]
+    [InlineData("log")]
+    public void Apply_RejectsRemovedEventModes(string mode)
+    {
+        using var store = new SettingsStore(null);
+        Assert.Throws<ArgumentException>(() =>
+            store.Apply(new JsonObject { ["_events"] = new JsonObject { ["market"] = mode } }, SettingsScope.Claude, strict: true));
+        Assert.Empty(store.Current.Events);
     }
 
     [Fact]
@@ -311,7 +329,7 @@ public class SettingsStoreTests
     public void ClaudeConfigureTool_BuildsAPatchTheStoreAccepts()
     {
         using var store = new SettingsStore(null);
-        var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", voiceName: "", events: "market=silent, kill=off",
+        var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", voiceName: "", events: "market=notable, kill=off",
             contractWatch: "none", contractMaxPrice: 0);
 
         var c = store.Apply(patch, SettingsScope.Claude, strict: true);

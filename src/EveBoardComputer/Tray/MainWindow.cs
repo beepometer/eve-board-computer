@@ -368,8 +368,7 @@ internal sealed class MainWindow : Form
         var c = _computer.Config;
         var page = Page();
         page.Controls.Add(H("Each alert type"));
-        page.Controls.Add(P("Urgent alerts cut in immediately; notable ones wait for a quiet moment and never during combat; briefing-only ones are saved for your next briefing."));
-        string[] labels = ["Normal", "Urgent (interrupts)", "Notable", "Briefing only", "Silent (log only)", "Off"];
+        string[] labels = ["Default", "Urgent", "Notable", "Off"];
         foreach (var (kind, label) in EventRule.Kinds)
         {
             var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
@@ -379,8 +378,13 @@ internal sealed class MainWindow : Form
             mode.SelectedIndexChanged += (_, _) =>
             {
                 if (_building || mode.SelectedIndex < 0) return;
-                var rule = EventRule.FromMode(EventRule.Modes[mode.SelectedIndex]);
-                Set(x => { if (rule is null) x.Events.Remove(k); else x.Events[k] = rule; });
+                Set(x =>
+                {
+                    var speak = x.Events.GetValueOrDefault(k)?.Speak ?? true;
+                    var rule = EventRule.FromMode(EventRule.Modes[mode.SelectedIndex], speak);
+                    if (rule is null) x.Events.Remove(k);
+                    else x.Events[k] = rule;
+                });
             };
             page.Controls.Add(Row(Theme.Label(label).Also(l => { l.AutoSize = false; l.Width = 330; l.Margin = new Padding(0, 9, 8, 0); }), mode));
         }
@@ -495,6 +499,16 @@ internal sealed class MainWindow : Form
         engines.SelectedIndexChanged += (_, _) => { if (!_building && engines.SelectedIndex >= 0) options[engines.SelectedIndex].Select(); };
         page.Controls.Add(engines);
         page.Controls.Add(P("Natural voices run fully offline (Piper, MIT license) and sound much less robotic. Downloads are verified before use.").Also(l => l.Margin = new Padding(0, 6, 0, 0)));
+
+        page.Controls.Add(H("No speech"));
+        foreach (var (kind, label) in EventRule.Kinds)
+            page.Controls.Add(Toggle(label, c.Events.GetValueOrDefault(kind)?.Speak == false, mute => Set(x =>
+            {
+                var mode = EventRule.ModeOf(x.Events.GetValueOrDefault(kind));
+                var rule = EventRule.FromMode(mode, speak: !mute);
+                if (rule is null) x.Events.Remove(kind);
+                else x.Events[kind] = rule;
+            })));
         return page;
     }
 

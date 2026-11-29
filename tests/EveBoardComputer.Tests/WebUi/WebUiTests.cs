@@ -42,20 +42,20 @@ public sealed class WebUiTests
     {
         var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine" };
         WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
-            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "silent"},
+            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "notable"},
              "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
              "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "something", "Nope": 1}
             """)!.AsObject());
         Assert.Equal(30, c.Radius);                       // clamped
         Assert.Equal(["a", "b"], c.IntelChannels);
-        Assert.Equal("silent", EventRule.ModeOf(c.Events["market"]));
+        Assert.Equal("notable", EventRule.ModeOf(c.Events["market"]));
         Assert.Null(c.PiperPath);                         // never from the web
         Assert.False(c.OptionalModules);
         Assert.Equal("https://ntfy.sh/mine", c.PushUrl);
         Assert.Null(c.HueBridge);
         Assert.Equal("secret", c.HueKey);
         Assert.Equal("windows", c.VoiceEngine);
-        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
+        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "default"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }
 

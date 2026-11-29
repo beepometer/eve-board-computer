@@ -57,6 +57,27 @@ public sealed class AlertJournalTests : IDisposable
     }
 
     [Fact]
+    public void NoSpeech_LeavesTheJournalAndUrgentDeliveryIntact()
+    {
+        var config = new ComputerConfig { Voice = true, SpeakPriority = 2 };
+        config.Events["combat"] = new EventRule { Speak = false };
+        var bus = Bus(out var journal, config);
+        var visual = new List<Alert>();
+        var urgent = new List<Alert>();
+        bus.Raised += visual.Add;
+        bus.Urgent += (alert, _) => urgent.Add(alert);
+
+        var info = Assert.IsType<Alert>(bus.Raise(0, "system", "Jumped to Hek."));
+        var fight = Assert.IsType<Alert>(bus.Raise(2, "combat", "Tackled."));
+
+        Assert.False(info.Spoken);
+        Assert.False(fight.Spoken);
+        Assert.Equal([info, fight], journal.Recent(10));
+        Assert.Equal([info, fight], visual);
+        Assert.Equal(fight, Assert.Single(urgent));
+    }
+
+    [Fact]
     public void Raise_SilencedOrCooledDown_IsNotJournaled()
     {
         var config = new ComputerConfig();

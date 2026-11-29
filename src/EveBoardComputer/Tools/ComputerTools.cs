@@ -31,7 +31,7 @@ public static class ComputerTools
         [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
         [Description("configure: chime before alerts on/off")] bool? chimes = null,
         [Description("configure: volume 0.05-1.0")] double? volume = null,
-        [Description("configure: per alert type, e.g. 'market=silent, kill=urgent, planets=off'. Types: combat, kill, intel, system, notification, skills, industry, market, planets, status. Modes: normal, urgent (interrupts), notable, briefing (never spoken, kept for briefings), silent (logged only), off")] string? events = null,
+        [Description("configure: per alert type, e.g. 'kill=urgent, planets=off'. Modes: default, urgent, notable, off")] string? events = null,
         [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
         [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
         [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null,

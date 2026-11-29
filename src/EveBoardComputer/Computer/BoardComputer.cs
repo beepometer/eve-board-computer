@@ -188,9 +188,6 @@ public sealed class BoardComputer : BackgroundService
 
     internal Ambient Ambient => _voice.Ambient;
 
-    /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
-    public List<SpeechArbiter.Item> Digest(DateTime since) => _voice.Digest(since);
-
     /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
     public static List<string> WindowsVoiceNames() => SpeechService.WindowsVoiceNames();
 

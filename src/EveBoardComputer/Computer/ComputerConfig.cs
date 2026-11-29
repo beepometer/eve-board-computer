@@ -7,7 +7,7 @@ public sealed class EventRule
     public bool Enabled { get; set; } = true;
     /// <summary>Raised and logged, but never spoken.</summary>
     public bool Speak { get; set; } = true;
-    /// <summary>Override: 0 info (briefings only), 1 notable, 2 urgent (interrupts).</summary>
+    /// <summary>Override: 1 notable or 2 urgent.</summary>
     public int? Priority { get; set; }
 
     /// <summary>Alert types the board computer raises, with a plain-language label.</summary>
@@ -30,28 +30,23 @@ public sealed class EventRule
     ];
 
     /// <summary>Modes offered for each type, in display order.</summary>
-    public static readonly string[] Modes = ["normal", "urgent", "notable", "briefing", "silent", "off"];
+    public static readonly string[] Modes = ["default", "urgent", "notable", "off"];
 
-    public static EventRule? FromMode(string mode) => mode.Trim().ToLowerInvariant() switch
+    public static EventRule? FromMode(string mode, bool speak = true) => mode.Trim().ToLowerInvariant() switch
     {
-        "normal" or "default" => null,
-        "urgent" => new EventRule { Priority = 2 },
-        "notable" => new EventRule { Priority = 1 },
-        "briefing" or "info" => new EventRule { Priority = 0 },
-        "silent" or "log" => new EventRule { Speak = false },
-        "off" => new EventRule { Enabled = false },
+        "default" => speak ? null : new EventRule { Speak = false },
+        "urgent" => new EventRule { Priority = 2, Speak = speak },
+        "notable" => new EventRule { Priority = 1, Speak = speak },
+        "off" => new EventRule { Enabled = false, Speak = speak },
         _ => throw new ArgumentException($"Unknown mode '{mode}'. Use: {string.Join(", ", Modes)}.")
     };
 
     public static string ModeOf(EventRule? rule) => rule switch
     {
-        null => "normal",
         { Enabled: false } => "off",
-        { Speak: false } => "silent",
         { Priority: 2 } => "urgent",
         { Priority: 1 } => "notable",
-        { Priority: 0 } => "briefing",
-        _ => "normal"
+        _ => "default"
     };
 }
 

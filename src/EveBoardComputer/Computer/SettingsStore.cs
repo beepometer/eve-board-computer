@@ -157,12 +157,13 @@ public sealed class SettingsStore : IDisposable
                         {
                             var known = EventRule.Kinds.FirstOrDefault(k => k.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase)).Kind;
                             var m = mode is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim().ToLowerInvariant() : null;
-                            if (known is null || m is null || !(EventRule.Modes.Contains(m) || m is "default" or "info" or "log"))
+                            if (known is null || m is null || !EventRule.Modes.Contains(m))
                             {
                                 problems.Add($"'{kind}={mode}': use type=mode with a type from {string.Join(", ", EventRule.Kinds.Select(k => k.Kind))} and a mode from {string.Join(", ", EventRule.Modes)}.");
                                 continue;
                             }
-                            if (EventRule.FromMode(m) is { } rule) c.Events[known] = rule;
+                            var speak = c.Events.GetValueOrDefault(known)?.Speak ?? true;
+                            if (EventRule.FromMode(m, speak) is { } rule) c.Events[known] = rule;
                             else c.Events.Remove(known);
                         }
                         break;
@@ -217,6 +218,8 @@ public sealed class SettingsStore : IDisposable
         if (string.IsNullOrWhiteSpace(c.VoiceCommandHotkey)) c.VoiceCommandHotkey = new ComputerConfig().VoiceCommandHotkey;
         // Loaded or patched dictionaries come back case-sensitive: settings keys never are
         c.Events = new Dictionary<string, EventRule>((c.Events ?? []).Where(kv => kv.Value is not null), StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in c.Events.Values)
+            if (rule.Priority is not (1 or 2)) rule.Priority = null;
         c.ApprovedModules = new Dictionary<string, string>(c.ApprovedModules ?? [], StringComparer.OrdinalIgnoreCase);
     }
 
