@@ -31,6 +31,9 @@ public static class ActionTools
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
+    internal static Task OpenMarketAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long typeId, CancellationToken ct)
+        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/marketdetails?type_id={typeId}", null, "esi-ui.open_window.v1", ct);
+
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
         SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
@@ -161,14 +164,18 @@ public static class ActionTools
                     hit = (t.Id, "inventory_type");
                 id = hit.Id != 0 ? hit.Id : throw new ArgumentException($"Unknown '{target}'.", nameof(target));
             }
-            var path = w switch
+            if (w == "market")
+                await OpenMarketAsync(me, sso, who, id, ct);
+            else
             {
-                "market" => $"/ui/openwindow/marketdetails?type_id={id}",
-                "info" => $"/ui/openwindow/information?target_id={id}",
-                "contract" => $"/ui/openwindow/contract?contract_id={id}",
-                _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
-            };
-            await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+                var path = w switch
+                {
+                    "info" => $"/ui/openwindow/information?target_id={id}",
+                    "contract" => $"/ui/openwindow/contract?contract_id={id}",
+                    _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
+                };
+                await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+            }
             return new { opened = w, target, id };
         });
 

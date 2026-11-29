@@ -337,6 +337,8 @@ public sealed class CharOrder
     [JsonPropertyName("issued")] public DateTime Issued { get; set; }
     [JsonPropertyName("duration")] public int Duration { get; set; }
     [JsonPropertyName("escrow")] public double? Escrow { get; set; }
+    [JsonPropertyName("range")] public string? Range { get; set; }
+    [JsonPropertyName("is_corporation")] public bool IsCorporation { get; set; }
 }
 
 public sealed class CharClones

@@ -97,25 +97,29 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task Orders_DisclosesCoverageAndKeepsKnownUndercuts()
     {
-        _handler.QueueJsonResponse(Enumerable.Range(1, 26).Select(id => new
-            { type_id = id, order_id = id, price = 10, location_id = 60003760, region_id = 10000002 }));
-        _handler.QueueJsonResponse(new[] { new { order_id = 100, price = 9, location_id = 60003760 } }, pages: 4);
+        var now = DateTime.UtcNow;
+        _handler.QueueJsonResponse(new[]
+        {
+            new { type_id = 1, order_id = 1, price = 10, location_id = 60003760, region_id = 10000002,
+                issued = now, duration = 1, volume_remain = 10, is_buy_order = false, range = "station" },
+            new { type_id = 1, order_id = 2, price = 10, location_id = 60003760, region_id = 10000002,
+                issued = now, duration = 1, volume_remain = 10, is_buy_order = true, range = "region" }
+        });
+        _handler.QueueJsonResponse(new[] { new { order_id = 100, price = 9, location_id = 60003760,
+            issued = now, duration = 1, volume_remain = 100 } }, pages: 4);
         _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
         _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
-        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
-        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
-        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
-        for (var i = 3; i <= 25; i++) _handler.QueueJsonResponse(Array.Empty<object>());
         _handler.QueueJsonResponse(Array.Empty<object>()); // names
 
-        using var result = JsonDocument.Parse(await MeTools.Orders(_me));
+        var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
+        using var result = JsonDocument.Parse(await MeTools.Orders(_me, trading));
         var rows = result.RootElement.GetProperty("orders");
         Assert.Equal("partial", rows[0].GetProperty("coverage").GetString());
         Assert.Equal("undercut", rows[0].GetProperty("status").GetString());
-        Assert.Equal("partial", rows[1].GetProperty("coverage").GetString());
+        Assert.False(rows[0].TryGetProperty("rival_price", out _));
+        Assert.False(rows[0].TryGetProperty("suggested", out _));
+        Assert.Equal("unchecked", rows[1].GetProperty("coverage").GetString());
         Assert.Equal("unknown", rows[1].GetProperty("status").GetString());
-        Assert.Equal("unchecked", rows[25].GetProperty("coverage").GetString());
-        Assert.Equal("unknown", rows[25].GetProperty("status").GetString());
     }
 
     [Fact]
@@ -385,6 +389,55 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("44992", result);
         Assert.Contains("/ui/openwindow/marketdetails?type_id=44992", _handler.LastRequest.RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task OpenMarket_UsesTheOrderPilotsToken()
+    {
+        var alt = new StoredCharacter(90000002, "Trading Alt", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        _tokens.Upsert(alt);
+        _sso.SeedAccessToken(alt.CharacterId, "alt-token", TimeSpan.FromMinutes(20));
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+
+        await ActionTools.OpenMarketAsync(_me, _sso, alt, 34, default);
+
+        Assert.Equal(HttpMethod.Post, _handler.LastRequest.Method);
+        Assert.Equal("alt-token", _handler.LastRequest.Headers.Authorization?.Parameter);
+        Assert.Contains("/ui/openwindow/marketdetails?type_id=34", _handler.LastRequest.RequestUri!.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TradingSummary_UsesCoveredDaysAndRequiresCompleteBasis(bool unmatched)
+    {
+        var day = DateTime.UtcNow.Date;
+        var purchase = new { transaction_id = 1, type_id = 34, quantity = 10, unit_price = 3, is_buy = true,
+            is_personal = true, date = day.AddDays(-5) };
+        var sale = new { transaction_id = 2, type_id = 34, quantity = unmatched ? 12 : 10, unit_price = 8, is_buy = false,
+            is_personal = true, date = day.AddDays(-2) };
+        _handler.QueueJsonResponse(Array.Empty<object>());
+        _handler.QueueJsonResponse(new[] { sale });
+        _handler.QueueJsonResponse(new[] { sale, purchase });
+        _handler.QueueJsonResponse(new[] { purchase });
+        _handler.QueueJsonResponse(125);
+        var who = _me.ResolveCharacter(null);
+        var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        history.Add(new Snapshot(day.AddDays(-2), who.CharacterId, 100, null, null, 200, null, null));
+        history.Add(new Snapshot(day, who.CharacterId, 125, null, null, 200, null, null, AssetsIncomplete: true));
+        var trading = new TradingOrderService(_me, _sso, history);
+
+        var result = await trading.ReviewAsync([who], default, includeSummary: true);
+
+        Assert.NotNull(result.Summary);
+        Assert.Equal(125m, result.Summary.Wallet);
+        Assert.Equal(0m, result.Summary.BuyEscrow);
+        Assert.Equal(day.AddDays(-4), result.Summary.ProfitFrom);
+        Assert.Equal(day, result.Summary.ProfitUntil);
+        Assert.Equal(unmatched ? null : 50d, result.Summary.Gross);
+        Assert.Equal(unmatched ? null : 12.5d, result.Summary.ProfitPerDay);
+        Assert.Null(result.Summary.NetWorth);
+        Assert.Equal([300d, null, null], result.Summary.WorthByDay.TakeLast(3));
     }
 
     [Fact]

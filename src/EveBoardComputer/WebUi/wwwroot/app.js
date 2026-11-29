@@ -21,6 +21,7 @@ const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 const clock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
 const isk = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const orderIsk = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const titleCase = text => text ? text[0].toUpperCase() + text.slice(1) : "";
 
 function time(at, includeDate = false) {
@@ -88,7 +89,7 @@ function connectEvents() {
   events.addEventListener("status", event => acceptStatus(JSON.parse(event.data)));
   events.addEventListener("alert", event => {
     const alert = JSON.parse(event.data);
-    if (activeView === "inbox" && (alert.Kind === "debrief" || alert.RuleId?.startsWith("contract."))) refreshPanel();
+    if (activeView === "inbox" && (alert.Kind === "debrief" || alert.Kind === "market")) refreshPanel();
   });
   events.onerror = async () => {
     const stream = events;
@@ -241,8 +242,11 @@ function drawInbox(data) {
     deadlines?.Items.map(item => row(
       item.Kind === "jobs_ready" ? `${plural(item.Count, "job")} ready` : deadlineLabels[item.Kind], time(item.At, true))),
     data.Character && data.Watching && deadlines?.Checked && !deadlines.Partial && !deadlines.Items.length ? muted("No upcoming deadlines") : null),
+    ...(data.Orders?.length ? [section("Order exceptions", data.Orders.map(group =>
+      h("div", { class: "order-group" }, h("div", { class: "row identity" }, h("strong", {}, group.Pilot)),
+        group.Items.map(order => orderException(group.PilotId, order)))))] : []),
     section("Watch matches",
-      !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, match.Want),
+      !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, data.Character),
         match.Partial ? badge("Partial scan", "warn") : time(match.Checked)),
       match && !match.Checked ? muted("Awaiting scan") : null,
       match?.Checked && !matches.length ? muted("No matches") : null,
@@ -252,6 +256,30 @@ function drawInbox(data) {
         fight.ClosestCall ? h("p", {}, fight.ClosestCall) : null, fight.Change ? h("p", {}, fight.Change) : null)) : muted("No recorded fight")),
     h("section", { class: "card history" }, history)
   ];
+}
+
+function orderException(pilotId, order) {
+  const result = h("span", { class: "meta", role: "status" });
+  const action = h("button", { class: "order-open", type: "button", "aria-label": `Open ${order.Item} on PC` },
+    h("strong", {}, order.Item), h("span", { "aria-hidden": "true", class: "order-arrow" }, "↗"));
+  action.addEventListener("click", async () => {
+    action.disabled = true;
+    try {
+      await api(`/api/inbox/orders/${pilotId}/${order.OrderId}/open`, {});
+      result.textContent = "Sent to PC";
+    } catch (error) {
+      if (error instanceof Unauthorized) showPair();
+      else result.textContent = "PC view unavailable";
+    } finally {
+      action.disabled = false;
+    }
+  });
+  return h("div", { class: "item order-item" },
+    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), badge(order.Status, "bad")),
+    h("div", { class: "row meta" }, h("span", {}, orderIsk.format(order.Price),
+      order.RivalPrice == null ? null : ` / ${orderIsk.format(order.RivalPrice)}`, " ISK"),
+      h("time", { datetime: order.At, title: age(order.At) }, clock.format(new Date(order.At)) + " UTC")),
+    result);
 }
 
 async function loadHistory(into) {

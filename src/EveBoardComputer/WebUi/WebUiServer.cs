@@ -172,6 +172,7 @@ public sealed class WebUiServer : BackgroundService
     // ---- HTTP ----
 
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
+    internal event Action<long, long>? TradingOrderRequested;
 
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app, int port)
@@ -180,6 +181,12 @@ public sealed class WebUiServer : BackgroundService
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
+        app.MapTradingInbox(_computer, (pilotId, orderId) =>
+        {
+            if (TradingOrderRequested is not { } request) return false;
+            request(pilotId, orderId);
+            return true;
+        });
 
         MapEvents(app);
         MapPage(app);

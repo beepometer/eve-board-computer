@@ -52,6 +52,13 @@ public sealed partial class EsiClient : IDisposable
         public CacheControlHeaderValue? Policy { get; init; }
         public DateTimeOffset? Expires { get; init; }
         public DateTimeOffset? FreshUntil { get; init; }
+        public DateTimeOffset ObservedAt { get; init; }
+        public DateTimeOffset? ModifiedAt { get; init; }
+
+        public EsiPage<T> Read<T>() => new(Deserialize<T>(Body), Pages ?? 1)
+        {
+            ObservedAt = ObservedAt, ModifiedAt = ModifiedAt, FreshUntil = FreshUntil, ExpiresAt = Expires
+        };
     }
 
     private readonly record struct CacheKey(string Url, Caller Caller);
@@ -109,7 +116,7 @@ public sealed partial class EsiClient : IDisposable
         if (cached?.FreshUntil is { } expires && Now < expires)
         {
             _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
-            return new EsiPage<T>(Deserialize<T>(cached.Body), cached.Pages ?? 1);
+            return cached.Read<T>();
         }
 
         for (var attempt = 0; ; attempt++)
@@ -136,8 +143,7 @@ public sealed partial class EsiClient : IDisposable
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
                 var pages304 = ReadPages(response) ?? cached.Pages;
-                Cache(cache, cacheKey, response, cached with { Pages = pages304 });
-                return new EsiPage<T>(Deserialize<T>(cached.Body), pages304 ?? 1);
+                return Cache(cache, cacheKey, response, cached with { Pages = pages304 }).Read<T>();
             }
 
             if (retryAt is { } deadline)
@@ -155,9 +161,7 @@ public sealed partial class EsiClient : IDisposable
 
             var body = await response.Content.ReadAsByteArrayAsync(ct);
             var pages = ReadPages(response);
-            Cache(cache, cacheKey, response, new CachedResponse(null, body, pages));
-
-            return new EsiPage<T>(Deserialize<T>(body), pages ?? 1);
+            return Cache(cache, cacheKey, response, new CachedResponse(null, body, pages)).Read<T>();
         }
     }
 
@@ -295,7 +299,7 @@ public sealed partial class EsiClient : IDisposable
     // so a shared memoized instance would leak one caller's changes into the next.
     private static T? Deserialize<T>(byte[] body) => JsonSerializer.Deserialize<T>(body, JsonOptions);
 
-    private void Cache(MemoryCache cache, CacheKey key, HttpResponseMessage response, CachedResponse entry)
+    private CachedResponse Cache(MemoryCache cache, CacheKey key, HttpResponseMessage response, CachedResponse entry)
     {
         var policy = response.Headers.CacheControl ?? entry.Policy;
         var expires = response.Content.Headers.Expires ?? entry.Expires;
@@ -308,18 +312,24 @@ public sealed partial class EsiClient : IDisposable
         DateTimeOffset? freshUntil = policy?.NoCache != true && lifetime is { } freshFor && freshFor > age
             ? now + (freshFor - age)
             : null;
+        entry = entry with
+        {
+            ETag = etag, Policy = policy, Expires = expires, FreshUntil = freshUntil,
+            ObservedAt = now - age, ModifiedAt = response.Content.Headers.LastModified ?? entry.ModifiedAt
+        };
         if (policy?.NoStore == true || etag is null && freshUntil is null)
         {
             cache.Remove(key);
-            return;
+            return entry;
         }
 
-        cache.Set(key, entry with { ETag = etag, Policy = policy, Expires = expires, FreshUntil = freshUntil }, new MemoryCacheEntryOptions
+        cache.Set(key, entry, new MemoryCacheEntryOptions
         {
             // In-memory footprint: UTF-8 body, UTF-16 key, plus entry overhead
             Size = entry.Body.Length + key.Url.Length * sizeof(char) + 64,
             SlidingExpiration = CacheSlidingExpiration
         });
+        return entry;
     }
 
     private async Task WaitIfErrorLimitExhaustedAsync(CancellationToken ct)
@@ -390,4 +400,10 @@ public sealed partial class EsiClient : IDisposable
 public sealed record EsiAuth(long CharacterId, string AccessToken, string? ApplicationId = null);
 
 /// <summary>One ESI response plus the route's total page count (X-Pages).</summary>
-public sealed record EsiPage<T>(T? Data, int TotalPages);
+public sealed record EsiPage<T>(T? Data, int TotalPages)
+{
+    public DateTimeOffset? ObservedAt { get; init; }
+    public DateTimeOffset? ModifiedAt { get; init; }
+    public DateTimeOffset? FreshUntil { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
+}

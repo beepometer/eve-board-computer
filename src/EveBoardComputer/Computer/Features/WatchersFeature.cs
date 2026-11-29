@@ -13,6 +13,7 @@ public sealed class WatchersFeature : IBoardFeature
 {
     private readonly CharacterDataService _me;
     private readonly HistoryStore _history;
+    private readonly TradingOrderService _trading;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
@@ -26,7 +27,18 @@ public sealed class WatchersFeature : IBoardFeature
     private readonly SemaphoreSlim _wake = new(0);
     private readonly HashSet<long> _seenJobs = [];
     private readonly HashSet<long> _seenNotifications = [];
-    private readonly HashSet<long> _undercutOrders = [];
+    private volatile TradingInboxOrder[] _orderExceptions = [];
+
+    internal sealed record TradingInboxOrder(long PilotId, string Pilot, long OrderId, string Item, string Station,
+        string Status, decimal Price, decimal? RivalPrice, DateTimeOffset At, DateTimeOffset ExpiresAt);
+
+    internal TradingInboxOrder[] OrderExceptions()
+    {
+        if (_settings.Current is not { Enabled: true, Watchers: true }) return [];
+        var ids = _trading.TradingCharacters.Select(c => c.CharacterId).ToHashSet();
+        var now = new DateTimeOffset(Now);
+        return _orderExceptions.Where(o => o.ExpiresAt > now && o.At > now.AddHours(-1) && ids.Contains(o.PilotId)).ToArray();
+    }
     private DateTime _queueWarned = DateTime.MinValue;
     private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue;
     private DateTime _changelogChecked = DateTime.MinValue;
@@ -55,11 +67,13 @@ public sealed class WatchersFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger, TimeProvider? time = null)
+        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger,
+        TradingOrderService trading, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _me = me;
         _history = history;
+        _trading = trading;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -218,22 +232,18 @@ public sealed class WatchersFeature : IBoardFeature
         if (Cadence.JobDue(_ordersAt, now, Cadence.OrdersEvery))
         {
             _ordersAt = now;
-            var orders = await _me.GetAsync<List<CharOrder>>(who, "orders", stop) ?? [];
-            foreach (var g in orders.GroupBy(o => (o.RegionId, o.TypeId)).Take(15))
+            var report = await _trading.ReviewAsync(_trading.TradingCharacters, stop, includePricing: false);
+            var previous = _orderExceptions.Select(o => (o.PilotId, o.OrderId)).ToHashSet();
+            var exceptions = report.Orders.Where(o => o.Beaten).Select(o =>
+                new TradingInboxOrder(o.PilotId, o.Pilot, o.OrderId, o.Item, o.Station, o.Buy ? "Outbid" : "Undercut",
+                    o.Price, o.RivalPrice, o.BookAt ?? new DateTimeOffset(now), o.ExpiresAt)).ToArray();
+            _orderExceptions = exceptions;
+            foreach (var order in exceptions.Where(o => !previous.Contains((o.PilotId, o.OrderId))))
             {
-                var book = (await _me.Market.GetAllOrdersForTypeAsync(g.Key.RegionId, g.Key.TypeId, 2, stop)).Orders;
-                foreach (var o in g)
-                {
-                    var isBuy = o.IsBuyOrder == true;
-                    var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
-                    var beaten = rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price);
-                    if (beaten && _undercutOrders.Add(o.OrderId))
-                        _alerts.Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
-                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.",
-                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }));
-                    else if (!beaten)
-                        _undercutOrders.Remove(o.OrderId);
-                }
+                _alerts.Raise(1, "market", $"{order.Pilot} · {order.Item} · {order.Status}",
+                    $"{order.Status} on {order.Item}.",
+                    facts: new AlertFacts(order.Status == "Outbid" ? "market.outbid" : "market.undercut",
+                        Subject: order.Item, Payload: new { pilot_id = order.PilotId, order_id = order.OrderId }));
             }
         }
 

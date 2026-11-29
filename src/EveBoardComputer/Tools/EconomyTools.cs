@@ -286,7 +286,8 @@ public static class EconomyTools
         {
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
-            var tx = await me.GetAsync<List<Transaction>>(who, "wallet/transactions", ct) ?? [];
+            var tx = (await me.GetAsync<List<Transaction>>(who, "wallet/transactions", ct) ?? [])
+                .Where(t => t.IsPersonal).ToList();
             var rows = tx.GroupBy(t => t.TypeId).Select(g =>
             {
                 var buys = g.Where(t => t.IsBuy).ToList();
@@ -325,30 +326,55 @@ public static class EconomyTools
 
     internal static (long Matched, long Unmatched, double Profit) MatchSales(IEnumerable<Transaction> transactions)
     {
+        var result = MatchSalesInWindow(transactions, DateTime.MinValue, DateTime.MaxValue);
+        return (result.Matched, result.Unmatched, result.Profit);
+    }
+
+    internal sealed record FifoResult(long Matched, long Unmatched, double Profit,
+        LinkedList<(long Quantity, double Cost)> Remaining);
+
+    internal static FifoResult MatchSalesInWindow(IEnumerable<Transaction> transactions, DateTime from, DateTime until)
+    {
         var lots = new LinkedList<(long Quantity, double Cost)>();
         long matched = 0, unmatched = 0;
         double profit = 0;
         foreach (var transaction in transactions.OrderBy(t => t.Date).ThenBy(t => t.Id).ThenBy(t => t.IsBuy))
         {
+            var date = transaction.Date.UtcDateTime;
+            if (date >= until) break;
+            var covered = date >= from;
             if (transaction.IsBuy)
             {
                 lots.AddLast((transaction.Quantity, transaction.UnitPrice));
                 continue;
             }
             var remaining = transaction.Quantity;
-            while (remaining > 0 && lots.First is { } lot)
+            var (filled, basis) = ConsumeLots(lots, remaining);
+            if (covered)
             {
-                var (quantity, cost) = lot.Value;
-                var sold = Math.Min(quantity, remaining);
-                matched += sold;
-                remaining -= sold;
-                profit += sold * (transaction.UnitPrice - cost);
-                if (sold == quantity) lots.RemoveFirst();
-                else lot.Value = (quantity - sold, cost);
+                matched += filled;
+                unmatched += remaining - filled;
+                profit += filled * transaction.UnitPrice - basis;
             }
-            unmatched += remaining;
         }
-        return (matched, unmatched, profit);
+        return new(matched, unmatched, profit, lots);
+    }
+
+    internal static (long Filled, double Basis) ConsumeLots(LinkedList<(long Quantity, double Cost)> lots, long remaining)
+    {
+        long filled = 0;
+        double basis = 0;
+        while (remaining > 0 && lots.First is { } lot)
+        {
+            var (quantity, cost) = lot.Value;
+            var used = Math.Min(quantity, remaining);
+            filled += used;
+            remaining -= used;
+            basis += used * cost;
+            if (used == quantity) lots.RemoveFirst();
+            else lot.Value = (quantity - used, cost);
+        }
+        return (filled, basis);
     }
 
     internal sealed class Transaction
@@ -358,7 +384,9 @@ public static class EconomyTools
         [JsonPropertyName("quantity")] public long Quantity { get; set; }
         [JsonPropertyName("unit_price")] public double UnitPrice { get; set; }
         [JsonPropertyName("is_buy")] public bool IsBuy { get; set; }
-        [JsonPropertyName("date")] public DateTime Date { get; set; }
+        [JsonPropertyName("is_personal")] public bool IsPersonal { get; set; }
+        [JsonPropertyName("location_id")] public long LocationId { get; set; }
+        [JsonPropertyName("date")] public DateTimeOffset Date { get; set; }
     }
 
     // ---- wormhole shortcuts ----

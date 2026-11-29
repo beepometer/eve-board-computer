@@ -52,6 +52,16 @@
         { "Kind": "training", "At": "@22800" }
       ]
     },
+    "Orders": [
+      { "PilotId": 1, "Pilot": "Demo Pilot", "Items": [
+        { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
+          "Price": 921500000, "RivalPrice": 919900000, "At": "@-182" }
+      ] },
+      { "PilotId": 2, "Pilot": "Demo Trader", "Items": [
+        { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
+          "Price": 38500, "RivalPrice": 38510, "At": "@-182" }
+      ] }
+    ],
     "Matches": {
       "Want": "Confessor",
       "Checked": "@-600",
