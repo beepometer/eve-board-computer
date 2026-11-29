@@ -179,12 +179,7 @@ public sealed partial class EsiClient : IDisposable
             await GuardAsync(route, default, ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
-            if (content is not null)
-            {
-                request.Content = JsonContent.Create(content);
-                // ESI can read a chunked JSON body as empty when it arrives in separate writes.
-                await request.Content.LoadIntoBufferAsync(ct);
-            }
+            await SetJsonContentAsync(request, content, ct);
 
             using var response = await SendAsync(request, url, ct);
 
@@ -221,8 +216,7 @@ public sealed partial class EsiClient : IDisposable
             await GuardAsync(route, caller, ct);
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
-            if (content is not null)
-                request.Content = JsonContent.Create(content);
+            await SetJsonContentAsync(request, content, ct);
 
             using var response = await SendAsync(request, url, ct);
             TrackErrorLimits(response);
@@ -234,6 +228,16 @@ public sealed partial class EsiClient : IDisposable
             await EnsureSuccessAsync(response, url, ct);
             return await response.Content.ReadAsStringAsync(ct);
         }
+    }
+
+    private static async Task SetJsonContentAsync(HttpRequestMessage request, object? content, CancellationToken ct)
+    {
+        if (content is null)
+            return;
+
+        request.Content = JsonContent.Create(content);
+        // ESI can read a chunked JSON body as empty. Buffer it so HTTP sends a Content-Length.
+        await request.Content.LoadIntoBufferAsync(ct);
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string url, CancellationToken ct)
