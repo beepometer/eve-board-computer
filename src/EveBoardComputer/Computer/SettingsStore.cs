@@ -11,7 +11,7 @@ public enum SettingsScope
 {
     /// <summary>The tray window and menu: everything.</summary>
     Tray,
-    /// <summary>Claude's eve_computer / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
+    /// <summary>MCP's eve_computer / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
     Claude
 }
 
@@ -19,7 +19,7 @@ public enum SettingsScope
 /// The one place board-computer settings change. Every change is made on a copy, checked and
 /// clamped by <see cref="Normalize"/>, then swapped in whole (copy-on-write): readers always see
 /// a complete snapshot, and a change that throws leaves the current settings untouched.
-/// Only the engine host (tray or --computer) has a store that writes computer.json; Claude's
+/// Only the engine host (tray or --computer) has a store that writes computer.json; the MCP
 /// process sends its changes to the engine host over the engine channel, so the tray always wins.
 /// </summary>
 public sealed class SettingsStore : IDisposable
@@ -130,7 +130,7 @@ public sealed class SettingsStore : IDisposable
 
     // ---- the rules ----
 
-    /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
+    /// <summary>What MCP tools may change (eve_computer configure/mute, eve_redlist).</summary>
     public static readonly string[] ClaudeKeys =
     [
         "Radius", "IntelChannels", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",

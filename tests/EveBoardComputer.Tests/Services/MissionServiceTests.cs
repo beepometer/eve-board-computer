@@ -99,7 +99,7 @@ public sealed class MissionServiceTests
     {
         List<FightState.MissionWave> waves = [new("Wave", null, "Ships")];
         Assert.False((await Service(null).TryArmAsync("Mission", waves, default, 1)).Armed);
-        // Claude's process with no engine answering (and none to start)
+        // the MCP process with no engine answering (and none to start)
         var remote = new RemoteBoardComputer($"EveBoardComputer-test-{Guid.NewGuid():N}", startEngine: null);
         Assert.False((await Service(remote).TryArmAsync("Mission", waves, default, 1)).Armed);
     }

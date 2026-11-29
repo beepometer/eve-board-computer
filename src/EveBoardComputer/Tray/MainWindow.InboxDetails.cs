@@ -145,7 +145,7 @@ internal sealed partial class MainWindow
         if (fight.DamageTaken is { } taken && fight.DamageDealt is { } dealt)
             card.Controls.Add(Caption($"Logged damage · {taken:N0} taken · {dealt:N0} dealt"));
         if (fight.Change is { } change) card.Controls.Add(Caption(change, color: Theme.Text));
-        var actions = Row(Action("Copy Claude prompt", () =>
+        var actions = Row(Action("Copy prompt", () =>
         {
             Clipboard.SetText(EvePrompts.ReviewPrompt(fight));
             Feedback("Copied", Theme.Good);

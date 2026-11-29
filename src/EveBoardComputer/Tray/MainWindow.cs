@@ -37,7 +37,7 @@ internal sealed partial class MainWindow : Form
     private bool _saving;
     private Action? _refreshPage;
 
-    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Integrations", "Diagnostics"];
+    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "AI assistants", "Diagnostics"];
 
     public MainWindow(IServiceProvider services, ClipboardIntel? clipboard = null)
     {

@@ -582,9 +582,9 @@ function drawFight({ Review: fight, Prompt: prompt }) {
 }
 
 function copyPrompt(prompt, link) {
-  const button = h("button", { class: "btn", type: "button" }, "Copy Claude prompt");
+  const button = h("button", { class: "btn", type: "button" }, "Copy prompt");
   const result = h("span", { class: "meta", role: "status" });
-  const text = h("textarea", { "aria-label": "Claude prompt", hidden: true, readonly: true });
+  const text = h("textarea", { "aria-label": "Fight review prompt", hidden: true, readonly: true });
   text.value = prompt;
   button.addEventListener("click", async () => {
     try {

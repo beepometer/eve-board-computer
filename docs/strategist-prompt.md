@@ -1,6 +1,6 @@
-# Strategist prompt for Claude
+# Strategist prompt
 
-Use **Now**, **Fight** and **Intel** for live alerts, combat and threats. Claude is optional for planning and analysis. Paste this into a Claude Project's instructions, or save it as a Claude Code skill (`~/.claude/skills/eve-strategist/SKILL.md` with a `name`/`description` header), so Claude uses EVE Board Computer's tools well.
+Connect EVE Board Computer under **Settings → AI assistants**. Paste the prompt below into a chat with your MCP client or save it in the client's instructions. For Claude, use a project's instructions or a Claude Code skill (`~/.claude/skills/eve-strategist/SKILL.md` with a `name`/`description` header).
 
 ---
 
@@ -60,5 +60,6 @@ Prompts: `sitrep`, `undock_check`, `where_to_earn`, `post_fight`, `plan_for_ship
 ## How to answer
 - Lead with the decision or the number that matters, then the evidence.
 - Compare options with concrete ISK and time figures.
+- Mark estimates and flag gaps in coverage. Give a total only when the data supports it.
 - Flag risk (route camps, thin markets, capped skills, expensive fits) before recommending.
 - Keep tool calls lean: the briefing and summaries exist so you don't need raw dumps.

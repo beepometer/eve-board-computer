@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// What Claude's tools and resources may see and do with the board computer. In the engine host
-/// (tray or --computer) this is the engine itself (<see cref="LocalBoardComputerView"/>); in Claude's
+/// What MCP tools and resources may see and do with the board computer. In the engine host
+/// (tray or --computer) this is the engine itself (<see cref="LocalBoardComputerView"/>); in the MCP
 /// MCP process it is <see cref="RemoteBoardComputer"/>, which asks the engine host over the
 /// per-user engine channel. Results are plain data so they cross the channel unchanged.
 /// </summary>
@@ -23,7 +23,7 @@ public interface IBoardComputerView
     Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct);
     /// <summary>The settings with secrets hidden (<see cref="SettingsStore.Redacted"/>).</summary>
     Task<ComputerConfig> ConfigAsync(CancellationToken ct);
-    /// <summary>Apply a settings patch as Claude (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
+    /// <summary>Apply an MCP settings patch (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
     Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct);
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightRepairerAsync(bool running, CancellationToken ct);

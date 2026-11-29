@@ -10,13 +10,17 @@ The one exception is `optional/`: it is never built into releases. It holds the 
 ## Development
 - Windows, .NET 10 SDK. `dotnet build EveBoardComputer.sln` and `dotnet test EveBoardComputer.sln`.
 - Integration tests use CCP's static data: set `EVEBC_SDE_ZIP` to the SDE zip (the app downloads it to `%LOCALAPPDATA%\EVE Board Computer\sde\sde.zip`). Without it those tests show as skipped (`[SdeFact]`, `[SdeTheory]`, `[WormholeFact]` in `tests/EveBoardComputer.Tests/TestData.cs`).
-- Run a local build as the MCP server with `--mcp`, the tray with `--tray`, or the engine alone with `--computer`.
+
+## App modes
+- Double-click the executable to open the tray, or pass `--tray` to force tray mode.
+- Use `--mcp` for MCP over stdio. An stdin pipe also selects MCP mode unless a mode flag is given.
+- Use `--computer` to run the board computer without the tray. The tray or `--computer` hosts the engine and writes `computer.json`. The MCP process connects to that engine and starts it on demand if needed.
 
 ## Screenshots
 Screenshots use sample data only (`Demo Pilot`, made-up fights, threats and contracts); never put a real pilot's data in them. Run these from a build, with `EVEBC_DATA` pointing at an empty temporary folder:
 - Window pages: `eve-board-computer.exe --tray --render-ui <folder>`.
 - Phone pages: `eve-board-computer.exe --tray --render-web <folder>` serves the phone dashboard with the answers in `src/EveBoardComputer/WebUi/Demo/demo.json` on a free localhost port and photographs Now, Intel, Inbox and pairing at 400×860 with headless Chrome or Edge (`EVEBC_BROWSER` picks another). `--tray --serve-web [minutes]` serves the same sample page for your own browser and prints its address.
-- Keep them small: the phone pictures in `docs/images` are reduced to 256 colours, e.g. with Pillow: `python -c "import sys; from PIL import Image; [Image.open(f).convert('RGB').quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(f, optimize=True) for f in sys.argv[1:]]" docs/images/web-*.png`.
+- Keep checked-in images small. The README hero in `docs/images` combines `window-home.png` and `web-intel.png`.
 
 ## Code
 - Tools live in `src/EveBoardComputer/Tools`, one file per area. Tool names start with `eve_`; character tools with `eve_me_`.

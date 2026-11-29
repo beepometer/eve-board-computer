@@ -431,7 +431,7 @@ public sealed class SdeService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort: another builder (the tray and Claude's process, parallel tests) may be replacing the
+            // Best effort: another builder (the tray and the MCP process, parallel tests) may be replacing the
             // same file right now; the data in memory is complete either way, and the next start reads theirs
             _logger.LogWarning("SDE cache not written: {Message}", ex.Message);
         }
@@ -439,7 +439,7 @@ public sealed class SdeService
 
     private static void Write<T>(string path, T value)
     {
-        // Unique per writer: the tray, Claude's process (and parallel tests) may build at once
+        // Unique per writer: the tray, the MCP process (and parallel tests) may build at once
         var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {

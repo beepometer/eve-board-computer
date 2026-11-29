@@ -15,7 +15,7 @@ public sealed record StoredCharacter(long CharacterId, string Name, string Refre
 /// <summary>
 /// Refresh tokens on disk, encrypted with Windows DPAPI for the current user
 /// (only this Windows account on this machine can decrypt them).
-/// The tray app and Claude's instance share the file, so every
+/// The tray app and the MCP process share the file, so every
 /// read-modify-write holds a cross-process mutex.
 /// </summary>
 public sealed class TokenStore

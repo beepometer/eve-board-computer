@@ -145,7 +145,7 @@ public static class TrayApp
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);
-                Capture($"settings-{section.ToLowerInvariant()}");
+                Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
             window.ShowPairingDemo(paired: false);
             Capture("settings-devices-pairing");

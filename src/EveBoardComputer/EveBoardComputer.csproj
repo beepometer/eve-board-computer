@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- WinExe: no console window when double-clicked; MCP still works over the pipes Claude provides -->
+    <!-- WinExe: no console window when double-clicked; MCP still works over the pipes the MCP client provides -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -11,7 +11,7 @@
     <Product>EVE Board Computer</Product>
     <Version>1.0.0</Version>
     <Authors>beepometer</Authors>
-    <Description>Live intel, combat alerts and a phone dashboard for EVE Online, with optional Claude integration.</Description>
+    <Description>Live intel, combat alerts and a phone dashboard for EVE Online, with optional MCP integration.</Description>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- Runs all day next to the game: a smaller, calmer heap matters more than throughput -->
