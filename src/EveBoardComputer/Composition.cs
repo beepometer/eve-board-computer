@@ -94,6 +94,9 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
 
+        // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
+        services.AddSingleton<MissionService>();
+
         // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)
         services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
         return builder;
