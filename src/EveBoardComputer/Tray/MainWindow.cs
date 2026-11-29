@@ -389,6 +389,12 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Field("Speed"), rate));
         page.Controls.Add(Row(Action("Test voice", () => _computer.Say("Intel. Tama, two jumps out.", 2))));
 
+        page.Controls.Add(H("Voice commands"));
+        page.Controls.Add(Toggle("Listen for a command when I press the hotkey", c.VoiceCommands, v => Set(x => x.VoiceCommands = v)));
+        var hotkey = new TextBox { Text = c.VoiceCommandHotkey, Width = 180, Margin = new Padding(0, 0, 8, 4) };
+        page.Controls.Add(Row(Field("Hotkey"), hotkey, Action("Save", () => { Set(x => x.VoiceCommandHotkey = hotkey.Text.Trim()); Toast("Saved."); })));
+        page.Controls.Add(P("Say: \"status\", \"repeat\", \"mute\" (ten minutes), \"unmute\", \"session\", \"briefing\", \"danger\", \"what should I do\" or \"time\" — optionally after \"computer\". Recognition is offline (Windows); the hotkey goes to this app, never to EVE."));
+
         page.Controls.Add(H("Which voice"));
         var engines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
         var options = new List<(string Label, Action Select)>();

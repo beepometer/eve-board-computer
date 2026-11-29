@@ -62,6 +62,9 @@ public sealed class ComputerConfig
     public bool ClipboardIntel { get; set; }
     /// <summary>Keep a monthly "how dangerous is this system normally" baseline from CCP's economic report.</summary>
     public bool DangerBaseline { get; set; } = true;
+    /// <summary>Voice commands on a global hotkey (opt-in; tray app only).</summary>
+    public bool VoiceCommands { get; set; }
+    public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
 
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; } = true;
