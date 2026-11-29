@@ -17,7 +17,31 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class MissionTools
 {
-    public sealed record Row(string Class, int Count, string Name, string? Trigger, string? Ewar, string? Note);
+    /// <param name="Count">How many spawn (the low end when the wiki gives a range such as "2-3").</param>
+    /// <param name="Max">The high end of a range ("2-3" → 3); null for a single number.</param>
+    public sealed record Row(string Class, int Count, string Name, string? Trigger, string? Ewar, string? Note, int? Max = null)
+    {
+        /// <summary>The expected count: the middle of a range ("2-3" → 2.5), else the count.</summary>
+        public double Expected => Max is { } m ? (Count + m) / 2.0 : Count;
+
+        /// <summary>"4", or "2–3" for a range.</summary>
+        public string CountText => Max is { } m ? $"{Count}–{m}" : $"{Count}";
+    }
+
+    /// <summary>
+    /// The wiki's count column: "4", a range "2-3" (also "2 - 3"), "1+" (at least one) or "3?" (unsure).
+    /// Null for "?" or nothing: the count is not known.
+    /// </summary>
+    internal static (int Low, int? High)? ParseCount(string text)
+    {
+        if (CountCell().Match(text) is not { Success: true } m) return null;
+        var low = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        int? high = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : null;
+        return high is { } h && h > low ? (low, h) : (low, null);
+    }
+
+    [GeneratedRegex(@"^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*[?+]?\s*$")]
+    private static partial Regex CountCell();
     public sealed record Wave(string Pocket, string Title, List<Row> Rows);
     public sealed record Plan(string Title, string Url, List<Wave> Waves, string? Ewar, string? Blitz);
 
@@ -47,8 +71,9 @@ public static partial class MissionTools
                 var positional = args.Where(a => !a.Contains('=')).ToList();
                 string? Named(string key) => args.FirstOrDefault(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) is { } kv
                     ? kv[(kv.IndexOf('=') + 1)..].Trim() is { Length: > 0 } v ? v : null : null;
-                if (positional.Count >= 3 && int.TryParse(positional[1], out var count))
-                    current.Rows.Add(new Row(positional[0], count, positional[2], Named("trigger"), Named("ewar"), Named("note")));
+                // Counts are often ranges ("2-3", "0-1"): kept, with the middle as the expected count
+                if (positional.Count >= 3 && ParseCount(positional[1]) is { } count)
+                    current.Rows.Add(new Row(positional[0], count.Low, positional[2], Named("trigger"), Named("ewar"), Named("note"), count.High));
             }
         }
         string? Field(string name) => Regex.Match(wikitext, $@"\|\s*{name}\s*=\s*([^\n|]*)") is { Success: true } m && m.Groups[1].Value.Trim() is { Length: > 0 } v ? v : null;
@@ -137,7 +162,7 @@ public static partial class MissionTools
         // The mission's overall damage mix, to fit your tank numbers against it
         var factions = NpcCatalog.FactionsIn(plan.Title);
         var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();
-        var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * x.r.Count)).ToArray();
+        var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * x.r.Expected)).ToArray();
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
         var stats = (await new FitAnalysisService(dogma, sdeService, me).CurrentShipAsync(who.Name, weights, ct)).Stats;
@@ -149,11 +174,14 @@ public static partial class MissionTools
         var waves = plan.Waves.Select(w =>
         {
             var rows = w.Rows.Select(x => (Row: x, Infos: Resolve(x.Name, catalog, factions))).Select(x => (x.Row, x.Infos, Info: x.Infos.FirstOrDefault())).ToList();
-            var incoming = rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Dps)) * x.Row.Count);
-            var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * x.Row.Count) / myDps : double.PositiveInfinity;
+            // Paper damage: the expected count of each row (a range counts as its middle) × its NPC's damage, every
+            // one shooting at once and hitting fully; a row that can be one of several NPCs counts as their average.
+            // The in-fight wave call adds up the same way (NpcInfo.PaperDps).
+            var incoming = NpcInfo.PaperDps(rows.SelectMany(x => x.Infos.Select(i => (i, x.Row.Expected / x.Infos.Count))));
+            var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * x.Row.Expected) / myDps : double.PositiveInfinity;
             var tankS = incoming - reps > 1 ? ehp / (incoming - reps) : double.PositiveInfinity;
             var ewar = rows.Where(x => x.Info is { } i && i.Ewar.Length > 0 || x.Row.Ewar is not null)
-                .Select(x => $"{x.Row.Count}× {x.Row.Name} ({x.Row.Ewar ?? x.Info!.Ewar})").Distinct().ToList();
+                .Select(x => $"{x.Row.CountText}× {x.Row.Name} ({x.Row.Ewar ?? x.Info!.Ewar})").Distinct().ToList();
             // Kill order: tackle and ewar first, then damage per effective HP, the trigger last
             var order = rows.Where(x => x.Info is not null)
                 .OrderBy(x => x.Row.Trigger is not null ? 1 : 0)
@@ -167,7 +195,7 @@ public static partial class MissionTools
             return new
             {
                 pocket = w.Pocket, wave = w.Title,
-                npcs = rows.Select(x => $"{x.Row.Count}× {x.Row.Name}{(x.Row.Trigger is { } t ? $" [trigger: {t}]" : "")}{(x.Info is null ? " (no stats)" : "")}").ToList(),
+                npcs = rows.Select(x => $"{x.Row.CountText}× {x.Row.Name}{(x.Row.Trigger is { } t ? $" [trigger: {t}]" : "")}{(x.Info is null ? " (no stats)" : "")}").ToList(),
                 incoming_dps_paper = Math.Round(incoming),
                 clear_s = double.IsInfinity(clearS) ? (double?)null : Math.Round(clearS),
                 tank_lasts_s = double.IsInfinity(tankS) ? (double?)null : Math.Round(tankS),
@@ -187,7 +215,7 @@ public static partial class MissionTools
             most_likely_trouble = worst.verdict.StartsWith("dangerous") || worst.verdict.StartsWith("tight")
                 ? $"{worst.wave} ({worst.pocket}): {worst.verdict}."
                 : $"No wave looks dangerous on paper; the tightest is {worst.wave} (tank about {worst.tank_lasts_s} s against {worst.clear_s} s to clear it).",
-            note = "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully. Waves and NPCs from the EVE University wiki (CC BY-SA)."
+            note = "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully; a count the wiki gives as a range (2–3) is taken as its middle. Waves and NPCs from the EVE University wiki (CC BY-SA)."
         };
     }
 }

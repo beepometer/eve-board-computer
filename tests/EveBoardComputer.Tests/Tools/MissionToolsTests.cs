@@ -43,6 +43,49 @@ public sealed class MissionToolsTests
     }
 
     [Theory]
+    [InlineData("4", 4, null)]
+    [InlineData("2-3", 2, 3)]
+    [InlineData("3 - 4", 3, 4)]
+    [InlineData("2- 3", 2, 3)]
+    [InlineData("0-1", 0, 1)]
+    [InlineData("1+", 1, null)]
+    [InlineData("3?", 3, null)]
+    public void WikiCounts_KeepRanges(string cell, int low, int? high)
+        => Assert.Equal<(int, int?)?>((low, high), MissionTools.ParseCount(cell));
+
+    [Theory]
+    [InlineData("?")]
+    [InlineData("")]
+    [InlineData("few")]
+    public void WikiCounts_Unknown_AreNull(string cell) => Assert.Null(MissionTools.ParseCount(cell));
+
+    [Fact]
+    public void RangedCounts_AreKeptAsTheirMiddle_ForTheFightToo()
+    {
+        // About one row in eight of the wiki's tables gives a range; those rows used to be dropped
+        var plan = MissionTools.Parse("Test (Angel Cartel)", """
+            === Pocket ===
+            {{NPCTableHead|Group 1}}
+            {{NPCTableRow|Frigate|2-3|Gistii Hunter/Ambusher}}
+            {{NPCTableRow|Cruiser|1|Gistum Breaker}}
+            {{NPCTableRow|Frigate|?|Gistii Rogue}}
+            |}
+            """);
+        var rows = plan.Waves[0].Rows;
+        Assert.Equal(2, rows.Count); // "?" is not a count
+        Assert.Equal((2, 3, 2.5, "2–3"), (rows[0].Count, rows[0].Max, rows[0].Expected, rows[0].CountText));
+        var wave = Assert.Single(EveBoardComputer.Services.MissionService.Waves(plan));
+        Assert.Equal("2–3 Gistii Hunter/Ambusher, 1 Gistum Breaker", wave.Summary);
+        // Each name the row can be gets the row's expected count
+        Assert.Equal(2.5, wave.Counts!["Gistii Ambusher"]);
+        Assert.Equal(2.5, wave.Counts["gistii hunter"]);
+        Assert.Equal(1, wave.Counts["Gistum Breaker"]);
+        // and the engine channel carries them
+        var json = System.Text.Json.JsonSerializer.Serialize(wave, EngineChannel.Wire);
+        Assert.Equal(2.5, System.Text.Json.JsonSerializer.Deserialize<FightState.MissionWave>(json, EngineChannel.Wire)!.Counts!["Gistii Hunter"]);
+    }
+
+    [Theory]
     [InlineData("Gist Commander/General/War General", "Gist Commander|Gist General|Gist War General")]
     [InlineData("Gistatis Tribuni/Praefectus", "Gistatis Tribuni|Gistatis Praefectus")]
     [InlineData("Angel Webifier/Viper", "Angel Webifier|Angel Viper")]

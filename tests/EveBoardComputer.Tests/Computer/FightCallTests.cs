@@ -41,6 +41,25 @@ public sealed class FightCallTests
     }
 
     [Fact]
+    public void WavePaperDamage_CountsEachNpc_FromThePlanWhereItKnows()
+    {
+        // No plan: one of each name (Herald 16/s, Engraver 60/s)
+        var f = New();
+        Feed(f, 0, "20 from Corpii Herald - Hits");
+        Feed(f, 1, "40 from Corpum Arch Engraver - Hits");
+        var plain = Assert.Single(Feed(f, 4, "20 from Corpii Herald - Hits"), x => x.Rule == "fight.wave");
+        Assert.Contains("Paper damage about 76 per second from about 2 ships (each name counted once)", plain.Text);
+
+        // The plan says 2–3 Heralds (2.5 expected) in this wave; the Engraver is not in it
+        var g = New();
+        g.SetMission("The Blockade", [new("Initial Group", null, "2–3 Corpii Herald") { Counts = new() { ["Corpii Herald"] = 2.5 } }]);
+        Feed(g, 0, "20 from Corpii Herald - Hits");
+        Feed(g, 1, "40 from Corpum Arch Engraver - Hits");
+        var planned = Assert.Single(Feed(g, 4, "20 from Corpii Herald - Hits"), x => x.Rule == "fight.wave");
+        Assert.Contains("Paper damage about 100 per second from about 3.5 ships (counts from the mission plan, the rest counted once)", planned.Text);
+    }
+
+    [Fact]
     public void Kills_AreCounted_WhenYourDamageReachesTheirHitPoints()
     {
         var f = New();
@@ -70,9 +89,47 @@ public sealed class FightCallTests
         var f = New();
         Feed(f, 0, "20 from Corpum Arch Engraver - Hits");
         List<FightState.Call> calls = [];
-        for (var i = 1; i <= 12; i++)
-            calls.AddRange(Feed(f, i, $"30 to Corpum Arch Engraver - Small Focused Pulse Laser II - {(i % 2 == 0 ? "Grazes" : "Hits")}"));
+        // Far out: two shots in three miss and the hits are grazes and glances
+        for (var i = 1; i <= 40; i++)
+            calls.AddRange(Feed(f, i, i % 3 != 0 ? "Your Small Focused Pulse Laser II misses Corpum Arch Engraver completely"
+                : $"30 to Corpum Arch Engraver - Small Focused Pulse Laser II - {(i % 2 == 0 ? "Grazes" : "Glances Off")}"));
         Assert.Single(calls, c => c.Speech == "Hits are grazing. Check range.");
+        // The misses are the range's, not a tracking problem
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.tracking");
+    }
+
+    /// <summary>
+    /// Your shots under the documented hit roll (design doc section 7): a shot hits with chance c, the hit
+    /// rolls X uniformly below c and the log word is X's band.
+    /// </summary>
+    private static List<FightState.Call> Shoot(FightState f, Random rng, double chance, int shots)
+    {
+        var calls = Feed(f, 0, "20 from Corpum Arch Engraver - Hits");
+        for (var i = 1; i <= shots; i++)
+        {
+            var x = rng.NextDouble();
+            var word = x < 0.01 ? "Wrecks" : x < 0.135 ? "Grazes" : x < 0.26 ? "Glances Off" : x < 0.51 ? "Hits" : x < 0.76 ? "Penetrates" : "Smashes";
+            calls.AddRange(Feed(f, i, x >= chance ? "Your Small Focused Pulse Laser II misses Corpum Arch Engraver completely"
+                : $"{(int)(40 * (x + 0.49))} to Corpum Arch Engraver - Small Focused Pulse Laser II - {word}"));
+        }
+        return calls;
+    }
+
+    [Fact]
+    public void Grazing_IsCalled_AtOneAndAHalfFalloffs_AndNotAtOptimal()
+    {
+        // Same seeds for both: 50 one-minute fights of 60 shots each
+        int Fights(double falloffs) => Enumerable.Range(0, 50).Count(seed =>
+            Shoot(New(), new Random(seed), Math.Pow(0.5, falloffs * falloffs), 60).Any(c => c.Rule == "fight.range"));
+        var far = Fights(1.5);
+        var optimal = Fights(0);
+        Assert.True(far >= 40, $"called in {far} of 50 fights at 1.5 falloffs");
+        Assert.True(optimal <= 1, $"called in {optimal} of 50 fights at optimal");
+        // The old trigger (35% of all shots weak) cannot be reached: at most a quarter of shots are weak
+        var f = New();
+        Shoot(f, new Random(7), Math.Pow(0.5, 1.5 * 1.5), 60);
+        Assert.True(f.HitQuality()!.Value.Weak < 0.35);
+        Assert.True(f.ShotMix()!.WeakOfHits >= FightState.GrazingShare);
     }
 
     [Fact]

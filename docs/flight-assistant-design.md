@@ -265,6 +265,15 @@ calls; kill counting; Smith's-rule kill order with tackle/ewar overrides; grazin
 capacitor replay with logged neuts; mission planner from the wiki's NPC tables with per-wave
 verdicts and trigger tracking ("Trigger down. Next wave"). Not yet: pulse-train enemy counts,
 the resist-layer anchor, inverse range estimation, crystal choice by NPC resists.
+**Phase C follow-ups built 2026-11-29 (#37)**: the range inversion takes the engine's turret
+numbers (`WeaponReport.Application`; the static data rates tracking at a 40 km signature
+resolution); the grazing call uses weak hits as a share of hits (`FightState.GrazingShare` = 60%:
+under the section-7 roll a shot is weak with chance min(c, 0.26) − 0.01, so at most 25% of all
+shots, 25% of hits at optimal and 95% of hits at 1.5 falloffs; to be confirmed on real logs, #28);
+wave paper damage counts each NPC (plan counts, else cadence counts; the planner keeps the wiki's
+"2-3" ranges as their middle); ammo advice for projectiles, hybrids and missiles
+(`AmmoAdvisor`, same 12% rule as crystals); tower sentry names checked against the SDE
+("Light/Medium/Heavy Sentry" → tier I/II/III stays an inference: one wiki page uses it).
 **Phase C (original plan), about 3 days.**
 - Site fingerprint + pre-simulation, undock briefing and pre-mortem.
 - Wave/trigger tracker, Smith's-rule target caller, crystal/mode calls, cap replay.

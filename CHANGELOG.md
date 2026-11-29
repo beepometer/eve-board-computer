@@ -15,6 +15,13 @@
 - Faster start: the static-data cache is split into a core part (types, groups, categories, skills, map, gates, stations, regions, corporations, wormholes), read at start, and a tools part (missions, agents, reprocessing, manufacturing, masteries, certificates, implants), read the first time a tool needs it. The core loads in about half the time and holds about 16 MB instead of 28 MB. The cache files are now `sde-core.json.gz` and `sde-tools.json.gz`, built once on the first start after the update (the old `sde-lite.json.gz` is left for older versions and can be deleted).
 - The fight assistant's NPC catalog loads in the background on the first combat line instead of at every start.
 
+### Fight assistant (#37)
+- The range-from-hit-quality estimate uses the fit's real turret numbers (optimal, falloff, tracking and signature resolution from the fitting engine). Tracking problems close in are now seen; before, the tracking part of the formula was about a thousand times too small.
+- The "hits are grazing" call fires on weak hits as a share of your hits (60% of the last 30 shots' hits). The old trigger (35% of all shots) was almost unreachable under the hit roll. The "missing a lot" call no longer fires on misses that the weak hits already explain as range.
+- Wave calls count the NPCs: the paper damage uses the mission plan's count of each name, else a confident count from their fire, else one each, and says which. The mission planner now keeps the wiki's range counts ("2-3", about one row in eight). Before, those rows were dropped from the wave's damage, clear time and kill order.
+- Ammo advice for projectile and hybrid turrets and missile launchers, like the laser crystal advice: "EM hole. EMP." This is said only when another charge kills the NPCs on you at least 12% faster, once per damage type per fight.
+- Mission sentries: the wiki's spellings "Tower Sentry Blood Raider II", "Tower Sentry Blood I" and "Tower Sentry III" (no faction) resolve to the static data's tower sentries.
+
 ## 1.0.0 — first release
 
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
