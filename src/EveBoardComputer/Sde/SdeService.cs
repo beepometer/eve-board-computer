@@ -121,15 +121,28 @@ public sealed class SdeService
     public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
     private string LitePath => Path.Combine(_options.Folder, "sde-lite.json.gz");
 
+    /// <summary>How often the zip's stamp is compared (another process may have updated it; lookups are frequent).</summary>
+    internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
+
+    private string? _loadedStamp;
+    private long _stampCheckedAt = long.MinValue;
+
+    /// <summary>Raised when the loaded data is dropped (an update here, or the zip replaced by another process).</summary>
+    public event Action? Invalidated;
+
+    /// <summary>The stamp of sde.zip (size and time), null when it is not there.</summary>
+    public string? ZipStamp => FileStamp.Of(ZipPath);
+
     public async Task<SdeLite> GetAsync(CancellationToken ct = default)
     {
-        if (_data is not null)
+        if (_data is not null && !ZipReplaced())
             return _data;
         await _lock.WaitAsync(ct);
         try
         {
             if (_data is not null)
                 return _data;
+            _loadedStamp = ZipStamp;
             if (!File.Exists(ZipPath) && !File.Exists(LitePath))
                 throw new ArgumentException(
                     $"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
@@ -397,8 +410,26 @@ public sealed class SdeService
     /// <summary>The data if it is already loaded, without waiting or loading it (null otherwise).</summary>
     public SdeLite? Loaded => _data;
 
-    /// <summary>Drop the loaded data so the next call reloads (after an SDE update).</summary>
-    public void Invalidate() => _data = null;
+    /// <summary>Drop the loaded data so the next call reloads (after an SDE update); everything built on it resets too.</summary>
+    public void Invalidate()
+    {
+        _data = null;
+        Invalidated?.Invoke();
+    }
+
+    /// <summary>True (and the data dropped) when sde.zip changed since it was loaded; looked at every <see cref="StampCheckInterval"/>.</summary>
+    private bool ZipReplaced()
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _stampCheckedAt);
+        if (now - last < (long)StampCheckInterval.TotalMilliseconds && last != long.MinValue) return false;
+        if (Interlocked.CompareExchange(ref _stampCheckedAt, now, last) != last) return false; // another caller is checking
+        var stamp = ZipStamp;
+        if (stamp is null || stamp == _loadedStamp) return false;
+        _logger.LogInformation("CCP static data was updated; reloading");
+        Invalidate();
+        return true;
+    }
 
     private SdeLite BuildFromZip(CancellationToken ct)
     {

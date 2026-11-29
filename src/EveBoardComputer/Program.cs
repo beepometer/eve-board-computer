@@ -35,6 +35,8 @@ if (trayMode)
     builder.Logging.AddProvider(new EveBoardComputer.Tray.FileLoggerProvider(Path.Combine(
         builder.Configuration["DataPath"] is { Length: > 0 } dp ? dp : DataPaths.Root, "app.log")));
 DataPaths.Root = builder.Configuration["DataPath"] ?? "";
+// Data folder (DataPathOptions) and the downloaded data sets' caches, shared by the engine, tools and tray
+builder.Services.AddDataServices(DataPaths.Current);
 
 if (!computerOnly)
 {

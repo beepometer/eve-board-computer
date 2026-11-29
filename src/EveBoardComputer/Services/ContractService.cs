@@ -49,6 +49,9 @@ public sealed class ContractService
 
     public sealed record Cached(DateTime Expires, List<ContractItem> Items);
 
+    /// <summary>Where player structures that hold contracts are (names change, docking access is granted and lost).</summary>
+    public StructureNameCache Structures { get; } = new();
+
     public ContractService(EsiClient esi, ILogger<ContractService> logger, string? folder = null)
     {
         _esi = esi;

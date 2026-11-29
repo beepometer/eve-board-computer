@@ -25,6 +25,10 @@ public sealed class SdeTables
     {
         _sde = sde;
         _now = now;
+        sde.Invalidated += () =>
+        {
+            lock (_stampLock) _stampCheckedAt = DateTime.MinValue; // look at the zip again on the next lookup
+        };
     }
 
     /// <summary>How often the zip's time stamp is looked at (an update replaces the zip rarely; lookups are frequent).</summary>

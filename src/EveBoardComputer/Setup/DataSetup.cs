@@ -74,23 +74,48 @@ public sealed class DataSetup
     private readonly IHttpClientFactory _http;
     private readonly ILogger<DataSetup> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
+    private readonly DataPathOptions _paths;
 
-    public DataSetup(SdeService sde, IHttpClientFactory http, ILogger<DataSetup> logger)
+    /// <param name="caches">Data-set caches to reset after an update of their kind (see <see cref="Updated"/>).</param>
+    /// <param name="paths">The data folder; null = <see cref="DataPaths.Current"/>.</param>
+    public DataSetup(SdeService sde, IHttpClientFactory http, ILogger<DataSetup> logger,
+        IEnumerable<IStaticDataCache>? caches = null, DataPathOptions? paths = null)
     {
         _sde = sde;
         _http = http;
         _logger = logger;
+        _paths = paths ?? DataPaths.Current;
+        foreach (var cache in caches ?? [])
+            Updated += kind =>
+            {
+                if ((kind & cache.Kind) != 0) cache.Reset();
+            };
+    }
+
+    /// <summary>
+    /// Raised after downloaded data was replaced in this process (static data, wormhole tables, danger
+    /// baseline). The registered caches reset on it; other processes notice the new files by their stamps.
+    /// </summary>
+    public event Action<StaticDataKind>? Updated;
+
+    private void RaiseUpdated(StaticDataKind kind)
+    {
+        try { Updated?.Invoke(kind); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "A cache failed to reset after the {Kind} update", kind);
+        }
     }
 
     /// <summary>Human-readable progress of the current download, if any.</summary>
     public string? Progress { get; private set; }
 
     public bool SdeInstalled => File.Exists(_sde.ZipPath);
-    public bool StaticsInstalled => File.Exists(Path.Combine(DataPaths.Wormholes, "system_static.csv"))
-                                    && WormholeData.Files.All(f => File.Exists(Path.Combine(DataPaths.Wormholes, f)));
-    public bool PiperInstalled => File.Exists(Path.Combine(DataPaths.Piper, "piper", "piper.exe"));
+    public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
+                                    && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
+    public bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
     /// <summary>Known voices installed at the pinned revision (one from another revision counts as not installed: it is downloaded again).</summary>
-    public IEnumerable<string> InstalledVoices => Voices.Keys.Where(v => VoiceCurrent(DataPaths.Piper, v));
+    public IEnumerable<string> InstalledVoices => Voices.Keys.Where(v => VoiceCurrent(_paths.Piper, v));
 
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
@@ -149,18 +174,20 @@ public sealed class DataSetup
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
         await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct);
         _sde.Invalidate();
+        RaiseUpdated(StaticDataKind.Sde);
         Progress = "Building static data cache…";
         await _sde.GetAsync(ct);
     }
 
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
     {
-        Directory.CreateDirectory(DataPaths.Wormholes);
-        await DownloadAsync(StaticsUrl, Path.Combine(DataPaths.Wormholes, "system_static.csv"), "wormhole statics", null, ct);
-        await DownloadAsync(StaticsLicenseUrl, Path.Combine(DataPaths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", null, ct);
+        Directory.CreateDirectory(_paths.Wormholes);
+        await DownloadAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", null, ct);
+        await DownloadAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", null, ct);
         foreach (var file in WormholeData.Files)
-            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(DataPaths.Wormholes, file), $"wormhole data ({file})", null, ct);
-        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(DataPaths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", null, ct);
+            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", null, ct);
+        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", null, ct);
+        RaiseUpdated(StaticDataKind.Wormholes);
     }
 
     /// <summary>
@@ -169,7 +196,7 @@ public sealed class DataSetup
     /// </summary>
     public async Task<string?> RefreshDangerBaselineAsync(CancellationToken ct)
     {
-        var current = DangerBaseline.Load();
+        var current = DangerBaseline.Read(_paths.DangerBaseline);
         foreach (var back in new[] { 1, 2 })
         {
             var month = DateTime.UtcNow.AddMonths(-back).ToString("yyyyMM");
@@ -179,13 +206,14 @@ public sealed class DataSetup
             using (var response = await Client().SendAsync(head, ct))
                 if (!response.IsSuccessStatusCode) continue;
             await _lock.WaitAsync(ct);
-            var zip = Path.Combine(DataPaths.Root, "mer.zip");
+            var zip = Path.Combine(_paths.Root, "mer.zip");
             try
             {
                 await DownloadAsync(url, zip, $"CCP economic report {month}", null, ct);
                 Progress = "Building the danger baseline…";
                 var baseline = await Task.Run(() => DangerBaseline.FromMerZip(zip, month), ct);
-                baseline.Save();
+                baseline.SaveTo(_paths.DangerBaseline);
+                RaiseUpdated(StaticDataKind.DangerBaseline);
                 _logger.LogInformation("Danger baseline {Month}: {Systems} systems", month, baseline.Systems.Count);
                 return month;
             }
@@ -207,12 +235,12 @@ public sealed class DataSetup
         await _lock.WaitAsync(ct);
         try
         {
-            Directory.CreateDirectory(Path.Combine(DataPaths.Piper, "voices"));
+            Directory.CreateDirectory(Path.Combine(_paths.Piper, "voices"));
             if (!PiperInstalled)
             {
-                var zip = Path.Combine(DataPaths.Piper, "piper.zip");
+                var zip = Path.Combine(_paths.Piper, "piper.zip");
                 await DownloadAsync(PiperZipUrl, zip, "Piper voice engine", PiperZipSha256, ct);
-                ZipFile.ExtractToDirectory(zip, DataPaths.Piper, overwriteFiles: true);
+                ZipFile.ExtractToDirectory(zip, _paths.Piper, overwriteFiles: true);
                 File.Delete(zip);
             }
             await DownloadVoiceCoreAsync(voice, v, ct);
@@ -232,12 +260,12 @@ public sealed class DataSetup
     public async Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
     {
         if (!Voices.TryGetValue(voice, out var v) || !PiperInstalled
-            || !File.Exists(Path.Combine(DataPaths.Piper, "voices", voice + ".onnx")) || VoiceCurrent(DataPaths.Piper, voice))
+            || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx")) || VoiceCurrent(_paths.Piper, voice))
             return false;
         await _lock.WaitAsync(ct);
         try
         {
-            if (VoiceCurrent(DataPaths.Piper, voice)) return false;
+            if (VoiceCurrent(_paths.Piper, voice)) return false;
             _logger.LogInformation("Piper voice {Voice} is not the pinned version; downloading it again", voice);
             await DownloadVoiceCoreAsync(voice, v, ct);
             return true;
@@ -252,8 +280,8 @@ public sealed class DataSetup
     /// <summary>Model, then config: the config last, so a voice never looks current with a model from elsewhere.</summary>
     private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles v, CancellationToken ct)
     {
-        if (VoiceCurrent(DataPaths.Piper, voice)) return;
-        var model = Path.Combine(DataPaths.Piper, "voices", voice + ".onnx");
+        if (VoiceCurrent(_paths.Piper, voice)) return;
+        var model = Path.Combine(_paths.Piper, "voices", voice + ".onnx");
         await DownloadAsync(VoiceUrl(voice, ".onnx"), model, $"voice {voice}", v.ModelSha, ct);
         await DownloadAsync(VoiceUrl(voice, ".onnx.json"), model + ".json", $"voice {voice} config", v.ConfigSha, ct);
     }
