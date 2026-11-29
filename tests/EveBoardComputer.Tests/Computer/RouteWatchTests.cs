@@ -51,6 +51,17 @@ public sealed class RouteWatchTests
         Assert.Null(Galaxy.Route(Sde, Alpha, 999));
     }
 
+    [Fact]
+    public void SaferPrefersThreeJumpsThroughLowSecOverTwoThroughNullSec()
+    {
+        var sde = Map();
+        sde.Systems[Lima] = new("Lima", 0, 1, 1);
+        sde.Systems[Bravo] = new("Bravo", 0.44, 1, 1);
+
+        Assert.Equal([Alpha, Lima, Delta], Galaxy.Route(sde, Alpha, Delta));
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], Galaxy.Route(sde, Alpha, Delta, secure: true));
+    }
+
     private const long Turnur = 30002086, Alsavoinon = 30003836;
 
     private static SdeLite ZarzakhMap()
