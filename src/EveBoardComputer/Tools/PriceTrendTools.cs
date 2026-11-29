@@ -11,7 +11,7 @@ namespace EveBoardComputer.Tools;
 /// yearly averages, VWAP, volume and 52-week range per item and region, plus the live best
 /// buy and sell from EVE Tycoon. Both are free community services: batched and gentle.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class PriceTrendTools
 {
     [McpServerTool(Name = "eve_price_trend"), Description("Is this a good time to buy or sell? For items by name at a trade hub: the live best buy and sell (EVE Tycoon), against last week's, month's, quarter's and year's average prices and VWAP, the 52-week low and high, where today sits in that range, daily volume and volatility (Mokaam). PLEX uses the global PLEX market automatically.")]

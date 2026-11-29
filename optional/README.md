@@ -27,18 +27,34 @@ and only ever *inform* the pilot.
 
 ## How modules work
 
-- A module is a .NET class library that references `src/EveBoardComputer` and implements
-  `EveBoardComputer.Modules.IOptionalModule` (`src/EveBoardComputer/Modules/OptionalModules.cs`).
+- A module is a .NET class library that references **only**
+  `src/EveBoardComputer.Modules.Abstractions` (a small `net10.0` library, no WinForms, no
+  packages) and implements `EveBoardComputer.Modules.IOptionalModule`. Reference it with
+  `Private="false" ExcludeAssets="runtime"`: the app shares its own copy at runtime. A module
+  built against the app itself (`src/EveBoardComputer`, as before API 1.0) is refused.
+- The module API is versioned: `ModuleApi.Version` is the abstractions' assembly version
+  (major.minor). The app loads a module built for the same major and the same or an older minor;
+  otherwise it says which version the module needs. Additions bump the minor, breaking changes the major.
+- What the host offers (`IModuleHost`): `Announce` (speak/alert), `Report` (readings such as
+  `ShipStateReading`; new reading kinds derive from `ModuleReading`, and an app that does not know
+  a kind ignores it), `Log`, read-only snapshots of the followed pilot (`Pilot`) and of the fight
+  (`Fight`), the module's own `Folder` and `Settings` (kept in `settings.json` in that folder).
+  It gets no ESI tokens and no access to the app's settings.
+- Each module DLL loads into its own collectible load context. It shares only the abstractions
+  assembly and .NET's own libraries with the app; other libraries it needs ship as DLLs in its own
+  folder. The app's own assembly and its packages are not available to it.
 - Build it and copy the output to `%LOCALAPPDATA%\EVE Board Computer\modules\<Name>\<Name>.dll`
-  (the folder name and the DLL name must match). `build.ps1` in each module does this.
-- Switch on **Load optional modules** in the board computer window (Data page) and restart.
-  Nothing is loaded while that switch is off.
-- A module can only speak through the board computer (`Announce`) and report readings
-  (`Report`, e.g. a measured ship state). It gets no ESI tokens and no settings access.
+  (the folder name and the DLL name must match), plus any libraries it ships. `build.ps1` in each
+  module does this.
+- Approve it in the board computer window (Data page). Approval is by SHA-256: of the module DLL,
+  or, when the folder holds more DLLs, of all of them together, so any changed file needs
+  approving again. Switch on **Load optional modules** there and restart. Nothing is loaded while
+  that switch is off.
+- Modules load only in the board computer host (the tray or `--computer`), never in Claude's MCP process.
 - A module that crashes is stopped and reported; the board computer keeps running.
 
 ## Modules
 
 | Module | Status | Grey area |
 |---|---|---|
-| `modules/example` | Template: announces itself once | no |
+| `modules/example` | Template: announces itself, keeps a start count in its settings, mentions system changes | no |

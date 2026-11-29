@@ -13,7 +13,7 @@ namespace EveBoardComputer.Tools;
 /// profit, planetary colonies, trading P&L, and wormhole shortcuts through
 /// Thera/Turnur (EVE-Scout).
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class EconomyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

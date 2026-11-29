@@ -10,7 +10,7 @@ namespace EveBoardComputer.Tools;
 /// list (affiliation + zKillboard history + your contacts), and d-scan
 /// analysis (ship classes, threats, tackle, capitals, probes, bubbles).
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class IntelTools
 {
     // ---- pilot threat assessment ----
@@ -70,7 +70,7 @@ public static class IntelTools
             };
         });
 
-    [McpServerTool(Name = "eve_redlist"), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
+    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
     public static Task<string> RedList(
         Computer.IBoardComputerView computer,
         [Description("'list' (default), 'add' or 'remove'")] string action = "list",

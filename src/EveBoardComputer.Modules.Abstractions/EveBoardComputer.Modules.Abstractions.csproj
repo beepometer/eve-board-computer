@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The only API optional modules compile against. Plain net10.0 with no package references (no
+    WinForms, no logging package): at runtime the app shares this one assembly with every module's
+    load context, so its types are the contract.
+
+    Versioning: AssemblyVersion is the module API version (major.minor, see ModuleApi). Additions
+    bump the minor; anything that breaks a built module bumps the major. A module built against a
+    different major, or a newer minor than the app has, is not loaded.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>EveBoardComputer.Modules</RootNamespace>
+    <AssemblyName>EveBoardComputer.Modules.Abstractions</AssemblyName>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.0.0</Version>
+    <Authors>beepometer</Authors>
+    <Description>The API optional modules of EVE Board Computer build against.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

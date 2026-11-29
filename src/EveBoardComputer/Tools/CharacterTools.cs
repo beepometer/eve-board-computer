@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tools;
 /// <summary>
 /// MCP tools for character, corporation, and alliance public information.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class CharacterTools
 {
     /// <summary>ESI caps /characters/affiliation/ at 1000 IDs per request.</summary>

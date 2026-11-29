@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Modules;
 using Microsoft.Extensions.Logging;
 
@@ -8,7 +9,7 @@ public sealed partial class BoardComputer
     private List<ModuleLoader.Loaded> _modules = [];
     private ShipStateReading? _shipState;
 
-    /// <summary>Optional modules running in this instance.</summary>
+    /// <summary>Optional modules running in this instance (only an engine host loads them).</summary>
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
@@ -16,16 +17,19 @@ public sealed partial class BoardComputer
 
     private void StartModules(CancellationToken stop)
     {
-        var (loadedModules, notApproved) = ModuleLoader.LoadAll(_logger, _config.ApprovedModules);
-        _modules = loadedModules;
-        foreach (var f in notApproved)
+        var result = ModuleLoader.LoadAll(_logger, _config.ApprovedModules);
+        _modules = result.Loaded;
+        foreach (var f in result.NotApproved)
             Raise(1, "status", $"Optional module {f.Name} is not approved (new or changed file): approve it in the board computer window, Data page.");
+        foreach (var f in result.Failed)
+            Raise(1, "status", $"Optional module {f.Module.Name} was not loaded: {f.Reason}.");
+        var running = new List<(ModuleLoadContext Context, Task Run)>();
         foreach (var loaded in _modules)
         {
             var m = loaded.Module;
-            _logger.LogInformation("Optional module: {Name}{Grey}", m.Name, m.GreyArea ? " (grey area)" : "");
-            var host = new Host(this, m.Name, Path.GetDirectoryName(loaded.Path)!);
-            _ = Task.Run(async () =>
+            _logger.LogInformation("Optional module: {Name}{Grey} (module API {Api})", m.Name, m.GreyArea ? " (grey area)" : "", ModuleApi.Version);
+            var host = new Host(this, m.Name, loaded.Context.Folder);
+            running.Add((loaded.Context, Task.Run(async () =>
             {
                 try { await m.RunAsync(host, stop); }
                 catch (OperationCanceledException) { }
@@ -35,23 +39,103 @@ public sealed partial class BoardComputer
                     _logger.LogWarning(ex, "Optional module {Name} stopped", m.Name);
                     Raise(1, "status", $"Optional module {m.Name} stopped: {ex.Message}");
                 }
-            }, stop);
+            }, CancellationToken.None)));
         }
+        // Once every module of a DLL has stopped, let its load context go
+        foreach (var group in running.GroupBy(r => r.Context))
+            _ = Task.WhenAll(group.Select(g => g.Run)).ContinueWith(_ => group.Key.Unload(), TaskScheduler.Default);
         if (_modules.Count > 0)
             Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.");
     }
 
+    /// <summary>The pilot as a module sees it.</summary>
+    private PilotContext PilotForModules()
+    {
+        var s = Session;
+        var summary = Summary;
+        return new PilotContext(summary.Character, s?.System ?? summary.System, s?.Station, s?.State.ToString(), s?.Autopilot,
+            s?.InCombat(DateTime.UtcNow), s is null || s.LastLine == default ? null : s.LastLine);
+    }
+
+    /// <summary>The fight as a module sees it.</summary>
+    private FightContext FightForModules()
+    {
+        var now = DateTime.UtcNow;
+        var f = _fight;
+        var hp = f.Estimate(now);
+        static double? Part(double value, double? max) => max is > 0 ? Math.Clamp(value / max.Value, 0, 1) : null;
+        return new FightContext(f.Active(now), f.Current.ToString(), f.Ship?.Ship,
+            Part(hp.ShieldMid, f.Ship?.Shield), Part(hp.ArmorMid, f.Ship?.Armor), Part(hp.HullMid, f.Ship?.Hull),
+            f.IncomingDps(now), f.OutgoingDps(now), f.MissionTitle);
+    }
+
     private sealed class Host(BoardComputer computer, string name, string folder) : IModuleHost
     {
-        public ILogger Logger => computer._logger;
         public string Folder => folder;
+        public IModuleSettings Settings { get; } = new ModuleSettings(Path.Combine(folder, "settings.json"));
+
+        public void Log(ModuleLogLevel level, string message, Exception? error = null)
+            => computer._logger.Log(level switch
+            {
+                ModuleLogLevel.Debug => LogLevel.Debug,
+                ModuleLogLevel.Warning => LogLevel.Warning,
+                ModuleLogLevel.Error => LogLevel.Error,
+                _ => LogLevel.Information
+            }, error, "Module {Module}: {Message}", name, message);
+
         public void Announce(int priority, string text, string? speech = null) => computer.Raise(Math.Clamp(priority, 0, 2), "module", $"{name}: {text}", speech);
-        public void Report(ShipStateReading reading)
+
+        public void Report(ModuleReading reading)
         {
-            computer._shipState = reading with { Source = name };
-            // A measured reading pins the fight's HP estimate
-            if (reading.Shield is not null || reading.Armor is not null || reading.Hull is not null)
-                computer.FightAnchor(reading.Shield, reading.Armor, reading.Hull, $"measured ({name})");
+            switch (reading)
+            {
+                case ShipStateReading ship:
+                    computer._shipState = ship with { Source = name };
+                    // A measured reading pins the fight's HP estimate
+                    if (ship.Shield is not null || ship.Armor is not null || ship.Hull is not null)
+                        computer.FightAnchor(ship.Shield, ship.Armor, ship.Hull, $"measured ({name})");
+                    break;
+                // Kinds from a newer API minor than this app knows are ignored
+            }
+        }
+
+        public PilotContext Pilot => computer.PilotForModules();
+        public FightContext Fight => computer.FightForModules();
+    }
+
+    /// <summary>A module's own settings: a flat JSON object in its folder.</summary>
+    internal sealed class ModuleSettings(string path) : IModuleSettings
+    {
+        private readonly object _gate = new();
+        private Dictionary<string, string>? _values;
+
+        private Dictionary<string, string> Values()
+        {
+            if (_values is not null) return _values;
+            try
+            {
+                _values = File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) : null;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+            return _values ??= [];
+        }
+
+        public string? Get(string key)
+        {
+            lock (_gate) return Values().GetValueOrDefault(key);
+        }
+
+        public void Set(string key, string? value)
+        {
+            lock (_gate)
+            {
+                var values = Values();
+                if (value is null) values.Remove(key);
+                else values[key] = value;
+                var temp = path + ".tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(values, new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(temp, path, overwrite: true);
+            }
         }
     }
 }

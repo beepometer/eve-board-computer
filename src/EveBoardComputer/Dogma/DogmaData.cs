@@ -128,6 +128,7 @@ public sealed class DogmaService
     {
         _sde = sde;
         _logger = logger;
+        sde.Invalidated += Invalidate; // rebuilt from the new static data after an update
     }
 
     private string CachePath => Path.Combine(Path.GetDirectoryName(_sde.ZipPath)!, "sde-dogma.json.gz");

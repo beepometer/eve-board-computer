@@ -5,9 +5,9 @@ using System.Threading.Channels;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -28,27 +28,30 @@ public sealed partial class BoardComputer
     {
         await Task.Delay(TimeSpan.FromSeconds(20), stop);
         var first = true;
-        var round = 0;
+        _watchStarted = DateTime.UtcNow;
         while (!stop.IsCancellationRequested)
         {
             if (_config.Enabled && _config.Watchers && PickCharacter() is { } who)
             {
                 try
                 {
-                    await Watch(who, first, round, stop);
+                    await Watch(who, first, stop);
                     first = false; // only now is everything already there known as "seen"
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Watchers failed");
                 }
-                round++;
             }
             if (_config.Enabled)
                 await CheckEsiChangelogAsync(stop);
-            await Task.Delay(TimeSpan.FromMinutes(5), stop);
+            // Every 5 minutes in game (or with a client open), every 20 otherwise; logging in wakes it at once
+            await Cadence.WaitOrWake(_watchWake, Cadence.WatchRound(_online || _client.Running(DateTime.UtcNow)), stop);
         }
     }
+
+    private DateTime _watchStarted;
+    private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue, _contractsAt = DateTime.MinValue;
 
     private DateTime _changelogChecked = DateTime.MinValue;
 
@@ -94,13 +97,15 @@ public sealed partial class BoardComputer
         }
     }
 
-    private async Task Watch(StoredCharacter who, bool first, int round, CancellationToken stop)
+    private async Task Watch(StoredCharacter who, bool first, CancellationToken stop)
     {
-        // The flown ship's profile for the fight estimate (every 15 minutes)
-        await RefreshShipProfileAsync(stop);
+        var now = DateTime.UtcNow;
+        // The flown ship's profile for the fight estimate (every 15 minutes, only in game: the fit cannot change otherwise)
+        if (Cadence.ProfileWanted(_online))
+            await RefreshShipProfileAsync(stop);
 
-        // Long-term history: hourly snapshot + journal merge
-        if (_history.LastSnapshot(who.CharacterId) is not { } lastSnap || lastSnap < DateTime.UtcNow.AddMinutes(-55))
+        // Long-term history: hourly snapshot + journal merge in game, every 6 hours otherwise
+        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), now, _online))
             await HistoryStore.CaptureAsync(_history, _me, who, stop);
 
         string Name(long id) => _sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
@@ -130,8 +135,13 @@ public sealed partial class BoardComputer
                 Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
 
-        // Important notifications (every other round: ESI caches them 10 minutes and rate-limits this route tightly)
-        var notes = round % 2 == 0 ? await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [] : [];
+        // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
+        List<NotificationRow> notes = [];
+        if (Cadence.JobDue(_notificationsAt, now, Cadence.NotificationsEvery))
+        {
+            _notificationsAt = now;
+            notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [];
+        }
         foreach (var n in notes.OrderBy(n => n.Timestamp))
             if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
             {
@@ -140,9 +150,10 @@ public sealed partial class BoardComputer
                     Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.");
             }
 
-        // Market orders undercut (every third round ≈ 15 minutes)
-        if (round % 3 == 0)
+        // Market orders undercut (every 15 minutes)
+        if (Cadence.JobDue(_ordersAt, now, Cadence.OrdersEvery))
         {
+            _ordersAt = now;
             var orders = await _me.GetAsync<List<CharOrder>>(who, "orders", stop) ?? [];
             foreach (var g in orders.GroupBy(o => (o.RegionId, o.TypeId)).Take(15))
             {
@@ -161,9 +172,10 @@ public sealed partial class BoardComputer
             }
         }
 
-        // Planetary extractors expiring within 2 hours (every 6th round ≈ 30 minutes)
-        if (round % 6 == 0)
+        // Planetary extractors expiring within 2 hours (every 30 minutes)
+        if (Cadence.JobDue(_planetsAt, now, Cadence.PlanetsEvery))
         {
+            _planetsAt = now;
             foreach (var p in await _me.GetAsync<List<PlanetRow>>(who, "planets", stop) ?? [])
             {
                 var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
@@ -174,9 +186,12 @@ public sealed partial class BoardComputer
             }
         }
 
-        // Contract wishlist (every 6th round ≈ 30 minutes, when ESI refreshes public contracts; first 5 minutes after start)
-        if (round % 6 == 1)
+        // Contract wishlist (every 30 minutes, when ESI refreshes public contracts; the first one a round after start)
+        if (now - _watchStarted >= TimeSpan.FromMinutes(4) && Cadence.JobDue(_contractsAt, now, Cadence.ContractsEvery))
+        {
+            _contractsAt = now;
             await WatchContractsAsync(who, stop);
+        }
     }
 
     private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");

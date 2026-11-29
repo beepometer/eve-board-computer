@@ -35,6 +35,8 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly ContractService? _contracts;
     private readonly Dogma.DogmaService? _dogma;
     private readonly IHttpClientFactory? _httpFactory;
+    private readonly NpcCatalogStore _npcs;
+    private readonly DangerBaselineStore _dangerBaseline;
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
@@ -62,8 +64,11 @@ public sealed partial class BoardComputer : BackgroundService
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
         SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null,
-        IHostApplicationLifetime? lifetime = null)
+        IHostApplicationLifetime? lifetime = null, NpcCatalogStore? npcs = null, DangerBaselineStore? dangerBaseline = null)
     {
+        // Shared with the tools (one NPC catalog for the fight assistant and the mission planner)
+        _npcs = npcs ?? NpcCatalogStore.Shared;
+        _dangerBaseline = dangerBaseline ?? DangerBaselineStore.Shared;
         _dogma = dogma;
         _tables = tables;
         _contracts = contracts;
@@ -308,14 +313,14 @@ public sealed partial class BoardComputer : BackgroundService
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
 
-        // NPC stats for the fight assistant (built once per static-data version, then a quick load)
+        // NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update)
+        lock (_fight) _fight.Npcs = _npcs.Find;
         _ = Task.Run(() =>
         {
             try
             {
-                var catalog = NpcCatalog.Load(Path.Combine(DataPaths.Sde, "npc-catalog.json.gz"), _sdeService.ZipPath);
-                lock (_fight) _fight.Npcs = catalog.Find;
-                _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
+                if (_npcs.Catalog is { } catalog)
+                    _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or NullReferenceException)
             {
@@ -335,6 +340,17 @@ public sealed partial class BoardComputer : BackgroundService
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
                 {
                     _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
+                }
+            }, stop);
+
+        // A Piper voice downloaded from another revision crashes the pinned Piper: fetch the pinned one (background)
+        if (_config.VoiceEngine == "piper" && _config.PiperPath is null)
+            _ = Task.Run(async () =>
+            {
+                try { await _setup.RepairVoiceAsync(_config.PiperVoice, stop); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+                {
+                    _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
                 }
             }, stop);
 
@@ -495,13 +511,34 @@ public sealed partial class BoardComputer : BackgroundService
         return all.Count == 1 ? all[0] : all.FirstOrDefault();
     }
 
+    // Is an EVE client open on this PC: decides how quiet the engine can be (see Cadence)
+    private readonly EveClientProbe _client = new();
+    // Wakes the position loop for an online check now (a new game log: someone is logging in)
+    private readonly SemaphoreSlim _positionWake = new(0);
+    private volatile bool _onlineCheckNow;
+    // Wakes the watchers for a round now (the pilot just came online)
+    private readonly SemaphoreSlim _watchWake = new(0);
+
+    /// <summary>Someone is logging in (a new game log appeared): check ESI's online status now.</summary>
+    private void CheckOnlineSoon()
+    {
+        _onlineCheckNow = true;
+        _positionWake.Release();
+    }
+
     private async Task PositionLoop(CancellationToken stop)
     {
         var lastOnlineCheck = DateTime.MinValue;
         _sdeTried = DateTime.UtcNow;
         var failures = 0;
+        var clientWas = false;
         while (!stop.IsCancellationRequested)
         {
+            var client = _client.Running(DateTime.UtcNow);
+            // A client starting (or a new game log) means a login is near: check at once, not in 5 minutes
+            var appeared = (client && !clientWas) | _onlineCheckNow;
+            clientWas = client;
+            _onlineCheckNow = false;
             if (_sde is null && DateTime.UtcNow - _sdeTried > TimeSpan.FromMinutes(1))
             {
                 _sdeTried = DateTime.UtcNow;
@@ -514,16 +551,21 @@ public sealed partial class BoardComputer : BackgroundService
             if (_config.Enabled && _sde is not null && PickCharacter() is { } who)
             {
                 _who = who;
+                var checkedOnline = false;
                 try
                 {
-                    if (DateTime.UtcNow - lastOnlineCheck > TimeSpan.FromSeconds(60))
+                    if (Cadence.OnlineCheckDue(lastOnlineCheck, DateTime.UtcNow, _online, client, appeared))
                     {
                         failures = 0;
                         var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
-                        if (online && !_online)
+                        var cameOnline = online && !_online;
+                        if (cameOnline)
                             Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.");
                         _online = online;
                         lastOnlineCheck = DateTime.UtcNow;
+                        checkedOnline = true;
+                        if (cameOnline)
+                            _watchWake.Release(); // watchers back to the in-game pace now, with the ship profile
                     }
                     if (_online)
                     {
@@ -539,7 +581,7 @@ public sealed partial class BoardComputer : BackgroundService
                                 await ReportSystem(stop);
                         }
                     }
-                    else if (_systemId == 0)
+                    else if (_systemId == 0 && checkedOnline)
                     {
                         // Offline: ESI still knows where the pilot logged off, so the threat picture
                         // around their undock system is ready before they log in (tracked silently)
@@ -559,9 +601,7 @@ public sealed partial class BoardComputer : BackgroundService
                     lastOnlineCheck = DateTime.UtcNow;
                 }
             }
-            var pause = TimeSpan.FromSeconds(_online ? 10 : 30);
-            if (failures > 0) pause = TimeSpan.FromSeconds(Math.Min(300, pause.TotalSeconds * Math.Pow(2, Math.Min(failures, 5))));
-            await Task.Delay(pause, stop);
+            await Cadence.WaitOrWake(_positionWake, Cadence.PositionPause(_online, failures), stop);
         }
     }
 
@@ -612,7 +652,7 @@ public sealed partial class BoardComputer : BackgroundService
             speech = $"{sys.Name}. {band}{(sys.Security < 0.45 ? $", {sec:0.0}" : "")}.";
         }
         // Against this system's usual level for this hour (CCP's monthly kill dump)
-        if (DangerBaseline.Load() is { } baseline && esi is not null
+        if (_dangerBaseline.Current is { } baseline && esi is not null
             && baseline.Compare(_systemId, esi.ShipKills, DateTime.UtcNow.Hour) is { } unusual)
         {
             text += $" That is {unusual} ({baseline.Month} baseline).";

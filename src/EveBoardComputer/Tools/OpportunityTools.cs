@@ -11,7 +11,7 @@ namespace EveBoardComputer.Tools;
 /// (objectives with ISK/LP/standing per contribution) and the player Freelance Jobs board,
 /// ranked for a solo pilot. Both are public ESI feeds added in 2025-2026.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class OpportunityTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

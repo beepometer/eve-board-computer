@@ -1,15 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- net10.0 is enough; use net10.0-windows only if the module needs Windows APIs -->
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Example</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Compile against the app; at runtime the app's own copy is used, so it is not copied out -->
-    <ProjectReference Include="..\..\..\src\EveBoardComputer\EveBoardComputer.csproj" Private="false" ExcludeAssets="runtime" />
+    <!--
+      Compile against the module API only (never the app itself: the loader refuses such modules).
+      At runtime the app shares its own copy, so it is not copied out.
+    -->
+    <ProjectReference Include="..\..\..\src\EveBoardComputer.Modules.Abstractions\EveBoardComputer.Modules.Abstractions.csproj" Private="false" ExcludeAssets="runtime" />
   </ItemGroup>
 
 </Project>

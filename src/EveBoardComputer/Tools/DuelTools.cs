@@ -13,7 +13,7 @@ namespace EveBoardComputer.Tools;
 /// current ship, both ways: time to kill each other with the other's damage mix, tackle, neuts,
 /// speed. Paper numbers: range, tracking, heat and piloting decide the rest.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class DuelTools
 {
     [McpServerTool(Name = "eve_duel"), Description("Can I win a fight against this player? Takes a pilot name and the hull they fly (from Local, d-scan or the combat log). Their likely fits come from their own lost ships of that hull on zKillboard (else from recent losses of the hull by anyone); each runs through the fitting engine against your current ship, both ways: time to kill each other with each side's real damage mix and repairs, tackle (scram/point/web), neuts, speed. Gives a verdict per fit and overall. Paper numbers: range, tracking, overheating and piloting decide the rest.")]

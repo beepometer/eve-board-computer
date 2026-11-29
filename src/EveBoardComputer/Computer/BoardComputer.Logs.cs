@@ -30,27 +30,45 @@ public sealed partial class BoardComputer
 
     private async Task ChatLoop(CancellationToken stop)
     {
+        using var follower = new LogFollower(Path.Combine(_logs.Root, "Chatlogs"));
+        var added = new List<LogFollower.Tracked>();
+        var dropped = new List<string>();
         while (!stop.IsCancellationRequested)
         {
-            await Task.Delay(TimeSpan.FromSeconds(1.5), stop);
-            if (!_config.Enabled || !_config.ChatIntel || _sde is null || !_logs.Exists)
+            var client = _client.Running(DateTime.UtcNow);
+            await Task.Delay(client ? TimeSpan.FromSeconds(1.5) : Cadence.PausedLogPoll, stop);
+            // No client: nobody writes chat logs, so nothing to read (resumes within seconds of a start)
+            if (!client || !_config.Enabled || !_config.ChatIntel || _sde is null)
                 continue;
-            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Chatlogs"));
-            if (!dir.Exists)
-                continue;
-            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
+            var now = DateTime.UtcNow;
+            added.Clear(); dropped.Clear();
+            var files = follower.Poll(now, added, dropped);
+            foreach (var path in dropped) _tails.TryRemove(path, out _);
+            foreach (var t in added)
             {
-                if (!_tails.TryGetValue(file.FullName, out var tail))
+                if (_tails.ContainsKey(t.File.FullName)) continue;
+                var info = _logs.Describe(t.File, LogKind.Chat);
+                // Start at the end: only new messages matter (a channel joined just now: from its start)
+                _tails[t.File.FullName] = new Tail { Offset = t.FromStart ? 0 : t.File.Length, Channel = info.Channel, Listener = info.Listener };
+            }
+            var channels = _config.IntelChannels;
+            foreach (var t in files)
+            {
+                if (!_tails.TryGetValue(t.File.FullName, out var tail))
+                    continue;
+                if (tail.Channel is null)
                 {
-                    var info = _logs.Describe(file, LogKind.Chat);
-                    // Start at the end: only new messages matter
-                    _tails[file.FullName] = tail = new Tail { Offset = file.Length, Channel = info.Channel, Listener = info.Listener };
-                    continue;
+                    // Seen the moment it was created, before EVE wrote the header: read it once it has grown
+                    t.File.Refresh();
+                    if (!LogFollower.Grew(t, now)) continue;
+                    var info = _logs.Describe(t.File, LogKind.Chat);
+                    (tail.Channel, tail.Listener) = (info.Channel, info.Listener);
                 }
-                if (tail.Channel is null || !_config.IntelChannels.Any(c => tail.Channel.Contains(c, StringComparison.OrdinalIgnoreCase)))
+                if (tail.Channel is null || !channels.Any(c => tail.Channel.Contains(c, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                foreach (var line in ReadNew(file, tail, Encoding.Unicode))
+                foreach (var line in ReadNew(t.File, tail, Encoding.Unicode))
                     HandleIntel(tail.Channel, line);
+                LogFollower.Grew(t, now);
             }
         }
     }
@@ -59,6 +77,8 @@ public sealed partial class BoardComputer
     private static IEnumerable<string> ReadNew(FileInfo file, Tail tail, Encoding encoding)
     {
         file.Refresh();
+        if (!file.Exists)
+            return []; // deleted since the last folder listing; the next listing drops it
         if (file.Length < tail.Offset)
             tail.Offset = 0; // file was replaced
         if (file.Length == tail.Offset)
@@ -146,37 +166,17 @@ public sealed partial class BoardComputer
 
     private async Task GamelogLoop(CancellationToken stop)
     {
+        using var follower = new LogFollower(Path.Combine(_logs.Root, "Gamelogs"));
+        var added = new List<LogFollower.Tracked>();
+        var dropped = new List<string>();
         while (!stop.IsCancellationRequested)
         {
-            // Four reads a second during a fight (log line → spoken call well under a second), else one
-            await Task.Delay(_fight.Active(DateTime.UtcNow) ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(1), stop);
-            if (!_config.Enabled || !_logs.Exists)
-                continue;
-            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Gamelogs"));
-            if (!dir.Exists)
-                continue;
-            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
-            {
-                if (!_tails.TryGetValue(file.FullName, out var tail))
-                {
-                    _tails[file.FullName] = new Tail { Offset = file.Length };
-                    continue;
-                }
-                var characterId = CharacterOf(file.Name);
-                var followed = _who is null || characterId is null || characterId == _who.CharacterId;
-                // Combat lines first, for the whole batch: a jump or undock in the same batch must
-                // never delay a scram warning behind network calls
-                var events = new List<PilotSession.Event>();
-                foreach (var raw in ReadNew(file, tail, Encoding.UTF8))
-                {
-                    if (_config.CombatAlerts && followed)
-                        HandleCombat(EveLogService.StripTags(raw));
-                    if (characterId is not null)
-                        events.AddRange(SessionOf(characterId.Value).Feed(raw));
-                }
-                if (characterId is { } id && events.Count > 0)
-                    await HandleSessionEvents(id, events, stop);
-            }
+            // Four reads a second during a fight (log line → spoken call well under a second), else one;
+            // without a client nothing is written: only idle sessions are ended, every few seconds
+            var client = _client.Running(DateTime.UtcNow);
+            await Task.Delay(Cadence.LogPoll(_fight.Active(DateTime.UtcNow), client), stop);
+            if (_config.Enabled && client)
+                await ReadGamelogs(follower, added, dropped, stop);
             List<(long, List<PilotSession.Event>)> idle;
             lock (_sessions)
                 idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(DateTime.UtcNow))).ToList();
@@ -185,6 +185,45 @@ public sealed partial class BoardComputer
             if (Session is { } current && current.InCombat(DateTime.UtcNow))
                 _lastCombat = current.LastCombat > _lastCombat ? current.LastCombat : _lastCombat;
         }
+    }
+
+    private async Task ReadGamelogs(LogFollower follower, List<LogFollower.Tracked> added, List<string> dropped, CancellationToken stop)
+    {
+        var now = DateTime.UtcNow;
+        added.Clear(); dropped.Clear();
+        var files = follower.Poll(now, added, dropped);
+        foreach (var path in dropped) _tails.TryRemove(path, out _);
+        foreach (var t in added)
+        {
+            if (_tails.ContainsKey(t.File.FullName)) continue;
+            // Start at the end; a log created since the last look (a login) from its start
+            _tails[t.File.FullName] = new Tail { Offset = t.FromStart ? 0 : t.File.Length };
+            if (t.FromStart) CheckOnlineSoon();
+        }
+        foreach (var t in files)
+        {
+            if (!_tails.TryGetValue(t.File.FullName, out var tail))
+                continue;
+            var file = t.File;
+            var characterId = CharacterOf(file.Name);
+            var followed = _who is null || characterId is null || characterId == _who.CharacterId;
+            // Combat lines first, for the whole batch: a jump or undock in the same batch must
+            // never delay a scram warning behind network calls
+            var events = new List<PilotSession.Event>();
+            foreach (var raw in ReadNew(file, tail, Encoding.UTF8))
+            {
+                if (_config.CombatAlerts && followed)
+                    HandleCombat(EveLogService.StripTags(raw));
+                if (characterId is not null)
+                    events.AddRange(SessionOf(characterId.Value).Feed(raw));
+            }
+            LogFollower.Grew(t, now);
+            if (characterId is { } id && events.Count > 0)
+                await HandleSessionEvents(id, events, stop);
+        }
+        // Advice held back by the throttle (kill order, capacitor) is due now even without a new line
+        if (_config.CombatAlerts)
+            TickFight();
     }
 
     private PilotSession SessionOf(long characterId)
@@ -321,6 +360,20 @@ public sealed partial class BoardComputer
         List<FightState.Call> calls;
         lock (_fight)
             calls = _fight.Feed(line, DateTime.UtcNow);
+        RaiseFightCalls(calls);
+    }
+
+    /// <summary>Advice the throttle held back (see <see cref="FightState.Tick"/>).</summary>
+    private void TickFight()
+    {
+        List<FightState.Call> calls;
+        lock (_fight)
+            calls = _fight.Tick(DateTime.UtcNow);
+        RaiseFightCalls(calls);
+    }
+
+    private void RaiseFightCalls(List<FightState.Call> calls)
+    {
         foreach (var c in calls)
             Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30));
     }
@@ -343,6 +396,28 @@ public sealed partial class BoardComputer
     {
         lock (_fight) return _fight.Snapshot(DateTime.UtcNow);
     }
+
+    private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
+    private readonly object _sharedFightLock = new();
+    private (DateTime At, string? Json) _sharedFight;
+
+    /// <summary>
+    /// The fight snapshot as JSON, built at most about once a second and shared by every live web
+    /// stream (each phone or browser tab used to build and serialize its own).
+    /// </summary>
+    public string SharedFightJson()
+    {
+        var now = DateTime.UtcNow;
+        lock (_sharedFightLock)
+        {
+            if (_sharedFight.Json is null || FightSnapshotStale(_sharedFight.At, now))
+                _sharedFight = (now, JsonSerializer.Serialize(FightSnapshot(), SnapshotJson));
+            return _sharedFight.Json;
+        }
+    }
+
+    /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
+    internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => now - builtAt >= TimeSpan.FromMilliseconds(900) || now < builtAt;
 
     private DateTime _profileAt = DateTime.MinValue;
 

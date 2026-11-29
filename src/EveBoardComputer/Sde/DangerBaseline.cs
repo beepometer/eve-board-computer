@@ -20,7 +20,7 @@ public sealed class DangerBaseline
     /// <summary>System → ship losses per UTC hour of day (24 values) over the month.</summary>
     public Dictionary<long, int[]> Systems { get; init; } = [];
 
-    public static string FilePath => Path.Combine(DataPaths.Root, "danger-baseline.json");
+    public static string FilePath => DataPaths.Current.DangerBaseline;
 
     /// <summary>Expected ship losses in this system during one hour starting at <paramref name="hourUtc"/>.</summary>
     public double Expected(long systemId, int hourUtc)
@@ -51,26 +51,14 @@ public sealed class DangerBaseline
         return (quiet, busy);
     }
 
-    private static DangerBaseline? _cached;
-    private static DateTime _stamp;
-    private static readonly object Gate = new();
+    /// <summary>The baseline in the process-wide data folder (compatibility: new code takes <see cref="DangerBaselineStore"/>).</summary>
+    public static DangerBaseline? Load() => DangerBaselineStore.Shared.Current;
 
-    public static DangerBaseline? Load()
+    /// <summary>Read a saved baseline; null when missing or unreadable.</summary>
+    public static DangerBaseline? Read(string path)
     {
-        var path = FilePath;
-        if (!File.Exists(path)) return null;
-        var stamp = File.GetLastWriteTimeUtc(path);
-        lock (Gate)
-        {
-            if (_cached is not null && _stamp == stamp) return _cached;
-            try
-            {
-                _cached = JsonSerializer.Deserialize<DangerBaseline>(File.ReadAllBytes(path));
-                _stamp = stamp;
-            }
-            catch (JsonException) { _cached = null; }
-            return _cached;
-        }
+        try { return File.Exists(path) ? JsonSerializer.Deserialize<DangerBaseline>(File.ReadAllBytes(path)) : null; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Build from a MER zip (streams the kill dump; nothing large is kept in memory).</summary>
@@ -104,11 +92,53 @@ public sealed class DangerBaseline
         return new DangerBaseline { Month = month, Days = Math.Max(days.Count, 1), Systems = systems };
     }
 
-    public void Save()
+    public void Save() => SaveTo(FilePath);
+
+    public void SaveTo(string path)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var tmp = FilePath + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
         File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(this));
-        File.Move(tmp, FilePath, overwrite: true);
+        File.Move(tmp, path, overwrite: true);
     }
+}
+
+/// <summary>The danger baseline on disk, reloaded when the file is replaced (or after a refresh in this process).</summary>
+public sealed class DangerBaselineStore : IStaticDataCache
+{
+    private static DangerBaselineStore? _shared;
+    private readonly StampedCache<DangerBaseline> _cache;
+
+    public DangerBaselineStore(DataPathOptions paths)
+    {
+        Paths = paths;
+        _cache = new StampedCache<DangerBaseline>(() => FileStamp.Of(FilePath), () => DangerBaseline.Read(FilePath));
+    }
+
+    /// <summary>The instance registered for <see cref="DataPaths.Current"/> (for code without DI).</summary>
+    public static DangerBaselineStore Shared
+    {
+        get
+        {
+            var s = _shared;
+            if (s is null || !ReferenceEquals(s.Paths, DataPaths.Current)) _shared = s = new DangerBaselineStore(DataPaths.Current);
+            return s;
+        }
+        internal set => _shared = value;
+    }
+
+    public DataPathOptions Paths { get; }
+    public string FilePath => Paths.DangerBaseline;
+    public StaticDataKind Kind => StaticDataKind.DangerBaseline;
+
+    /// <summary>The current baseline, or null before the first refresh.</summary>
+    public DangerBaseline? Current => _cache.Get();
+
+    public void Save(DangerBaseline baseline)
+    {
+        baseline.SaveTo(FilePath);
+        Reset();
+    }
+
+    public void Reset() => _cache.Reset();
 }

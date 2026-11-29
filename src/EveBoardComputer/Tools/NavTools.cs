@@ -6,7 +6,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Navigation intel: wormhole classes and statics, multi-stop route optimization, hottest systems nearby.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class NavTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
@@ -29,30 +29,10 @@ public static class NavTools
 
     private static string Mass(double kg) => kg >= 1e9 ? $"{kg / 1e9:0.##} bn kg" : $"{kg / 1e6:0.#} M kg";
 
-    private static Dictionary<long, List<long>>? _statics;
-
-    /// <summary>Pathfinder's MIT-licensed export (system → static wormhole types), see <see cref="DataPaths.Wormholes"/>.</summary>
-    private static Dictionary<long, List<long>> Statics(SdeService sdeService)
-    {
-        if (_statics is not null) return _statics;
-        var path = Path.Combine(DataPaths.Wormholes, "system_static.csv");
-        var map = new Dictionary<long, List<long>>();
-        if (!File.Exists(path)) return map;
-        foreach (var line in File.ReadLines(path).Skip(1))
-        {
-            var p = line.Split(';');
-            if (p.Length >= 3 && long.TryParse(p[1], out var sys) && long.TryParse(p[2], out var type))
-            {
-                if (!map.TryGetValue(sys, out var l)) map[sys] = l = [];
-                l.Add(type);
-            }
-        }
-        return _statics = map;
-    }
-
     [McpServerTool(Name = "eve_wormhole"), Description("Wormhole intel from CCP's static data and Pathfinder's statics table: for a J-space system name (e.g. 'J123450', 'Thera') its class and static connections (destination class, lifetime, total and per-jump mass); or for a wormhole code (e.g. 'H296', 'K162') where it leads and its mass/lifetime limits.")]
     public static Task<string> Wormhole(
         SdeService sdeService,
+        WormholeStore wormholes,
         [Description("J-space system name or wormhole code")] string query,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -75,7 +55,7 @@ public static class NavTools
                 return new { wormhole = Hole(hole), note = q.Equals("K162", StringComparison.OrdinalIgnoreCase) ? "K162 is the exit side of a wormhole opened from elsewhere; its real class is unknown until scanned from the other side." : null };
 
             // WormholeSystems' table (MIT): class, effect and statics of every J-space system
-            var wh = WormholeData.Load();
+            var wh = wormholes.Data;
             if (wh is not null && wh.Holes.TryGetValue(q, out var info) && hole is null)
                 return new { wormhole = WsHole(wh, info) };
             if (wh is not null && wh.SystemsByName.TryGetValue(q, out var js))
@@ -98,7 +78,7 @@ public static class NavTools
             var sys = sde.Systems[systemId];
             var wclass = sde.ConstellationWormholeClass.TryGetValue(sys.ConstellationId, out var cc) ? cc
                 : sde.RegionWormholeClass.GetValueOrDefault(sys.RegionId);
-            var statics = Statics(sdeService).GetValueOrDefault(systemId) ?? [];
+            var statics = wormholes.Statics.GetValueOrDefault(systemId) ?? [];
             return new
             {
                 system = sys.Name,
@@ -125,11 +105,12 @@ public static class NavTools
 
     [McpServerTool(Name = "eve_signature"), Description("What a cosmic signature or site is, from WormholeSystems' table of about a thousand site types (MIT): pass a site name or part of it as shown in the probe scanner (e.g. 'Forgotten Perimeter', 'Unsecured Frontier', 'Ordinary Perimeter Deposit', 'Sansha Hideaway'), or a pasted probe-scanner list. Returns the category (combat/data/relic/gas/ore/wormhole/FW/Homefront), where it spawns (security band or wormhole class), and wormhole destination for wormhole signatures.")]
     public static Task<string> Signature(
+        WormholeStore wormholes,
         [Description("Site name (or part), or a probe scanner paste")] string query,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
-            var wh = WormholeData.Load() ?? throw new InvalidOperationException("Signature data is not downloaded yet (Data → Update static data in the window).");
+            var wh = wormholes.Data ?? throw new InvalidOperationException("Signature data is not downloaded yet (Data → Update static data in the window).");
             // A probe-scanner paste is tab-separated: ID, group, category, name, signal %, distance
             var lines = query.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var names = lines.Length > 1 || query.Contains('\t')
@@ -163,12 +144,13 @@ public static class NavTools
     public static Task<string> Danger(
         SdeService sdeService,
         UniverseService universe,
+        DangerBaselineStore dangerBaseline,
         [Description("Comma-separated system names")] string systems,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            var baseline = DangerBaseline.Load();
+            var baseline = dangerBaseline.Current;
             var live = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
             var hour = DateTime.UtcNow.Hour;
             var names = systems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();

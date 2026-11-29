@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
@@ -12,8 +11,6 @@ namespace EveBoardComputer.Services;
 /// </summary>
 public static class ContractFinder
 {
-    private static readonly ConcurrentDictionary<long, (long System, string Name)?> Structures = new();
-
     public sealed record Options(string? Want, int Jumps, string Hubs, double MinDiscount, double MinProfit, double? MaxPrice,
         bool IncludeLowsec, string PriceHub, int Top, TimeSpan Budget);
 
@@ -79,7 +76,7 @@ public static class ContractFinder
             string location;
             if (sde.StationSystem.TryGetValue(c.StartLocationId, out system))
                 location = (await universe.GetStationAsync(c.StartLocationId, ct))?.Name ?? sde.Systems.GetValueOrDefault(system)?.Name ?? "?";
-            else if (await StructureAsync(me, who, c.StartLocationId, ct) is { } st)
+            else if (await StructureAsync(contracts.Structures, me, who, c.StartLocationId, ct) is { } st)
                 (system, location) = (st.System, st.Name);
             else
                 continue; // a structure we cannot see into (no docking access): skip rather than guess
@@ -100,9 +97,9 @@ public static class ContractFinder
         return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals);
     }
 
-    private static async Task<(long System, string Name)?> StructureAsync(CharacterDataService me, Auth.StoredCharacter? who, long id, CancellationToken ct)
+    private static async Task<(long System, string Name)?> StructureAsync(StructureNameCache structures, CharacterDataService me, Auth.StoredCharacter? who, long id, CancellationToken ct)
     {
-        if (Structures.TryGetValue(id, out var known)) return known;
+        if (structures.TryGet(id, out var known)) return known;
         (long, string)? result = null;
         if (who is not null)
             try
@@ -112,7 +109,8 @@ public static class ContractFinder
                     result = (page.Data.GetProperty("solar_system_id").GetInt64(), page.Data.GetProperty("name").GetString() ?? "structure");
             }
             catch (Esi.EsiApiException) { /* no access */ }
-        Structures[id] = result;
+        // Not logged in says nothing about the structure: ask again once a pilot is
+        if (who is not null) structures.Set(id, result);
         return result;
     }
 

@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Personal analytics ESI offers but nothing summarised yet: blueprint library and market order outcomes.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class MeAnalyticsTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

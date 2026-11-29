@@ -12,7 +12,7 @@ namespace EveBoardComputer.Tools;
 /// tool summarizes and names things so the model gets decisions-ready facts,
 /// not raw ID dumps. `character` is optional when one character is logged in.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class MeTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

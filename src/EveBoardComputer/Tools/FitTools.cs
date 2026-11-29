@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Fit simulation: DPS, tank, capacitor, speed and targeting from the SDE's dogma data.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class FitTools
 {
     [McpServerTool(Name = "eve_fit_stats"), Description("Simulate a fit like Pyfa: DPS/volley by weapon and damage type (turrets, missiles, drones) with ranges, EHP and resists per layer (optionally against an enemy's damage profile), active/passive repair, capacitor stability, speed with prop module, align time and the warp tick, signature, lock range, plus CPU/powergrid/calibration and slot use. Fit: EFT text, or 'current' for the ship the character is flying. Skills: 'mine' (active levels), 'trained' (what Omega gives), or 'all5'. Optionally: overheat, a wormhole/system environment, boosters; Reactive Armor Hardeners adapt to the enemy. Optionally compare with a second EFT.")]

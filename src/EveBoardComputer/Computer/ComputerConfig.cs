@@ -1,6 +1,5 @@
 namespace EveBoardComputer.Computer;
 
-/// <summary>Board computer settings, saved to computer.json in the data folder.</summary>
 /// <summary>How one alert type behaves (see <see cref="ComputerConfig.Events"/>).</summary>
 public sealed class EventRule
 {
@@ -54,6 +53,10 @@ public sealed class EventRule
     };
 }
 
+/// <summary>
+/// Board computer settings, saved to computer.json in the data folder; the secrets and module approvals
+/// (<see cref="SettingsStore.PrivateKeys"/>) to computer-private.json next to it.
+/// </summary>
 public sealed class ComputerConfig
 {
     /// <summary>Alert type (kill, intel, combat, system, skills, industry, notification, market, planets, status) → rule.</summary>
@@ -69,11 +72,11 @@ public sealed class ComputerConfig
     public bool DuckEve { get; set; } = true;
     /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
     public double DuckLevel { get; set; } = 0.35;
-    /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https).</summary>
+    /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https). Saved in computer-private.json.</summary>
     public string? PushUrl { get; set; }
     /// <summary>Push only after this many idle minutes at the PC (0 = always).</summary>
     public int PushIdleMinutes { get; set; } = 5;
-    /// <summary>Philips Hue bridge address and the app key from pairing; lights flash on urgent alerts.</summary>
+    /// <summary>Philips Hue bridge address and the app key from pairing; lights flash on urgent alerts. Saved in computer-private.json.</summary>
     public string? HueBridge { get; set; }
     public string? HueKey { get; set; }
     public string HueGroup { get; set; } = "0";
@@ -99,7 +102,7 @@ public sealed class ComputerConfig
     public int SpeakPriority { get; set; } = 1;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
-    /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded).</summary>
+    /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded). Saved in computer-private.json.</summary>
     public Dictionary<string, string> ApprovedModules { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; needs the pairing code).</summary>

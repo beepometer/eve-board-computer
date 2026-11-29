@@ -24,30 +24,15 @@ public sealed class WormholeData
 
     public static readonly string[] Files = ["wormhole_systems.json", "wormholes.json", "wormhole_effects.json", "signatures.json"];
 
-    private static WormholeData? _cached;
-    private static DateTime _stamp;
-    private static readonly object Gate = new();
-
-    /// <summary>The data on disk (reloaded when updated), or null when not downloaded yet.</summary>
+    /// <summary>
+    /// The data on disk, or null when not downloaded yet. Without a folder: the process-wide data folder's,
+    /// cached (compatibility: new code takes <see cref="WormholeStore"/>); with one, read afresh.
+    /// </summary>
     public static WormholeData? Load(string? folder = null)
     {
-        folder ??= DataPaths.Wormholes;
-        var main = Path.Combine(folder, "wormhole_systems.json");
-        if (!Files.All(f => File.Exists(Path.Combine(folder, f))))
-            return null;
-        var stamp = File.GetLastWriteTimeUtc(main);
-        lock (Gate)
-        {
-            if (_cached is not null && stamp == _stamp && folder == DataPaths.Wormholes)
-                return _cached;
-            var data = Parse(folder);
-            if (folder == DataPaths.Wormholes)
-            {
-                _cached = data;
-                _stamp = stamp;
-            }
-            return data;
-        }
+        if (folder is null || folder == WormholeStore.Shared.Folder)
+            return WormholeStore.Shared.Data;
+        return Files.All(f => File.Exists(Path.Combine(folder, f))) ? Parse(folder) : null;
     }
 
     private static JsonElement Read(string folder, string file)
@@ -112,5 +97,71 @@ public sealed class WormholeData
         if (effect is null || !Effects.TryGetValue(effect, out var kinds)) return null;
         var index = Math.Clamp(wormholeClass, 1, 6) - 1;
         return kinds.ToDictionary(k => k.Key, k => k.Value.ToDictionary(a => a.Key, a => a.Value.Count > index ? a.Value[index] : a.Value.LastOrDefault() ?? ""));
+    }
+
+    /// <summary>Pathfinder's export (MIT): system → static wormhole type IDs.</summary>
+    internal static Dictionary<long, List<long>> ParseStatics(string csvPath)
+    {
+        var map = new Dictionary<long, List<long>>();
+        foreach (var line in File.ReadLines(csvPath).Skip(1))
+        {
+            var p = line.Split(';');
+            if (p.Length >= 3 && long.TryParse(p[1], out var sys) && long.TryParse(p[2], out var type))
+            {
+                if (!map.TryGetValue(sys, out var l)) map[sys] = l = [];
+                l.Add(type);
+            }
+        }
+        return map;
+    }
+}
+
+/// <summary>The wormhole tables in the data folder, reloaded when a file is replaced (or after an update in this process).</summary>
+public sealed class WormholeStore : IStaticDataCache
+{
+    private static WormholeStore? _shared;
+    private static readonly IReadOnlyDictionary<long, List<long>> NoStatics = new Dictionary<long, List<long>>();
+    private readonly StampedCache<WormholeData> _data;
+    private readonly StampedCache<Dictionary<long, List<long>>> _statics;
+
+    public WormholeStore(DataPathOptions paths) : this(paths.Wormholes) => Paths = paths;
+
+    /// <param name="folder">Folder holding the downloaded tables.</param>
+    internal WormholeStore(string folder)
+    {
+        Folder = folder;
+        Paths = DataPaths.Current;
+        var files = WormholeData.Files.Select(f => Path.Combine(folder, f)).ToArray();
+        _data = new StampedCache<WormholeData>(() => FileStamp.Of(files), () => WormholeData.Parse(folder));
+        var csv = Path.Combine(folder, "system_static.csv");
+        _statics = new StampedCache<Dictionary<long, List<long>>>(() => FileStamp.Of(csv), () => WormholeData.ParseStatics(csv));
+    }
+
+    /// <summary>The instance registered for <see cref="DataPaths.Current"/> (for code without DI).</summary>
+    public static WormholeStore Shared
+    {
+        get
+        {
+            var s = _shared;
+            if (s is null || !ReferenceEquals(s.Paths, DataPaths.Current)) _shared = s = new WormholeStore(DataPaths.Current);
+            return s;
+        }
+        internal set => _shared = value;
+    }
+
+    public DataPathOptions Paths { get; }
+    public string Folder { get; }
+    public StaticDataKind Kind => StaticDataKind.Wormholes;
+
+    /// <summary>WormholeSystems' tables, or null when not downloaded yet.</summary>
+    public WormholeData? Data => _data.Get();
+
+    /// <summary>Pathfinder's system → static wormhole types (empty when not downloaded yet).</summary>
+    public IReadOnlyDictionary<long, List<long>> Statics => _statics.Get() ?? NoStatics;
+
+    public void Reset()
+    {
+        _data.Reset();
+        _statics.Reset();
     }
 }
