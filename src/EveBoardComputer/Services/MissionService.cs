@@ -22,8 +22,8 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     /// <summary>Plan the mission and arm the engine's fight with it (when an engine is reachable).</summary>
     public async Task<Result> ArmAsync(string name, int level, string? faction, string? character, CancellationToken ct)
     {
-        var plan = await MissionTools.FetchAsync(httpFactory, name, level, faction, ct);
         var who = me.ResolveCharacter(character);
+        var plan = await MissionTools.FetchAsync(httpFactory, name, level, faction, ct);
         var analysis = await MissionTools.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService(typeof(Sde.NpcCatalogStore)) as Sde.NpcCatalogStore);
         var (armed, problem) = await TryArmAsync(plan.Title, Waves(plan), ct, who.CharacterId);
         return new Result(plan, analysis, armed, problem);
@@ -41,11 +41,12 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
             w.Rows.FirstOrDefault(r => r.Trigger is not null) is { } trig ? string.Join("|", MissionTools.Variants(trig.Name)) : null,
             string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
         {
-            Counts = w.Rows.SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, r.Expected)))
-                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Expected), StringComparer.OrdinalIgnoreCase)
+            Counts = w.Rows.Where(r => r.Expected.HasValue)
+                .SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
+                .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
         }).ToList();
 
-    private async Task<(bool? Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
+    internal async Task<(bool? Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
     {
         if (services.GetService<IBoardComputerView>() is not { } view)
             return (false, "no board computer in this process");

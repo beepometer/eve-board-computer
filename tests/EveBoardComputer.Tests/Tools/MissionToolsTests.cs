@@ -1,4 +1,6 @@
+using System.Text.Json;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 
@@ -43,6 +45,28 @@ public sealed class MissionToolsTests
     }
 
     [Theory]
+    [InlineData("?", "Known NPC", true)]
+    [InlineData("2", "Missing NPC", true)]
+    [InlineData("2", "Known NPC/Missing", true)]
+    [InlineData("2", "Known NPC", false)]
+    public void MissionSafety_RequiresResolvedCountsAndStats(string count, string name, bool partial)
+    {
+        var plan = MissionTools.Parse("Test", $"{{{{NPCTableHead|Wave}}}}\n{{{{NPCTableRow|Frigate|{count}|{name}}}}}");
+        var known = new NpcInfo(1, "Known NPC", "Frigate", [5, 0, 0, 0], 0, 0, 0, 0,
+            [10, 10, 10], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]], false, false, false, false, 0);
+        var catalog = new NpcCatalog { ByName = { [known.Name] = known } };
+
+        var result = JsonSerializer.SerializeToElement(MissionTools.AssessWaves(plan, catalog, [1, 0, 0, 0],
+            100, 50, 100, [1, 0, 0, 0]), CompactJson.Options);
+        var wave = result.GetProperty("waves")[0];
+        Assert.Equal(partial, wave.GetProperty("partial").GetBoolean());
+        Assert.Equal(!partial, wave.TryGetProperty("verdict", out var verdict));
+        Assert.Equal(!partial, result.TryGetProperty("most_likely_trouble", out _));
+        if (!partial) Assert.Equal("your repairs hold", verdict.GetString());
+        Assert.Single(wave.GetProperty("npcs").EnumerateArray());
+    }
+
+    [Theory]
     [InlineData("4", 4, null)]
     [InlineData("2-3", 2, 3)]
     [InlineData("3 - 4", 3, 4)]
@@ -72,10 +96,12 @@ public sealed class MissionToolsTests
             |}
             """);
         var rows = plan.Waves[0].Rows;
-        Assert.Equal(2, rows.Count); // "?" is not a count
-        Assert.Equal((2, 3, 2.5, "2–3"), (rows[0].Count, rows[0].Max, rows[0].Expected, rows[0].CountText));
+        Assert.Equal(3, rows.Count);
+        Assert.Null(rows[2].Expected);
+        Assert.Equal(((int?)2, (int?)3, (double?)2.5, "2–3"), (rows[0].Count, rows[0].Max, rows[0].Expected, rows[0].CountText));
         var wave = Assert.Single(EveBoardComputer.Services.MissionService.Waves(plan));
-        Assert.Equal("2–3 Gistii Hunter/Ambusher, 1 Gistum Breaker", wave.Summary);
+        Assert.Equal("2–3 Gistii Hunter/Ambusher, 1 Gistum Breaker, ? Gistii Rogue", wave.Summary);
+        Assert.DoesNotContain("Gistii Rogue", wave.Counts!.Keys);
         // Each name the row can be gets the row's expected count
         Assert.Equal(2.5, wave.Counts!["Gistii Ambusher"]);
         Assert.Equal(2.5, wave.Counts["gistii hunter"]);

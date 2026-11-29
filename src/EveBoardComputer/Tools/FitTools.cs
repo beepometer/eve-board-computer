@@ -31,17 +31,26 @@ public static class FitTools
             var request = new FitAnalysisRequest(fit, skills, ParseProfile(enemy), compareWith, tacticalMode, character, overheat, environment,
                 (boosters ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), boosterSideEffects);
             var r = await new FitAnalysisService(dogmaService, sdeService, me).AnalyzeAsync(request, ct);
+            const string limitations = "Heat damage and fleet boosts are omitted. Reactive hardeners use settled resistances.";
             if (r.CompareWith is null)
-                return new { skills = r.SkillNote, fit = Project(r.Fit), note = "Engine applies CCP's dogma modifiers from the SDE with stacking penalties. Reactive hardener adaptation, overheating, boosters and fleet boosts are not modelled." };
-            return new { skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith) };
+                return new { skills = r.SkillNote, fit = Project(r.Fit), limitations };
+            return new { skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith), limitations };
         });
 
     /// <summary>One fit as eve_fit_stats shows it: name, unknown lines, tactical modes in brief, full stats.</summary>
     private static object Project(FitVariant v)
     {
         var unknown = v.Unknown.Count > 0 ? v.Unknown : null;
+        var options = new
+        {
+            overheat = v.Options.Overheat,
+            environment = v.Options.Environment,
+            boosters = v.Options.Boosters.Count > 0 ? v.Options.Boosters : null,
+            booster_side_effects = v.Options.BoosterSideEffects,
+            reactive_hardener_adaptation = v.Options.ReactiveHardenerAdaptation
+        };
         if (v.Modes is null)
-            return new { name = v.Name, unknown, stats = v.Stats };
+            return new { name = v.Name, unknown, stats = v.Stats, options };
         return new
         {
             name = v.Name,
@@ -57,7 +66,8 @@ public static class FitTools
                 signature_m = m.Value.SignatureM,
                 lock_range_km = m.Value.LockRangeKm
             }),
-            stats = v.Stats
+            stats = v.Stats,
+            options
         };
     }
 

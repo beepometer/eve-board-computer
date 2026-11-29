@@ -25,20 +25,8 @@ public static class CharacterTools
         CharacterService svc,
         [Description("Comma-separated list of character IDs (up to 1000)")] string characterIds,
         CancellationToken ct = default)
-    {
-        var parts = characterIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length > MaxAffiliationIds)
-            return Task.FromResult($"Too many character IDs ({parts.Length}). ESI accepts at most {MaxAffiliationIds} per request.");
-
-        var ids = new List<long>(parts.Length);
-        foreach (var part in parts)
-        {
-            if (!long.TryParse(part, out var id))
-                return Task.FromResult($"Invalid character ID: '{part}'. All values must be numeric.");
-            ids.Add(id);
-        }
-        return ToolRunner.RunAsync(() => svc.GetAffiliationsAsync(ids, ct));
-    }
+        => ToolRunner.RunAsync(() => svc.GetAffiliationsAsync(
+            SearchTools.ParseIdBatch(characterIds, nameof(characterIds), MaxAffiliationIds, "character ID", "character IDs"), ct));
 
     [McpServerTool(Name = "eve_get_corporation"), Description("Get public information about a corporation (name, ticker, member count, CEO, description, etc.).")]
     public static Task<string> GetCorporation(

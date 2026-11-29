@@ -35,8 +35,8 @@ public static partial class GamelogAnalyzer
         foreach (var line in lines)
         {
             total++;
-            from ??= line.Time;
-            to = line.Time;
+            if (from is null || line.Time < from.Value) from = line.Time;
+            if (to is null || line.Time > to.Value) to = line.Time;
             var cat = line.Category ?? "other";
             categories[cat] = categories.GetValueOrDefault(cat) + 1;
 

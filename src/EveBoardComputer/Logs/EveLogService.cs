@@ -140,7 +140,9 @@ public sealed partial class EveLogService
             if (current is not null)
                 yield return current;
 
-            var time = ParseTime(m.Groups[1].Value) ?? DateTime.MinValue;
+            current = null;
+            if (ParseTime(m.Groups[1].Value) is not { } time)
+                continue;
             var rest = m.Groups[2].Value;
             if (kind == LogKind.Game)
             {
@@ -181,17 +183,21 @@ public sealed partial class EveLogService
                 var i = Array.FindIndex(header, h => h.Equals(name, StringComparison.OrdinalIgnoreCase));
                 return i >= 0 && i < cells.Length ? cells[i].Trim() : "";
             }
-            double Num(string name) => double.TryParse(Cell(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
-            rows.Add(new MarketExportRow(
-                Price: Num("price"),
-                VolumeRemaining: (long)Num("volRemaining"),
-                MinVolume: (long)Num("minVolume"),
-                IsBuy: Cell("bid").Equals("True", StringComparison.OrdinalIgnoreCase),
-                Range: (int)Num("range"),
-                StationId: (long)Num("stationID"),
-                SystemId: (long)Num("solarSystemID"),
-                Jumps: (int)Num("jumps"),
-                TypeId: (long)Num("typeID")));
+            bool Int(string name, out long value) => long.TryParse(Cell(name),
+                NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+            if (!double.TryParse(Cell("price"), NumberStyles.Float, CultureInfo.InvariantCulture, out var price)
+                || !double.IsFinite(price) || price <= 0
+                || !bool.TryParse(Cell("bid"), out var isBuy)
+                || !Int("volRemaining", out var volume) || volume <= 0
+                || !Int("minVolume", out var minimum) || minimum <= 0
+                || !Int("range", out var range) || range is < int.MinValue or > int.MaxValue
+                || !Int("stationID", out var station) || station <= 0
+                || !Int("solarSystemID", out var system) || system <= 0
+                || !Int("jumps", out var jumps) || jumps is < int.MinValue or > int.MaxValue
+                || !Int("typeID", out var type) || type <= 0)
+                continue;
+
+            rows.Add(new MarketExportRow(price, volume, minimum, isBuy, (int)range, station, system, (int)jumps, type));
         }
         return rows;
     }

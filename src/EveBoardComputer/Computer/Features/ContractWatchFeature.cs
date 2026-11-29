@@ -82,32 +82,46 @@ public sealed class ContractWatchFeature : IBoardFeature
             var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
                     && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
                 .ToList();
-            var fresh = good.Where(d => _seen.Add(d.ContractId)).ToList();
-            if (!_primed)
-            {
-                _primed = true;
-                if (fresh.Count > 0)
-                    _alerts.Raise(1, "market", $"{fresh.Count} matching {(fresh.Count == 1 ? "contract" : "contracts")} for {config.ContractWatch}.",
-                        $"{fresh.Count} good contracts are up for your watch list.",
-                        facts: new AlertFacts("contract.first", Subject: config.ContractWatch, Payload: new { count = fresh.Count }));
-                return;
-            }
-            foreach (var d in fresh.Take(3))
-            {
-                var what = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).First().Name;
-                var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
-                var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
-                _alerts.Raise(1, "market",
-                    $"Contract: {what}{(d.Appraisal.Included.Count > 1 ? $" + {d.Appraisal.Included.Count - 1} more" : "")} for {ContractAppraiser.Isk(d.Appraisal.Price)} in {d.Location} ({d.Appraisal.DiscountPct:0}% under parts{jumps}). Contract {d.ContractId}.",
-                    $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
-                    key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
-                    facts: new AlertFacts("contract.find", null, d.SystemId, what,
-                        new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps }));
-            }
+            PublishMatches(_alerts, sde, config.ContractWatch, good, _seen, firstCheck: !_primed);
+            _primed = true;
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)
         {
             _logger.LogDebug(ex, "Contract watch failed");
+        }
+    }
+
+    internal sealed record ContractWatchSummary(int Count)
+    {
+        public string Page => "contracts";
+    }
+
+    internal static void PublishMatches(AlertBus alerts, Sde.SdeLite sde, string watch,
+        IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck)
+    {
+        var fresh = deals.Where(d => !seen.Contains(d.ContractId)).DistinctBy(d => d.ContractId).ToList();
+        if (firstCheck)
+        {
+            if (fresh.Count > 0 && alerts.Raise(1, "market",
+                $"{fresh.Count} matching {(fresh.Count == 1 ? "contract" : "contracts")} for {watch}.",
+                $"{fresh.Count} {(fresh.Count == 1 ? "contract matches" : "contracts match")} your watch list.",
+                facts: new AlertFacts("contract.first", Subject: watch, Payload: new ContractWatchSummary(fresh.Count))) is not null)
+                seen.UnionWith(fresh.Select(d => d.ContractId));
+            return;
+        }
+
+        foreach (var d in fresh.Take(3))
+        {
+            var what = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).First().Name;
+            var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
+            var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
+            if (alerts.Raise(1, "market",
+                $"Contract: {what}{(d.Appraisal.Included.Count > 1 ? $" + {d.Appraisal.Included.Count - 1} more" : "")} for {ContractAppraiser.Isk(d.Appraisal.Price)} in {d.Location} ({d.Appraisal.DiscountPct:0}% under parts{jumps}). Contract {d.ContractId}.",
+                $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
+                key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
+                facts: new AlertFacts("contract.find", null, d.SystemId, what,
+                    new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps })) is not null)
+                seen.Add(d.ContractId);
         }
     }
 }

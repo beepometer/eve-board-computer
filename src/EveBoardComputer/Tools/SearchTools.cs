@@ -21,32 +21,35 @@ public static class SearchTools
         SearchService svc,
         [Description("Comma-separated names to resolve (e.g., 'Jita,Tritanium,CCP Games')")] string names,
         CancellationToken ct = default)
-    {
-        var nameList = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-        if (nameList.Count > MaxNames)
-            return Task.FromResult($"Too many names ({nameList.Count}). ESI accepts at most {MaxNames} per request.");
-
-        return ToolRunner.RunAsync(() => svc.ResolveNamesToIdsAsync(nameList, ct), "No matches found.");
-    }
+        => ToolRunner.RunAsync(() =>
+        {
+            var nameList = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            if (nameList.Count > MaxNames)
+                throw new ArgumentException($"Too many names ({nameList.Count}). ESI accepts at most {MaxNames} per request.", nameof(names));
+            if (nameList.Count == 0)
+                throw new ArgumentException("Give at least one name.", nameof(names));
+            return svc.ResolveNamesToIdsAsync(nameList, ct);
+        }, "No matches found.");
 
     [McpServerTool(Name = "eve_resolve_ids_to_names"), Description("Resolve EVE Online IDs to their names and categories. Give one or more IDs and get back the name and category (character, corporation, alliance, type, system, etc.).")]
     public static Task<string> ResolveIdsToNames(
         SearchService svc,
         [Description("Comma-separated IDs to resolve (e.g., '30000142,34,98000001')")] string ids,
         CancellationToken ct = default)
-    {
-        var parts = ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length > MaxIds)
-            return Task.FromResult($"Too many IDs ({parts.Length}). ESI accepts at most {MaxIds} per request.");
+        => ToolRunner.RunAsync(() => svc.ResolveIdsToNamesAsync(ParseIdBatch(ids, nameof(ids), MaxIds, "ID value", "IDs"), ct));
 
-        var idList = new List<long>(parts.Length);
+    internal static List<long> ParseIdBatch(string csv, string parameter, int max, string singular, string plural)
+    {
+        var parts = csv.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length > max)
+            throw new ArgumentException($"Too many {plural} ({parts.Length}). ESI accepts at most {max} per request.", parameter);
+        var ids = new List<long>(parts.Length);
         foreach (var part in parts)
         {
-            if (!long.TryParse(part, out var id))
-                return Task.FromResult($"Invalid ID value: '{part}'. All values must be numeric.");
-            idList.Add(id);
+            if (!long.TryParse(part, out var id) || id <= 0)
+                throw new ArgumentException($"Invalid {singular}: '{part}'. Give positive numeric IDs.", parameter);
+            ids.Add(id);
         }
-        return ToolRunner.RunAsync(() => svc.ResolveIdsToNamesAsync(idList, ct));
+        return ids;
     }
 }

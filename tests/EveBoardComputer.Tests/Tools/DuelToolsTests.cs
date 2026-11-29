@@ -10,6 +10,25 @@ public sealed class DuelToolsTests
     private static DuelService.Side S(double dps, double ehp, double reps = 0, double speed = 1000) => new(dps, ehp, reps, speed, [0.25, 0.25, 0.25, 0.25]);
 
     [Fact]
+    public async Task DuelSample_DeduplicatesAndFillsWithUsablePublicLosses()
+    {
+        ZkillKill Loss(long id) => new() { KillmailId = id, Zkb = new ZkillMeta { Hash = $"hash-{id}" } };
+        var requested = new List<long>();
+        var sample = await DuelService.SampleLossesAsync([Loss(1)], () => Task.FromResult(new List<ZkillKill>
+            { Loss(1), Loss(2), Loss(3), Loss(3), Loss(4) }),
+            (id, _) =>
+            {
+                requested.Add(id);
+                return Task.FromResult<Killmail?>(id == 2 ? null : new Killmail
+                    { KillmailId = id, Victim = new KillmailVictim { ShipTypeId = 587 } });
+            }, 587, 3);
+
+        Assert.Equal(new long[] { 1, 3, 4 }, sample.Select(x => x.Mail.KillmailId));
+        Assert.Equal("their own loss", sample[0].Source);
+        Assert.Equal(new long[] { 1, 2, 3, 4 }, requested);
+    }
+
+    [Fact]
     public void TimeToKill_CountsRepairs_AndNeverWhenTheyOutRepair()
     {
         Assert.Equal(100, DuelService.Ttk(10_000, 120, 20));

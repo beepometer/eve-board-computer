@@ -6,14 +6,14 @@ using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
-/// <summary>Control and read the board computer (live intel engine with voice).</summary>
+/// <summary>Read live state and control the board computer.</summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'route' (the route set with eve_set_destination it checks ahead for camps; 'route_clear' forgets it), 'intel' (intel reports, repeats, kill matches, and coverage gaps), 'trust' (how often each kind of call was right: calibration per rule and hedge word, rules speaking more carefully, proposed setting changes), 'debrief' (the last fights: duration, damage, closest call, the calls made and whether they were right, what to change), 'autopsy' (lost ships: the timeline before the loss and whether leaving at a call would have saved it, estimated), 'accept' (apply a proposal from 'trust' when the pilot says so; text = its id).")]
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Live status, alerts, Route Watch, and fight review (debriefs and loss autopsies). Intel reports include repeats, kill matches, and coverage gaps. Settings and optional speech are available.")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | configure | say | test | voices | mute | unmute | route | route_clear | intel | trust | debrief | autopsy | accept")] string action = "status",
+        [Description("status | alerts | route | route_clear | debrief | autopsy | intel | trust | accept | configure | say | test | voices")] string action = "status",
         [Description("say: text to speak; accept: the proposal id")] string? text = null,
         [Description("alerts: how many (default 20); debrief/autopsy: how many")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
@@ -47,8 +47,6 @@ public static class ComputerTools
                 "say" => await Say(computer, text, ct),
                 "voices" => await computer.VoicesAsync(ct),
                 "test" => await Test(computer, ct),
-                "mute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = false }, ct),
-                "unmute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = true }, ct),
                 "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
                 "debrief" or "debriefs" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
                 "autopsy" or "autopsies" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
@@ -59,7 +57,7 @@ public static class ComputerTools
                 "route" => await computer.RouteAsync(null, ct),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
                 "intel" => await computer.IntelAsync(ct),
-                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute, route, route_clear, intel, trust, debrief, autopsy or accept.", nameof(action))
+                _ => throw new ArgumentException("Use status, alerts, route, route_clear, debrief, autopsy, intel, trust, accept, configure, say, test or voices.", nameof(action))
             };
         });
 
@@ -148,13 +146,15 @@ public static class ComputerTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            PilotNow? live = null;
-            string? problem = null;
+            PilotNow? live;
             try { live = await computer.PilotAsync(ct, who.CharacterId); }
-            catch (EngineCharacterMismatchException ex) { problem = ex.Message; }
+            catch (EngineCharacterMismatchException) { live = null; }
+            if (live?.CharacterId != who.CharacterId) live = null;
+
             var past = history.Sessions(who.CharacterId).TakeLast(Math.Clamp(sessions, 1, 50)).Reverse().ToList();
             return new
             {
+                character = who.Name,
                 pilot = live is { LastLogLine: not null } ? new
                 {
                     where = live.Where,
@@ -168,7 +168,8 @@ public static class ComputerTools
                 usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId),
                 recent_sessions = past.Select(Describe).ToList(),
                 briefing = await computer.BriefingAsync(who.CharacterId, ct),
-                note = problem ?? (live?.LastLogLine is null ? "No game log lines seen yet." : null)
+                note = live is null ? "Live tracking is unavailable for this pilot."
+                    : live.LastLogLine is null ? "No game log lines yet." : null
             };
         });
 

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Services;
@@ -6,7 +8,11 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>One point in a character's history.</summary>
 public sealed record Snapshot(DateTime Time, long CharacterId, double? Wallet, long? TotalSp, long? UnallocatedSp,
-    double? AssetValue, long? SystemId, long? ShipTypeId);
+    double? AssetValue, long? SystemId, long? ShipTypeId, bool AssetsIncomplete = false)
+{
+    [JsonIgnore]
+    public double? NetWorth => !AssetsIncomplete && Wallet is { } wallet && AssetValue is { } assets ? wallet + assets : null;
+}
 
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
@@ -131,22 +137,27 @@ public sealed class HistoryStore
     /// <summary>Append journal entries not seen before (by ID). Returns how many were new.</summary>
     public int MergeJournal(long characterId, IEnumerable<WalletJournalEntry> entries)
     {
-        lock (_lock)
+        return WithJournalLock(characterId, path =>
         {
             Directory.CreateDirectory(Dir);
-            var path = JournalPath(characterId);
             var known = KnownJournalIds(characterId, path);
             var batch = new HashSet<long>();
             var fresh = entries.Where(e => !known.Ids.Contains(e.Id) && batch.Add(e.Id)).OrderBy(e => e.Date).ToList();
             if (fresh.Count > 0)
             {
-                File.AppendAllLines(path, fresh.Select(e => JsonSerializer.Serialize(e)));
+                var serialized = fresh.Select(e => JsonSerializer.Serialize(e)).ToList();
+                using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write);
+                // A previous writer may have stopped in the middle of its last line.
+                file.SetLength(known.Offset);
+                file.Position = known.Offset;
+                using (var writer = new StreamWriter(file, leaveOpen: true))
+                    foreach (var line in serialized)
+                        writer.WriteLine(line);
                 known.Ids.UnionWith(batch);
-                // Move past our own lines (and anything another process appended meanwhile).
-                known.Offset = ReadLinesFrom(path, known.Offset, line => AddJournalId(known, line));
+                known.Offset = file.Position;
             }
             return fresh.Count;
-        }
+        });
     }
 
     /// <summary>The IDs in the journal file: read whole once, then only what was appended since.</summary>
@@ -166,13 +177,26 @@ public sealed class HistoryStore
     }
 
     public List<WalletJournalEntry> Journal(long characterId, DateTime? since = null)
+        => WithJournalLock<List<WalletJournalEntry>>(characterId, path => !File.Exists(path) ? [] :
+            ReadLines<WalletJournalEntry>(path)
+                .Where(j => since is null || j.Date >= since)
+                .DistinctBy(j => j.Id).ToList());
+
+    private T WithJournalLock<T>(long characterId, Func<string, T> action)
     {
+        var path = Path.GetFullPath(JournalPath(characterId));
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
         lock (_lock)
         {
-            var path = JournalPath(characterId);
-            if (!File.Exists(path)) return [];
-            return ReadLines<WalletJournalEntry>(path)
-                .Where(j => since is null || j.Date >= since).ToList();
+            using var mutex = new Mutex(false, $"EveBoardComputerJournal-{key}");
+            try
+            {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
+                    throw new IOException("Wallet journal is busy.");
+            }
+            catch (AbandonedMutexException) { }
+            try { return action(path); }
+            finally { mutex.ReleaseMutex(); }
         }
     }
 
@@ -278,22 +302,34 @@ public sealed class HistoryStore
             try { return await f(); }
             catch (Exception ex) when (ex is Esi.EsiApiException or Auth.SsoException or HttpRequestException) { return default; }
         }
-        var wallet = await Try(async () => (double?)await me.GetAsync<double>(who, "wallet", ct));
+        var wallet = await Try(() => me.GetAsync<double?>(who, "wallet", ct));
         var skills = await Try(() => me.GetAsync<CharSkills>(who, "skills", ct));
         var location = await Try(() => me.GetAsync<CharLocation>(who, "location", ct));
         var ship = await Try(() => me.GetAsync<CharShip>(who, "ship", ct));
-        var assetValue = await Try(async () =>
+        var assets = await Try<(double? Value, bool Incomplete)?>(async () =>
         {
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            const int pageLimit = 20;
+            var first = await me.GetPageAsync<List<CharAsset>>(who, "assets?page=1", ct);
+            if (first.Data is not { } items) return null;
+            var holdings = new List<CharAsset>(items);
+            var incomplete = first.TotalPages > pageLimit;
+            for (int page = 2; page <= Math.Min(first.TotalPages, pageLimit); page++)
+            {
+                var next = await Try(() => me.GetAsync<List<CharAsset>>(who, $"assets?page={page}", ct));
+                if (next is null) incomplete = true;
+                else holdings.AddRange(next);
+            }
+            if (holdings.Count == 0) return (0, incomplete);
             var prices = await me.GetReferencePricesAsync(ct);
-            return (double?)Math.Round(assets.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity)));
+            if (prices.Count == 0) return null;
+            return (Math.Round(holdings.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity))), incomplete);
         });
         var journal = await Try(async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct));
         if (journal is not null)
             store.MergeJournal(who.CharacterId, journal);
 
-        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet, skills?.TotalSp, skills?.UnallocatedSp, assetValue,
-            location?.SolarSystemId, ship?.ShipTypeId);
+        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet, skills?.TotalSp, skills?.UnallocatedSp, assets?.Value,
+            location?.SolarSystemId, ship?.ShipTypeId, assets?.Incomplete ?? true);
         store.Add(snapshot);
         return snapshot;
     }

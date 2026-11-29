@@ -1,6 +1,10 @@
+using System.IO.Compression;
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -18,6 +22,7 @@ public sealed class ActionToolsTests : IDisposable
     private readonly MockHttpMessageHandler _handler;
     private readonly CharacterDataService _me;
     private readonly EveSsoService _sso;
+    private readonly TokenStore _tokens;
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
@@ -29,9 +34,9 @@ public sealed class ActionToolsTests : IDisposable
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options);
-        store.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
-        _sso = new EveSsoService(options, store, new HttpClient(), NullLogger<EveSsoService>.Instance);
+        _tokens = new TokenStore(options);
+        _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
+        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
         _search = new SearchService(client);
         _me = new CharacterDataService(client, _sso, new UniverseService(client), _search, new MarketService(client));
@@ -40,11 +45,308 @@ public sealed class ActionToolsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    [Fact]
+    public async Task History_ReportsAvailableComponentsFromPartialCaptures()
+    {
+        using var data = new FakeSde();
+        var captureStore = new EveBoardComputer.Computer.HistoryStore(new EveBoardComputer.Computer.ComputerOptions { DataPath = Path.Combine(_dir, "captures") });
+        var history = new EveBoardComputer.Computer.HistoryStore(new EveBoardComputer.Computer.ComputerOptions { DataPath = Path.Combine(_dir, "archive") });
+        var pilot = _me.ResolveCharacter(null);
+
+        async Task<EveBoardComputer.Computer.Snapshot> Capture(bool wallet, bool assets)
+        {
+            if (wallet) _handler.QueueJsonResponse(100_000_000);
+            else _handler.QueueResponse(HttpStatusCode.Forbidden);
+            _handler.Queue404().Queue404().Queue404(); // skills, location, ship
+            if (assets)
+            {
+                _handler.QueueJsonResponse(new[] { new { type_id = 587, quantity = 1 } });
+                _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 900_000_000 } });
+            }
+            else _handler.Queue500();
+            _handler.QueueJsonResponse(Array.Empty<object>());
+            return await EveBoardComputer.Computer.HistoryStore.CaptureAsync(captureStore, _me, pilot, default);
+        }
+
+        var complete = await Capture(wallet: true, assets: true);
+        var walletOnly = await Capture(wallet: true, assets: false);
+        var assetsOnly = await Capture(wallet: false, assets: true);
+        var now = DateTime.UtcNow;
+        history.Add(complete with { Time = now.AddDays(-2) });
+        history.Add(walletOnly with { Time = now.AddDays(-1) });
+        history.Add(assetsOnly with { Time = now });
+
+        using var result = System.Text.Json.JsonDocument.Parse(await HistoryTools.History(history, _me, data.Service));
+        var root = result.RootElement;
+        var net = root.GetProperty("net_worth");
+        Assert.True(net.GetProperty("partial").GetBoolean());
+        Assert.False(net.TryGetProperty("change", out _));
+        Assert.False(net.TryGetProperty("now", out _));
+        var rows = root.GetProperty("worth_by_day");
+        Assert.Equal(1_000_000_000, rows[0].GetProperty("worth").GetDouble());
+        Assert.Equal(100_000_000, rows[1].GetProperty("wallet").GetDouble());
+        Assert.False(rows[1].TryGetProperty("assets", out _));
+        Assert.True(rows[1].GetProperty("partial").GetBoolean());
+        Assert.Equal(900_000_000, rows[2].GetProperty("assets").GetDouble());
+        Assert.False(rows[2].TryGetProperty("wallet", out _));
+    }
+
     private static object JitaIds() => new
     {
         systems = new[] { new { id = 30000142, name = "Jita" } },
         corporations = new[] { new { id = 383768304, name = "Jita" } }
     };
+
+    [Fact]
+    public async Task Orders_DisclosesCoverageAndKeepsKnownUndercuts()
+    {
+        _handler.QueueJsonResponse(Enumerable.Range(1, 26).Select(id => new
+            { type_id = id, order_id = id, price = 10, location_id = 60003760, region_id = 10000002 }));
+        _handler.QueueJsonResponse(new[] { new { order_id = 100, price = 9, location_id = 60003760 } }, pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        _handler.QueueJsonResponse(Array.Empty<object>(), pages: 4);
+        for (var i = 3; i <= 25; i++) _handler.QueueJsonResponse(Array.Empty<object>());
+        _handler.QueueJsonResponse(Array.Empty<object>()); // names
+
+        using var result = JsonDocument.Parse(await MeTools.Orders(_me));
+        var rows = result.RootElement.GetProperty("orders");
+        Assert.Equal("partial", rows[0].GetProperty("coverage").GetString());
+        Assert.Equal("undercut", rows[0].GetProperty("status").GetString());
+        Assert.Equal("partial", rows[1].GetProperty("coverage").GetString());
+        Assert.Equal("unknown", rows[1].GetProperty("status").GetString());
+        Assert.Equal("unchecked", rows[25].GetProperty("coverage").GetString());
+        Assert.Equal("unknown", rows[25].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task KillmailValuation_IncludesDroppedAndDestroyedNestedCargo()
+    {
+        using var sde = new FakeSde();
+        _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = new string('a', 40) } });
+        _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 }, new { type_id = 34, average_price = 10 } });
+        _handler.QueueJsonResponse(new
+        {
+            killmail_id = 1, solar_system_id = 30000142,
+            victim = new { character_id = 90000001, ship_type_id = 587, items = new[]
+            {
+                new { item_type_id = 34, quantity_dropped = 1, items = new[]
+                {
+                    new { item_type_id = 34, quantity_destroyed = 2, items = new[]
+                    {
+                        new { item_type_id = 34, quantity_dropped = 3, quantity_destroyed = 4 }
+                    } }
+                } }
+            } }
+        });
+        _handler.QueueJsonResponse(Array.Empty<object>());
+
+        using var result = JsonDocument.Parse(await AdvisorTools.Killmails(_me, new GameplayService(_me.Client), sde.Service));
+        var root = result.RootElement;
+        Assert.Equal(200, root.GetProperty("isk_lost").GetDouble());
+        Assert.Equal(200, root.GetProperty("killmails")[0].GetProperty("estimated_isk").GetDouble());
+    }
+
+    [Fact]
+    public async Task SkillAndRemapPlans_UseExactTechNamesAndExplicitSkillLevels()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[100] = new("Heavy Pulse Laser I", 1, true, 1);
+        sde.Types[101] = new("Heavy Pulse Laser II", 1, true, 1);
+        sde.Types[110] = new("Energy Turrets", 2, true, 1);
+        sde.Types[111] = new("Pulse Specialization", 2, true, 1);
+        sde.Types[112] = new("Drones", 2, true, 1);
+        sde.Skills[110] = new(1, 167, 168);
+        sde.Skills[111] = new(2, 167, 168);
+        sde.Skills[112] = new(1, 166, 167);
+        sde.Requirements[100] = [new(110, 2)];
+        sde.Requirements[101] = [new(111, 3)];
+        sde.Index();
+        var attributes = new { charisma = 20, intelligence = 20, memory = 20, perception = 20, willpower = 20 };
+        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() })
+            .QueueJsonResponse(attributes).QueueJsonResponse(attributes).QueueJsonResponse(Array.Empty<long>());
+
+        using var remap = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me,
+            "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
+        var expected = SkillPlanner.SpForLevel(1, 2) + SkillPlanner.SpForLevel(2, 3) + SkillPlanner.SpForLevel(1, 4);
+        Assert.Equal(expected, remap.RootElement.GetProperty("sp").GetInt64());
+
+        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(attributes);
+        using var plan = JsonDocument.Parse(await StrategyTools.SkillPlan(data.Service, _me,
+            "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
+        Assert.Equal(expected, plan.RootElement.GetProperty("training").GetProperty("sp").GetInt64());
+        Assert.Equal(new[] { "Heavy Pulse Laser I", "Heavy Pulse Laser II", "Drones IV" },
+            plan.RootElement.GetProperty("targets").EnumerateArray().Select(target => target.GetProperty("target").GetString()));
+
+        Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
+        Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
+        Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
+    }
+
+    [Fact]
+    public async Task SaveFitting_PreservesExportedMidSlotsWithEmptyLowSectionAndGap()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[123] = new("Test Mid Module", 999, true, 1);
+        sde.Groups[999] = new("Module", 7);
+        sde.Index();
+        var dogma = new DogmaData
+        {
+            Version = DogmaData.CurrentVersion,
+            Source = sde.Source,
+            TypeEffects = { [123] = [501] },
+            Effects = { [501] = new("medPower", 0, []) }
+        };
+        await using (var file = File.Create(Path.Combine(data.Folder, "sde-dogma.json.gz")))
+        await using (var gzip = new GZipStream(file, CompressionLevel.Optimal))
+            await JsonSerializer.SerializeAsync(gzip, dogma);
+        var dogmaService = new DogmaService(data.Service, NullLogger<DogmaService>.Instance);
+        var types = new Dictionary<long, CharacterDataService.TypeMeta> { [123] = new(123, "Test Mid Module", 999, "Module", 7, 1) };
+        var eft = Eft.Format("Rifter", "Test", [new(123, "MedSlot0", 1), new(123, "MedSlot2", 1)], types);
+        Assert.Contains("[Empty Med slot]", eft);
+        _handler.QueueJsonResponse(new { fitting_id = 77 });
+
+        var saved = await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService, eft);
+        Assert.Contains("saved", saved);
+        using var payload = JsonDocument.Parse(_handler.RequestBodies[^1]!);
+        Assert.Equal(new[] { "MedSlot0", "MedSlot2" }, payload.RootElement.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("flag").GetString()));
+    }
+
+    public class PilotView : DispatchProxy
+    {
+        public RouteRequest? Route { get; private set; }
+        private static readonly DateTime Now = new(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        public static PilotSession.Report SessionReport(string system) => new(Now.AddHours(-1), Now,
+            system, 1000, 1, 10, 20, "NPC", 1, 0, 10);
+
+        protected override object Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name == nameof(IBoardComputerView.BriefingAsync))
+                return Task.FromResult(new List<string> { $"Briefing for {args![0]}" });
+            if (args![^1] is not 90000001L)
+                throw new EngineCharacterMismatchException("The board computer follows another pilot.");
+
+            if (method?.Name == nameof(IBoardComputerView.PilotAsync))
+                return Task.FromResult(new PilotNow("Test Pilot", "InSpace", "Alice System", null, false,
+                    true, Now, SessionReport("Alice System"), 90000001));
+            if (method?.Name == nameof(IBoardComputerView.RouteAsync))
+            {
+                Route = (RouteRequest?)args[0];
+                return Task.FromResult<object>(new { watching = true });
+            }
+            throw new NotSupportedException(method?.Name);
+        }
+    }
+
+    [Fact]
+    public async Task RequestedPilotGetsOwnSessionAndWaypointWithoutChangingFollowedRoute()
+    {
+        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        _tokens.Upsert(bob);
+        _sso.SeedAccessToken(bob.CharacterId, "bob-access", TimeSpan.FromMinutes(20));
+        var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
+        using var data = new FakeSde();
+        var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        history.AddSession(bob.CharacterId, PilotView.SessionReport("Bob System"));
+
+        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Bob"));
+        Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
+        Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
+        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
+        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Test Pilot"));
+        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
+
+        _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
+        var pilotView = (PilotView)(object)view;
+        var aliceDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30002813",
+            character: "Test Pilot", computer: view);
+        Assert.Contains("\"watching\":true", aliceDestination);
+        Assert.Equal(30002813, pilotView.Route!.DestinationSystemId);
+
+        var bobDestination = await ActionTools.SetDestination(_me, _sso, _search, data.Service, "30000142",
+            character: "Bob", computer: view);
+        Assert.Contains("destination set", bobDestination);
+        Assert.Contains("\"watching\":false", bobDestination);
+        Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
+        Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
+        Assert.Equal(30002813, pilotView.Route.DestinationSystemId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Briefing_OnlySuccessfulQueueReadCanReportIdleTraining(bool queueAvailable)
+    {
+        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
+        if (queueAvailable) _handler.QueueJsonResponse(Array.Empty<object>());
+        else _handler.QueueResponse(HttpStatusCode.Forbidden);
+        _handler.Queue404().Queue404().Queue404().Queue404();
+
+        using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde));
+        var root = result.RootElement;
+        Assert.False(root.TryGetProperty("clone", out _));
+        Assert.Equal(queueAvailable, root.TryGetProperty("training", out _));
+        Assert.Equal(queueAvailable, root.GetProperty("attention").EnumerateArray()
+            .Any(a => a.GetProperty("kind").GetString() == "training_idle"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Activities_LooksUpOnlyDisplayedNamesAndSortsBeforeCapping(bool hasLoyalty)
+    {
+        _handler.Queue404().Queue404().Queue404().QueueJsonResponse(new[] { new { agent_id = 1000 } });
+        if (hasLoyalty)
+            _handler.QueueJsonResponse(Enumerable.Range(1, 41).Select(i => new { corporation_id = i, loyalty_points = i }));
+        else
+            _handler.Queue404();
+        _handler.Queue404();
+        if (hasLoyalty)
+            _handler.QueueJsonResponse(Enumerable.Range(2, 40).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
+
+        using var result = JsonDocument.Parse(await MeTools.Activities(_me));
+        Assert.Equal(hasLoyalty ? 7 : 6, _handler.Requests.Count);
+        if (hasLoyalty)
+        {
+            var loyalty = result.RootElement.GetProperty("loyalty_points");
+            Assert.Equal(41, loyalty.GetProperty("count").GetInt32());
+            var rows = loyalty.GetProperty("first");
+            Assert.Equal(40, rows.GetArrayLength());
+            Assert.Equal("Corp 41", rows[0].GetProperty("corporation").GetString());
+            Assert.Equal("Corp 2", rows[39].GetProperty("corporation").GetString());
+            Assert.DoesNotContain("1000", _handler.RequestBodies[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData("motd", null)]
+    [InlineData("invite", " , ")]
+    [InlineData("kick", null)]
+    public async Task Fleet_MissingWriteInputMakesNoRequests(string action, string? value)
+    {
+        var response = await ActionTools.Fleet(_me, _sso, _search, _sde, action, value);
+
+        Assert.StartsWith("Invalid parameter", response);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task Fleet_ExplicitClearWritesAndReportsEmptyMotd()
+    {
+        _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+
+        var result = await ActionTools.Fleet(_me, _sso, _search, _sde, "clear_motd");
+
+        Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
+        Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
+        Assert.Equal("{\"motd\":\"\"}", result);
+    }
 
     [Fact]
     public async Task SetDestination_PrefersTheSystemOverASameNamedCorporation()
