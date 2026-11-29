@@ -153,7 +153,7 @@ public static partial class IntelTools
     {
         try
         {
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(6));
             using var doc = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync($"https://eve-kill.com/api/characters/{r.Id}/intel", cts.Token));
@@ -168,7 +168,6 @@ public static partial class IntelTools
                 r.Behaviour.Add($"fleet commander ({fl.GetString()!.ToLowerInvariant()} likelihood)");
             if (e.TryGetProperty("dominant_style", out var style) && style.GetString() is { } st && st != "Solo" && st.Length > 0)
                 r.Behaviour.Add($"mostly flies {st.ToLowerInvariant()}");
-            await Task.Delay(120, ct); // gentle with a community service
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException) { }
     }

@@ -180,22 +180,9 @@ public static class WorldTools
             var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             var candidates = reference.Where(kv => kv.Value >= 50_000).Select(kv => kv.Key).Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
 
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
-            async Task<Dictionary<long, Fuzz>> Aggregates(long station)
-            {
-                var result = new Dictionary<long, Fuzz>();
-                foreach (var chunk in candidates.Chunk(200))
-                {
-                    var url = $"https://market.fuzzwork.co.uk/aggregates/?station={station}&types={string.Join(',', chunk)}";
-                    using var doc = JsonDocument.Parse(await http.GetStringAsync(url, ct));
-                    foreach (var p in doc.RootElement.EnumerateObject())
-                        result[long.Parse(p.Name)] = new Fuzz(D(p.Value, "buy", "percentile"), D(p.Value, "buy", "volume"), D(p.Value, "sell", "percentile"), D(p.Value, "sell", "volume"));
-                    await Task.Delay(150, ct); // be gentle with a free community service
-                }
-                return result;
-            }
-            var origin = await Aggregates(a.StationId);
-            var dest = await Aggregates(b.StationId);
+            using var http = ThirdPartyHttp.Create(httpFactory);
+            var origin = await FuzzworkClient.AggregatesAsync(http, a.StationId, candidates, ct);
+            var dest = await FuzzworkClient.AggregatesAsync(http, b.StationId, candidates, ct);
 
             var deals = candidates.Select(t =>
             {
@@ -235,9 +222,4 @@ public static class WorldTools
             };
         });
 
-    private sealed record Fuzz(double BuyPrice, double BuyVolume, double SellPrice, double SellVolume);
-
-    private static double D(JsonElement e, string side, string field)
-        => e.TryGetProperty(side, out var s) && s.TryGetProperty(field, out var v)
-           && double.TryParse(v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
 }

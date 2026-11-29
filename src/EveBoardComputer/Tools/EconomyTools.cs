@@ -361,7 +361,7 @@ public static class EconomyTools
             }
             var to = Sys(destination);
 
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             var sigs = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(
                 await http.GetStreamAsync("https://api.eve-scout.com/v2/public/signatures", ct), cancellationToken: ct) ?? [];
 

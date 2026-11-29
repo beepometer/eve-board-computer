@@ -180,30 +180,13 @@ public static class ContractTools
         return result;
     }
 
-    /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk.</summary>
+    /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk; types without a price are left out.</summary>
     internal static async Task<(Dictionary<long, double> Sell, Dictionary<long, double> Buy)> PricesAsync(
         IHttpClientFactory httpFactory, long station, List<long> types, CancellationToken ct)
     {
-        var sell = new Dictionary<long, double>();
-        var buy = new Dictionary<long, double>();
-        using var http = httpFactory.CreateClient(nameof(ZkillClient));
-        foreach (var chunk in types.Chunk(200))
-        {
-            var url = $"https://market.fuzzwork.co.uk/aggregates/?station={station}&types={string.Join(',', chunk)}";
-            using var doc = JsonDocument.Parse(await http.GetStringAsync(url, ct));
-            foreach (var p in doc.RootElement.EnumerateObject())
-            {
-                var id = long.Parse(p.Name);
-                if (P(p.Value, "sell") is > 0 and var s) sell[id] = s;
-                if (P(p.Value, "buy") is > 0 and var b) buy[id] = b;
-            }
-            await Task.Delay(150, ct); // a free community service
-        }
-        return (sell, buy);
-
-        static double P(JsonElement e, string side)
-            => e.TryGetProperty(side, out var x) && x.TryGetProperty("percentile", out var v)
-                ? v.ValueKind == JsonValueKind.Number ? v.GetDouble() : double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0
-                : 0;
+        using var http = ThirdPartyHttp.Create(httpFactory);
+        var quotes = await FuzzworkClient.AggregatesAsync(http, station, types, ct);
+        return (quotes.Where(q => q.Value.SellPrice > 0).ToDictionary(q => q.Key, q => q.Value.SellPrice),
+                quotes.Where(q => q.Value.BuyPrice > 0).ToDictionary(q => q.Key, q => q.Value.BuyPrice));
     }
 }

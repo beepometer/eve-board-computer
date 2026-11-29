@@ -19,7 +19,7 @@ public static partial class KnowledgeTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             var xml = await http.GetStringAsync("https://www.eveonline.com/rss", ct);
             var items = Item().Matches(xml).Select(m =>
             {
@@ -53,7 +53,7 @@ public static partial class KnowledgeTools
         {
             var sde = await sdeService.GetAsync(ct);
             var b = build ?? sde.Build;
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             var text = await http.GetStringAsync($"https://developers.eveonline.com/static-data/tranquility/changes/{b}.jsonl", ct);
             var categories = new Dictionary<string, List<long>>();
             object? meta = null;
@@ -98,7 +98,7 @@ public static partial class KnowledgeTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             const string api = "https://wiki.eveuniversity.org/api.php";
             var q = Uri.EscapeDataString(query.Trim());
 

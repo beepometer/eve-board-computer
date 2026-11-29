@@ -117,7 +117,7 @@ public static partial class MissionTools
 
     internal static async Task<Plan> FetchAsync(IHttpClientFactory httpFactory, string name, int level, string? faction, CancellationToken ct)
     {
-        using var http = httpFactory.CreateClient(nameof(ZkillClient));
+        using var http = ThirdPartyHttp.Create(httpFactory);
         const string api = "https://wiki.eveuniversity.org/api.php";
         var query = name.Trim() + (faction is { Length: > 0 } f ? $" ({f.Trim()})" : "") + (level > 0 ? $" (Level {level})" : "");
         var titles = new List<string>();
