@@ -239,14 +239,17 @@ public sealed partial class FightState
     }
 
     /// <summary>
-    /// Call on every log read during a fight: runs the advice a throttled line left owed, so no call
-    /// comes later than one <see cref="AdviceInterval"/> (plus the read cadence) after its line.
+    /// Recheck tackle expiry and a newly available HP baseline on each log poll, and run throttled advice when due.
     /// </summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
     public List<Call> Tick(DateTime now)
     {
-        if (!_adviceOwed || !Active(now) || !AdviceDue(_lastAdviceAt, now)) return [];
-        return RunAdvice(now);
+        if (!Active(now)) return [];
+        var decision = _verdict == Verdict.Tackled || (_verdict == Verdict.Unknown && _anchorTime is not null)
+            ? Decide(now) : null;
+        var calls = _adviceOwed && AdviceDue(_lastAdviceAt, now) ? RunAdvice(now) : [];
+        if (decision is not null) calls.Insert(0, decision);
+        return calls;
     }
 
     /// <summary>The pilot (or a measured reading) says what a layer is at, as a fraction.</summary>
@@ -698,6 +701,13 @@ public sealed partial class FightState
     {
         var want = Classify(now, out var why);
         LastWhy = why; // "why" always explains the latest numbers
+        if (want != _pending) { _pending = want; _pendingSince = now; }
+        // A change must hold for 3 seconds (no flapping); tackle, leave and unknown act at once.
+        var urgent = want is Verdict.Leave or Verdict.Tackled or Verdict.Unknown;
+        var previous = _verdict;
+        if (urgent || now - _pendingSince >= TimeSpan.FromSeconds(3))
+            _verdict = want;
+
         // Scrambled with the tank running out: the one thing left to say is what to do about it
         if (want == Verdict.Tackled && !_tackledLosingSaid && TimeToHull(now) is { } ttl && ttl < 30
             && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
@@ -706,13 +716,8 @@ public sealed partial class FightState
             return new Call(2, $"Tank fading while tackled: about {ttl:0} seconds. Kill {tackler.Source} or overheat.",
                 $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why) { Rule = "fight.tackled_fading" };
         }
-        if (want != _pending) { _pending = want; _pendingSince = now; }
-        // A change must hold for 3 seconds (no flapping); tackle and leave act at once
-        var urgent = want is Verdict.Leave or Verdict.Tackled or Verdict.Unknown;
-        if (want == _verdict || (!urgent && now - _pendingSince < TimeSpan.FromSeconds(3))) return null;
-        var worse = Rank(want) > Rank(_verdict);
-        _verdict = want;
-        if (!worse) return null; // getting better is shown, not spoken
+        var warpAvailable = previous == Verdict.Tackled && _verdict == Verdict.Leave;
+        if (!warpAvailable && Rank(_verdict) <= Rank(previous)) return null;
         return want switch
         {
             Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },

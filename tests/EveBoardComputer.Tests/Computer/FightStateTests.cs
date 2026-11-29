@@ -157,6 +157,20 @@ public sealed class FightStateTests
     }
 
     [Fact]
+    public void ExpiredTackle_AnnouncesWarpOnce_WhenTankIsStillRunningOut()
+    {
+        var f = New();
+        Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
+        for (var s = 1; s < 20; s++)
+            Assert.DoesNotContain(Feed(f, s, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.leave");
+
+        Assert.Equal(FightState.Verdict.Tackled, f.Current);
+        Assert.Single(f.Tick(T0.AddSeconds(20)), c => c.Rule == "fight.leave");
+        Assert.Equal(FightState.Verdict.Leave, f.Current);
+        Assert.DoesNotContain(Feed(f, 21, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.leave");
+    }
+
+    [Fact]
     public void ANewFight_StartsAfterAQuietGap()
     {
         var f = New();
