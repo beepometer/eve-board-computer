@@ -101,19 +101,25 @@ function handle(e, into) {
 function confirmButton(label, action) {
   let armed = null;
   const b = h("button", { class: "btn small" }, label);
+  const result = h("div", { "aria-live": "polite" });
   b.addEventListener("click", async () => {
     if (!armed) {
-      b.textContent = "Tap again to confirm";
+      result.replaceChildren();
+      b.textContent = "Confirm";
       b.classList.add("primary");
       armed = setTimeout(() => { armed = null; b.textContent = label; b.classList.remove("primary"); }, 4000);
       return;
     }
     clearTimeout(armed); armed = null;
     b.disabled = true; b.textContent = "Sending…";
-    try { await action(); toast("Sent to the game client."); } catch (e) { handle(e); }
+    try {
+      const reply = await action();
+      if (reply?.opened !== "contract") throw new Error("EVE did not acknowledge the request.");
+      result.replaceChildren(h("span", { class: "good" }, "EVE accepted the request."));
+    } catch (e) { handle(e, result); }
     b.disabled = false; b.textContent = label; b.classList.remove("primary");
   });
-  return b;
+  return [b, result];
 }
 
 // ---------- live state ----------
@@ -477,9 +483,10 @@ function showDeals(out, data) {
   if (!data.results.length) return out.replaceChildren(head, h("div", { class: "empty" }, "Nothing matching right now."));
   out.replaceChildren(head, ...data.results.map(d => {
     const good = d.discount_pct != null && d.discount_pct >= 0;
+    const [open, result] = confirmButton("Open in EVE", () => tool("eve_open_window", { window: "contract", target: String(d.contract_id) }, true));
     return h("section", { class: "card deal" },
-      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "verdict " + (good ? "good" : "bad") }, d.verdict), h("span", { class: "spacer" }),
-        confirmButton("Open in game", () => tool("eve_open_window", { window: "contract", target: String(d.contract_id) }, true))),
+      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "verdict " + (good ? "good" : "bad") }, d.verdict), h("span", { class: "spacer" }), open),
+      result,
       h("div", { class: "dim" }, `${d.where}${d.jumps != null ? ` · ${d.jumps} jumps` : ""} · ${d.security} sec · parts ${d.parts_value}`),
       d.title ? h("div", {}, `“${d.title}”`) : null,
       h("ul", {}, d.contains.map(c => h("li", {}, c)), d.more_lines ? h("li", { class: "dim" }, `+${d.more_lines} more`) : null),

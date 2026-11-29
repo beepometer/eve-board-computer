@@ -67,8 +67,8 @@ public sealed class ToolInvoker
         return t == typeof(string) ? "string" : t == typeof(bool) ? "boolean" : t == typeof(double) ? "number" : "integer";
     }
 
-    /// <summary>Run a tool; its JSON (or plain text) answer.</summary>
-    public async Task<string> InvokeAsync(string name, JsonElement args, bool confirmed, CancellationToken ct)
+    /// <summary>Run a tool and return its answer and whether the run failed.</summary>
+    public ValueTask<(string Result, bool Failed)> InvokeAsync(string name, JsonElement args, bool confirmed, CancellationToken ct)
     {
         if (!Tools.TryGetValue(name, out var tool))
             throw new KeyNotFoundException($"No tool '{name}' is available here.");
@@ -88,7 +88,7 @@ public sealed class ToolInvoker
             else
                 throw new ArgumentException($"{p.Name} is required.");
         }
-        return await (Task<string>)tool.Method.Invoke(null, values.ToArray())!;
+        return ToolRunner.WithErrorTrackingAsync(() => new ValueTask<string>((Task<string>)tool.Method.Invoke(null, values.ToArray())!));
     }
 
     private static JsonElement? Find(JsonElement args, string name)

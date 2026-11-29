@@ -19,12 +19,7 @@ internal static partial class WebUiEndpoints
                 return Results.Json(new { error = "busy: other tool calls are still running" }, statusCode: 429);
             try
             {
-                var text = await tools.InvokeAsync(name, args, confirmed, http.RequestAborted);
-                return Results.Text(text, text.StartsWith('{') || text.StartsWith('[') ? "application/json" : "text/plain");
-            }
-            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException)
-            {
-                return Results.BadRequest(new { error = ex.Message });
+                return await RunWebToolAsync(tools, name, args, confirmed, http.RequestAborted);
             }
             finally
             {
@@ -32,5 +27,20 @@ internal static partial class WebUiEndpoints
             }
         });
         return app;
+    }
+
+    internal static async Task<IResult> RunWebToolAsync(ToolInvoker tools, string name, JsonElement args, bool confirmed, CancellationToken ct)
+    {
+        try
+        {
+            var (text, failed) = await tools.InvokeAsync(name, args, confirmed, ct);
+            return failed
+                ? Results.BadRequest(new { error = text })
+                : Results.Text(text, text.StartsWith('{') || text.StartsWith('[') ? "application/json" : "text/plain");
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
     }
 }
