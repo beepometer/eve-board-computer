@@ -1,9 +1,33 @@
+using System.Text.Json;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Tray;
 
 namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public void ContractLinksUseTheRuleAndTypedSubjectAndRange()
+    {
+        var payload = JsonSerializer.SerializeToElement(new { contract_id = 123, jumps = 15 });
+        var contract = new Alert(DateTime.UtcNow, 1, "market", "Unrelated text", RuleId: "contract.find", Subject: "Republic Fleet & Co", Payload: payload);
+
+        Assert.Equal(("Open Contracts", "contracts?want=Republic%20Fleet%20%26%20Co&jumps=15", true), MainWindow.AlertActionFor(contract)!.Value);
+        Assert.Equal(("Open Contracts", "contracts?want=Confessor%2C%20Hecate", true),
+            MainWindow.AlertActionFor(contract with { RuleId = "contract.first", Subject = "Confessor, Hecate", Payload = null })!.Value);
+        Assert.Null(MainWindow.AlertActionFor(contract with { RuleId = "market.undercut", Text = "Contract: Confessor" }));
+    }
+
+    [Fact]
+    public void KillAlertHasAnExplicitOpenKillAction()
+    {
+        const string url = "https://zkillboard.com/kill/123/";
+        var kill = new Alert(DateTime.UtcNow, 2, "kill", "Nearby kill", url);
+
+        Assert.Equal(("Open kill", url, false), MainWindow.AlertActionFor(kill)!.Value);
+        Assert.Null(MainWindow.AlertActionFor(kill with { Url = "https://example.com/kill/123/" }));
+    }
+
     [Fact]
     public void PhonePairing_HasALocalLinkWithoutLanAddresses()
     {

@@ -138,7 +138,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 // Compared with the last scan: probes, ships closing in warp, new contacts
                 var change = _computer.Scans.Scan(text, DateTime.UtcNow);
                 if (change.CombatProbes)
-                    _computer.Announce(2, "intel", "Combat scanner probes on d-scan: someone is probing for ships.", "Combat probes on scan. Someone is probing.");
+                    _computer.Announce(2, "intel", "Combat probes on d-scan.");
                 foreach (var c in change.Closing.Take(2))
                     _computer.Announce(2, "intel", $"{c.Type} ({c.Name}) closing: {c.FromAu} AU to {c.ToAu} AU in {change.Since.TotalSeconds:0} s{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}.",
                         $"{c.Type} closing{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}. {c.ToAu} AU.");
@@ -152,8 +152,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                     .Select(l => l.Split('\t')).Where(c => c.Length >= 3).ToList();
                 var groups = sigs.GroupBy(c => string.IsNullOrWhiteSpace(c[2]) ? "unscanned" : c[2].Replace(" Site", "").Trim().ToLowerInvariant())
                     .Select(g => $"{g.Count()} {g.Key}").ToList();
-                var holes = sigs.Count(c => c[2].Contains("Wormhole", StringComparison.OrdinalIgnoreCase));
-                _computer.Announce(1, "intel", $"Probe scan: {sigs.Count} signatures, {string.Join(", ", groups)}.{(holes > 0 ? $" {holes} wormhole{(holes == 1 ? "" : "s")}: ask me what's behind it." : "")}");
+                _computer.Announce(1, "intel", $"Probe scan: {sigs.Count} signatures, {string.Join(", ", groups)}.");
                 break;
             }
         }

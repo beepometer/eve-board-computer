@@ -90,7 +90,6 @@ public sealed class CalibrationTests
         Assert.Equal("Possible camp on the Nourvukaiken gate in Tama.", camp.Speech);
         Assert.Equal("Intel. Tama, likely hostile.", other.Speech); // another rule: unchanged
         Assert.Contains(replay.Speech.All, s => s.Text == "Possible camp on the Nourvukaiken gate in Tama.");
-        Assert.Contains("1 rule speaking more carefully", replay.Trust.SummaryLine());
         await Task.CompletedTask;
     }
 }

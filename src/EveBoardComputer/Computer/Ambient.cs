@@ -211,14 +211,15 @@ public sealed class Ambient
 
     // ---- phone push ----
 
-    /// <summary>
-    /// Send to the pilot's own push URL: an ntfy topic (https://ntfy.sh/your-topic or a self-hosted
-    /// server) gets the text as a notification; a Discord webhook URL gets a message.
-    /// </summary>
-    public async Task PushAsync(string url, string title, string text, bool urgent, CancellationToken ct)
+    internal static bool IsPushUrl(string url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0;
+
+    /// <summary>Send a notification to the pilot's ntfy topic or Discord webhook.</summary>
+    public async Task<bool> PushAsync(string url, string title, string text, bool urgent, CancellationToken ct)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            return;
+        if (!IsPushUrl(url))
+            return false;
+        var uri = new Uri(url);
         try
         {
             HttpResponseMessage response;
@@ -233,12 +234,16 @@ public sealed class Ambient
                 response = await _http.SendAsync(request, ct);
             }
             using (response)
+            {
                 if (!response.IsSuccessStatusCode)
                     _logger.LogInformation("Push to {Host} failed: {Status}", uri.Host, (int)response.StatusCode);
+                return response.IsSuccessStatusCode;
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             _logger.LogInformation("Push failed: {Message}", ex.Message);
+            return false;
         }
     }
 
@@ -249,20 +254,31 @@ public sealed class Ambient
         => System.Text.RegularExpressions.Regex.IsMatch(bridge ?? "", @"^[A-Za-z0-9.\-]{1,253}(:\d{1,5})?$");
 
     /// <summary>Flash a Hue group (local bridge API v1): a few seconds for urgent alerts.</summary>
-    public async Task HueFlashAsync(string bridge, string appKey, string group, CancellationToken ct)
+    public async Task<bool> HueFlashAsync(string bridge, string appKey, string group, CancellationToken ct)
     {
-        if (!BridgeAddress(bridge)) return;
+        if (!BridgeAddress(bridge)) return false;
         try
         {
             var url = $"http://{bridge}/api/{Uri.EscapeDataString(appKey)}/groups/{Uri.EscapeDataString(group)}/action";
             using var response = await _http.PutAsJsonAsync(url, new { alert = "lselect" }, ct);
+            if (!await HueSucceeded(response, ct)) return false;
             await Task.Delay(TimeSpan.FromSeconds(4), ct);
             using var stop = await _http.PutAsJsonAsync(url, new { alert = "none" }, ct);
+            return await HueSucceeded(stop, ct);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _logger.LogInformation("Hue flash failed: {Message}", ex.Message);
+            _logger.LogInformation("Hue flash failed: {Error}", ex.GetType().Name);
+            return false;
         }
+    }
+
+    private static async Task<bool> HueSucceeded(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode) return false;
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        return body.RootElement.ValueKind == JsonValueKind.Array && body.RootElement.GetArrayLength() > 0
+            && body.RootElement.EnumerateArray().All(item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("success", out _));
     }
 
     /// <summary>Pair with a Hue bridge: the pilot presses the bridge's link button first. Returns the app key.</summary>

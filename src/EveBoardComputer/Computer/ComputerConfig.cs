@@ -13,20 +13,20 @@ public sealed class EventRule
     /// <summary>Alert types the board computer raises, with a plain-language label.</summary>
     public static readonly (string Kind, string Label)[] Kinds =
     [
-        ("combat", "Tackle and combat warnings"),
-        ("kill", "Kills near me"),
-        ("intel", "Intel channel reports"),
+        ("combat", "Combat warnings"),
+        ("kill", "Nearby kills"),
+        ("intel", "Intel reports"),
         ("system", "Jump reports"),
-        ("notification", "Wars, attacks and important notifications"),
-        ("session", "Session reports (ISK/hour, damage)"),
-        ("debrief", "Debriefs after fights and loss autopsies"),
-        ("instructor", "Instructor: why each fight call was made"),
+        ("notification", "EVE notifications"),
+        ("session", "Session reports"),
+        ("debrief", "Debriefs and autopsies"),
+        ("instructor", "Fight explanations"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),
         ("market", "Market orders"),
         ("planets", "Planetary extractors"),
-        ("status", "Board computer status")
+        ("status", "App status")
     ];
 
     /// <summary>Modes offered for each type, in display order.</summary>

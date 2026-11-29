@@ -25,23 +25,7 @@ public sealed partial class TrustFeature
         return demotions.TryGetValue(rule, out var steps) ? Calibration.Soften(speech, steps) : speech;
     }
 
-    /// <summary>One line for the tray: the busiest hedge word's record, and what waits for the pilot.</summary>
-    public string SummaryLine()
-    {
-        var r = Report;
-        var band = r.Bands.OrderByDescending(b => b.Scored).FirstOrDefault();
-        var softened = r.Rules.Count(x => x is { Applied: true, Demotion: > 0 });
-        var proposals = Proposals().Count;
-        var parts = new List<string>
-        {
-            band is null ? $"Trust: nothing scored yet ({Ledger.Pending().Count} claims being checked)." : "Trust: " + band.Line
-        };
-        if (softened > 0) parts.Add($"{softened} rule{(softened == 1 ? "" : "s")} speaking more carefully.");
-        if (proposals > 0) parts.Add($"{proposals} proposed change{(proposals == 1 ? "" : "s")} waiting (phone: Trust).");
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>For the phone, the tray and Claude: calibration, proposals, debriefs, autopsies (see <paramref name="part"/>).</summary>
+    /// <summary>For the phone and Claude: calibration, proposals, debriefs, autopsies (see <paramref name="part"/>).</summary>
     /// <param name="part">trust (calibration and proposals), debriefs, autopsies, or all.</param>
     public object Snapshot(string part = "all", int count = 10)
     {

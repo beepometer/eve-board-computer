@@ -302,7 +302,7 @@ public sealed class BoardComputer : BackgroundService
             try { await _setup.EnsureRequiredAsync(stop); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
-                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.", facts: new AlertFacts("setup.failed"));
+                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry in Settings → Data.", facts: new AlertFacts("setup.failed"));
             }
         }
 
