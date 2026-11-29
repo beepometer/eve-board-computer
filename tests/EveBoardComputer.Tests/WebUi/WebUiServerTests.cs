@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
@@ -98,6 +99,46 @@ public sealed class WebUiServerTests : IDisposable
         {
             using var doc = JsonDocument.Parse(await ReadEvent(stream, "fight", stop.Token));
             return doc.RootElement.GetProperty("active").GetBoolean();
+        }
+    }
+
+    [Fact]
+    public async Task ListenerRestartsWhenAnOccupiedPortChangeIsReverted()
+    {
+        using var services = CreateServices();
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), services, NullLogger<WebUiServer>.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        occupied.Start();
+        var takenPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        int port;
+        using (var available = new TcpListener(IPAddress.Loopback, 0))
+        {
+            available.Start();
+            port = ((IPEndPoint)available.LocalEndpoint).Port;
+        }
+
+        using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Null(server.Problem);
+            Assert.Contains("text/html", await PageType());
+
+            await server.UpdateListenerAsync(true, takenPort, stop.Token);
+            Assert.Contains(takenPort.ToString(), server.Problem);
+
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Null(server.Problem);
+            Assert.Contains("text/html", await PageType());
+        }
+        finally { await server.StopAppAsync(); }
+
+        async Task<string?> PageType()
+        {
+            using var page = await client.GetAsync("/", stop.Token);
+            page.EnsureSuccessStatusCode();
+            return page.Content.Headers.ContentType?.MediaType;
         }
     }
 

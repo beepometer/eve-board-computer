@@ -25,7 +25,7 @@ public sealed class WebUiServer : BackgroundService
     private readonly IServiceProvider _services;
     private readonly ILogger<WebUiServer> _logger;
     private WebApplication? _app;
-    private (bool On, int Port, string Addresses) _running;
+    private (int Port, string Addresses)? _running;
     private ToolInvoker? _tools;
 
     public WebUiServer(BoardComputer computer, IServiceProvider services, ILogger<WebUiServer> logger)
@@ -78,14 +78,7 @@ public sealed class WebUiServer : BackgroundService
             {
                 var c = _computer.Config;
                 var port = Math.Clamp(c.WebUiPort, 1024, 65535);
-                var want = (c.WebUi && _computer.Summary.Active, port, string.Join(",", Addresses(port).Select(a => a.Url)));
-                if (want != _running)
-                {
-                    await StopAppAsync();
-                    // Only remember the state once it worked: a failed bind is retried next round
-                    if (!want.Item1 || await StartAppAsync(want.Item2, stop))
-                        _running = want;
-                }
+                await UpdateListenerAsync(c.WebUi && _computer.Summary.Active, port, stop);
                 await Task.Delay(TimeSpan.FromSeconds(3), stop);
             }
         }
@@ -96,12 +89,30 @@ public sealed class WebUiServer : BackgroundService
         }
     }
 
-    private async Task StopAppAsync()
+    internal async Task UpdateListenerAsync(bool enabled, int port, CancellationToken stop)
     {
-        if (_app is null) return;
-        try { await _app.StopAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) { _logger.LogDebug(ex, "Web UI stop"); }
-        await _app.DisposeAsync();
+        if (!enabled)
+        {
+            await StopAppAsync();
+            Problem = null;
+            return;
+        }
+
+        var wanted = (port, string.Join(",", Addresses(port).Select(a => a.Url)));
+        if (_running is { } running && wanted == running) return;
+        await StopAppAsync();
+        if (await StartAppAsync(port, stop))
+            _running = wanted;
+    }
+
+    internal async Task StopAppAsync()
+    {
+        _running = null;
+        var app = _app;
         _app = null;
+        if (app is null) return;
+        try { await app.StopAsync(TimeSpan.FromSeconds(3)); } catch (Exception ex) { _logger.LogDebug(ex, "Web UI stop"); }
+        await app.DisposeAsync();
     }
 
     /// <summary>Can this address and port be bound right now? (An address can be listed before it is usable.)</summary>
@@ -122,6 +133,7 @@ public sealed class WebUiServer : BackgroundService
 
     private async Task<bool> StartAppAsync(int port, CancellationToken stop)
     {
+        WebApplication? candidate = null;
         try
         {
             _tools ??= new ToolInvoker(_services);
@@ -137,10 +149,11 @@ public sealed class WebUiServer : BackgroundService
                 k.Limits.MaxRequestBodySize = 64 * 1024;
                 k.Limits.MaxConcurrentConnections = 64;
             });
-            var app = builder.Build();
-            Map(app);
-            await app.StartAsync(stop);
-            _app = app;
+            candidate = builder.Build();
+            Map(candidate, port);
+            await candidate.StartAsync(stop);
+            _app = candidate;
+            candidate = null;
             Problem = null;
             _logger.LogInformation("Web control center on port {Port}", port);
             return true;
@@ -151,6 +164,10 @@ public sealed class WebUiServer : BackgroundService
             _logger.LogWarning(ex, "Web UI failed to start");
             return false;
         }
+        finally
+        {
+            if (candidate is not null) await candidate.DisposeAsync();
+        }
     }
 
     // ---- HTTP ----
@@ -158,10 +175,10 @@ public sealed class WebUiServer : BackgroundService
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
 
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
-    private void Map(WebApplication app)
+    private void Map(WebApplication app, int port)
     {
         // Security headers; everything under /api needs the token
-        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(_computer.Config.WebUiPort).Select(a => new Uri(a.Url).Host)));
+        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapConfigEndpoints(_computer, () => Problem);
         app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
