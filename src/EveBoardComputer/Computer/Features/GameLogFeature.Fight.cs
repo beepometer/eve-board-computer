@@ -115,7 +115,7 @@ public sealed partial class GameLogFeature
     {
         foreach (var c in calls)
             _alerts.Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
-                facts: new AlertFacts("fight.call", Subject: c.Speech, Payload: new { why = c.Why }));
+                facts: new AlertFacts(c.Rule, Subject: c.Speech, Payload: new { why = c.Why }));
     }
 
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>

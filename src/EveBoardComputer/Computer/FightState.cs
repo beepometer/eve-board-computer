@@ -42,7 +42,11 @@ public sealed partial class FightState
 
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
-    public sealed record Call(int Priority, string Text, string Speech, string Why);
+    public sealed record Call(int Priority, string Text, string Speech, string Why)
+    {
+        /// <summary>Which rule made the call ("fight.tackle", "fight.kill_order", "fight.range"…), for the event journal.</summary>
+        public string Rule { get; init; } = "fight.call";
+    }
 
     public enum Verdict { Idle, Holding, Thinning, Leave, Tackled }
 
@@ -172,7 +176,7 @@ public sealed partial class FightState
             if (fresh && kind is "scram" or "point")
                 calls.Add(new Call(2, $"{(kind == "scram" ? "Warp scrambled" : "Warp disrupted")} by {who}{(ship is null ? "" : $" ({ship})")}.",
                     kind == "scram" ? $"Scrambled. {Short(who)}." : $"Pointed. {Short(who)}. Propulsion still works.",
-                    $"The combat log shows a {(kind == "scram" ? "warp scramble" : "warp disruption")} attempt from {who}."));
+                    $"The combat log shows a {(kind == "scram" ? "warp scramble" : "warp disruption")} attempt from {who}.") { Rule = "fight.tackle" });
         }
         else if (Neut().Match(text) is { Success: true } n && _attackers.ContainsKey(Who(n.Groups[2].Value).Name))
         {
@@ -181,7 +185,7 @@ public sealed partial class FightState
             _neutedGj += double.Parse(n.Groups[1].Value, CultureInfo.InvariantCulture);
             var fresh = !_tackle.TryGetValue(("neut", who), out var seen) || time - seen > TackleHold;
             _tackle[("neut", who)] = time;
-            if (fresh) calls.Add(new Call(1, $"Neutralized by {who} ({n.Groups[1].Value} GJ).", $"Neut on you. {Short(who)}.", "The combat log shows energy neutralized by an attacker."));
+            if (fresh) calls.Add(new Call(1, $"Neutralized by {who} ({n.Groups[1].Value} GJ).", $"Neut on you. {Short(who)}.", "The combat log shows energy neutralized by an attacker.") { Rule = "fight.neut" });
         }
         else if (RemoteRep().Match(text) is { Success: true } rr)
             _remoteRepsSinceAnchor += long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -299,7 +303,7 @@ public sealed partial class FightState
             PlayerSeen?.Invoke(who, ship);
         if (isNew && player)
             yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
-                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.");
+                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.") { Rule = "fight.player" };
     }
 
     private void Trim(DateTime time)
@@ -325,7 +329,7 @@ public sealed partial class FightState
             if (_missionWave >= _mission.Count) return null;
             var next = _mission[_missionWave];
             return new Call(1, $"Trigger down ({name}). Next: {next.Title}: {next.Summary}.",
-                $"Trigger down. Next wave: {next.Summary}.", "The mission plan marks this NPC as the trigger for the next wave.");
+                $"Trigger down. Next wave: {next.Summary}.", "The mission plan marks this NPC as the trigger for the next wave.") { Rule = "fight.trigger" };
         }
         return null;
     }
@@ -359,7 +363,7 @@ public sealed partial class FightState
         var text = $"{label}: {string.Join(", ", names)}." + (ewar.Count > 0 ? $" {string.Join("; ", ewar)}." : "")
                    + (dps > 0 ? $" Paper damage about {dps:0} per second if all are in range." : "");
         var speech = $"{label}. {(names.Count == 1 ? names[0] : $"{names.Count} types")}." + (ewar.Count > 0 ? $" {ewar[0]}." : "");
-        return new Call(1, text, speech, "New NPC names appeared in the combat log within a few seconds of each other; their stats come from CCP's static data.");
+        return new Call(1, text, speech, "New NPC names appeared in the combat log within a few seconds of each other; their stats come from CCP's static data.") { Rule = "fight.wave" };
     }
 
     /// <summary>Kill order: the most damage to you per second of killing it, tackle and ewar first (Smith's rule).</summary>
@@ -449,7 +453,7 @@ public sealed partial class FightState
             _lastPrimary = order[0].Name;
             _lastPrimaryAt = now;
             calls.Add(new Call(1, $"Primary: {order[0].Name} ({order[0].Reason}).", $"Primary {Short(order[0].Name)}. {order[0].Reason}.",
-                "Kill order: the target doing the most damage to you per second it takes to kill comes first; scramblers, webs and neuts before that."));
+                "Kill order: the target doing the most damage to you per second it takes to kill comes first; scramblers, webs and neuts before that.") { Rule = "fight.kill_order" });
         }
         // Hit quality: grazing means range, missing means tracking
         if (HitQuality() is { } q && _shots.TakeLast(20).Count() >= 10)
@@ -463,13 +467,13 @@ public sealed partial class FightState
                 var lead = q.Weak >= 0.35 ? $"{q.Weak:P0} of your hits are grazing: they are probably in falloff." : "Your hits and misses look like falloff.";
                 calls.Add(new Call(1, $"{lead}{rangeText} Longer-range crystal or Sharpshooter mode.",
                     "Hits are grazing. Check range." + rangeSpeech, "Weak hits (grazes, glances) mean the target sits beyond your optimal range."
-                    + (rangeText.Length > 0 && RangeEstimate(now) is { } r ? " " + r.Why : "")));
+                    + (rangeText.Length > 0 && RangeEstimate(now) is { } r ? " " + r.Why : "")) { Rule = "fight.range" });
             }
             if (!_saidMissing && q.Miss >= 0.3)
             {
                 _saidMissing = true;
                 calls.Add(new Call(1, $"{q.Miss:P0} of your shots miss: tracking. Slow down, change orbit, or let them come to you.",
-                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed."));
+                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed.") { Rule = "fight.tracking" });
             }
         }
         // Crystal: once per family, when the targets' resists make it matter
@@ -479,7 +483,7 @@ public sealed partial class FightState
             foreach (var mark in new[] { 45, 20 })
                 if (secs <= mark && _capSaid.Add(mark))
                     calls.Add(new Call(mark == 20 ? 2 : 1, $"Capacitor about {cap.Pct:0}%: empty in about {secs:0} seconds at this rate{(_neutedGj > 0 ? $" ({_neutedGj:0} GJ neutralized so far)" : "")}. Pulse the repairer.",
-                        $"Cap {secs:0} seconds. Pulse the rep.", "Capacitor replayed from your fit with everything running, minus the neuts in the log."));
+                        $"Cap {secs:0} seconds. Pulse the rep.", "Capacitor replayed from your fit with everything running, minus the neuts in the log.") { Rule = "fight.capacitor" });
         return calls;
     }
 
@@ -585,7 +589,7 @@ public sealed partial class FightState
         {
             _tackledLosingSaid = true;
             return new Call(2, $"Tank fading while tackled: about {ttl:0} seconds. Kill {tackler.Source} or overheat.",
-                $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why);
+                $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why) { Rule = "fight.tackled_fading" };
         }
         if (want != _pending) { _pending = want; _pendingSince = now; }
         // A change must hold for 3 seconds (no flapping); tackle and leave act at once
@@ -596,8 +600,8 @@ public sealed partial class FightState
         if (!worse) return null; // getting better is shown, not spoken
         return want switch
         {
-            Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why),
-            Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why),
+            Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
+            Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why) { Rule = "fight.leave" },
             _ => null // tackle has its own call
         };
     }

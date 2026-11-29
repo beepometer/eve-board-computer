@@ -65,10 +65,10 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 4, 31), 1, "killfeed.kill", "Kill 2 jumps out in Okkamon: Rifter (3.3M ISK) by 3 pilots in Atron."),
             // Game log: the jump moves the pilot at once, then the fight on the other side
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
-            (At(21, 6, 32), 2, "fight.call", "Player engaging: Hostile Pilot in a Sabre."),
-            (At(21, 6, 32), 2, "fight.call", "Leave now"),
-            (At(21, 6, 32), 2, "fight.call", "Warp scrambled by Hostile Pilot (Sabre)."),
-            (At(21, 6, 32), 2, "fight.call", "Tank fading while tackled"),
+            (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
+            (At(21, 6, 32), 2, "fight.leave", "Leave now"),
+            (At(21, 6, 32), 2, "fight.tackle", "Warp scrambled by Hostile Pilot (Sabre)."),
+            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.report", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // Twenty quiet minutes end the session
