@@ -42,6 +42,7 @@ public sealed class SnapshotTests
         s.Feed("[ 2026.11.29 12:00:00 ] (None) Undocking from Hek VIII - Moon 12 - Boundless Creation Factory to Hek solar system.");
         using var stop = new CancellationTokenSource();
         var reads = 0;
+        using var started = new ManualResetEventSlim();
         var reader = Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
@@ -50,8 +51,10 @@ public sealed class SnapshotTests
                 var r = snap.Current(T0.AddHours(1));
                 if (r is not null) Assert.True(r.DamageTaken >= 0 && r.Start == T0);
                 reads++;
+                started.Set();
             }
         });
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));   // the reader runs before the writer starts
         for (var i = 0; i < 20_000; i++)
         {
             var t = T0.AddSeconds(i / 10);
@@ -70,6 +73,7 @@ public sealed class SnapshotTests
         var f = new FightState { Ship = new FightState.ShipProfile("Rifter", 450, 400, 500, 0, 0, 4.5) };
         using var stop = new CancellationTokenSource();
         var reads = 0;
+        using var started = new ManualResetEventSlim();
         var reader = Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
@@ -80,8 +84,10 @@ public sealed class SnapshotTests
                 _ = f.LogDelaySeconds;
                 _ = f.CurrentTarget;
                 reads++;
+                started.Set();
             }
         });
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));   // the reader runs before the writer starts
         for (var i = 0; i < 5_000; i++)
         {
             var t = T0.AddMilliseconds(i * 5);
