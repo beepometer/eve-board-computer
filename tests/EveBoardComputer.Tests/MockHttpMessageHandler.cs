@@ -72,10 +72,10 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
         => QueueResponse(HttpStatusCode.NotFound);
 
     /// <summary>Queue a single 429 Too Many Requests response.</summary>
-    public MockHttpMessageHandler Queue429()
+    public MockHttpMessageHandler Queue429(TimeSpan? retryAfter = null)
     {
         var rateLimited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
-        rateLimited.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMilliseconds(10));
+        rateLimited.Headers.RetryAfter = new RetryConditionHeaderValue(retryAfter ?? TimeSpan.FromMilliseconds(10));
         rateLimited.Headers.TryAddWithoutValidation("X-ESI-Error-Limit-Remain", "100");
         rateLimited.Headers.TryAddWithoutValidation("X-ESI-Error-Limit-Reset", "60");
         _responses.Enqueue(rateLimited);
@@ -116,10 +116,14 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        _requests.Add(request);
-        _bodies.Add(request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult());
-        if (_responses.Count == 0)
-            throw new InvalidOperationException($"No queued response for {request.Method} {request.RequestUri}");
-        return Task.FromResult(_responses.Dequeue());
+        var body = request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+        lock (_requests)
+        {
+            _requests.Add(request);
+            _bodies.Add(body);
+            if (_responses.Count == 0)
+                throw new InvalidOperationException($"No queued response for {request.Method} {request.RequestUri}");
+            return Task.FromResult(_responses.Dequeue());
+        }
     }
 }

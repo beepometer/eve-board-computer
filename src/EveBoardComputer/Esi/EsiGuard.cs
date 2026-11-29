@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
@@ -14,11 +15,19 @@ namespace EveBoardComputer.Esi;
 public sealed partial class EsiClient
 {
     /// <summary>One rate-limit group as last reported by ESI.</summary>
-    public sealed record Budget(string Group, int Remaining, int Limit, string Window, DateTimeOffset Seen);
+    public sealed record Budget(string Group, int Remaining, int Limit, string Window, DateTimeOffset Seen, long? CharacterId);
 
-    private readonly ConcurrentDictionary<string, Budget> _budgets = new();
-    // Route template ("/characters/{}/wallet") → its rate-limit group
-    private readonly ConcurrentDictionary<string, string> _groupOf = new();
+    private readonly record struct RateRoute(string Method, string Template);
+    private readonly record struct Caller(string? ApplicationId, long? CharacterId)
+    {
+        public static Caller For(EsiAuth? auth) => auth is null ? default : new(auth.ApplicationId, auth.CharacterId);
+    }
+
+    private readonly record struct RateKey(Caller Caller, string? Group, RateRoute? Route = null);
+
+    private readonly ConcurrentDictionary<RateKey, Budget> _budgets = new();
+    private readonly ConcurrentDictionary<RateRoute, string> _groupOf = new();
+    private readonly ConcurrentDictionary<RateKey, DateTimeOffset> _retryDeadlines = new();
 
     private volatile Dictionary<string, string>? _health; // "GET /characters/{}/wallet" → OK | Degraded | Down
     private DateTimeOffset _healthFetched = DateTimeOffset.MinValue;
@@ -46,38 +55,78 @@ public sealed partial class EsiClient
         return p.Length == 0 ? "/" : p;
     }
 
-    private async Task GuardAsync(string method, string path, CancellationToken ct)
+    private async Task GuardAsync(RateRoute route, Caller caller, CancellationToken ct)
     {
-        var template = Template(path);
-
-        if (_options.CheckRouteHealth && !template.StartsWith("/meta", StringComparison.Ordinal))
+        if (_options.CheckRouteHealth && !route.Template.StartsWith("/meta", StringComparison.Ordinal))
         {
-            if (DateTimeOffset.UtcNow - _healthFetched > HealthTtl && Interlocked.Exchange(ref _healthRefreshing, 1) == 0)
+            if (Now - _healthFetched > HealthTtl && Interlocked.Exchange(ref _healthRefreshing, 1) == 0)
                 _ = RefreshHealthAsync(); // never blocks the request
-            if (_health is { } health && health.TryGetValue($"{method} {template}", out var state) && state == "Down")
-                throw new EsiApiException(503, $"CCP reports this ESI route as down right now ({method} {template}); try again later.");
+            if (_health is { } health && health.TryGetValue($"{route.Method} {route.Template}", out var state) && state == "Down")
+                throw new EsiApiException(503, $"CCP reports this ESI route as down right now ({route.Method} {route.Template}); try again later.");
         }
 
-        // Nearly out of tokens in this route's group: pause briefly rather than collect 429s
-        if (_groupOf.TryGetValue(template, out var group) && _budgets.TryGetValue(group, out var b)
-            && b.Remaining <= Math.Max(2, b.Limit / 50) && DateTimeOffset.UtcNow - b.Seen < TimeSpan.FromMinutes(15))
+        var waitUntil = Now + MaxRetryDelay;
+        var routeKey = new RateKey(caller, null, route);
+        var slowed = false;
+        while (true)
         {
-            _logger.LogWarning("ESI budget for group {Group} nearly spent ({Remaining}/{Limit}); slowing down", group, b.Remaining, b.Limit);
-            await Task.Delay(TimeSpan.FromSeconds(20), ct);
+            ct.ThrowIfCancellationRequested();
+            var now = Now;
+            var groupKey = new RateKey(caller, _groupOf.GetValueOrDefault(route));
+            var routeDeadline = RetryDeadline(routeKey, now);
+            var groupDeadline = RetryDeadline(groupKey, now);
+            var deadline = routeDeadline > groupDeadline ? routeDeadline : groupDeadline;
+            if (deadline > now)
+            {
+                if (deadline > waitUntil) throw RateLimited(deadline);
+                await Task.Delay(deadline - now, _time, ct);
+                continue; // another in-flight response may have extended the cooldown
+            }
+
+            if (slowed || !_budgets.TryGetValue(groupKey, out var b)
+                || b.Remaining > Math.Max(2, b.Limit / 50) || now - b.Seen >= TimeSpan.FromMinutes(15))
+                return;
+
+            _logger.LogWarning("ESI budget for group {Group} nearly spent ({Remaining}/{Limit}); slowing down", b.Group, b.Remaining, b.Limit);
+            slowed = true;
+            await Task.Delay(TimeSpan.FromSeconds(20), _time, ct);
         }
     }
 
-    private void LearnBudget(HttpResponseMessage response, string path)
+    private DateTimeOffset RetryDeadline(RateKey key, DateTimeOffset now)
     {
-        if (!response.Headers.TryGetValues("X-Ratelimit-Group", out var groups) || groups.FirstOrDefault() is not { Length: > 0 } group)
-            return;
-        _groupOf[Template(path)] = group;
+        if (!_retryDeadlines.TryGetValue(key, out var deadline)) return DateTimeOffset.MinValue;
+        if (deadline <= now) _retryDeadlines.TryRemove(new KeyValuePair<RateKey, DateTimeOffset>(key, deadline));
+        return deadline;
+    }
+
+    private DateTimeOffset? LearnRateLimit(HttpResponseMessage response, RateRoute route, Caller caller)
+    {
+        var now = Now;
+        if (response.Headers.TryGetValues("X-Ratelimit-Group", out var groups) && groups.FirstOrDefault() is { Length: > 0 } group)
+        {
+            LearnBudget(response, group, caller, now);
+            _groupOf[route] = group;
+        }
+        if (response.StatusCode != HttpStatusCode.TooManyRequests)
+            return null;
+
+        var retry = response.Headers.RetryAfter;
+        var deadline = retry?.Date ?? now + (retry?.Delta ?? TimeSpan.FromSeconds(10));
+        var key = _groupOf.TryGetValue(route, out var knownGroup) ? new RateKey(caller, knownGroup) : new RateKey(caller, null, route);
+        deadline = _retryDeadlines.AddOrUpdate(key, deadline, (_, current) => current > deadline ? current : deadline);
+        _logger.LogWarning("ESI rate limited {Method} {Route} until {RetryAt}", route.Method, route.Template, deadline);
+        return deadline;
+    }
+
+    private void LearnBudget(HttpResponseMessage response, string group, Caller caller, DateTimeOffset now)
+    {
         var remaining = response.Headers.TryGetValues("X-Ratelimit-Remaining", out var r) && int.TryParse(r.FirstOrDefault(), out var rem) ? rem : -1;
         var limitText = response.Headers.TryGetValues("X-Ratelimit-Limit", out var l) ? l.FirstOrDefault() ?? "" : ""; // "150/15m"
         var parts = limitText.Split('/');
         var limit = parts.Length > 0 && int.TryParse(parts[0], out var lim) ? lim : 0;
         if (remaining < 0) return;
-        _budgets[group] = new Budget(group, remaining, limit, parts.Length > 1 ? parts[1] : "", DateTimeOffset.UtcNow);
+        _budgets[new RateKey(caller, group)] = new Budget(group, remaining, limit, parts.Length > 1 ? parts[1] : "", now, caller.CharacterId);
         if (limit > 0 && remaining < limit / 10)
             _logger.LogWarning("ESI rate limit low: {Remaining}/{Limit} tokens left for group {Group}", remaining, limit, group);
     }
@@ -109,7 +158,7 @@ public sealed partial class EsiClient
         }
         finally
         {
-            _healthFetched = DateTimeOffset.UtcNow;
+            _healthFetched = Now;
             Interlocked.Exchange(ref _healthRefreshing, 0);
         }
     }

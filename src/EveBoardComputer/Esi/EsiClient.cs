@@ -21,6 +21,8 @@ public sealed partial class EsiClient : IDisposable
     private readonly HttpClient _httpClient;
     private readonly EsiClientOptions _options;
     private readonly ILogger<EsiClient> _logger;
+    private readonly TimeProvider _time;
+    private DateTimeOffset Now => _time.GetUtcNow();
 
     // Response cache: URL → (ETag, UTF-8 body, Expires). Bounded by MaxCacheSizeBytes.
     private readonly MemoryCache _cache;
@@ -46,11 +48,12 @@ public sealed partial class EsiClient : IDisposable
     // System.Text.Json reads UTF-8 directly.
     private sealed record CachedResponse(string? ETag, byte[] Body, DateTimeOffset? Expires, int? Pages);
 
-    public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger)
+    public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time = null)
     {
         _httpClient = httpClient;
         _options = options;
         _logger = logger;
+        _time = time ?? TimeProvider.System;
 
         _httpClient.BaseAddress = new Uri(_options.BaseUrl);
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(_options.UserAgent);
@@ -90,6 +93,8 @@ public sealed partial class EsiClient : IDisposable
     {
         var url = AppendDatasource(path);
         var cacheKey = auth is null ? url : $"{url}#char={auth.CharacterId}";
+        var route = new RateRoute("GET", Template(path));
+        var caller = Caller.For(auth);
         var cache = IsBulkRoute(path) ? _bulkCache : _cache;
         var cached = cache.Get<CachedResponse>(cacheKey);
 
@@ -102,8 +107,8 @@ public sealed partial class EsiClient : IDisposable
 
         for (var attempt = 0; ; attempt++)
         {
-            await GuardAsync("GET", path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
+            await GuardAsync(route, caller, ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             if (auth is not null)
@@ -118,7 +123,7 @@ public sealed partial class EsiClient : IDisposable
             using var response = await SendAsync(request, url, ct);
 
             TrackErrorLimits(response);
-            TrackRateLimits(response, url);
+            var retryAt = LearnRateLimit(response, route, caller);
 
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
@@ -128,9 +133,9 @@ public sealed partial class EsiClient : IDisposable
                 return new EsiPage<T>(Deserialize<T>(cached.Body), pages304 ?? 1);
             }
 
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            if (retryAt is { } deadline)
             {
-                await DelayForRetryOrThrowAsync(response, url, attempt, ct);
+                CheckRetry(deadline, attempt);
                 continue;
             }
 
@@ -160,11 +165,12 @@ public sealed partial class EsiClient : IDisposable
     public async Task<T?> PostAsync<T>(string path, object? content = null, CancellationToken ct = default)
     {
         var url = AppendDatasource(path);
+        var route = new RateRoute("POST", Template(path));
 
         for (var attempt = 0; ; attempt++)
         {
-            await GuardAsync("POST", path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
+            await GuardAsync(route, default, ct);
 
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
             if (content is not null)
@@ -175,11 +181,9 @@ public sealed partial class EsiClient : IDisposable
             using var response = await SendAsync(request, url, ct);
 
             TrackErrorLimits(response);
-            TrackRateLimits(response, url);
-
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            if (LearnRateLimit(response, route, default) is { } deadline)
             {
-                await DelayForRetryOrThrowAsync(response, url, attempt, ct);
+                CheckRetry(deadline, attempt);
                 continue;
             }
 
@@ -201,10 +205,12 @@ public sealed partial class EsiClient : IDisposable
     public async Task<string> WriteAsync(HttpMethod method, string path, object? content, EsiAuth auth, CancellationToken ct = default)
     {
         var url = AppendDatasource(path);
+        var route = new RateRoute(method.Method, Template(path));
+        var caller = Caller.For(auth);
         for (var attempt = 0; ; attempt++)
         {
-            await GuardAsync(method.Method, path, ct);
             await WaitIfErrorLimitExhaustedAsync(ct);
+            await GuardAsync(route, caller, ct);
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
             if (content is not null)
@@ -212,10 +218,9 @@ public sealed partial class EsiClient : IDisposable
 
             using var response = await SendAsync(request, url, ct);
             TrackErrorLimits(response);
-            TrackRateLimits(response, url);
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            if (LearnRateLimit(response, route, caller) is { } deadline)
             {
-                await DelayForRetryOrThrowAsync(response, url, attempt, ct);
+                CheckRetry(deadline, attempt);
                 continue;
             }
             await EnsureSuccessAsync(response, url, ct);
@@ -241,22 +246,14 @@ public sealed partial class EsiClient : IDisposable
         }
     }
 
-    private async Task DelayForRetryOrThrowAsync(HttpResponseMessage response, string url, int attempt, CancellationToken ct)
+    private void CheckRetry(DateTimeOffset deadline, int attempt)
     {
-        if (attempt >= MaxRetries)
-        {
-            _logger.LogError("Rate limited on {Url}; giving up after {Attempts} attempts", url, attempt + 1);
-            throw new EsiApiException(429, "ESI rate limit exceeded; retry later.");
-        }
-
-        var retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(10);
-        if (retryAfter > MaxRetryDelay)
-        {
-            retryAfter = MaxRetryDelay;
-        }
-        _logger.LogWarning("Rate limited on {Url}. Retrying after {Seconds}s", url, retryAfter.TotalSeconds);
-        await Task.Delay(retryAfter, ct);
+        if (attempt >= MaxRetries || deadline - Now > MaxRetryDelay)
+            throw RateLimited(deadline);
     }
+
+    private static EsiApiException RateLimited(DateTimeOffset deadline)
+        => new(429, $"ESI rate limit exceeded. Retry after {deadline:O}.", deadline);
 
     private async Task EnsureSuccessAsync(HttpResponseMessage response, string url, CancellationToken ct)
     {
@@ -309,15 +306,16 @@ public sealed partial class EsiClient : IDisposable
         TimeSpan delay;
         lock (_errorLimitLock)
         {
-            if (_errorLimitRemaining > 5 || DateTimeOffset.UtcNow >= _errorLimitReset)
+            var now = Now;
+            if (_errorLimitRemaining > 5 || now >= _errorLimitReset)
             {
                 return;
             }
-            delay = _errorLimitReset - DateTimeOffset.UtcNow;
+            delay = _errorLimitReset - now;
         }
 
         _logger.LogWarning("ESI error limit nearly exhausted. Waiting {Delay}s before next request.", delay.TotalSeconds);
-        await Task.Delay(delay, ct);
+        await Task.Delay(delay, _time, ct);
     }
 
     private void TrackErrorLimits(HttpResponseMessage response)
@@ -346,11 +344,9 @@ public sealed partial class EsiClient : IDisposable
             if (remain is not null)
                 _errorLimitRemaining = remain.Value;
             if (resetSeconds is not null)
-                _errorLimitReset = DateTimeOffset.UtcNow.AddSeconds(resetSeconds.Value);
+                _errorLimitReset = Now.AddSeconds(resetSeconds.Value);
         }
     }
-
-    private void TrackRateLimits(HttpResponseMessage response, string url) => LearnBudget(response, url);
 
     private static int? ReadPages(HttpResponseMessage response)
         => response.Headers.TryGetValues("X-Pages", out var values)
@@ -370,7 +366,7 @@ public sealed partial class EsiClient : IDisposable
 }
 
 /// <summary>An SSO access token for one character.</summary>
-public sealed record EsiAuth(long CharacterId, string AccessToken);
+public sealed record EsiAuth(long CharacterId, string AccessToken, string? ApplicationId = null);
 
 /// <summary>One ESI response plus the route's total page count (X-Pages).</summary>
 public sealed record EsiPage<T>(T? Data, int TotalPages);

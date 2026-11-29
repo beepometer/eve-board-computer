@@ -8,7 +8,7 @@ namespace EveBoardComputer.Tests;
 /// </summary>
 public static class TestEsiClientFactory
 {
-    public static (EsiClient Client, MockHttpMessageHandler Handler) Create()
+    public static (EsiClient Client, MockHttpMessageHandler Handler) Create(TimeProvider? time = null, bool checkRouteHealth = false)
     {
         var handler = new MockHttpMessageHandler();
         var httpClient = new HttpClient(handler);
@@ -17,10 +17,10 @@ public static class TestEsiClientFactory
             BaseUrl = "https://esi.evetech.net",
             UserAgent = "eve-mcp-server-tests/1.0.0",
             Datasource = "tranquility",
-            CheckRouteHealth = false // tests queue exact responses
+            CheckRouteHealth = checkRouteHealth
         };
         var logger = NullLogger<EsiClient>.Instance;
-        var client = new EsiClient(httpClient, options, logger);
+        var client = new EsiClient(httpClient, options, logger, time);
         return (client, handler);
     }
 }
