@@ -34,7 +34,7 @@ internal sealed class MainWindow : Form
     private Label? _statusLine, _statusDetail;
     private ListView? _alertList;
 
-    public static readonly string[] PageNames = ["Status", "Alerts", "Delivery", "Voice", "Characters", "Claude", "Data"];
+    public static readonly string[] PageNames = ["Status", "Alerts", "Delivery", "Phone", "Voice", "Characters", "Claude", "Data"];
 
     public MainWindow(BoardComputer computer, EveSsoService sso, DataSetup setup, string? startPage = null)
     {
@@ -52,6 +52,7 @@ internal sealed class MainWindow : Form
         _pages["Status"] = StatusPage;
         _pages["Alerts"] = AlertsPage;
         _pages["Delivery"] = DeliveryPage;
+        _pages["Phone"] = PhonePage;
         _pages["Voice"] = VoicePage;
         _pages["Characters"] = CharactersPage;
         _pages["Claude"] = ClaudePage;
@@ -527,7 +528,7 @@ internal sealed class MainWindow : Form
     {
         var page = Page();
         page.Controls.Add(H("Use EVE Board Computer with Claude"));
-        page.Controls.Add(P("Claude can read your character, simulate fits, plan skills, check prices and routes, and act in game (set destination, save fits) — 108 tools. " +
+        page.Controls.Add(P("Claude can read your character, simulate fits, plan skills, check prices and routes, and act in game (set destination, save fits) — over a hundred tools. " +
                             "Claude and this app share one board computer: whichever starts first speaks."));
         var cli = $"claude mcp add eve-board-computer -s user -- \"{ExePath}\"";
         page.Controls.Add(Theme.Label("Claude Code", Theme.Body, Theme.Text));
@@ -539,6 +540,53 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Action("Copy config", () => { Clipboard.SetText(json); Toast("Copied."); }),
             Action("Strategist prompt", () => Open(TrayApp.RepoUrl + "/blob/main/docs/strategist-prompt.md"))));
         page.Controls.Add(P("Try: \"give me a sitrep\", \"is this fit good for Abyssal T2?\", \"plan my skills for a Paladin\", or paste your Local list and ask who is dangerous.").Also(l => l.Margin = new Padding(0, 10, 0, 0)));
+        return page;
+    }
+
+    private Control PhonePage()
+    {
+        var page = Page();
+        var c = _computer.Config;
+        page.Controls.Add(H("Web control center"));
+        page.Controls.Add(P("A dashboard for your phone or any screen at home: live alerts, briefing, intel, contracts, your character and every setting. " +
+                            "Only devices you pair can use it; nothing is reachable from the internet."));
+        page.Controls.Add(Toggle("Web control center on", c.WebUi, v => { Set(x => x.WebUi = v); ShowPage("Phone"); }));
+        var port = new NumericUpDown { Minimum = 1024, Maximum = 65535, Value = Math.Clamp(c.WebUiPort, 1024, 65535), Width = 90 };
+        port.ValueChanged += (_, _) => { if (!_building) Set(x => x.WebUiPort = (int)port.Value); };
+        page.Controls.Add(Row(Field("Port"), port));
+        if (!c.WebUi)
+        {
+            page.Controls.Add(P("When you switch it on, Windows may ask whether to allow the app on your networks: allow Private networks only."));
+            return page;
+        }
+
+        var addresses = EveBoardComputer.WebUi.WebUiServer.Addresses(c.WebUiPort);
+        var token = EveBoardComputer.WebUi.WebUiServer.Token;
+        if (addresses.Count == 0)
+        {
+            page.Controls.Add(P("No local network address found: connect the PC to your home network or Tailscale."));
+            return page;
+        }
+        var first = addresses[0].Url;
+        var link = $"{first}/#pair={token}";
+        try
+        {
+            using var qr = new QRCoder.QRCodeGenerator();
+            var png = new QRCoder.PngByteQRCode(qr.CreateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M)).GetGraphic(6, [7, 9, 13], [217, 226, 236]);
+            var image = Image.FromStream(new MemoryStream(png));
+            page.Controls.Add(new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Size = Px(new Size(190, 190)), Margin = new Padding(0, 8, 0, 4) });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+        }
+        page.Controls.Add(P("Scan with your phone's camera to open and pair it, then add it to the home screen."));
+        foreach (var (url, kind) in addresses)
+            page.Controls.Add(Row(Theme.Label($"{url}   ({kind})", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+                Action("Copy", () => { Clipboard.SetText(url); Toast("Copied."); })));
+        page.Controls.Add(Row(Theme.Label($"Pairing code: {token}", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+            Action("Renew", () => { EveBoardComputer.WebUi.WebUiServer.RenewToken(); Toast("New code: paired devices must pair again."); ShowPage("Phone"); }),
+            Action("Open here", () => Open($"http://localhost:{c.WebUiPort}/#pair={token}"))));
+        page.Controls.Add(P("Away from home: with Tailscale on the phone, the Tailscale address works anywhere. Renewing the code signs every paired device out."));
         return page;
     }
 

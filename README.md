@@ -29,6 +29,8 @@
 - 💡 **Beyond the speakers**: EVE's sound dips while the computer speaks; urgent alerts to your phone when you're away; Hue lights flash
 - 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
 
+**On your phone** (or any screen at home): a web control center served by the tray app on your own network: live alerts, briefing, intel, contracts, your character, every setting and every tool. Switch it on in the board computer window (Phone page) and scan the QR code; only paired devices get in, and with Tailscale it works away from home too.
+
 **With Claude** (Claude Code or Claude Desktop, via MCP) you get 117 tools, 9 ready-made prompts and live resources, including:
 
 - **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes, overheating, boosters, wormhole effects, Reactive Armor Hardener adaptation — checked against the game client, Pyfa and refine

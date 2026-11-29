@@ -13,6 +13,10 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Dark tray menu with quick switches; start with Windows; one active instance shared with Claude.
 - First-run download of CCP's static data and the wormhole statics table.
 
+### Web control center
+- Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
+- Pairing by QR code or code from the tray window (Phone page); random token, HTTP-only cookie, renewable. Never runs in Claude's MCP instance.
+
 ### MCP server (117 tools, 9 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.
 - Fitting simulator on CCP's dogma data (stacking penalties, tactical modes, overheating, boosters, wormhole and other system effects, Reactive Armor Hardener adaptation, warp-tick align), verified against the game client, Pyfa and refine.

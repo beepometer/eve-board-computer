@@ -1,0 +1,432 @@
+"use strict";
+// EVE Board Computer: web control center. No framework, no build step; everything is built with
+// DOM calls (never innerHTML with data), so nothing from ESI or chat can inject markup.
+
+// ---------- helpers ----------
+const $ = (sel, root = document) => root.querySelector(sel);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = !!v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const human = k => String(k).replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase());
+const fmtNum = n => Math.abs(n) >= 1e4 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const isk = v => { const a = Math.abs(v); return a >= 1e9 ? (v / 1e9).toFixed(2) + "B" : a >= 1e6 ? (v / 1e6).toFixed(1) + "M" : a >= 1e3 ? (v / 1e3).toFixed(0) + "k" : String(Math.round(v)); };
+function ago(t) {
+  const s = (Date.now() - new Date(t).getTime()) / 1000;
+  return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : new Date(t).toLocaleDateString();
+}
+function toast(text, bad) {
+  const t = h("div", { class: "toast" + (bad ? " bad" : "") }, text);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3500);
+}
+const loading = (text = "Working…") => h("div", { class: "loading" }, h("span", { class: "spin" }), text);
+
+// ---------- API ----------
+class Unauthorized extends Error {}
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  if (res.status === 401) throw new Unauthorized();
+  const type = res.headers.get("content-type") || "";
+  const data = type.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(data && data.error ? data.error : typeof data === "string" ? data : res.statusText);
+  return data;
+}
+/** Run a board-computer tool; the answer is JSON or plain text. */
+const tool = (name, args = {}, confirm = false) => api("/api/tool/" + name, { args, confirm });
+
+// ---------- generic rendering of tool answers ----------
+function render(v, depth = 0) {
+  if (v == null) return h("span", { class: "dim" }, "—");
+  if (typeof v === "string") {
+    if (/^https?:\/\//.test(v)) return h("a", { href: v, target: "_blank", rel: "noopener" }, v.replace(/^https?:\/\//, "").slice(0, 60));
+    return v.includes("\n") ? h("pre", { class: "text" }, v) : h("span", {}, v);
+  }
+  if (typeof v === "number") return h("span", { class: "num" }, fmtNum(v));
+  if (typeof v === "boolean") return h("span", { class: v ? "good" : "dim" }, v ? "yes" : "no");
+  if (Array.isArray(v)) {
+    if (v.length === 0) return h("span", { class: "dim" }, "none");
+    if (v.every(x => x == null || typeof x !== "object")) return h("div", { class: "chips" }, v.map(x => h("span", { class: "chip" }, x == null ? "—" : typeof x === "number" ? fmtNum(x) : String(x))));
+    const flat = v.every(x => x && typeof x === "object" && !Array.isArray(x) && Object.values(x).every(y => y == null || typeof y !== "object"));
+    const keys = flat ? [...new Set(v.flatMap(Object.keys))] : [];
+    if (flat && keys.length <= 7 && window.innerWidth > 640) {
+      return h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, keys.map(k => h("th", {}, human(k))))),
+        h("tbody", {}, v.map(row => h("tr", {}, keys.map(k => h("td", {}, render(row[k], depth + 1))))))));
+    }
+    return h("div", { class: "items" }, v.slice(0, 200).map(x => h("div", { class: "item" }, render(x, depth + 1))));
+  }
+  const entries = Object.entries(v).filter(([, x]) => x != null);
+  return h("div", { class: "kv" }, entries.map(([k, x]) => {
+    const nested = x && typeof x === "object" && (Array.isArray(x) ? x.some(y => y && typeof y === "object") || x.length > 12 : Object.keys(x).length > 0);
+    if (nested && depth >= 1) return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, h("details", {}, h("summary", {}, Array.isArray(x) ? `${x.length} items` : "show"), render(x, depth + 1)))];
+    return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, render(x, depth + 1))];
+  }));
+}
+/** A card that runs a tool and renders the answer. */
+function toolCard(title, name, args, opts = {}) {
+  const body = h("div", {}, loading());
+  const run = async () => {
+    body.replaceChildren(loading(opts.wait || "Asking the board computer…"));
+    try {
+      const data = await tool(name, args);
+      body.replaceChildren(opts.view ? opts.view(data) : render(data));
+      if (opts.cacheKey) sessionStorage.setItem(opts.cacheKey, JSON.stringify({ t: Date.now(), data }));
+    } catch (e) { handle(e, body); }
+  };
+  const cached = opts.cacheKey && JSON.parse(sessionStorage.getItem(opts.cacheKey) || "null");
+  if (cached && Date.now() - cached.t < (opts.maxAge || 300000)) body.replaceChildren(opts.view ? opts.view(cached.data) : render(cached.data));
+  else run();
+  return h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, title), h("button", { class: "btn small", onclick: run }, "Refresh")), body);
+}
+function handle(e, into) {
+  if (e instanceof Unauthorized) return showPair();
+  const msg = h("p", { class: "bad" }, e.message || String(e));
+  if (into) into.replaceChildren(msg); else toast(e.message || String(e), true);
+}
+/** A button that asks for a second tap before an in-game action. */
+function confirmButton(label, action) {
+  let armed = null;
+  const b = h("button", { class: "btn small" }, label);
+  b.addEventListener("click", async () => {
+    if (!armed) {
+      b.textContent = "Tap again to confirm";
+      b.classList.add("primary");
+      armed = setTimeout(() => { armed = null; b.textContent = label; b.classList.remove("primary"); }, 4000);
+      return;
+    }
+    clearTimeout(armed); armed = null;
+    b.disabled = true; b.textContent = "Sending…";
+    try { await action(); toast("Sent to the game client."); } catch (e) { handle(e); }
+    b.disabled = false; b.textContent = label; b.classList.remove("primary");
+  });
+  return b;
+}
+
+// ---------- live state ----------
+const state = { alerts: [], status: null, config: null, listeners: new Set() };
+function alertEl(a, fresh) {
+  return h("div", { class: `alert p${a.Priority}${fresh ? " fresh" : ""}` },
+    h("div", { class: "meta" }, h("span", {}, a.Kind), h("span", {}, ago(a.Time)), a.Priority === 2 ? h("span", { class: "bad" }, "urgent") : null),
+    h("div", { class: "text" }, a.Text, a.Url ? [" ", h("a", { href: a.Url, target: "_blank", rel: "noopener" }, "open")] : null));
+}
+function setStatus(s) {
+  state.status = s;
+  $("#who").textContent = s.Character ? `${s.Character} · ${s.System || "?"}` : "no character";
+  $("#dot").className = "dot " + (s.Online ? "on" : "off");
+  const muted = s.muted;
+  $("#mute").textContent = muted ? "🔇" : "🔊";
+  $("#mute").classList.toggle("muted", !!muted);
+}
+let events;
+function connectEvents() {
+  events?.close();
+  events = new EventSource("/api/events");
+  events.addEventListener("alert", ev => {
+    const a = JSON.parse(ev.data);
+    state.alerts.push(a);
+    if (a.Priority >= 2) { toast(a.Text, true); navigator.vibrate?.([120, 60, 120]); }
+    state.listeners.forEach(f => f(a));
+  });
+  events.addEventListener("status", ev => setStatus(JSON.parse(ev.data)));
+  events.addEventListener("config", () => { state.config = null; });
+  events.onerror = () => { $("#dot").className = "dot"; };
+}
+async function refreshStatus() {
+  const s = await api("/api/status");
+  setStatus({ ...s.summary, muted: s.muted });
+  return s;
+}
+
+// ---------- pages ----------
+const pages = {};
+
+pages.dash = async main => {
+  const s = await refreshStatus();
+  const sum = s.summary;
+  const say = h("input", { placeholder: "Say something through the board computer" });
+  main.append(
+    h("div", { class: "grid three" },
+      h("section", { class: "card" }, h("div", { class: "stats" },
+        h("div", { class: "stat" }, h("span", { class: "k" }, "Pilot"), h("span", { class: "v" }, sum.Character || "—")),
+        h("div", { class: "stat" }, h("span", { class: "k" }, "System"), h("span", { class: "v" }, sum.System || "—")),
+        h("div", { class: "stat" }, h("span", { class: "k" }, "In game"), h("span", { class: "v " + (sum.Online ? "good" : "dim") }, sum.Online ? "online" : "offline")),
+        h("div", { class: "stat" }, h("span", { class: "k" }, "Kills watched"), h("span", { class: "v" }, fmtNum(sum.KillsSeen || 0))))),
+      h("section", { class: "card" }, h("h2", {}, "Computer"),
+        h("div", { class: "kv" },
+          h("div", { class: "k" }, "Engine"), h("div", { class: "v " + (sum.Active ? "good" : "warn") }, sum.Active ? "active" : "passive"),
+          h("div", { class: "k" }, "Watching"), h("div", { class: "v" }, `${s.status.systems_watched} systems (${s.status.radius} jumps)`),
+          h("div", { class: "k" }, "Killfeed"), h("div", { class: "v" }, s.status.killfeed),
+          h("div", { class: "k" }, "Intel"), h("div", { class: "v" }, s.status.chat_intel),
+          sum.Setup ? [h("div", { class: "k" }, "Setup"), h("div", { class: "v warn" }, sum.Setup)] : null)),
+      h("section", { class: "card" }, h("h2", {}, "Voice"),
+        h("form", { class: "row", onsubmit: async e => { e.preventDefault(); if (!say.value.trim()) return; await api("/api/say", { text: say.value }); say.value = ""; toast("Spoken."); } },
+          say, h("button", { class: "btn primary" }, "Say")))),
+    h("div", { class: "grid two", style: "margin-top:12px" },
+      toolCard("Briefing", "eve_briefing", {}, { cacheKey: "briefing", wait: "Collecting the briefing…" }),
+      liveAlerts(12)));
+};
+
+function liveAlerts(count, filter) {
+  const list = h("div", { class: "alerts" });
+  const box = h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Alerts"), h("a", { href: "#alerts", class: "btn small" }, "All")), list);
+  const fill = items => list.replaceChildren(...(items.length ? items.slice(-count).reverse().map(a => alertEl(a)) : [h("div", { class: "empty" }, "Quiet out there.")]));
+  api("/api/alerts?count=" + count).then(a => { state.alerts = a; fill(filter ? a.filter(filter) : a); }).catch(e => handle(e, list));
+  const on = a => { if (!filter || filter(a)) { list.querySelector(".empty")?.remove(); list.prepend(alertEl(a, true)); while (list.children.length > count) list.lastChild.remove(); } };
+  state.listeners.add(on);
+  box.dispose = () => state.listeners.delete(on);
+  return box;
+}
+
+pages.alerts = async main => {
+  const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets"];
+  let kind = "all", minP = 0;
+  const holder = h("div", {});
+  const draw = () => {
+    holder.replaceChildren();
+    const box = liveAlerts(300, a => (kind === "all" || a.Kind === kind) && a.Priority >= minP);
+    box.querySelector(".card-head a")?.remove();
+    holder.append(box);
+    main.dispose = box.dispose;
+  };
+  const tabs = h("div", { class: "tabs" }, kinds.map(k => h("button", { class: "btn small" + (k === kind ? " active" : ""), onclick: e => { kind = k; [...tabs.children].forEach(b => b.classList.toggle("active", b === e.target)); draw(); } }, human(k))));
+  const pr = h("select", { onchange: () => { minP = +pr.value; draw(); } }, h("option", { value: 0 }, "All priorities"), h("option", { value: 1 }, "Notable and urgent"), h("option", { value: 2 }, "Urgent only"));
+  main.append(h("h1", {}, "Alerts"), tabs, h("div", { class: "row", style: "margin-bottom:10px" }, pr), holder);
+  draw();
+};
+
+pages.intel = async main => {
+  const paste = h("textarea", { placeholder: "Paste Local (pilot names, one per line) or a d-scan copy" });
+  const out = h("div", {});
+  const run = async () => {
+    const text = paste.value.trim();
+    if (!text) return;
+    const dscan = text.split("\n").some(l => l.includes("\t") && /\b(km|AU|m)\b|-$/.test(l));
+    out.replaceChildren(loading(dscan ? "Reading the scan…" : "Checking the pilots…"));
+    try { out.replaceChildren(render(dscan ? await tool("eve_dscan", { scan: text }) : await tool("eve_intel_pilots", { pilots: text }))); }
+    catch (e) { handle(e, out); }
+  };
+  const from = h("input", { placeholder: "From (system)" }), to = h("input", { placeholder: "To (system)" });
+  const route = h("div", {});
+  main.append(h("h1", {}, "Intel"),
+    h("div", { class: "grid two" },
+      h("section", { class: "card" }, h("h2", {}, "Local or d-scan"), paste, h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { class: "btn", onclick: async () => { try { paste.value = await navigator.clipboard.readText(); } catch { toast("The browser would not share the clipboard: paste with a long-press.", true); } } }, "Paste"),
+        h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: run }, "Analyse")), out),
+      h("section", { class: "card" }, h("h2", {}, "Route danger"),
+        h("form", { class: "row", onsubmit: async e => {
+          e.preventDefault(); route.replaceChildren(loading("Checking the route…"));
+          try { route.replaceChildren(render(await tool("eve_route_danger", { origin: from.value, destination: to.value }))); } catch (er) { handle(er, route); }
+        } }, from, to, h("button", { class: "btn primary" }, "Check")), route)),
+    h("div", { style: "margin-top:12px" }, toolCard("Hottest systems near you", "eve_hot_systems", {}, { cacheKey: "hot", maxAge: 120000 })));
+};
+
+pages.contracts = async main => {
+  const cfg = await getConfig();
+  const watch = h("input", { value: cfg.ContractWatch || "", placeholder: "Confessor, Imperial Navy Heat Sink" });
+  const disc = h("input", { type: "number", min: 0, max: 90, value: cfg.ContractMinDiscount });
+  const want = h("input", { placeholder: "Look for… (empty: best deals)" });
+  const jumps = h("input", { type: "number", min: 0, max: 30, value: 10 });
+  const out = h("div", { class: "items" });
+  const search = async () => {
+    out.replaceChildren(loading("Scanning contracts (up to a minute on the first run)…"));
+    try { showDeals(out, await tool("eve_contract_deals", { want: want.value, jumps: jumps.value })); } catch (e) { handle(e, out); }
+  };
+  main.append(h("h1", {}, "Contracts"),
+    h("div", { class: "grid two" },
+      h("section", { class: "card" }, h("h2", {}, "Find"),
+        h("form", { class: "row", onsubmit: e => { e.preventDefault(); search(); } },
+          want, h("label", { class: "field", style: "max-width:110px" }, "Jumps", jumps), h("button", { class: "btn primary" }, "Search"))),
+      h("section", { class: "card" }, h("h2", {}, "Watch list"),
+        h("p", { class: "dim" }, "Announced by voice when one comes up cheap near you or at Jita and Amarr (checked every 30 minutes)."),
+        h("div", { class: "row" }, watch, h("label", { class: "field", style: "max-width:130px" }, "% under parts", disc),
+          h("button", { class: "btn", onclick: async () => { await saveConfig({ ContractWatch: watch.value.trim() || null, ContractMinDiscount: +disc.value }); toast("Watch list saved."); } }, "Save")))),
+    h("div", { style: "margin-top:12px" }, out));
+};
+function showDeals(out, data) {
+  if (typeof data === "string") return out.replaceChildren(h("p", { class: "bad" }, data));
+  const head = h("p", { class: "dim" }, `${data.from}. ${data.coverage}.`);
+  if (!data.results.length) return out.replaceChildren(head, h("div", { class: "empty" }, "Nothing matching right now."));
+  out.replaceChildren(head, ...data.results.map(d => {
+    const good = d.discount_pct != null && d.discount_pct >= 0;
+    return h("section", { class: "card deal" },
+      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "verdict " + (good ? "good" : "bad") }, d.verdict), h("span", { class: "spacer" }),
+        confirmButton("Open in game", () => tool("eve_open_window", { window: "contract", target: String(d.contract_id) }, true))),
+      h("div", { class: "dim" }, `${d.where}${d.jumps != null ? ` · ${d.jumps} jumps` : ""} · ${d.security} sec · parts ${d.parts_value}`),
+      d.title ? h("div", {}, `“${d.title}”`) : null,
+      h("ul", {}, d.contains.map(c => h("li", {}, c)), d.more_lines ? h("li", { class: "dim" }, `+${d.more_lines} more`) : null),
+      d.instant_resale ? h("div", { class: "good" }, "Resale: " + d.instant_resale) : null,
+      d.warnings ? h("ul", { class: "warns" }, d.warnings.map(w => h("li", {}, w))) : null,
+      h("div", { class: "dim", style: "font-size:.8rem" }, `Contract ${d.contract_id} · expires ${d.expires}`));
+  }));
+}
+
+pages.pilot = async main => {
+  const tabs = [
+    ["Overview", "eve_me_overview"], ["Skills", "eve_me_skills"], ["Wallet", "eve_me_wallet"], ["Orders", "eve_me_orders"],
+    ["Industry", "eve_me_industry"], ["Planets", "eve_me_planets"], ["Ships", "eve_me_ships"], ["Opportunities", "eve_opportunities"], ["History", "eve_history"]
+  ];
+  const holder = h("div", {});
+  const bar = h("div", { class: "tabs" });
+  const open = i => {
+    [...bar.children].forEach((b, j) => b.classList.toggle("active", i === j));
+    holder.replaceChildren(toolCard(tabs[i][0], tabs[i][1], {}, { cacheKey: "pilot-" + tabs[i][1] }));
+  };
+  tabs.forEach(([label], i) => bar.append(h("button", { class: "btn small", onclick: () => open(i) }, label)));
+  main.append(h("h1", {}, "Pilot"), bar, holder);
+  open(0);
+};
+
+// ---------- settings ----------
+async function getConfig() { return state.config ??= await api("/api/config"); }
+async function saveConfig(patch) { state.config = await api("/api/config", patch); return state.config; }
+function sw(cfg, key, label, note) {
+  const input = h("input", { type: "checkbox", checked: cfg[key], onchange: async () => { try { await saveConfig({ [key]: input.checked }); toast(`${label}: ${input.checked ? "on" : "off"}`); } catch (e) { handle(e); } } });
+  return h("div", { class: "switch" }, h("div", { class: "t" }, h("span", {}, label), note ? h("small", {}, note) : null), h("label", { class: "toggle" }, input, h("span", {})));
+}
+function field(cfg, key, label, opts = {}) {
+  const input = opts.options
+    ? h("select", {}, opts.options.map(([v, l]) => h("option", { value: v, selected: String(cfg[key] ?? "") === String(v) }, l)))
+    : h("input", { type: opts.type || "text", value: Array.isArray(cfg[key]) ? cfg[key].join(", ") : cfg[key] ?? "", min: opts.min, max: opts.max, step: opts.step, placeholder: opts.placeholder });
+  input.addEventListener("change", async () => {
+    let v = input.value;
+    if (opts.list) v = v.split(",").map(x => x.trim()).filter(Boolean);
+    else if (opts.type === "number" || opts.type === "range") v = v === "" ? null : +v;
+    else if (v === "" && opts.nullable) v = null;
+    try { await saveConfig({ [key]: v }); toast(`${label} saved.`); } catch (e) { handle(e); }
+  });
+  return h("label", { class: "field" }, label, input);
+}
+pages.settings = async main => {
+  const c = await getConfig();
+  const web = c._web || {};
+  const ev = h("div", { class: "kv" }, (web.events || []).map(e => {
+    const s = h("select", { onchange: async () => { await saveConfig({ _events: { [e.kind]: s.value } }); toast(`${e.label}: ${s.value}`); } }, (web.modes || []).map(m => h("option", { value: m, selected: m === e.mode }, human(m))));
+    return [h("div", { class: "k", style: "align-self:center" }, e.label), h("div", { class: "v" }, s)];
+  }));
+  main.append(h("h1", {}, "Settings"),
+    h("div", { class: "grid two" },
+      h("section", { class: "card" }, h("h2", {}, "Board computer"),
+        sw(c, "Enabled", "Board computer on"), sw(c, "Killfeed", "Live kills nearby"), sw(c, "ChatIntel", "Intel channels"),
+        sw(c, "CombatAlerts", "Tackle and combat warnings"), sw(c, "SystemReports", "Report each system I jump into"),
+        sw(c, "Watchers", "Skills, industry, market and PI watchers"), sw(c, "DangerBaseline", "Compare danger with the monthly normal"),
+        sw(c, "ClipboardIntel", "Read out Local / d-scan copies", "tray app only"),
+        h("div", { class: "grid two", style: "margin-top:8px" },
+          field(c, "Radius", "Near = within jumps", { type: "number", min: 0, max: 30 }),
+          field(c, "IntelChannels", "Intel channels (comma list)", { list: true }))),
+      h("section", { class: "card" }, h("h2", {}, "Voice"),
+        sw(c, "Voice", "Speak alerts"), sw(c, "Chimes", "Chime before alerts"), sw(c, "DuckEve", "Turn EVE's sound down while speaking"),
+        h("div", { class: "grid two", style: "margin-top:8px" },
+          field(c, "SpeakPriority", "Speak", { options: [[0, "everything"], [1, "notable and urgent"], [2, "urgent only"]] }),
+          field(c, "VoiceEngine", "Engine", { options: [["windows", "Windows voices"], ["piper", "Piper (natural, local)"]] }),
+          field(c, "VoiceName", "Windows voice", { options: [["", "best installed"], ...(web.voices || []).map(v => [v, v])], nullable: true }),
+          field(c, "VoiceRate", "Rate (-10 … 10)", { type: "number", min: -10, max: 10 }),
+          field(c, "Volume", "Volume (0.05 … 1)", { type: "number", min: 0.05, max: 1, step: 0.05 }),
+          field(c, "DuckLevel", "EVE volume while speaking", { type: "number", min: 0, max: 1, step: 0.05 })),
+        h("div", { class: "row", style: "margin-top:10px" }, h("button", { class: "btn", onclick: () => api("/api/say", { text: "Board computer online. All systems nominal." }) }, "Test voice")))),
+    h("div", { class: "grid two", style: "margin-top:12px" },
+      h("section", { class: "card" }, h("h2", {}, "Alert types"), ev),
+      h("section", { class: "card" }, h("h2", {}, "Delivery"),
+        sw(c, "Notifications", "Windows notifications for urgent alerts"),
+        field(c, "PushUrl", "Phone push (ntfy topic or Discord webhook)", { nullable: true, placeholder: "https://ntfy.sh/your-long-topic" }),
+        field(c, "PushIdleMinutes", "Push only after idle minutes", { type: "number", min: 0, max: 120 }),
+        h("div", { class: "section-title" }, "Contract watch"),
+        field(c, "ContractWatch", "Ships and items", { nullable: true, placeholder: "Confessor, Imperial Navy Heat Sink" }),
+        h("div", { class: "grid two" }, field(c, "ContractMinDiscount", "% under parts", { type: "number", min: 0, max: 90 }), field(c, "ContractJumps", "Within jumps", { type: "number", min: 0, max: 30 })),
+        h("div", { class: "section-title" }, "This page"),
+        h("div", { class: "kv" }, (web.addresses || []).map(a => [h("div", { class: "k" }, a.kind), h("div", { class: "v" }, a.url)])),
+        web.problem ? h("p", { class: "bad" }, web.problem) : null,
+        h("p", { class: "dim" }, "To switch the web control center off or renew the pairing code, use the board computer window on the PC."))));
+};
+
+pages.tools = async main => {
+  const list = await api("/api/tools");
+  const search = h("input", { placeholder: "Search tools" });
+  const names = h("div", { class: "tool-list" });
+  const panel = h("section", { class: "card" }, h("div", { class: "empty" }, "Pick a tool."));
+  const fill = () => {
+    const q = search.value.toLowerCase();
+    names.replaceChildren(...list.filter(t => !q || t.Name.includes(q) || t.Description.toLowerCase().includes(q))
+      .map(t => h("button", { class: "btn small", onclick: () => openTool(t) }, t.Name.replace(/^eve_/, ""), t.Action ? " ⚑" : "")));
+  };
+  const openTool = t => {
+    const inputs = {};
+    const out = h("div", { style: "margin-top:12px" });
+    const form = h("form", { class: "grid two", onsubmit: async e => {
+      e.preventDefault();
+      const args = {};
+      for (const [k, el] of Object.entries(inputs)) if (el.type === "checkbox" ? el.dataset.touched : el.value !== "") args[k] = el.type === "checkbox" ? el.checked : el.value;
+      out.replaceChildren(loading());
+      try { out.replaceChildren(render(await tool(t.Name, args, t.Action))); } catch (er) { handle(er, out); }
+    } }, t.Params.map(p => {
+      const el = p.Type === "boolean"
+        ? h("input", { type: "checkbox", checked: p.Default === true, onchange: e => { e.target.dataset.touched = "1"; } })
+        : p.Description && p.Description.length > 90 && p.Type === "string" ? h("textarea", { placeholder: p.Default ?? "" }) : h("input", { placeholder: p.Default != null ? String(p.Default) : "", required: p.Required });
+      inputs[p.Name] = el;
+      return h("label", { class: "field" }, `${human(p.Name)}${p.Required ? " *" : ""}`, el, p.Description ? h("small", { class: "dim" }, p.Description) : null);
+    }), h("div", { class: "row" }, h("button", { class: "btn primary" }, t.Action ? "Run (changes something in game)" : "Run")));
+    panel.replaceChildren(h("h2", {}, t.Name), h("p", { class: "dim" }, t.Description), form, out);
+  };
+  search.addEventListener("input", fill);
+  fill();
+  main.append(h("h1", {}, "Tools"), h("p", { class: "dim" }, "Everything Claude can use, run directly. ⚑ = changes something in game (asks to confirm)."),
+    h("div", { class: "grid two" }, h("section", { class: "card" }, search, h("div", { style: "margin-top:8px" }, names)), panel));
+};
+
+// ---------- pairing and routing ----------
+function showPair() {
+  $("#nav").style.display = "none";
+  const main = $("#main");
+  main.replaceChildren($("#pair-tpl").content.cloneNode(true));
+  const pairWith = async code => {
+    try { await api("/api/pair", { code }); location.hash = "#dash"; $("#nav").style.display = ""; start(); }
+    catch { $("#pair-msg").textContent = "That code did not work. Renewed codes replace the old one."; }
+  };
+  $("#pair-form").addEventListener("submit", e => { e.preventDefault(); pairWith($("#pair-code").value); });
+}
+
+let current = null;
+async function route() {
+  const name = (location.hash || "#dash").slice(1).split("?")[0];
+  const page = pages[name] ? name : "dash";
+  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === page));
+  current?.dispose?.();
+  const main = h("div", {});
+  current = main;
+  $("#main").replaceChildren(main);
+  try { await pages[page](main); } catch (e) { handle(e, main); }
+}
+
+let started = false;
+async function start() {
+  // A QR code from the tray carries the pairing code in the address (#pair=…): use it once, then forget it
+  const m = location.hash.match(/pair=([\w-]+)/);
+  if (m) {
+    const rest = location.hash.replace(/[#&]?pair=[\w-]+/, "").replace(/^#?&?/, "");
+    history.replaceState(null, "", location.pathname + location.search + "#" + (rest || "dash"));
+    try { await api("/api/pair", { code: m[1] }); } catch { /* falls through to the pairing screen */ }
+  }
+  try { await refreshStatus(); }
+  catch (e) { if (e instanceof Unauthorized) return showPair(); }
+  if (!new URLSearchParams(location.search).has("nolive")) connectEvents(); // ?nolive: snapshots without the live stream
+  if (!started) window.addEventListener("hashchange", route);
+  started = true;
+  route();
+}
+
+$("#mute").addEventListener("click", async () => {
+  const muted = !(state.status && state.status.muted);
+  try { await api("/api/mute", { muted }); setStatus({ ...state.status, muted }); toast(muted ? "Voice muted." : "Voice on."); } catch (e) { handle(e); }
+});
+start();

@@ -22,6 +22,8 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 ## Libraries
 
+- **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
+- **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (web control center).
 - **NAudio.Wasapi** — MIT, Mark Heath and contributors (per-app volume for ducking EVE's sound).
 
 ## Optional services the pilot configures

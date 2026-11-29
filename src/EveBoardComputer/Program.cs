@@ -116,6 +116,12 @@ builder.Services.AddSingleton(builder.Configuration.GetSection("Computer").Get<E
 builder.Services.AddSingleton<EveBoardComputer.Computer.HistoryStore>();
 builder.Services.AddSingleton<EveBoardComputer.Computer.BoardComputer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.Computer.BoardComputer>());
+if (computerOnly)
+{
+    // Web control center (phone dashboard): only in the board computer process, never in Claude's MCP instance
+    builder.Services.AddSingleton<EveBoardComputer.WebUi.WebUiServer>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.WebUi.WebUiServer>());
+}
 
 var host = builder.Build();
 if (trayMode)
