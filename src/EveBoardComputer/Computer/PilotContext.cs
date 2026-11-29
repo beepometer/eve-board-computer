@@ -34,6 +34,7 @@ public sealed class PilotTracker : IPilotContext
     public const int WideJumps = 12;
 
     private readonly object _write = new();
+    private readonly object _character = new();
     private volatile PilotFix _now = PilotFix.Unknown;
     // Distances up to 12 jumps from one system, worked out on first use after a jump (replaced whole, never changed)
     private volatile Wide? _wide;
@@ -54,7 +55,36 @@ public sealed class PilotTracker : IPilotContext
 
     public void SetSde(SdeLite sde) => Change(f => WithWatch(f with { Sde = sde }, f.SystemId, f.Radius));
 
-    public void SetWho(StoredCharacter? who) => Change(f => ReferenceEquals(f.Who, who) ? f : f with { Who = who });
+    internal event Action? CharacterChanged;
+
+    public void SetWho(StoredCharacter? who)
+    {
+        lock (_character)
+        {
+            bool changed;
+            lock (_write)
+            {
+                var fix = _now;
+                if (ReferenceEquals(fix.Who, who)) return;
+                changed = fix.Who?.CharacterId != who?.CharacterId;
+                if (changed && fix.Who is not null)
+                    fix = WithWatch(fix with { Online = false }, 0, fix.Radius);
+                _now = fix with { Who = who };
+            }
+            if (changed) CharacterChanged?.Invoke();
+        }
+    }
+
+    internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action)
+    {
+        lock (_character)
+        {
+            var fix = Now;
+            if (characterId is not null && fix.Who?.CharacterId != characterId)
+                throw new EngineCharacterMismatchException("The engine is following a different pilot. Follow this pilot first.");
+            return action(fix);
+        }
+    }
 
     public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online });
 

@@ -70,6 +70,11 @@ public sealed class BoardComputer : BackgroundService
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
         _pilot.Resize(() => Settings.Current.Radius);
+        _pilot.CharacterChanged += () =>
+        {
+            Feature<RouteFeature>()?.Watch.Clear();
+            _gamelog.FightMission("", null);
+        };
         // Urgent alerts also go to the phone and the lights, but only from the active instance
         _bus.Urgent += (alert, key) =>
         {
@@ -221,6 +226,24 @@ public sealed class BoardComputer : BackgroundService
 
     /// <summary>The followed pilot's state from the game log, an immutable copy (null before any log line).</summary>
     public PilotSession.Snapshot? Session => _gamelog.Session;
+
+    internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action) => _pilot.ForCharacter(characterId, action);
+
+    internal PilotNow PilotState(long? characterId) => ForCharacter(characterId, fix =>
+    {
+        var s = _gamelog.SessionFor(fix.Who?.CharacterId);
+        var now = Now;
+        return new PilotNow(
+            fix.Who?.Name,
+            s?.State.ToString(),
+            s?.System ?? fix.SystemName,
+            s?.Station,
+            s?.Autopilot,
+            s?.InCombat(now),
+            s is null || s.LastLine == default ? null : s.LastLine,
+            s?.Current(now),
+            fix.Who?.CharacterId);
+    });
 
     /// <summary>The live fight rebuilt from the combat log (its writer is the log loop; readers take <see cref="FightNow"/>).</summary>
     public FightState Fight => _gamelog.Fight;

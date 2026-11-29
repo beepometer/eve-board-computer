@@ -18,7 +18,7 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public static class EngineChannel
 {
-    public const int Protocol = 1;
+    public const int Protocol = 2;
 
     /// <summary>Requests, responses and results on the wire (nulls left out, names as in the C# types).</summary>
     internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
@@ -108,12 +108,18 @@ public static class EngineChannel
         {
             var line = await ReadLineAsync(pipe, cts.Token);
             var request = JsonNode.Parse(line ?? "") as JsonObject ?? throw new ArgumentException("request must be a JSON object");
+            if (request["v"]?.GetValue<int>() != Protocol)
+                throw new InvalidOperationException("Engine channel version mismatch. Restart EVE Board Computer.");
             var method = request["m"]?.GetValue<string>() ?? throw new ArgumentException("no method");
             var p = request["p"] as JsonObject ?? [];
             cts.Token.ThrowIfCancellationRequested();
             var result = extra?.Invoke(method) ?? await DispatchAsync(view, method, p, cts.Token);
             response = new JsonObject { ["ok"] = true, ["r"] = result };
             completed = method;
+        }
+        catch (EngineCharacterMismatchException ex)
+        {
+            response = new JsonObject { ["ok"] = false, ["kind"] = "character", ["error"] = ex.Message };
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or FormatException or InvalidOperationException && ex is not ObjectDisposedException)
         {
@@ -149,7 +155,7 @@ public static class EngineChannel
         {
             case "status": return ToNode(await view.StatusAsync(ct));
             case "alerts": return ToNode(await view.RecentAsync(Get<int?>("count") ?? 20, ct));
-            case "pilot": return ToNode(await view.PilotAsync(ct));
+            case "pilot_state": return ToNode(await view.PilotAsync(ct, Get<long?>("characterId")));
             case "briefing": return ToNode(await view.BriefingAsync(Get<long?>("characterId"), ct));
             case "fight": return ToNode(await view.FightAsync(ct));
             case "threats": return ToNode(await view.ThreatsAsync(ct));
@@ -170,11 +176,11 @@ public static class EngineChannel
                 return true;
             case "trust":
                 return ToNode(await view.TrustAsync(Get<string>("part") ?? "all", Get<int?>("count") ?? 10, ct));
-            case "fight_mission":
-                await view.FightMissionAsync(Get<string>("title") ?? "", Get<List<FightState.MissionWave>>("waves"), ct);
+            case "flight_mission":
+                await view.FightMissionAsync(Get<string>("title") ?? "", Get<List<FightState.MissionWave>>("waves"), ct, Get<long?>("characterId"));
                 return true;
-            case "route":
-                return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct));
+            case "route_watch":
+                return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct, Get<long?>("characterId")));
             case "intel": return ToNode(await view.IntelAsync(ct));
             default:
                 throw new ArgumentException($"unknown method '{method}' (the engine host may be an older version)");
@@ -199,7 +205,7 @@ public static class EngineChannel
 
     // ---- client ----
 
-    /// <summary>One request to the engine host. Throws <see cref="TimeoutException"/> or <see cref="IOException"/> when none answers.</summary>
+    /// <summary>One request to the engine host, with connection failures distinguished from lost replies.</summary>
     internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct)
     {
         await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -207,7 +213,8 @@ public static class EngineChannel
         {
             connect.CancelAfter(connectTimeout);
             try { await pipe.ConnectAsync(connect.Token); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("no engine host answered"); }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new EngineConnectionException(ex); }
+            catch (Exception ex) when (ex is TimeoutException or IOException) { throw new EngineConnectionException(ex); }
         }
         // Talk only to a pipe this user created (another user could squat the name): owned by our user
         // account, or by our own default owner (the Administrators group when this process is elevated).
@@ -218,24 +225,46 @@ public static class EngineChannel
                 throw new UnauthorizedAccessException("The engine channel is not owned by this Windows user.");
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
         call.CancelAfter(callTimeout);
-        var request = new JsonObject { ["v"] = Protocol, ["m"] = method, ["p"] = p ?? [] };
+        var request = new JsonObject { ["v"] = Protocol, ["m"] = method, ["p"] = p?.DeepClone() ?? new JsonObject() };
+        var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
+        var mutates = method is "configure" or "say" or "fight_anchor" or "fight_repairer" or "flight_mission" or "yield"
+            || method == "route_watch" && p?["request"] is not null;
+        JsonObject response;
+        bool ok;
+        call.Token.ThrowIfCancellationRequested();
         try
         {
-            await pipe.WriteAsync(Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n"), call.Token);
+            await pipe.WriteAsync(bytes, call.Token);
             await pipe.FlushAsync(call.Token);
             var line = await ReadLineAsync(pipe, call.Token) ?? throw new IOException("the engine host closed the channel");
-            var response = JsonNode.Parse(line) as JsonObject ?? throw new IOException("unreadable answer from the engine host");
-            if (response["ok"]?.GetValue<bool>() == true)
-                return response["r"];
-            var error = response["error"]?.GetValue<string>() ?? "the board computer refused the request";
-            throw response["kind"]?.GetValue<string>() == "argument" ? new ArgumentException(error) : new InvalidOperationException(error);
+            response = JsonNode.Parse(line) as JsonObject ?? throw new IOException("unreadable answer from the engine host");
+            if (response["ok"] is not JsonValue status || !status.TryGetValue(out ok))
+                throw new IOException("unreadable answer from the engine host");
+        }
+        catch (Exception ex) when (mutates && ex is IOException or TimeoutException or OperationCanceledException or JsonException or ArgumentException)
+        {
+            throw new EngineOutcomeUncertainException(ex);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new InvalidOperationException("The board computer did not answer in time.");
         }
+        if (ok) return response["r"];
+        var error = response["error"]?.GetValue<string>() ?? "The board computer refused the request.";
+        throw response["kind"]?.GetValue<string>() switch
+        {
+            "argument" => new ArgumentException(error),
+            "character" => new EngineCharacterMismatchException(error),
+            _ => new InvalidOperationException(error)
+        };
     }
 }
+
+internal sealed class EngineConnectionException(Exception cause) : IOException("Could not connect to the engine.", cause) { }
+
+/// <summary>The engine may have applied a command whose reply was lost.</summary>
+public sealed class EngineOutcomeUncertainException(Exception cause)
+    : InvalidOperationException("Engine outcome uncertain. Check its state before retrying.", cause) { }
 
 /// <summary>
 /// The board computer as Claude's MCP process sees it: every call goes to the engine host over the
@@ -289,7 +318,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
             // 2 s: a busy engine host may take a moment to accept, and a wrong "not running" would start a second host
             return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(2), timeout, ct);
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException)
+        catch (EngineConnectionException)
         {
             if (!TryStartEngine())
                 throw new InvalidOperationException("The board computer is not running. Start EVE Board Computer (the tray app) and try again.");
@@ -302,11 +331,11 @@ public sealed class RemoteBoardComputer : IBoardComputerView
             {
                 return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(1), timeout, ct);
             }
-            catch (Exception ex) when (ex is TimeoutException or IOException && DateTime.UtcNow < until)
+            catch (EngineConnectionException) when (DateTime.UtcNow < until)
             {
                 await Task.Delay(400, ct);
             }
-            catch (Exception ex) when (ex is TimeoutException or IOException)
+            catch (EngineConnectionException)
             {
                 throw new InvalidOperationException("The board computer did not start in time (an older tray version may be running; restart it).");
             }
@@ -344,7 +373,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 
     public Task<object> StatusAsync(CancellationToken ct) => RawAsync("status", ct);
     public Task<List<Alert>> RecentAsync(int count, CancellationToken ct) => GetAsync<List<Alert>>("alerts", new JsonObject { ["count"] = count }, ct);
-    public Task<PilotNow> PilotAsync(CancellationToken ct) => GetAsync<PilotNow>("pilot", null, ct);
+    public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null)
+        => GetAsync<PilotNow>("pilot_state", new JsonObject { ["characterId"] = characterId }, ct);
     public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct)
         => GetAsync<List<string>>("briefing", new JsonObject { ["characterId"] = characterId }, ct, TimeSpan.FromSeconds(55));
     public Task<object> FightAsync(CancellationToken ct) => RawAsync("fight", ct);
@@ -363,11 +393,17 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     public Task FightRepairerAsync(bool running, CancellationToken ct) => CallAsync("fight_repairer", new JsonObject { ["on"] = running }, ct);
     public async Task<object> TrustAsync(string part, int count, CancellationToken ct)
         => (await CallAsync("trust", new JsonObject { ["part"] = part, ["count"] = count }, ct))?.Deserialize<JsonElement>() ?? (object)new { };
-    public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
-        => CallAsync("fight_mission", new JsonObject { ["title"] = title, ["waves"] = JsonSerializer.SerializeToNode(waves, EngineChannel.Wire) }, ct);
+    public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
+        => CallAsync("flight_mission", new JsonObject
+        {
+            ["title"] = title, ["waves"] = JsonSerializer.SerializeToNode(waves, EngineChannel.Wire), ["characterId"] = characterId
+        }, ct);
 
-    public async Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
-        => (await CallAsync("route", new JsonObject { ["request"] = JsonSerializer.SerializeToNode(request, EngineChannel.Wire) }, ct))?.Deserialize<JsonElement>()
+    public async Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null)
+        => (await CallAsync("route_watch", new JsonObject
+           {
+               ["request"] = JsonSerializer.SerializeToNode(request, EngineChannel.Wire), ["characterId"] = characterId
+           }, ct))?.Deserialize<JsonElement>()
            ?? (object)new { };
 
     public Task<object> IntelAsync(CancellationToken ct) => RawAsync("intel", ct);

@@ -125,9 +125,7 @@ public static partial class MissionTools
             // Also arms the board computer's flight assistant, as the phone page does
             var result = await missions.ArmAsync(name, level, faction, character, ct);
             var node = JsonSerializer.SerializeToNode(result.Analysis, ToolRunner.OutputOptions)!.AsObject();
-            node["flight_assistant"] = result.Armed
-                ? "armed: the board computer calls each wave and its trigger in the fight"
-                : $"not armed ({result.Problem}); the plan above still holds";
+            node["flight_assistant"] = result.Armed == true ? "Armed." : result.Problem;
             return node;
         });
 
@@ -154,11 +152,10 @@ public static partial class MissionTools
     }
 
     /// <param name="npcs">The NPC catalog (the engine's own); null = the registered one.</param>
-    internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, string? character, CancellationToken ct,
+    internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, Auth.StoredCharacter who, CancellationToken ct,
         NpcCatalogStore? npcs = null)
     {
         var catalog = await Task.Run(() => (npcs ?? NpcCatalogStore.Shared).Catalog, ct) ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
-        var who = me.ResolveCharacter(character);
         // The mission's overall damage mix, to fit your tank numbers against it
         var factions = NpcCatalog.FactionsIn(plan.Title);
         var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();

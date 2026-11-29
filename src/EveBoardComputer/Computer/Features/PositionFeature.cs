@@ -122,9 +122,16 @@ public sealed class PositionFeature : IBoardFeature
                 }
             }
             var config = _settings.Current;
-            if (config.Enabled && _pilot.Now.Sde is not null && PickCharacter() is { } who)
+            var pollPosition = config.Enabled && _pilot.Now.Sde is not null;
+            var who = pollPosition ? PickCharacter() : _pilot.Now.Who;
+            if (_pilot.Now.Who?.CharacterId != who?.CharacterId)
             {
-                _pilot.SetWho(who);
+                lastOnlineCheck = DateTime.MinValue;
+                _systemFromLogAt = DateTime.MinValue;
+            }
+            _pilot.SetWho(who);
+            if (pollPosition && who is not null)
+            {
                 var checkedOnline = false;
                 try
                 {
