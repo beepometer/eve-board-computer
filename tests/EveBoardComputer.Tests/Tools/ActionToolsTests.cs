@@ -144,6 +144,24 @@ public sealed class ActionToolsTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Briefing_OnlySuccessfulQueueReadCanReportIdleTraining(bool queueAvailable)
+    {
+        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
+        if (queueAvailable) _handler.QueueJsonResponse(Array.Empty<object>());
+        else _handler.QueueResponse(HttpStatusCode.Forbidden);
+        _handler.Queue404().Queue404().Queue404().Queue404();
+
+        using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde));
+        var root = result.RootElement;
+        Assert.False(root.TryGetProperty("clone", out _));
+        Assert.Equal(queueAvailable, root.TryGetProperty("training", out _));
+        Assert.Equal(queueAvailable, root.GetProperty("attention").EnumerateArray()
+            .Any(a => a.GetProperty("kind").GetString() == "training_idle"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Activities_LooksUpOnlyDisplayedNamesAndSortsBeforeCapping(bool hasLoyalty)
     {
         _handler.Queue404().Queue404().Queue404().QueueJsonResponse(new[] { new { agent_id = 1000 } });
