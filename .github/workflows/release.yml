@@ -24,13 +24,19 @@ jobs:
       - name: Test
         run: dotnet test EveBoardComputer.sln --configuration Release
 
+      # The tag is v1.2.3; MSBuild/NuGet need 1.2.3 (restore fails on a leading v)
+      - name: Version from tag
+        shell: pwsh
+        run: |
+          "VERSION=$('${{ github.ref_name }}'.TrimStart('v'))" >> $env:GITHUB_ENV
+
       - name: Publish single-file exe
         run: >
           dotnet publish src/EveBoardComputer/EveBoardComputer.csproj
           --configuration Release --runtime win-x64 --self-contained true
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
           -p:EnableCompressionInSingleFile=true -p:DebugType=none
-          -p:Version=${{ github.ref_name }}
+          -p:Version=${{ env.VERSION }}
           --output publish
 
       - name: Package
