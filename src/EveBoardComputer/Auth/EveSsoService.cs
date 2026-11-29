@@ -322,6 +322,13 @@ public sealed class EveSsoService
         }
     }
 
+    /// <summary>Tests only: provide an access token without the SSO round trip.</summary>
+    internal void SeedAccessToken(long characterId, string token, TimeSpan lifetime)
+    {
+        lock (_accessTokens)
+            _accessTokens[characterId] = (token, DateTimeOffset.UtcNow + lifetime);
+    }
+
     public bool Logout(long characterId)
     {
         lock (_accessTokens)
