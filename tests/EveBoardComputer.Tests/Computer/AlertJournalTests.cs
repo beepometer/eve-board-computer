@@ -1,0 +1,128 @@
+using System.Text.Json;
+using EveBoardComputer.Computer;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace EveBoardComputer.Tests.Computer;
+
+/// <summary>The structured event journal (events.jsonl) and the alert bus writing it next to alerts.log.</summary>
+public sealed class AlertJournalTests : IDisposable
+{
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "evebc-journal-" + Guid.NewGuid().ToString("N"));
+
+    public AlertJournalTests() => Directory.CreateDirectory(_folder);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_folder, true); } catch (IOException) { }
+    }
+
+    private AlertBus Bus(out AlertJournal journal, ComputerConfig? config = null)
+    {
+        var settings = new SettingsStore(null);
+        if (config is not null) settings.Freeze(config);
+        var options = new ComputerOptions { DataPath = _folder };
+        journal = new AlertJournal(_folder);
+        return new AlertBus(settings, options, new SpeechService(settings, options, NullLogger<SpeechService>.Instance), journal, [new AlertTextLog(options)]);
+    }
+
+    [Fact]
+    public void Raise_WritesTheTextLogAndOneStructuredLine()
+    {
+        var bus = Bus(out var journal);
+        bus.Raise(2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots.", "Kill in your system, Amamake.",
+            key: "kill:30002537", url: "https://zkillboard.com/kill/1/",
+            facts: new AlertFacts("killfeed.kill", null, 30002537, "Vexor", new { killmail_id = 1, jumps = 0, attackers = 6 }));
+
+        Assert.Contains("[URGENT] kill: Kill in your system in Amamake", File.ReadAllText(Path.Combine(_folder, "alerts.log")));
+        var line = Assert.Single(File.ReadAllLines(journal.Path!));
+        using var doc = JsonDocument.Parse(line);
+        var root = doc.RootElement;
+        Assert.Equal("killfeed.kill", root.GetProperty("rule_id").GetString());
+        Assert.Equal(30002537, root.GetProperty("system_id").GetInt64());
+        Assert.Equal("Vexor", root.GetProperty("subject").GetString());
+        Assert.Equal("Kill in your system, Amamake.", root.GetProperty("speech").GetString());
+        Assert.Equal(6, root.GetProperty("payload").GetProperty("attackers").GetInt32());
+        Assert.False(root.TryGetProperty("confidence", out _)); // nulls are left out
+        Assert.True(root.GetProperty("spoken").GetBoolean());
+    }
+
+    [Fact]
+    public void Raise_WithoutFacts_UsesTheKindAsRule_AndSameTextIsNoSpeech()
+    {
+        var bus = Bus(out _);
+        var alert = bus.Raise(1, "status", "Board computer active.", "Board computer active.")!;
+        Assert.Equal("status", alert.RuleId);
+        Assert.Null(alert.Speech);
+        Assert.Null(alert.Payload);
+    }
+
+    [Fact]
+    public void Raise_SilencedOrCooledDown_IsNotJournaled()
+    {
+        var config = new ComputerConfig();
+        config.Events["market"] = new EventRule { Enabled = false };
+        var bus = Bus(out var journal, config);
+        Assert.Null(bus.Raise(1, "market", "Undercut."));
+        Assert.NotNull(bus.Raise(1, "intel", "Tama", key: "intel:1"));
+        Assert.Null(bus.Raise(1, "intel", "Tama again", key: "intel:1"));
+        Assert.Equal(["Tama"], journal.Recent(10).Select(a => a.Text));
+    }
+
+    [Fact]
+    public void Recent_ComesBackAfterARestart_FromTheFile()
+    {
+        var bus = Bus(out _);
+        for (var i = 0; i < AlertJournal.Keep + 20; i++)
+            bus.Raise(0, "system", $"alert {i}", facts: new AlertFacts("system.report", SystemId: 30000142 + i));
+
+        var reopened = new AlertJournal(_folder);
+        var recent = reopened.Recent(1000);
+        Assert.Equal(AlertJournal.Keep, recent.Count);
+        Assert.Equal($"alert {AlertJournal.Keep + 19}", recent[^1].Text);
+        Assert.Equal(30000142 + AlertJournal.Keep + 19, recent[^1].SystemId);
+        Assert.Equal(DateTimeKind.Utc, recent[^1].Time.Kind);
+    }
+
+    [Fact]
+    public void ReadFile_SkipsBrokenLines()
+    {
+        var path = Path.Combine(_folder, AlertJournal.FileName);
+        var good = AlertJournal.ToLine(new Alert(new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc), 1, "intel", "Tama +5", RuleId: "intel.report", Confidence: 0.5));
+        File.WriteAllLines(path, [good, "{not json", "", good]);
+        var all = AlertJournal.ReadFile(path).ToList();
+        Assert.Equal(2, all.Count);
+        Assert.Equal(0.5, all[0].Confidence);
+    }
+
+    [Fact]
+    public void ControlCharacters_StayInsideTheirLine()
+    {
+        var bus = Bus(out var journal);
+        bus.Raise(1, "intel", "Tama\n2026-11-29 [URGENT] forged", facts: new AlertFacts("intel.report", Subject: "x\r\ny"));
+        Assert.Single(File.ReadAllLines(journal.Path!));
+        Assert.Equal("x\r\ny", AlertJournal.ReadFile(journal.Path!).Single().Subject);
+    }
+
+    [Fact]
+    public void Alert_CrossesTheEngineChannelWithItsFacts()
+    {
+        var alert = new Alert(new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc), 2, "intel", "Probable gate camp", null,
+            "threat.camp", 0.82, 30002537, "the Amamake gate", JsonSerializer.SerializeToElement(new { kills = 4 }), "Probable camp.", true);
+        var back = JsonSerializer.Deserialize<Alert>(JsonSerializer.Serialize(alert, EngineChannel.Wire), EngineChannel.Wire)!;
+        Assert.Equal(("threat.camp", 0.82, 30002537L, "the Amamake gate", "Probable camp.", true), (back.RuleId, back.Confidence, back.SystemId, back.Subject, back.Speech, back.Spoken));
+        Assert.Equal(4, back.Payload!.Value.GetProperty("kills").GetInt32());
+        // An older engine host sends none of them
+        var old = JsonSerializer.Deserialize<Alert>("""{"Time":"2026-11-29T12:00:00Z","Priority":1,"Kind":"kill","Text":"Kill"}""", EngineChannel.Wire)!;
+        Assert.Null(old.RuleId);
+        Assert.Null(old.Payload);
+    }
+
+    [Fact]
+    public void InMemoryJournal_WritesNothing()
+    {
+        var journal = new AlertJournal((string?)null);
+        journal.Append(new Alert(DateTime.UtcNow, 0, "status", "hello"));
+        Assert.Single(journal.Recent(5));
+        Assert.Null(journal.Path);
+    }
+}

@@ -1,0 +1,11 @@
+
+
+        ---------------------------------------------------------------
+
+          Channel ID:      98000001
+          Channel Name:    Corp
+          Listener:        Demo Pilot
+          Session started: 2026.11.28 20:45:20
+        ---------------------------------------------------------------
+
+[ 2026.11.28 21:03:00 ] Corp Mate > anyone in tama? heading out soon

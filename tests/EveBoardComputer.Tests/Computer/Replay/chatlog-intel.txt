@@ -1,0 +1,15 @@
+
+
+        ---------------------------------------------------------------
+
+          Channel ID:      -71530118
+          Channel Name:    Tama Intel
+          Listener:        Demo Pilot
+          Session started: 2026.11.28 20:45:20
+        ---------------------------------------------------------------
+
+[ 2026.11.28 21:02:05 ] Scout Alpha > Nourvukaiken gate in tama +4 red, sabre bubble up
+[ 2026.11.28 21:02:20 ] Scout Alpha > tama +4 still on nourv gate
+[ 2026.11.28 21:02:40 ] EVE System > Channel MOTD: Report systems and numbers. No chatter.
+[ 2026.11.28 21:04:30 ] Scout Bravo > Okkamon clr
+[ 2026.11.28 21:07:30 ] Scout Alpha > sabre left tama, now kedama

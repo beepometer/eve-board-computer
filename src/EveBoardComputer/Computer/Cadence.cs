@@ -54,10 +54,30 @@ internal static class Cadence
     public static readonly TimeSpan PausedLogPoll = TimeSpan.FromSeconds(5);
 
     /// <summary>Wait for the interval or a wake-up signal, whichever comes first; extra signals are absorbed.</summary>
-    public static async Task WaitOrWake(SemaphoreSlim wake, TimeSpan interval, CancellationToken stop)
+    public static async Task WaitOrWake(SemaphoreSlim wake, TimeSpan interval, CancellationToken stop, TimeProvider? time = null)
     {
-        if (await wake.WaitAsync(interval, stop))
+        if (await WaitAsync(wake, interval, time, stop))
             while (wake.Wait(0)) { }
+    }
+
+    /// <summary>
+    /// <see cref="SemaphoreSlim.WaitAsync(TimeSpan, CancellationToken)"/> on the given clock (a fake one in tests):
+    /// true when signalled, false when the interval passed first.
+    /// </summary>
+    public static async Task<bool> WaitAsync(SemaphoreSlim signal, TimeSpan interval, TimeProvider? time, CancellationToken stop)
+    {
+        if (time is null || ReferenceEquals(time, TimeProvider.System))
+            return await signal.WaitAsync(interval, stop);
+        if (signal.Wait(0)) return true;
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var signalled = signal.WaitAsync(both.Token);
+        var elapsed = interval == Timeout.InfiniteTimeSpan ? Task.Delay(Timeout.Infinite, both.Token)
+            : Task.Delay(interval < TimeSpan.Zero ? TimeSpan.Zero : interval, time, both.Token);
+        await Task.WhenAny(signalled, elapsed);
+        both.Cancel(); // the loser gives up (a cancelled wait takes no signal)
+        try { await signalled; } catch (OperationCanceledException) { }
+        stop.ThrowIfCancellationRequested();
+        return signalled.IsCompletedSuccessfully;
     }
 }
 
@@ -65,7 +85,7 @@ internal static class Cadence
 /// Is an EVE client running on this PC (exefile.exe)? Cached for a few seconds because three loops
 /// ask. Anything but Windows, or a failed probe, counts as running: never go quiet by mistake.
 /// </summary>
-internal sealed class EveClientProbe(Func<bool>? probe = null, TimeSpan? cache = null)
+public sealed class EveClientProbe(Func<bool>? probe = null, TimeSpan? cache = null)
 {
     private readonly Func<bool> _probe = probe ?? Default;
     private readonly TimeSpan _cache = cache ?? TimeSpan.FromSeconds(4);

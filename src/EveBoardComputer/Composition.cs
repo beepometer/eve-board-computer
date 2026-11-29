@@ -7,6 +7,7 @@ using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -128,11 +129,43 @@ public static class Composition
             o.Host = host;
             o.ExitIfPassive = exitIfPassive;
         });
+        // The engine's parts: settings, alerts, speech, the pilot's position, then the features in the order they start
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
+            sp.GetRequiredService<ILogger<SettingsStore>>()));
+        services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));
+        services.TryAddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
+        services.AddSingleton<IAlertSink, AlertTextLog>();
+        services.AddSingleton<AlertBus>();
+        services.AddSingleton<PilotTracker>();
+        services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());
+        services.AddSingleton(_ => new EveClientProbe());
+        // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
+        services.AddSingleton<ScanMemory>();
+        // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
+        services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
+        services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
+        services.AddBoardFeature<SpeechService>();
+        services.AddBoardFeature<PositionFeature>();
+        services.AddBoardFeature<KillfeedFeature>();
+        services.AddBoardFeature<ChatIntelFeature>();
+        services.AddBoardFeature<GameLogFeature>();
+        services.AddBoardFeature<WatchersFeature>();
+        services.AddBoardFeature<ContractWatchFeature>();
+        services.AddBoardFeature<BriefingFeature>();
+        services.AddBoardFeature<ModuleHostFeature>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
         services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>()));
         services.AddHostedService<EngineChannelServer>();
         return builder;
+    }
+
+    /// <summary>A board computer feature: one instance, reachable by its type and among the features the engine runs.</summary>
+    private static void AddBoardFeature<T>(this IServiceCollection services) where T : class, IBoardFeature
+    {
+        services.TryAddSingleton<T>();
+        services.AddSingleton<IBoardFeature>(sp => sp.GetRequiredService<T>());
     }
 
     /// <summary>

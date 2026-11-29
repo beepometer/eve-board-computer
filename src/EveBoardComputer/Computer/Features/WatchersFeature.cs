@@ -1,37 +1,68 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading.Channels;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
-using EveBoardComputer.Logs;
 using EveBoardComputer.Models;
-using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>Board computer: periodic checks of the character (skills, industry, notifications, orders, PI).</summary>
-public sealed partial class BoardComputer
+/// <summary>Periodic checks of the character: skills, industry, notifications, market orders, PI, history snapshots, ESI's changelog.</summary>
+public sealed class WatchersFeature : IBoardFeature
 {
-    // ---- watchers ----
+    private readonly CharacterDataService _me;
+    private readonly HistoryStore _history;
+    private readonly SettingsStore _settings;
+    private readonly AlertBus _alerts;
+    private readonly IPilotContext _pilot;
+    private readonly PositionFeature _position;
+    private readonly GameLogFeature _gamelog;
+    private readonly EveClientProbe _client;
+    private readonly ComputerOptions _options;
+    private readonly ILogger _logger;
 
+    // Wakes the watchers for a round now (the pilot just came online)
+    private readonly SemaphoreSlim _wake = new(0);
     private readonly HashSet<long> _seenJobs = [];
     private readonly HashSet<long> _seenNotifications = [];
     private readonly HashSet<long> _undercutOrders = [];
     private DateTime _queueWarned = DateTime.MinValue;
+    private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue;
+    private DateTime _changelogChecked = DateTime.MinValue;
 
-    private async Task WatchLoop(CancellationToken stop)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
+        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger, TimeProvider? time = null)
     {
-        await Task.Delay(TimeSpan.FromSeconds(20), stop);
+        _time = time ?? TimeProvider.System;
+        _me = me;
+        _history = history;
+        _settings = settings;
+        _alerts = alerts;
+        _pilot = pilot;
+        _position = position;
+        _gamelog = gamelog;
+        _client = client;
+        _options = options;
+        _logger = logger;
+        position.CameOnline += () => _wake.Release(); // back to the in-game pace now, with the ship profile
+    }
+
+    public string Name => "watchers";
+
+    public async Task RunAsync(CancellationToken stop)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
         var first = true;
-        _watchStarted = DateTime.UtcNow;
         while (!stop.IsCancellationRequested)
         {
-            if (_config.Enabled && _config.Watchers && PickCharacter() is { } who)
+            var config = _settings.Current;
+            if (config.Enabled && config.Watchers && _position.PickCharacter() is { } who)
             {
                 try
                 {
@@ -43,17 +74,12 @@ public sealed partial class BoardComputer
                     _logger.LogDebug(ex, "Watchers failed");
                 }
             }
-            if (_config.Enabled)
+            if (_settings.Current.Enabled)
                 await CheckEsiChangelogAsync(stop);
             // Every 5 minutes in game (or with a client open), every 20 otherwise; logging in wakes it at once
-            await Cadence.WaitOrWake(_watchWake, Cadence.WatchRound(_online || _client.Running(DateTime.UtcNow)), stop);
+            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(Now)), stop, _time);
         }
     }
-
-    private DateTime _watchStarted;
-    private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue, _contractsAt = DateTime.MinValue;
-
-    private DateTime _changelogChecked = DateTime.MinValue;
 
     /// <summary>
     /// Once a day: has CCP published breaking ESI changes since the date this build pins?
@@ -61,8 +87,8 @@ public sealed partial class BoardComputer
     /// </summary>
     private async Task CheckEsiChangelogAsync(CancellationToken stop)
     {
-        if (DateTime.UtcNow - _changelogChecked < TimeSpan.FromHours(24)) return;
-        _changelogChecked = DateTime.UtcNow;
+        if (Now - _changelogChecked < TimeSpan.FromHours(24)) return;
+        _changelogChecked = Now;
         try
         {
             var log = await _me.Client.GetAsync<JsonElement>("/meta/changelog", stop);
@@ -83,7 +109,7 @@ public sealed partial class BoardComputer
             if (breaking.Count > 0)
             {
                 _logger.LogWarning("ESI published breaking changes after our pinned date {Pinned}: {Routes}", pinned, string.Join("; ", breaking.Take(20)));
-                Raise(0, "system", $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
+                _alerts.Raise(0, "system", facts: new AlertFacts("esi.changelog", Payload: new { pinned, breaking = breaking.Take(20).ToList() }), text: $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
             }
             if (newest != seen)
             {
@@ -99,41 +125,44 @@ public sealed partial class BoardComputer
 
     private async Task Watch(StoredCharacter who, bool first, CancellationToken stop)
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
+        var online = _pilot.Now.Online;
         // The flown ship's profile for the fight estimate (every 15 minutes, only in game: the fit cannot change otherwise)
-        if (Cadence.ProfileWanted(_online))
-            await RefreshShipProfileAsync(stop);
+        if (Cadence.ProfileWanted(online))
+            await _gamelog.RefreshShipProfileAsync(stop);
 
         // Long-term history: hourly snapshot + journal merge in game, every 6 hours otherwise
-        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), now, _online))
+        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), now, online))
             await HistoryStore.CaptureAsync(_history, _me, who, stop);
 
-        string Name(long id) => _sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
+        var sde = _pilot.Now.Sde;
+        string Name(long id) => sde?.Types.GetValueOrDefault(id)?.Name ?? id.ToString();
 
         // Skill queue
         var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop) ?? [];
         var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
-        if (DateTime.UtcNow - _queueWarned > TimeSpan.FromHours(12))
+        if (Now - _queueWarned > TimeSpan.FromHours(12))
         {
             if (queue.Count == 0)
             {
-                Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.");
-                _queueWarned = DateTime.UtcNow;
+                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
+                _queueWarned = Now;
             }
-            else if (end is { } e && e < DateTime.UtcNow.AddHours(24) && e > DateTime.UtcNow)
+            else if (end is { } e && e < Now.AddHours(24) && e > Now)
             {
-                Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - DateTime.UtcNow).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - DateTime.UtcNow).TotalHours:0} hours.");
-                _queueWarned = DateTime.UtcNow;
+                _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - Now).TotalHours:0} h).",
+                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
+                _queueWarned = Now;
             }
         }
 
         // Industry jobs finished
         var jobs = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop) ?? [];
-        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow))
+        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= Now))
             if (_seenJobs.Add(j.JobId) && !first)
-                Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
-                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
+                _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
+                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
+                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
         List<NotificationRow> notes = [];
@@ -143,11 +172,12 @@ public sealed partial class BoardComputer
             notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [];
         }
         foreach (var n in notes.OrderBy(n => n.Timestamp))
-            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
+            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > Now.AddHours(-2))
             {
                 var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
                 if (important)
-                    Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.");
+                    _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.",
+                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }));
             }
 
         // Market orders undercut (every 15 minutes)
@@ -164,8 +194,9 @@ public sealed partial class BoardComputer
                     var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
                     var beaten = rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price);
                     if (beaten && _undercutOrders.Add(o.OrderId))
-                        Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
-                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.");
+                        _alerts.Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
+                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.",
+                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }));
                     else if (!beaten)
                         _undercutOrders.Remove(o.OrderId);
                 }
@@ -180,17 +211,11 @@ public sealed partial class BoardComputer
             {
                 var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
                 foreach (var pin in detail?.Pins ?? [])
-                    if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
-                        Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
-                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3));
+                    if (pin.ExpiryTime is { } exp && exp > Now && exp < Now.AddHours(2))
+                        _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
+                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
+                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
             }
-        }
-
-        // Contract wishlist (every 30 minutes, when ESI refreshes public contracts; the first one a round after start)
-        if (now - _watchStarted >= TimeSpan.FromMinutes(4) && Cadence.JobDue(_contractsAt, now, Cadence.ContractsEvery))
-        {
-            _contractsAt = now;
-            await WatchContractsAsync(who, stop);
         }
     }
 

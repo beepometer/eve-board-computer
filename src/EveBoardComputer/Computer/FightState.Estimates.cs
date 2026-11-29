@@ -30,6 +30,7 @@ public sealed partial class FightState
 
     private void ResetEstimators()
     {
+        _playerFire.Clear();
         _fire.Clear(); _shotLog.Clear(); _shieldHits.Clear(); _laterHits.Clear(); _crystalSaid.Clear();
         _shieldPinned = false;
         ShieldGoneAt = null;
@@ -56,7 +57,11 @@ public sealed partial class FightState
     /// </summary>
     private Call? RecordIncoming(DateTime time, string who, bool player, string weapon, string quality, long amount, bool miss)
     {
-        if (player) return null;
+        if (player)
+        {
+            NotePlayerFire(who, weapon, amount, miss);
+            return null;
+        }
         _fire.Add((time, who, weapon));
         if (miss || amount <= 0 || _shieldPinned || quality.Equals("Wrecks", StringComparison.OrdinalIgnoreCase)) return null;
         if (Ship is not { Resonance: { Length: 3 } reso } ship || ship.Shield <= 0 || Npcs?.Invoke(who) is not { } npc) return null;
@@ -97,7 +102,7 @@ public sealed partial class FightState
         if (_repRunning == true) _repOnSince = time;
         _shieldPinned = true;
         ShieldGoneAt = time;
-        return new Call(0, $"Shield likely gone: armor about {armor / ship.Armor:P0}. {why}", "Shield down.", why);
+        return new Call(0, $"Shield likely gone: armor about {armor / ship.Armor:P0}. {why}", "Shield down.", why) { Rule = "fight.shield_gone" };
     }
 
     /// <summary>One of your shots (quality null = a miss), for the range estimate.</summary>
@@ -150,7 +155,7 @@ public sealed partial class FightState
     private Call? CrystalCall(DateTime now)
     {
         if (_shotLog.Count < 6 || CrystalChoice(now) is not { } advice || !_crystalSaid.Add(advice.Family)) return null;
-        return new Call(1, advice.Text, advice.Speech, advice.Why);
+        return new Call(1, advice.Text, advice.Speech, advice.Why) { Rule = "fight.crystal" };
     }
 
     /// <summary>The grazing call's range part: only a confident estimate is spoken.</summary>

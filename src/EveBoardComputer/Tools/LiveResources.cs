@@ -10,6 +10,7 @@ namespace EveBoardComputer.Tools;
 public static class LiveResources
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false };
+    private static readonly JsonSerializerOptions JournalJson = new() { WriteIndented = false, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
 
     [McpServerResource(UriTemplate = "eve://pilot/now", Name = "pilot_now", MimeType = "application/json"),
      Description("Where the pilot is and what they are doing right now (from the game log): docked or in space, system, autopilot, combat, the running session.")]
@@ -37,12 +38,17 @@ public static class LiveResources
     }
 
     [McpServerResource(UriTemplate = "eve://alerts/recent", Name = "alerts_recent", MimeType = "application/json"),
-     Description("The board computer's last 30 alerts (kills nearby, intel, tackle, jump reports, watchers, session reports).")]
+     Description("The board computer's last 30 alerts from its event journal (kills nearby, intel, tackle, jump reports, watchers, session reports), each with the rule that fired, its confidence, system, subject and numbers.")]
     public static async Task<string> RecentAlerts(IBoardComputerView computer, CancellationToken ct)
     {
         try
         {
-            return JsonSerializer.Serialize((await computer.RecentAsync(30, ct)).Select(a => new { a.Time, a.Priority, a.Kind, a.Text, a.Url }), Json);
+            // The engine's event journal: the text plus the rule that fired and its facts
+            return JsonSerializer.Serialize((await computer.RecentAsync(30, ct)).Select(a => new
+            {
+                a.Time, a.Priority, a.Kind, a.Text, a.Url, rule = a.RuleId, confidence = a.Confidence, system_id = a.SystemId,
+                subject = a.Subject, payload = a.Payload, spoken = a.Spoken
+            }), JournalJson);
         }
         catch (InvalidOperationException ex)
         {

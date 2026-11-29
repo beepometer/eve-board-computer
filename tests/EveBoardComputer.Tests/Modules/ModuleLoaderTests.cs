@@ -115,7 +115,7 @@ public sealed class ModuleLoaderTests : IDisposable
         var ship = Assert.IsType<ShipStateReading>(host.Readings[0]);
         Assert.Equal(0.5, ship.Shield);
         // Settings persist in the module's own folder
-        Assert.Equal("2", new BoardComputer.ModuleSettings(Path.Combine(loaded.Context.Folder, "settings.json")).Get("runs"));
+        Assert.Equal("2", new ModuleHostFeature.ModuleSettings(Path.Combine(loaded.Context.Folder, "settings.json")).Get("runs"));
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public sealed class ModuleLoaderTests : IDisposable
         public List<string> Said { get; } = [];
         public List<ModuleReading> Readings { get; } = [];
         public string Folder => folder;
-        public IModuleSettings Settings { get; } = new BoardComputer.ModuleSettings(Path.Combine(folder, "settings.json"));
+        public IModuleSettings Settings { get; } = new ModuleHostFeature.ModuleSettings(Path.Combine(folder, "settings.json"));
         public void Log(ModuleLogLevel level, string message, Exception? error = null) { }
         public void Announce(int priority, string text, string? speech = null) => Said.Add(text);
         public void Report(ModuleReading reading) => Readings.Add(reading);
