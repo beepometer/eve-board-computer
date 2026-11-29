@@ -15,6 +15,8 @@ public sealed class WebUiDemoTests
         Assert.Equal("thinning", (string?)Demo["fight"]!["verdict"]);
         Assert.NotEmpty(Demo["fight"]!["attackers"]!.AsArray());
         Assert.NotNull(Demo["fight"]!["hp"]!["armor"]!["mid"]);
+        Assert.NotNull(Demo["fight"]!["mission"]!["title"]);
+        Assert.NotNull(Demo["fight"]!["mission"]!["next_wave"]);
         Assert.NotEmpty(Demo["threats"]!["camps"]!.AsArray());
         Assert.NotEmpty(Demo["threats"]!["gangs"]!.AsArray());
         Assert.NotEmpty(Demo["mission"]!["waves"]!.AsArray());

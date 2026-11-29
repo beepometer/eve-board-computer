@@ -152,6 +152,10 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .verdict { text-align: center; padding: 22px 14px; border: none; }
 .verdict .vlabel { font-size: 1.7rem; font-weight: 750; letter-spacing: .08em; }
 .verdict .vsub { margin-top: 4px; opacity: .85; }
+.tackle { justify-content: center; margin-top: 10px; }
+.fight-tank details { margin-top: 10px; }
+.fight-repair { margin-top: 8px; }
+.fight-repair .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent2); }
 .v-idle { background: #121a23; } .v-hold { background: #0f3b3a; } .v-thin { background: #5a3d08; color: #ffe2a8; }
 .v-leave { background: #6b1414; color: #ffd6d6; animation: pulse 1s ease-in-out infinite alternate; }
 .v-tackle { background: #6b1414; color: #ffd6d6; } .v-player { background: #3d1d5e; color: #e8d6ff; }

@@ -237,100 +237,148 @@ function band(label, b) {
     h("span", { class: "num pct" }, high - low >= 10 ? `${low}–${high}%` : `${mid}%`));
 }
 pages.fight = async main => {
-  const view = h("div", {});
-  const draw = f => {
-    if (!f) { view.replaceChildren(h("div", { class: "empty" }, "Loading…")); return; }
+  const verdict = h("div", {}, loading());
+  const tank = h("div", {});
+  const mission = h("section", { class: "card", hidden: true });
+  const attackers = h("section", { class: "card", hidden: true });
+  const rationale = h("div", {});
+  const details = h("details", { hidden: true }, h("summary", {}, "Combat details"), rationale);
+  const errors = h("div", { "aria-live": "polite" });
+  let wasActive, liveVersion = 0, snapshotRequest = 0;
+  const update = f => {
+    if (current !== main) return;
+    state.fight = f;
+    if (f.active && !wasActive) planner.open = false;
+    else if (wasActive == null) planner.open = true;
+    wasActive = f.active;
+
     const [label, cls] = VERDICT[f.verdict] || VERDICT.idle;
-    // Red beats violet: being tackled or told to leave matters more than who is shooting
+    // A leave or tackle warning takes precedence over the PvP colour.
     const player = (f.attackers || []).some(a => a.Player) && !["leave", "tackled"].includes(f.verdict);
-    const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
-      h("button", { class: "btn", onclick: async () => { try { draw(await api("/api/fight/anchor", { layer: "armor", pct: p })); toast(`Armor set to ${p}%.`); } catch (e) { handle(e); } } }, p)));
-    view.replaceChildren(
-      h("section", { class: `card verdict ${player ? "v-player" : cls}` },
-        h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
-        h("div", { class: "vsub" }, f.ship || "ship profile not loaded yet",
-          f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · tank gone" : ` · tank ~${f.time_to_hull_s}s vs exit ~${f.exit_s}s`)),
-      h("div", { class: "grid two", style: "margin-top:12px" },
-        h("section", { class: "card" },
-          h("div", { class: "card-head" }, h("h2", {}, "Tank"), h("span", { class: "dim small" }, f.hp ? (f.hp.since_s == null ? f.hp.source : `${f.hp.source} · ${f.hp.since_s}s ago`) : "")),
-          f.hp ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)] : h("p", { class: "dim" }, "No ship profile yet: it loads from your current fit after undock."),
-          h("div", { class: "stats", style: "margin-top:10px" },
-            h("div", { class: "stat" }, h("span", { class: "k" }, "Incoming"), h("span", { class: "v bad" }, `${f.incoming_dps}/s`)),
-            h("div", { class: "stat" }, h("span", { class: "k" }, "Repairs"), h("span", { class: "v good" }, f.repairs_per_s != null ? `${f.repairs_per_s}/s` : "—")),
-            h("div", { class: "stat" }, h("span", { class: "k" }, "Outgoing"), h("span", { class: "v" }, `${f.outgoing_dps}/s`)),
-            f.capacitor ? h("div", { class: "stat" }, h("span", { class: "k" }, "Capacitor"),
-              h("span", { class: "v " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
-                `${f.capacitor.pct}%${f.capacitor.empty_in_s != null ? ` · ${f.capacitor.empty_in_s}s` : ""}`)) : null)),
-        h("section", { class: "card" }, h("h2", {}, "On you"),
-          (f.tackle || []).length ? h("div", { class: "chips", style: "margin-bottom:8px" }, f.tackle.map(t => h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") }, `${t.Kind.toUpperCase()} · ${t.Source}`))) : null,
-          (f.attackers || []).length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
-            h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Name),
-            a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
-            a.Name === f.target ? h("span", { class: "chip good" }, "your target") : null,
-            h("span", { class: "spacer" }),
-            h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "Nobody is shooting you."),
-          f.hit_quality ? h("p", { class: "dim", style: "margin-top:8px" }, `Your shots: ${f.hit_quality.weak_pct}% weak, ${f.hit_quality.miss_pct}% missed`) : null,
-          (f.kill_order || []).length > 1 ? h("div", { style: "margin-top:10px" }, h("div", { class: "section-title" }, "Kill order"),
-            h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
-          f.kills ? h("p", { class: "dim small" }, "Killed: " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null)),
-      h("section", { class: "card", style: "margin-top:12px" },
-        h("div", { class: "card-head" }, h("h2", {}, "Tell it"), h("span", { class: "dim small" }, `repairer: ${f.repairer}`)),
-        h("p", { class: "dim" }, "Tap your armor to pin the estimate, or say “armor sixty”."),
-        pad,
-        h("div", { class: "row", style: "margin-top:8px" },
-          h("button", { class: "btn", onclick: async () => draw(await api("/api/fight/repairer", { on: true })) }, "Repairer on"),
-          h("button", { class: "btn", onclick: async () => draw(await api("/api/fight/repairer", { on: false })) }, "Repairer off"))),
-      f.why ? h("section", { class: "card flat", style: "margin-top:12px" }, h("h2", {}, "Why"), h("p", {}, f.why)) : null,
-      f.log_delay_s != null ? h("p", { class: "dim small", style: "margin-top:8px" }, `Combat log arrives about ${f.log_delay_s.toFixed(1)} s after the event.`) : null);
+    verdict.replaceChildren(h("section", { class: `card verdict ${player ? "v-player" : cls}` },
+      h("div", { class: "vlabel" }, f.active ? label : "NO FIGHT"),
+      h("div", { class: "vsub" }, f.ship || "Ship unknown",
+        f.time_to_hull_s == null ? "" : f.time_to_hull_s < 1 ? " · Tank gone" : ` · Tank ~${f.time_to_hull_s}s · Exit ~${f.exit_s}s`),
+      f.tackle?.length ? h("div", { class: "chips tackle" }, f.tackle.map(t =>
+        h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") },
+          `${t.Kind.toUpperCase()} · ${t.Source}`))) : null));
+
+    tank.replaceChildren(
+      h("div", { class: "card-head" }, h("h2", {}, "Tank estimate"),
+        f.hp ? h("span", { class: "dim small" }, f.hp.source, f.hp.since_s == null ? "" : ` · ${f.hp.since_s}s ago`) : null),
+      f.hp ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)]
+        : h("p", { class: "dim" }, "Ship fit unavailable"),
+      h("div", { class: "chips" },
+        h("span", { class: "chip bad" }, `In ${f.incoming_dps} DPS`),
+        h("span", { class: "chip good" }, `Repairs ${f.repairs_per_s == null ? "—" : f.repairs_per_s + "/s"}`),
+        h("span", { class: "chip" }, `Out ${f.outgoing_dps} DPS`),
+        f.capacitor ? h("span", { class: "chip " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
+          `Cap ${f.capacitor.pct}%${f.capacitor.empty_in_s == null ? "" : ` · empty in ${f.capacitor.empty_in_s}s`}`) : null));
+    repOn.setAttribute("aria-pressed", f.repairer === "on");
+    repOff.setAttribute("aria-pressed", f.repairer === "off");
+
+    mission.hidden = !f.mission;
+    mission.replaceChildren(f.mission ? h("h2", {}, "Tracked mission") : "", f.mission?.title || "",
+      f.mission?.next_wave ? h("div", { class: "dim" }, `Next wave · ${f.mission.next_wave}`) : "");
+
+    attackers.hidden = !f.active && !f.attackers?.length;
+    attackers.replaceChildren(h("h2", {}, "Attackers"),
+      f.attackers?.length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
+        h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Label || a.Name),
+        a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
+        a.Name === f.target ? h("span", { class: "chip good" }, "Target") : null,
+        h("span", { class: "spacer" }),
+        h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "No attackers"),
+      f.hit_quality ? h("p", { class: "dim" }, `Shots · ${f.hit_quality.weak_pct}% weak · ${f.hit_quality.miss_pct}% missed`) : null,
+      f.kill_order?.length ? h("div", {}, h("div", { class: "section-title" }, "Kill order"),
+        h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
+      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null);
+    details.hidden = !f.why && f.log_delay_s == null;
+    rationale.replaceChildren(...[
+      f.why ? h("p", {}, f.why) : null,
+      f.log_delay_s != null ? h("p", { class: "dim small" }, `Estimated combat log delay · ${f.log_delay_s.toFixed(1)} s`) : null
+    ].filter(Boolean));
   };
-  main.append(h("h1", {}, "Fight"), missionCard(hashArgs()), view);
-  draw(state.fight || await api("/api/fight"));
-  const on = f => draw(f);
+  const refresh = async () => {
+    const request = ++snapshotRequest, version = liveVersion;
+    const f = await api("/api/fight");
+    if (request === snapshotRequest && version === liveVersion) update(f);
+  };
+  const setTank = async (path, args) => {
+    errors.replaceChildren();
+    try {
+      const f = await api(path, args);
+      ++snapshotRequest;
+      update(f);
+    } catch (e) { if (current === main) handle(e, errors); }
+  };
+  const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
+    h("button", { class: "btn", "aria-label": `Set armor to ${p}%`, onclick: () => setTank("/api/fight/anchor", { layer: "armor", pct: p }) }, `${p}%`)));
+  const repOn = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: true }) }, "Repairer on");
+  const repOff = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: false }) }, "Repairer off");
+  const controls = h("details", {}, h("summary", {}, "Set armor or repairer"), pad, h("div", { class: "row fight-repair" }, repOn, repOff), errors);
+  const planner = missionCard(hashArgs(), refresh);
+  main.append(h("h1", {}, "Fight"), h("div", { class: "grid" }, verdict,
+    h("section", { class: "card fight-tank" }, tank, controls), mission, attackers, details, planner));
+  const on = f => { ++liveVersion; update(f); };
   state.fightListeners.add(on);
   main.dispose = () => state.fightListeners.delete(on);
+  // A previous visit may have left an old fight in memory, particularly with the stream disconnected.
+  try { await refresh(); }
+  catch (e) { if (current === main && !liveVersion) handle(e, verdict); }
 };
 
 /** A mission link fills the form. Tracking changes only on submit or Clear. */
-function missionCard(args) {
+function missionCard(args, refresh) {
   const name = h("input", { placeholder: "Mission name", "aria-label": "Mission name", required: true });
-  const level = h("select", {}, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
-  const faction = h("input", { placeholder: "Faction (if several)" });
+  const level = h("select", { "aria-label": "Mission level" }, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
+  const faction = h("input", { placeholder: "Faction (optional)", "aria-label": "Faction" });
   const out = h("div", {});
   const show = plan => {
     if (plan.error) return out.replaceChildren(h("p", { class: "bad" }, plan.error));
     out.replaceChildren(
-      h("p", {}, h("strong", {}, plan.mission), " · ", h("a", { href: plan.source, target: "_blank", rel: "noopener" }, "wiki"),
+      h("p", {}, h("strong", {}, plan.mission), " · ", h("a", { href: plan.source, target: "_blank", rel: "noopener" }, "EVE University"),
         plan.blitz ? h("span", { class: "dim" }, ` · blitz: ${plan.blitz}`) : null),
-      h("p", { class: "dim" }, `Your fit vs this mission: ${fmtNum(plan.your_fit.ehp_vs_this_mission)} EHP, repairs ${plan.your_fit.repairs_ehp_per_s}/s, ${plan.your_fit.dps} DPS. ${plan.most_likely_trouble}`),
+      h("p", { class: "dim" }, `Fit estimate · ${fmtNum(plan.your_fit.ehp_vs_this_mission)} EHP · ${plan.your_fit.repairs_ehp_per_s} repairs/s · ${plan.your_fit.dps} DPS`),
+      h("p", { class: "warn" }, plan.most_likely_trouble),
       h("div", { class: "items" }, plan.waves.map(w => h("div", { class: "item" },
-        h("div", { class: "row" }, h("strong", {}, w.wave), h("span", { class: "spacer" }),
-          h("span", { class: w.verdict.startsWith("dangerous") ? "bad" : w.verdict.startsWith("tight") ? "warn" : "good" }, w.verdict.split(":")[0])),
-        h("div", { class: "dim small" }, `incoming ~${w.incoming_dps_paper}/s · tank ${w.tank_lasts_s ?? "∞"}s · clear ${w.clear_s ?? "?"}s`),
+        h("div", { class: "row" }, h("strong", {}, [w.pocket, w.wave].filter(Boolean).join(" · ")), h("span", { class: "spacer" }),
+          h("span", { class: w.verdict.startsWith("dangerous") ? "bad" : w.verdict.startsWith("tight") ? "warn" : "good" }, w.verdict)),
+        h("div", { class: "dim small" }, `In ~${w.incoming_dps_paper} DPS · Tank ${w.tank_lasts_s == null ? "holds" : `~${w.tank_lasts_s}s`} · Clear ${w.clear_s == null ? "unknown" : `~${w.clear_s}s`}`),
         h("div", { class: "small" }, w.npcs.join(", ")),
-        w.ewar ? h("div", { class: "warn small" }, "EWAR: " + w.ewar.join("; ")) : null,
+        w.trigger ? h("div", { class: "warn small" }, `Trigger · ${w.trigger}`) : null,
+        w.ewar?.length ? h("div", { class: "warn small" }, "EWAR: " + w.ewar.join("; ")) : null,
         w.kill_order?.length ? h("div", { class: "small" }, "Kill order: " + w.kill_order.join(" → ")) : null))),
       h("p", { class: "dim small" }, plan.note));
   };
   const plan = async () => {
     const mission = name.value.trim();
-    if (!mission) return handle(new Error("Enter a mission name."), out);
-    out.replaceChildren(loading("Reading the mission and simulating your fit…"));
-    try { show(await api("/api/mission", { name: mission, level: +level.value, faction: faction.value.trim() || null })); }
-    catch (er) { handle(er, out); }
+    if (!mission) return handle(new Error("Enter a mission name."), errors);
+    out.replaceChildren(loading("Planning mission…"));
+    await changeTracking(async () => show(await api("/api/mission", { name: mission, level: +level.value, faction: faction.value.trim() || null })));
+  };
+  const changeTracking = async action => {
+    track.disabled = clear.disabled = true;
+    errors.replaceChildren();
+    try { await action(); await refresh(); }
+    catch (e) { out.querySelector(".loading")?.remove(); handle(e, errors); }
+    finally { track.disabled = clear.disabled = false; }
   };
   if (args?.get("mission")) {
     name.value = args.get("mission");
     if (["1", "2", "3", "4", "5"].includes(args.get("level"))) level.value = args.get("level");
     faction.value = args.get("faction") || "";
   }
-  return h("section", { class: "card", style: "margin-bottom:12px" },
-    h("div", { class: "card-head" }, h("h2", {}, "Mission plan"),
-      h("button", { class: "btn small", onclick: async () => {
-        try { await api("/api/mission/clear", {}); out.replaceChildren(); toast("Tracking cleared."); }
-        catch (e) { handle(e, out); }
-      } }, "Clear tracking")),
-    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(); } }, name, level, faction, h("button", { class: "btn primary" }, "Track mission")),
-    out);
+  const errors = h("div", { "aria-live": "polite" });
+  const track = h("button", { class: "btn primary" }, "Track mission");
+  const clear = h("button", { class: "btn small", type: "button", onclick: () => changeTracking(async () => {
+    await api("/api/mission/clear", {});
+    out.replaceChildren();
+    toast("Tracking cleared.");
+  }) }, "Clear tracking");
+  return h("details", { class: "card mission-planner" }, h("summary", {}, "Mission planner"),
+    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(); } }, name, level, faction, track, clear),
+    errors, out);
 }
 
 pages.alerts = async main => {
@@ -650,6 +698,7 @@ async function route() {
   const main = h("div", {});
   current = main;
   $("#main").replaceChildren(main);
+  window.scrollTo(0, 0);
   try { await pages[page](main); } catch (e) { handle(e, main); }
 }
 

@@ -21,12 +21,15 @@ internal static partial class WebUiEndpoints
             computer.FightAnchor(layer == "shield" ? f : null, layer == "armor" ? f : null, layer == "hull" ? f : null, $"pilot set {layer} {p.GetDouble():0} (phone)");
             return Results.Json(computer.FightSnapshot(), Json);
         });
-        app.MapPost("/api/fight/repairer", async (HttpContext http) =>
+        app.MapPost("/api/fight/repairer", (RepairerRequest request) =>
         {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            computer.FightRepairer(body.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True);
+            if (request.On is not { } on)
+                return Results.BadRequest(new { error = "Set the repairer on or off." });
+            computer.FightRepairer(on);
             return Results.Json(computer.FightSnapshot(), Json);
         });
         return app;
     }
+
+    internal sealed record RepairerRequest(bool? On);
 }
