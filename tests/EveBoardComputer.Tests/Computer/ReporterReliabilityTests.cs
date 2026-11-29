@@ -56,15 +56,28 @@ public sealed class ReporterReliabilityTests : IDisposable
         Assert.Equal((1, 1.0), (rows["Scout Bravo"].Reports, rows["Scout Bravo"].Confirmed));
     }
 
-    [Fact]
-    public void AKillJustBeforeTheReport_Confirms_AnOlderOneDoesNot()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AKillJustBeforeTheReport_ConfirmsInEitherReceiptOrder(bool killFirst)
     {
         var r = new ReporterReliability(null);
+        r.Kill(Kedama, T0.AddMinutes(-6), T0.AddMinutes(-4));
+        if (killFirst) r.Kill(Tama, T0.AddMinutes(-3), T0.AddMinutes(-3));
         r.Report("Scout Alpha", Tama, T0);
-        r.Kill(Tama, T0.AddMinutes(-12), T0.AddMinutes(1));
+        r.Report("Scout Bravo", Kedama, T0);
+        if (!killFirst)
+        {
+            Assert.Equal(2, r.Open);
+            r.Kill(Tama, T0.AddMinutes(-3), T0.AddMinutes(1));
+        }
         Assert.Equal(1, r.Open);
-        r.Kill(Tama, T0.AddMinutes(-3), T0.AddMinutes(1));
+        r.Report("Scout Alpha", Tama, T0.AddMinutes(2));
+        r.Expire(T0.AddMinutes(30));
         Assert.Equal(0, r.Open);
+        var rows = r.Rows(T0.AddMinutes(30)).ToDictionary(x => x.Reporter);
+        Assert.Equal((1, 1.0, 0.0), (rows["Scout Alpha"].Reports, rows["Scout Alpha"].Confirmed, rows["Scout Alpha"].Missed));
+        Assert.Equal((1, 0.0, 0.5), (rows["Scout Bravo"].Reports, rows["Scout Bravo"].Confirmed, rows["Scout Bravo"].Missed));
     }
 
     [Fact]

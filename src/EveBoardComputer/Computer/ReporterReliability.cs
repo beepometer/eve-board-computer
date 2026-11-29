@@ -47,6 +47,8 @@ public sealed class ReporterReliability
     private readonly object _lock = new();
     private Dictionary<string, Record> _records = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Pending> _pending = [];
+    private readonly Dictionary<long, DateTime> _recentKills = [];
+    private readonly Dictionary<(string Reporter, long System), DateTime> _recentReports = [];
     private bool _loaded;
 
     /// <param name="folder">The data folder; null keeps everything in memory (tests, demo).</param>
@@ -107,13 +109,18 @@ public sealed class ReporterReliability
         lock (_lock)
         {
             Load();
-            var record = Get(reporter, now);
-            if (_pending.Any(p => p.System == systemId && p.Reporter.Equals(reporter, StringComparison.OrdinalIgnoreCase) && now - p.At < Window))
+            PruneKills(now);
+            foreach (var old in _recentReports.Where(kv => now - kv.Value >= Window).Select(kv => kv.Key).ToList())
+                _recentReports.Remove(old);
+            var key = (reporter.ToUpperInvariant(), systemId);
+            if (_recentReports.TryGetValue(key, out var previous) && now - previous < Window)
                 return confidence;
+            _recentReports[key] = now;
+            var record = Get(reporter, now);
             record.Reports++;
             record.LastReport = now;
             var others = _pending.Where(p => p.System == systemId && !p.Reporter.Equals(reporter, StringComparison.OrdinalIgnoreCase) && now - p.At < Window).ToList();
-            if (others.Count > 0)
+            if (others.Count > 0 || (_recentKills.TryGetValue(systemId, out var kill) && kill >= now - Before && kill <= now))
             {
                 foreach (var p in others) Resolve(p, true, now);
                 record.Confirmed += 1;
@@ -130,6 +137,10 @@ public sealed class ReporterReliability
     {
         lock (_lock)
         {
+            PruneKills(now);
+            if (killTime >= now - Before && killTime <= now
+                && (!_recentKills.TryGetValue(systemId, out var latest) || killTime > latest))
+                _recentKills[systemId] = killTime;
             var hits = _pending.Where(p => p.System == systemId && killTime >= p.At - Before && killTime <= p.At + Window).ToList();
             if (hits.Count == 0) return;
             foreach (var p in hits) Resolve(p, true, now);
@@ -142,11 +153,18 @@ public sealed class ReporterReliability
     {
         lock (_lock)
         {
+            PruneKills(now);
             var old = _pending.Where(p => now - p.At > Window + FeedLag).ToList();
             if (old.Count == 0) return;
             foreach (var p in old) Resolve(p, false, now);
             Save(now);
         }
+    }
+
+    private void PruneKills(DateTime now)
+    {
+        foreach (var old in _recentKills.Where(kv => kv.Value < now - Before).Select(kv => kv.Key).ToList())
+            _recentKills.Remove(old);
     }
 
     /// <summary>Open reports waiting for confirmation.</summary>
