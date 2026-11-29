@@ -24,6 +24,9 @@ public sealed partial class FightState
 
     public enum Verdict { Idle, Holding, Thinning, Leave, Tackled }
 
+    /// <summary>A player appeared in the fight (name, ship): the board computer looks up a duel verdict.</summary>
+    public event Action<string, string?>? PlayerSeen;
+
     private const int Window = 10;                       // seconds for damage rates
     private static readonly TimeSpan FightGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan TackleHold = TimeSpan.FromSeconds(20);
@@ -190,6 +193,8 @@ public sealed partial class FightState
             Damage = a.Damage + amount, LastHit = time, Ship = a.Ship ?? ship,
             Hits = a.Hits + (counts && !miss ? 1 : 0), Misses = a.Misses + (miss ? 1 : 0)
         };
+        if (isNew && player)
+            PlayerSeen?.Invoke(who, ship);
         if (isNew && player)
             yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
                 $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.");

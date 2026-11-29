@@ -31,7 +31,7 @@
 
 **On your phone** (or any screen at home): a web control center served by the tray app on your own network: live alerts, briefing, intel, contracts, your character, every setting and every tool. Switch it on in the board computer window (Phone page) and scan the QR code; only paired devices get in, and with Tailscale it works away from home too.
 
-**With Claude** (Claude Code or Claude Desktop, via MCP) you get 117 tools, 9 ready-made prompts and live resources, including:
+**With Claude** (Claude Code or Claude Desktop, via MCP) you get 118 tools, 9 ready-made prompts and live resources, including:
 
 - **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes, overheating, boosters, wormhole effects, Reactive Armor Hardener adaptation — checked against the game client, Pyfa and refine
 - **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
@@ -40,7 +40,7 @@
 - **Money**: price checks and appraisals by name, price trends (is now a good time to buy or sell?), hub comparison, hauling planner, contract deals (fitted ships and items under their parts' value, with the usual catches flagged, plus a spoken wish list), LP store ISK/LP, ore and reprocessing values, build cost and profit, blueprint library, order fill rates
 - **Travel**: multi-stop routes, danger now vs normal and quiet hours per system, Thera/Turnur shortcuts (EVE-Scout), wormhole classes, effects and statics, cosmic signature lookup
 - **Where the money is**: CCP's Military Campaign objectives and the Freelance Jobs board, ranked for what your ship can do (your own empire first)
-- **Fight review**: who hit you, which damage types that means, how your shots landed, and what to change
+- **Fight review and duels**: who hit you, which damage types that means, how your shots landed, and what to change; and "can I win against this pilot?" from their own lost fits run through the fitting engine against your ship
 - **Missions**: usable agents nearby by standing, mission intel, epic arcs
 - **In-game actions** through CCP's API: set autopilot destination, open market/info windows, save fits, send mail, set contacts, fleet invites
 - **Knowledge**: EVE news and patch notes, static-data changes per patch, EVE University wiki

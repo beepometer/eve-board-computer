@@ -440,6 +440,7 @@ public sealed class ZkillAttacker
 public sealed class ZkillMeta
 {
     [JsonPropertyName("locationID")] public long? LocationId { get; set; }
+    [JsonPropertyName("hash")] public string? Hash { get; set; }
     [JsonPropertyName("totalValue")] public double? TotalValue { get; set; }
     [JsonPropertyName("npc")] public bool? Npc { get; set; }
     [JsonPropertyName("solo")] public bool? Solo { get; set; }
@@ -496,6 +497,31 @@ public sealed class ZkillClient
             return null;
         response.EnsureSuccessStatusCode();
         return await JsonSerializer.DeserializeAsync<LiveKill>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+    }
+
+    /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
+    public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
+    {
+        var url = $"https://zkillboard.com/api/losses/{filter.Trim('/')}/";
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_cache.TryGetValue(url, out var hit) && hit.At > DateTimeOffset.UtcNow.AddMinutes(-30))
+                return hit.Kills;
+            var wait = _last.AddMilliseconds(500) - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, ct);
+            _last = DateTimeOffset.UtcNow;
+            using var response = await _http.GetAsync(url, ct);
+            response.EnsureSuccessStatusCode();
+            var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
+            _cache[url] = (DateTimeOffset.UtcNow, kills);
+            return kills;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<List<ZkillKill>> RecentKillsAsync(long systemId, int pastSeconds, CancellationToken ct)

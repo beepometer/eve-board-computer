@@ -250,12 +250,49 @@ public sealed partial class BoardComputer
     // ---- the fight (flight assistant phase A) ----
 
     private readonly FightState _fight = new();
+    private readonly Dictionary<(string, string), (DateTime At, string Spoken, string Text)> _duels = [];
+    private bool _duelHooked;
+
+    /// <summary>
+    /// A player engaged: work out the duel (their likely fits against this ship) and say it,
+    /// a few seconds after "Player. Comet." Cached per pilot and hull for 30 minutes.
+    /// </summary>
+    private void OnPlayerSeen(string pilot, string? ship)
+    {
+        if (ship is null || _dogma is null || _who is null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!_duels.TryGetValue((pilot, ship), out var d) || DateTime.UtcNow - d.At > TimeSpan.FromMinutes(30))
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                    var r = await Tools.DuelTools.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, _who.Name, cts.Token);
+                    var f = r.Fits[0];
+                    d = (DateTime.UtcNow, $"{ship}: {r.Spoken}",
+                        $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).");
+                    _duels[(pilot, ship)] = d;
+                }
+                if (_fight.Active(DateTime.UtcNow))
+                    Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5));
+            }
+            catch (Exception ex) when (ex is ArgumentException or HttpRequestException or Esi.EsiApiException or OperationCanceledException or System.Text.Json.JsonException or Auth.SsoException)
+            {
+                _logger.LogDebug(ex, "Duel verdict for {Pilot} failed", pilot);
+            }
+        });
+    }
 
     /// <summary>The live fight rebuilt from the combat log.</summary>
     public FightState Fight => _fight;
 
     private void HandleCombat(string line)
     {
+        if (!_duelHooked)
+        {
+            _fight.PlayerSeen += OnPlayerSeen;
+            _duelHooked = true;
+        }
         List<FightState.Call> calls;
         lock (_fight)
             calls = _fight.Feed(line, DateTime.UtcNow);

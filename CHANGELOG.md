@@ -25,11 +25,15 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Local repeat paste names only who arrived; d-scan pastes warn about combat probes and ships closing in warp, and list new contacts.
 - Phone "Threats near you" (also while you are logged off, around where you logged off) and voice "threats".
 
+### Duel verdict (flight assistant phase D)
+- eve_duel: a pilot's likely fits from their own lost ships of that hull (else recent losses of the hull), rebuilt from killmails and run against your current ship both ways: time to kill, tackle, neuts, speed.
+- When a player engages, the verdict is spoken a few seconds after the contact call ("Federation Navy Comet: you likely win. He can hold you.").
+
 ### Web control center
 - Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
 - Pairing by QR code or code from the tray window (Phone page); random token, HTTP-only cookie, renewable. Never runs in Claude's MCP instance.
 
-### MCP server (117 tools, 9 prompts)
+### MCP server (118 tools, 9 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.
 - Fitting simulator on CCP's dogma data (stacking penalties, tactical modes, overheating, boosters, wormhole and other system effects, Reactive Armor Hardener adaptation, warp-tick align), verified against the game client, Pyfa and refine.
 - Skill plans with Alpha caps and the 5M SP Alpha limit, ship masteries, remap optimizer.
