@@ -1,4 +1,5 @@
 using EveBoardComputer.Esi;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Esi;
 
@@ -25,5 +26,27 @@ public sealed class EsiGuardTests
         Assert.Equal(140, budget.Remaining);
         Assert.Equal(150, budget.Limit);
         Assert.Equal("15m", budget.Window);
+    }
+
+    [Fact]
+    public async Task AFailedHealthRefreshDoesNotBlockARecoveredRoute()
+    {
+        var time = new FakeTimeProvider();
+        var (client, handler) = TestEsiClientFactory.Create(time, checkRouteHealth: true);
+        handler.QueueJsonResponse(new { routes = new[] { new { method = "GET", path = "/test/", status = "Down" } } })
+            .Queue500();
+
+        await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<int[]>("/test/"));
+        Assert.Equal(["GET /test: Down"], client.UnhealthyRoutes);
+        Assert.Equal("/test/", handler.LastRequest.RequestUri!.AbsolutePath);
+
+        for (var i = 0; i < 2; i++)
+        {
+            time.Advance(TimeSpan.FromMinutes(5));
+            handler.Queue500().QueueJsonResponse(new[] { 1 });
+            Assert.Equal([1], await client.GetAsync<int[]>("/test/"));
+        }
+        Assert.Empty(client.UnhealthyRoutes);
+        Assert.Equal(3, handler.Requests.Count(r => r.RequestUri!.AbsolutePath == "/meta/status"));
     }
 }

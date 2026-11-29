@@ -9,8 +9,7 @@ namespace EveBoardComputer.Esi;
 /// <summary>
 /// Keeps the app a good ESI citizen (one shared client ID: a ban would end the app for everyone):
 /// tracks each rate-limit group's floating 15-minute token budget from X-Ratelimit-* headers and
-/// slows down before it runs dry, and checks CCP's per-route health (/meta/status) so a route
-/// reported down fails fast with a clear message instead of burning error budget.
+/// slows down before it runs dry, and reports CCP's advisory route health (/meta/status).
 /// </summary>
 public sealed partial class EsiClient
 {
@@ -29,8 +28,10 @@ public sealed partial class EsiClient
     private readonly ConcurrentDictionary<RateRoute, string> _groupOf = new();
     private readonly ConcurrentDictionary<RateKey, DateTimeOffset> _retryDeadlines = new();
 
-    private volatile Dictionary<string, string>? _health; // "GET /characters/{}/wallet" → OK | Degraded | Down
-    private DateTimeOffset _healthFetched = DateTimeOffset.MinValue;
+    private sealed record HealthReport(DateTimeOffset Fetched, IReadOnlyList<string> UnhealthyRoutes);
+
+    private volatile HealthReport? _health;
+    private long _healthAttemptTicks = DateTimeOffset.MinValue.UtcTicks;
     private int _healthRefreshing;
     private static readonly TimeSpan HealthTtl = TimeSpan.FromMinutes(5);
 
@@ -39,7 +40,7 @@ public sealed partial class EsiClient
 
     /// <summary>Routes CCP currently reports as degraded or down.</summary>
     public IReadOnlyList<string> UnhealthyRoutes
-        => _health?.Where(kv => kv.Value != "OK").Select(kv => $"{kv.Key}: {kv.Value}").ToList() ?? [];
+        => _health is { } health && Now - health.Fetched < HealthTtl ? health.UnhealthyRoutes : [];
 
     [GeneratedRegex(@"/\d+(?=/|$)")]
     private static partial Regex IdSegment();
@@ -59,10 +60,9 @@ public sealed partial class EsiClient
     {
         if (_options.CheckRouteHealth && !route.Template.StartsWith("/meta", StringComparison.Ordinal))
         {
-            if (Now - _healthFetched > HealthTtl && Interlocked.Exchange(ref _healthRefreshing, 1) == 0)
+            if (Now.UtcTicks - Interlocked.Read(ref _healthAttemptTicks) >= HealthTtl.Ticks
+                && Interlocked.Exchange(ref _healthRefreshing, 1) == 0)
                 _ = RefreshHealthAsync(); // never blocks the request
-            if (_health is { } health && health.TryGetValue($"{route.Method} {route.Template}", out var state) && state == "Down")
-                throw new EsiApiException(503, $"CCP reports this ESI route as down right now ({route.Method} {route.Template}); try again later.");
         }
 
         var waitUntil = Now + MaxRetryDelay;
@@ -140,17 +140,17 @@ public sealed partial class EsiClient
             using var response = await _httpClient.SendAsync(request, cts.Token);
             if (!response.IsSuccessStatusCode) return;
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token));
-            var map = new Dictionary<string, string>();
+            var unhealthy = new List<string>();
             foreach (var route in doc.RootElement.GetProperty("routes").EnumerateArray())
             {
                 var method = route.GetProperty("method").GetString() ?? "GET";
                 var template = TemplateSegment().Replace(route.GetProperty("path").GetString() ?? "", "{}").TrimEnd('/');
-                map[$"{method} {template}"] = route.GetProperty("status").GetString() ?? "OK";
+                if (route.GetProperty("status").GetString() is { } status && status != "OK")
+                    unhealthy.Add($"{method} {template}: {status}");
             }
-            _health = map;
-            var bad = map.Count(kv => kv.Value != "OK");
-            if (bad > 0)
-                _logger.LogInformation("ESI reports {Count} routes degraded or down", bad);
+            _health = new(Now, unhealthy.AsReadOnly());
+            if (unhealthy.Count > 0)
+                _logger.LogInformation("ESI reports {Count} routes degraded or down", unhealthy.Count);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -158,7 +158,7 @@ public sealed partial class EsiClient
         }
         finally
         {
-            _healthFetched = Now;
+            Interlocked.Exchange(ref _healthAttemptTicks, Now.UtcTicks);
             Interlocked.Exchange(ref _healthRefreshing, 0);
         }
     }
