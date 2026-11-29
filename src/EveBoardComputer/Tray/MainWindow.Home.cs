@@ -598,6 +598,8 @@ internal sealed partial class MainWindow
                     card.Controls.Add(Caption(alert.Text, color: Theme.Text));
                 if (AlertActionFor(alert) is { } action)
                     card.Controls.Add(Action(action.Label, () => OpenAlert(alert)));
+                if (TradingTarget(alert) is { } target)
+                    card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
                 if (alert.RuleId == "debrief.fight")
                     card.Controls.Add(Action("Review fight", () => ShowReviewEvent(alert)));
                 events.Controls.Add(card);
@@ -626,7 +628,17 @@ internal sealed partial class MainWindow
         }
     }
 
-    internal void OpenEvent(Alert alert) => ShowInboxEvent(alert);
+    internal void OpenEvent(Alert alert)
+    {
+        if (TradingTarget(alert) is { } target) OpenTradingOrder(target.Pilot, target.Order);
+        else ShowInboxEvent(alert);
+    }
+
+    private static (long Pilot, long Order)? TradingTarget(Alert alert)
+        => alert.RuleId is "market.outbid" or "market.undercut" && alert.Payload is { ValueKind: JsonValueKind.Object } payload
+            && payload.TryGetProperty("pilot_id", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var pilot)
+            && payload.TryGetProperty("order_id", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt64(out var order)
+            ? (pilot, order) : null;
 
     private Debrief? _reviewEvent;
 

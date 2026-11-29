@@ -92,6 +92,14 @@ public static class TrayApp
             window.ShowFirstRunDemo(failed: true);
             Capture("first-run-retry");
             window.ShowConnectedDemo();
+            window.ShowTradingDemo("review");
+            Capture("trading-orders");
+            window.ShowTradingDemo("buy");
+            Capture("trading-buy");
+            window.ShowTradingDemo("all");
+            Capture("trading-all");
+            window.ShowTradingDemo("empty");
+            Capture("trading-empty");
             window.ShowRouteDemo();
             Capture("route");
             window.ShowRouteDemo("confirm");
@@ -195,6 +203,7 @@ public static class TrayApp
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
+            _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested += OnTradingOrderRequested;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -209,6 +218,11 @@ public static class TrayApp
         private bool _disposed;
 
         private void OnConfigChanged() => _ui.Post(_ => UpdateVoiceCommands(), null);
+
+        private void OnTradingOrderRequested(long pilotId, long orderId) => _ui.Post(_ =>
+        {
+            if (!_disposed) ShowWindow().OpenTradingOrder(pilotId, orderId);
+        }, null);
 
         private void UpdateVoiceCommands()
         {
@@ -289,6 +303,7 @@ public static class TrayApp
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
                 _computer.Interrupt -= OnAlert;
+                _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested -= OnTradingOrderRequested;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
                 _voiceCommands?.Dispose();

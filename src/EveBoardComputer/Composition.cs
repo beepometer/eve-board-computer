@@ -68,6 +68,7 @@ public static class Composition
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveSsoService)),
             sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
         services.AddSingleton<CharacterDataService>();
+        services.AddSingleton<TradingOrderService>();
 
         // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
         services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());

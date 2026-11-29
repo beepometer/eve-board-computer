@@ -402,61 +402,51 @@ public static class MeTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_orders"), Description("The character's open market orders, each checked against the live order book at the same station: whether it is the best price or has been undercut/outbid, and by how much.")]
+    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including rival prices, book coverage and fee-aware repricing. Excludes linked pilots' orders as rivals.")]
     public static Task<string> Orders(
-        CharacterDataService me,
+        CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
+        [Description("Show only this order ID")] long? orderId = null,
+        [Description("Gross immediate resale price per unit in ISK for the specified buy order")] decimal? buyExitPrice = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (buyExitPrice is not null && (buyExitPrice <= 0 || orderId is null))
+                throw new ArgumentException("A positive buyExitPrice requires an orderId.");
             var who = me.ResolveCharacter(character);
-            var orders = await me.GetAsync<List<CharOrder>>(who, "orders", ct) ?? [];
-            var books = new Dictionary<(long, long), (List<Models.MarketOrder> Orders, string Coverage)>();
-            foreach (var key in orders.Select(o => (o.RegionId, o.TypeId)).Distinct().Take(25))
-            {
-                try
-                {
-                    var (book, pages, partial) = await me.Market.GetAllOrdersForTypeAsync(key.RegionId, key.TypeId, 3, ct, keepPartial: true);
-                    books[key] = (book, pages == 0 ? "unavailable" : partial ? "partial" : "complete");
-                }
-                catch (EsiApiException) { books[key] = ([], "unavailable"); }
-            }
-            var names = await me.LookupNamesAsync(who, orders.Select(o => o.TypeId).Concat(orders.Select(o => o.LocationId)), ct);
-
+            var review = await trading.ReviewAsync([who], ct, focusOrderId: orderId);
+            if (review.UnavailablePilots.Count > 0)
+                throw new ToolUserException($"Open orders are unavailable for {who.Name}.");
+            var rows = review.Orders.Where(o => orderId is null || o.OrderId == orderId).ToArray();
             return new
             {
                 character = who.Name,
-                open_orders = orders.Count,
-                sell_value = Math.Round(orders.Where(o => o.IsBuyOrder != true).Sum(o => o.Price * o.VolumeRemain)),
-                buy_escrow = Math.Round(orders.Where(o => o.IsBuyOrder == true).Sum(o => o.Escrow ?? 0)),
-                orders = orders.Select(o =>
+                open_orders = review.Orders.Count,
+                sell_value = review.Orders.Where(o => !o.Buy).Sum(o => o.RemainingValue),
+                buy_escrow = review.BuyEscrow,
+                orders = rows.Select(o =>
                 {
-                    var isBuy = o.IsBuyOrder == true;
-                    double? best = null;
-                    var coverage = "unchecked";
-                    if (books.TryGetValue((o.RegionId, o.TypeId), out var book))
-                    {
-                        coverage = book.Coverage;
-                        var rivals = book.Orders.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
-                        if (rivals.Count > 0)
-                            best = isBuy ? rivals.Max(r => r.Price) : rivals.Min(r => r.Price);
-                    }
-                    var beaten = best is { } b && (isBuy ? b > o.Price : b < o.Price);
+                    var suggestion = o.Suggest(buyExitPrice);
                     return new
                     {
-                        item = names.DisplayName(o.TypeId),
-                        side = isBuy ? "buy" : "sell",
+                        order_id = o.OrderId,
+                        type_id = o.TypeId,
+                        item = o.Item,
+                        side = o.Buy ? "buy" : "sell",
+                        location_id = o.LocationId,
+                        station = o.Station,
+                        status = o.Status == TradingOrderStatus.OnlyOrder ? "only_order" : o.Status.ToString().ToLowerInvariant(),
+                        coverage = o.Coverage.ToString().ToLowerInvariant(),
+                        book_at = o.BookAt,
                         price = o.Price,
-                        remaining = $"{o.VolumeRemain}/{o.VolumeTotal}",
-                        location = names.DisplayName(o.LocationId),
-                        coverage,
-                        status = beaten ? (isBuy ? "outbid" : "undercut")
-                            : coverage != "complete" ? "unknown" : best is null ? "only order here" : "best price",
-                        best_rival_price = best,
-                        expires = o.Issued.AddDays(o.Duration)
+                        rival_price = o.RivalPrice,
+                        remaining = o.Remaining,
+                        expires = o.ExpiresAt,
+                        suggested = suggestion.Price,
+                        relist_fee = suggestion.RelistFee,
+                        hold = suggestion.Hold ? true : (bool?)null
                     };
-                }).ToList(),
-                unavailable = names.Unavailable
+                }).ToArray()
             };
         });
 

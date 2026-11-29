@@ -80,6 +80,14 @@ main {
 .item:last-child { padding-bottom: 0; }
 .identity { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .identity + .dim { margin-top: 6px; }
+.order-group + .order-group { margin-top: 8px; }
+.order-item { position: relative; padding-inline-end: 28px; }
+.order-open {
+  display: block; border: 0; padding: 0; color: var(--text); background: none; text-align: left;
+}
+.order-open::after { content: ""; position: absolute; inset: 0; }
+.order-arrow { position: absolute; right: 1px; top: 6px; color: var(--mint); }
+.order-item [role="status"]:empty { display: none; }
 
 .pilot { padding-block: 17px; }
 .pilot h2 { font-size: 1.5rem; letter-spacing: -.03em; color: var(--text); margin: 0; }
