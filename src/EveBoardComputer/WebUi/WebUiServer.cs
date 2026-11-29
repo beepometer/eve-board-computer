@@ -217,7 +217,12 @@ public sealed class WebUiServer : BackgroundService
             }
         });
 
-        // The page itself (embedded files)
+        MapPage(app);
+    }
+
+    /// <summary>The page itself (embedded files); also served by the screenshot demo (<see cref="WebUiDemo"/>).</summary>
+    internal static void MapPage(WebApplication app)
+    {
         app.MapGet("/{**path}", (string? path) =>
         {
             var file = string.IsNullOrEmpty(path) || !path.Contains('.') ? "index.html" : path;

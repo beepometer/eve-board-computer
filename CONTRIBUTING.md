@@ -12,6 +12,12 @@ The one exception is `optional/`: it is never built into releases. It holds the 
 - Integration tests use CCP's static data: set `EVEBC_SDE_ZIP` to the SDE zip (the app downloads it to `%LOCALAPPDATA%\EVE Board Computer\sde\sde.zip`). Without it those tests show as skipped (`[SdeFact]`, `[SdeTheory]`, `[WormholeFact]` in `tests/EveBoardComputer.Tests/TestData.cs`).
 - Run a local build as the MCP server with `--mcp`, the tray with `--tray`, or the engine alone with `--computer`.
 
+## Screenshots
+The README pictures use sample data only (`Demo Pilot`, made-up fights, threats and contracts); never put a real pilot's data in them. Run these from a build, with `EVEBC_DATA` pointing at an empty temporary folder:
+- Window pages: `eve-board-computer.exe --tray --render-ui <folder>`.
+- Phone pages: `eve-board-computer.exe --tray --render-web <folder>` serves the web control center with the answers in `src/EveBoardComputer/WebUi/Demo/demo.json` on a free localhost port and photographs Bridge, Fight, Mission plan, Intel and Contracts at 400×860 with headless Chrome or Edge (`EVEBC_BROWSER` picks another). `--tray --serve-web [minutes]` serves the same sample page for your own browser and prints its address.
+- Keep them small: the phone pictures in `docs/images` are reduced to 256 colours, e.g. with Pillow: `python -c "import sys; from PIL import Image; [Image.open(f).convert('RGB').quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(f, optimize=True) for f in sys.argv[1:]]" docs/images/web-*.png`.
+
 ## Code
 - Tools live in `src/EveBoardComputer/Tools`, one file per area. Tool names start with `eve_`; character tools with `eve_me_`.
 - Tools must return compact, filtered output. Never dump galaxy-wide ESI responses into a model's context.

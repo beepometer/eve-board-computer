@@ -29,7 +29,22 @@
 - 💡 **Beyond the speakers**: EVE's sound dips while the computer speaks; urgent alerts to your phone when you're away; Hue lights flash
 - 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
 
-**On your phone** (or any screen at home): a web control center served by the tray app on your own network: live alerts, briefing, intel, contracts, your character, every setting and every tool. Switch it on in the board computer window (Phone page) and scan the QR code; only paired devices get in, and with Tailscale it works away from home too.
+- ⚔️ **Fight assistant**: live from your combat log: who is shooting you and with what, tackle and neuts, your tank as a band per layer, kill order, and one verdict (*holding*, *losing: plan exit*, *warp out now*), spoken and on your phone
+- 🚨 **Threats near you**: gate camps and roaming gangs within 10 jumps from the live killfeed, with how sure it is and when a gang could reach you
+- 🤺 **Duels**: when a player engages you, "can I win?" from their own recent losses run through the fitting engine against your ship
+- 🗺️ **Mission planner**: every wave of a mission (EVE University wiki) against your fit before you undock, with trigger calls during the fight
+- 📦 **Contract deals**: fitted ships and items under their parts' value near you, with the usual catches flagged, and a spoken watch list
+
+**On your phone** (or any screen at home): a web control center served by the tray app on your own network: the bridge with live alerts and your briefing, the fight screen, mission plans, intel with threats near you, contract deals, your character, every setting and every tool. Switch it on in the board computer window (Phone page) and scan the QR code; only paired devices get in, and with Tailscale it works away from home too.
+
+<p align="center">
+  <img src="docs/images/web-bridge.png" width="200" alt="Phone: the bridge with status and briefing">
+  <img src="docs/images/web-fight.png" width="200" alt="Phone: the fight screen with verdict, tank and attackers">
+  <img src="docs/images/web-mission.png" width="200" alt="Phone: a mission plan, wave by wave against your fit">
+  <img src="docs/images/web-intel.png" width="200" alt="Phone: intel with gate camps and a gang closing in">
+  <img src="docs/images/web-contracts.png" width="200" alt="Phone: contract deals under their parts' value">
+</p>
+<p align="center"><i>Phone pages with sample data (<code>--render-web</code>).</i></p>
 
 **With Claude** (Claude Code or Claude Desktop, via MCP) you get 119 tools, 9 ready-made prompts and live resources, including:
 
@@ -117,7 +132,7 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 ```
 
 Tests that need EVE's static data use `EVEBC_SDE_ZIP` (path to the SDE zip) and skip without it.
-Modes: no arguments = tray, stdin pipe = MCP server (or `--mcp`), `--computer` = headless board computer. Only the tray or `--computer` hosts the engine and writes `computer.json`; the MCP process is a client of it.
+Modes: no arguments = tray, stdin pipe = MCP server (or `--mcp`), `--computer` = headless board computer. Only the tray or `--computer` hosts the engine and writes `computer.json`; the MCP process is a client of it. Screenshots with sample data: `--tray --render-ui <folder>` (window) and `--tray --render-web <folder>` (phone pages); see [CONTRIBUTING.md](CONTRIBUTING.md#screenshots).
 
 ## Credits
 

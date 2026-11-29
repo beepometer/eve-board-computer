@@ -40,6 +40,8 @@
     <!-- Kestrel for the web control center on the local network (bundled in self-contained releases) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="WebUi\wwwroot\**" LogicalName="webui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- Sample answers for the page in the render-web mode (README screenshots) -->
+    <EmbeddedResource Include="WebUi\Demo\demo.json" LogicalName="webui-demo.json" />
   </ItemGroup>
 
   <ItemGroup>

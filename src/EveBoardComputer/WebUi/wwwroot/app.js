@@ -30,6 +30,8 @@ function toast(text, bad) {
   setTimeout(() => t.remove(), bad ? 6000 : 3500);
 }
 const loading = (text = "Working…") => h("div", { class: "loading" }, h("span", { class: "spin" }), text);
+/** Arguments after the page in the address, for links and bookmarks: #contracts?want=Confessor, #fight?mission=The%20Blockade&level=4. */
+const hashArgs = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
 // ---------- API ----------
 class Unauthorized extends Error {}
@@ -260,15 +262,15 @@ pages.fight = async main => {
       f.why ? h("section", { class: "card flat", style: "margin-top:12px" }, h("h2", {}, "Why"), h("p", {}, f.why)) : null,
       f.log_delay_s != null ? h("p", { class: "dim small", style: "margin-top:8px" }, `Combat log arrives about ${f.log_delay_s.toFixed(1)} s after the event.`) : null);
   };
-  main.append(h("h1", {}, "Fight"), missionCard(), view);
+  main.append(h("h1", {}, "Fight"), missionCard(hashArgs()), view);
   draw(state.fight || await api("/api/fight"));
   const on = f => draw(f);
   state.fightListeners.add(on);
   main.dispose = () => state.fightListeners.delete(on);
 };
 
-/** Plan a mission before undocking, and arm its trigger calls for the fight. */
-function missionCard() {
+/** Plan a mission before undocking, and arm its trigger calls for the fight (#fight?mission=…&level=…&faction=… plans it at once). */
+function missionCard(args) {
   const name = h("input", { placeholder: "Mission, e.g. The Blockade" });
   const level = h("select", {}, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
   const faction = h("input", { placeholder: "Faction (if several)" });
@@ -288,15 +290,22 @@ function missionCard() {
         w.kill_order?.length ? h("div", { class: "small" }, "Kill order: " + w.kill_order.join(" → ")) : null))),
       h("p", { class: "dim small" }, plan.note));
   };
+  const plan = async quiet => {
+    out.replaceChildren(loading("Reading the mission and simulating your fit…"));
+    try { show(await api("/api/mission", { name: name.value, level: +level.value, faction: faction.value || null })); if (!quiet) toast("Mission armed: trigger calls are on."); }
+    catch (er) { handle(er, out); }
+  };
+  if (args?.get("mission")) {
+    name.value = args.get("mission");
+    if (+args.get("level")) level.value = String(Math.min(5, Math.max(1, +args.get("level"))));
+    faction.value = args.get("faction") || "";
+    history.replaceState(null, "", location.pathname + location.search + "#fight"); // a reload does not arm it again
+    plan(true);
+  }
   return h("section", { class: "card", style: "margin-bottom:12px" },
     h("div", { class: "card-head" }, h("h2", {}, "Mission plan"),
       h("button", { class: "btn small", onclick: async () => { await api("/api/mission", {}); out.replaceChildren(); toast("Mission cleared."); } }, "Clear")),
-    h("form", { class: "row", onsubmit: async e => {
-      e.preventDefault();
-      out.replaceChildren(loading("Reading the mission and simulating your fit…"));
-      try { show(await api("/api/mission", { name: name.value, level: +level.value, faction: faction.value || null })); toast("Mission armed: trigger calls are on."); }
-      catch (er) { handle(er, out); }
-    } }, name, level, faction, h("button", { class: "btn primary" }, "Plan and track")),
+    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(false); } }, name, level, faction, h("button", { class: "btn primary" }, "Plan and track")),
     out);
 }
 
@@ -330,8 +339,10 @@ pages.intel = async main => {
   };
   const from = h("input", { placeholder: "From (system)" }), to = h("input", { placeholder: "To (system)" });
   const route = h("div", {});
+  // Live threats first: on a phone they are what matters at a glance; the paste and route tools below
   main.append(h("h1", {}, "Intel"),
-    h("div", { class: "grid two" },
+    threatsCard(),
+    h("div", { class: "grid two", style: "margin-top:12px" },
       h("section", { class: "card" }, h("h2", {}, "Local or d-scan"), paste, h("div", { class: "row", style: "margin-top:8px" },
         h("button", { class: "btn", onclick: async () => { try { paste.value = await navigator.clipboard.readText(); } catch { toast("The browser would not share the clipboard: paste with a long-press.", true); } } }, "Paste"),
         h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: run }, "Analyse")), out),
@@ -340,7 +351,6 @@ pages.intel = async main => {
           e.preventDefault(); route.replaceChildren(loading("Checking the route…"));
           try { route.replaceChildren(render(await tool("eve_route_danger", { origin: from.value, destination: to.value }))); } catch (er) { handle(er, route); }
         } }, from, to, h("button", { class: "btn primary" }, "Check")), route)),
-    h("div", { style: "margin-top:12px" }, threatsCard()),
     h("div", { style: "margin-top:12px" }, toolCard("Hottest systems near you", "eve_hot_systems", {}, { cacheKey: "hot", maxAge: 120000 })));
 };
 
@@ -388,6 +398,13 @@ pages.contracts = async main => {
         h("div", { class: "row" }, watch, h("label", { class: "field", style: "max-width:130px" }, "% under parts", disc),
           h("button", { class: "btn", onclick: async () => { await saveConfig({ ContractWatch: watch.value.trim() || null, ContractMinDiscount: +disc.value }); toast("Watch list saved."); } }, "Save")))),
     h("div", { style: "margin-top:12px" }, out));
+  // #contracts?want=Confessor&jumps=5 searches at once (want= alone: the best deals)
+  const args = hashArgs();
+  if (args.has("want")) {
+    want.value = args.get("want");
+    if (args.get("jumps")) jumps.value = args.get("jumps");
+    search();
+  }
 };
 function showDeals(out, data) {
   if (typeof data === "string") return out.replaceChildren(h("p", { class: "bad" }, data));

@@ -95,6 +95,7 @@ public sealed partial class GameLogFeature
         {
             _fight.PlayerSeen += OnPlayerSeen;
             _duelHooked = true;
+            _ = _npcs.Ready; // the first combat line starts loading the NPC catalog in the background (never blocks)
         }
         List<FightState.Call> calls;
         lock (_fight)

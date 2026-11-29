@@ -77,23 +77,12 @@ public sealed partial class GameLogFeature : IBoardFeature
         }
     }
 
-    /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update).</summary>
+    /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update; loaded on first combat).</summary>
     private void PrepareNpcs(CancellationToken stop)
     {
         if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
         lock (_fight) _fight.Npcs = _npcs.Find;
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                if (_npcs.Catalog is { } catalog)
-                    _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or NullReferenceException)
-            {
-                _logger.LogWarning(ex, "NPC catalog not available");
-            }
-        }, stop);
+        // The catalog itself loads in the background on the first combat line (HandleCombat), so start-up does not pay for it
     }
 
     public async Task RunAsync(CancellationToken stop)
