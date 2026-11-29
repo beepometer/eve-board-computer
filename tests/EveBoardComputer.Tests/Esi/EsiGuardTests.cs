@@ -44,7 +44,7 @@ public sealed class EsiGuardTests
         {
             time.Advance(TimeSpan.FromMinutes(5));
             handler.Queue500().QueueJsonResponse(new[] { 1 });
-            Assert.Equal([1], await client.GetAsync<int[]>("/test/"));
+            Assert.Equal([1], await client.GetAsync<List<int>>("/test/"));
         }
         Assert.Empty(client.UnhealthyRoutes);
         Assert.Equal(3, handler.Requests.Count(r => r.RequestUri!.AbsolutePath == "/meta/status"));

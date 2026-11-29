@@ -12,7 +12,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer;
 
+[CollectionDefinition("Engine channel", DisableParallelization = true)]
+public sealed class EngineChannelCollection { }
+
 /// <summary>The engine channel: Claude's process (client) against an engine host (server) over a real named pipe.</summary>
+[Collection("Engine channel")]
 public class EngineChannelTests
 {
     /// <summary>An engine host stand-in: records calls, keeps real settings (a store without a file).</summary>
@@ -190,43 +194,59 @@ public class EngineChannelTests
     {
         var pipe = NewPipe();
         var mutex = $@"Local\{pipe}";
-        var timeout = TimeSpan.FromSeconds(10);
+        var timeout = TimeSpan.FromSeconds(30);
         var headlessReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = 0;
-        using var headlessStop = new CancellationTokenSource(timeout);
-        using var trayStop = new CancellationTokenSource(timeout);
-        var headless = new EngineOwnership().RunAsync(mutex, timeout, () => { }, async ct =>
+        var yieldRequests = 0;
+        using var headlessStop = new CancellationTokenSource();
+        using var trayStop = new CancellationTokenSource();
+        var headless = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, async ct =>
         {
             headlessReady.SetResult();
             await openPipe.Task.WaitAsync(ct);
-            await EngineChannel.ServeAsync(pipe, new FakeEngine(),
+            var server = EngineChannel.ServeAsync(pipe, new FakeEngine(),
                 method => method == "yield" ? new JsonObject { ["yielding"] = true } : null, null, ct,
-                method => { if (method == "yield") headlessStop.Cancel(); });
+                method =>
+                {
+                    if (method != "yield") return;
+                    Interlocked.Increment(ref yieldRequests);
+                    _ = headlessStop.CancelAsync();
+                });
+            listening.SetResult();
+            await server;
         }, headlessStop.Token);
+        Task<bool>? tray = null;
         try
         {
             await headlessReady.Task.WaitAsync(timeout);
             var becameActive = false;
-            var acquired = await new EngineOwnership().RunAsync(mutex, timeout, () => { }, _ =>
+            tray = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, _ =>
             {
                 becameActive = true;
                 return Task.CompletedTask;
             }, trayStop.Token, async ct =>
             {
+                var attempt = Interlocked.Increment(ref attempts);
                 await EngineChannelServer.AskHeadlessEngineToYieldAsync(pipe, ct);
-                if (Interlocked.Increment(ref attempts) == 1) openPipe.SetResult();
+                if (attempt == 1) openPipe.SetResult();
             });
-            Assert.True(acquired);
+            if (await Task.WhenAny(tray, Task.Delay(timeout)) != tray)
+                Assert.Fail($"Tray takeover timed out after {attempts} attempt(s). First attempt finished: {openPipe.Task.IsCompleted}. Pipe listening: {listening.Task.IsCompleted}. Yields received: {yieldRequests}. Headless task: {headless.Status}. Tray activated: {becameActive}.");
+            Assert.True(await tray);
             Assert.True(becameActive);
             Assert.True(attempts >= 2);
+            Assert.True(yieldRequests >= 1);
             Assert.True(await headless.WaitAsync(timeout));
         }
         finally
         {
-            headlessStop.Cancel();
             openPipe.TrySetResult();
+            await trayStop.CancelAsync();
+            await headlessStop.CancelAsync();
             await headless.WaitAsync(timeout);
+            if (tray is not null) await tray.WaitAsync(timeout);
         }
     }
 
@@ -251,7 +271,7 @@ public class EngineChannelTests
                 Configure = _ => oldSettings.Update(c =>
                 {
                     writing.TrySetResult();
-                    Assert.True(finishWrite.Wait(TimeSpan.FromSeconds(10)));
+                    finishWrite.Wait();
                     c.Radius = 9;
                 })
             };
@@ -265,17 +285,19 @@ public class EngineChannelTests
                 Assert.True(oldSettings.TryStartEngineWork(_ => finishFeature.Task, NullLogger.Instance));
                 return Serve(ct);
             }, stop.Token);
-            var limit = TimeSpan.FromSeconds(10);
+            var limit = TimeSpan.FromSeconds(30);
             var configure = EngineChannel.CallAsync(pipe, "configure", new JsonObject { ["patch"] = new JsonObject() }, limit, limit, default);
             try
             {
                 await writing.Task.WaitAsync(limit);
-                stop.Cancel();
+                var stopping = stop.CancelAsync();
                 Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
                     _ => Task.CompletedTask, default));
 
                 finishWrite.Set();
+                await stopping.WaitAsync(limit);
                 await pipeDrained.Task.WaitAsync(limit);
+                Assert.Equal(9, oldSettings.Current.Radius);
                 Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
                     _ => Task.CompletedTask, default));
                 finishFeature.SetResult();
@@ -291,9 +313,9 @@ public class EngineChannelTests
             }
             finally
             {
-                stop.Cancel();
                 finishWrite.Set();
                 finishFeature.TrySetResult();
+                await stop.CancelAsync();
                 await owner.WaitAsync(limit);
                 try { await configure; }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException) { }

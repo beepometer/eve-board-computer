@@ -209,13 +209,9 @@ public static class EngineChannel
     internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct)
     {
         await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            connect.CancelAfter(connectTimeout);
-            try { await pipe.ConnectAsync(connect.Token); }
-            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new EngineConnectionException(ex); }
-            catch (Exception ex) when (ex is TimeoutException or IOException) { throw new EngineConnectionException(ex); }
-        }
+        // The pipe wait enforces the deadline even when a thread-pool timer is delayed.
+        try { await pipe.ConnectAsync(checked((int)connectTimeout.TotalMilliseconds), ct); }
+        catch (Exception ex) when (ex is TimeoutException or IOException) { throw new EngineConnectionException(ex); }
         // Talk only to a pipe this user created (another user could squat the name): owned by our user
         // account, or by our own default owner (the Administrators group when this process is elevated).
         // .NET's CurrentUserOnly checks only the latter, which fails across elevation levels.

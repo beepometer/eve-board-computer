@@ -88,9 +88,9 @@ public class EsiCacheTests
         handler.QueueResponse(HttpStatusCode.OK, new[] { 1 }, etag: "v1", expiresIn: TimeSpan.FromHours(1), cacheControl: "no-cache")
             .Queue304().Queue304();
 
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         Assert.Equal(3, handler.Requests.Count);
         Assert.All(handler.Requests.Skip(1), r => Assert.Contains("\"v1\"", r.Headers.IfNoneMatch.ToString()));
     }
@@ -107,9 +107,9 @@ public class EsiCacheTests
                 expiresIn: TimeSpan.FromHours(1), cacheControl: "no-store")
             .QueueJsonResponse(new[] { 3 });
 
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
-        Assert.Equal([status == HttpStatusCode.OK ? 2 : 1], await client.GetAsync<int[]>(path));
-        Assert.Equal([3], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
+        Assert.Equal([status == HttpStatusCode.OK ? 2 : 1], await client.GetAsync<List<int>>(path));
+        Assert.Equal([3], await client.GetAsync<List<int>>(path));
         Assert.Empty(handler.LastRequest.Headers.IfNoneMatch);
     }
 
@@ -124,16 +124,16 @@ public class EsiCacheTests
             .QueueResponse(HttpStatusCode.NotModified, expiresIn: TimeSpan.FromHours(1), cacheControl: "no-cache")
             .QueueResponse(HttpStatusCode.NotModified, cacheControl: "max-age=60");
 
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         time.Advance(TimeSpan.FromSeconds(9));
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         Assert.Single(handler.Requests);
         time.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         Assert.Equal(2, handler.Requests.Count);
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         Assert.Equal(3, handler.Requests.Count);
-        Assert.Equal([1], await client.GetAsync<int[]>(path));
+        Assert.Equal([1], await client.GetAsync<List<int>>(path));
         Assert.Equal(3, handler.Requests.Count);
     }
 

@@ -18,34 +18,41 @@ public sealed class SnapshotTests
         var pilot = new PilotTracker();
         pilot.SetSde(ReplayEngine.Sde());
         pilot.MoveTo(ReplayEngine.Nourvukaiken, settings.Current.Radius);
-        using var readTwo = new ManualResetEventSlim();
+        var readTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseTwo = new ManualResetEventSlim();
-        using var savedTen = new ManualResetEventSlim();
+        var savedTen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         settings.Changed += () =>
         {
-            if (settings.Current.Radius == 10) savedTen.Set();
+            if (settings.Current.Radius == 10) savedTen.TrySetResult();
             pilot.Resize(() =>
             {
                 var radius = settings.Current.Radius;
                 if (radius == 2)
                 {
-                    readTwo.Set();
-                    Assert.True(releaseTwo.Wait(TimeSpan.FromSeconds(10)));
+                    readTwo.TrySetResult();
+                    releaseTwo.Wait();
                 }
                 return radius;
             });
         };
 
-        var first = Task.Run(() => settings.Update(c => c.Radius = 2));
-        Task<ComputerConfig> second;
+        Task<ComputerConfig> UpdateRadius(int radius) => Task.Factory.StartNew(() => settings.Update(c => c.Radius = radius),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var first = UpdateRadius(2);
+        Task<ComputerConfig>? second = null;
+        var timeout = TimeSpan.FromSeconds(30);
         try
         {
-            Assert.True(readTwo.Wait(TimeSpan.FromSeconds(10)));
-            second = Task.Run(() => settings.Update(c => c.Radius = 10));
-            Assert.True(savedTen.Wait(TimeSpan.FromSeconds(10)));
+            await readTwo.Task.WaitAsync(timeout);
+            second = UpdateRadius(10);
+            await savedTen.Task.WaitAsync(timeout);
         }
-        finally { releaseTwo.Set(); }
-        await Task.WhenAll(first, second);
+        finally
+        {
+            releaseTwo.Set();
+            await first.WaitAsync(timeout);
+            if (second is not null) await second.WaitAsync(timeout);
+        }
         var before = pilot.Now;
         settings.Update(c => c.ChatIntel = !c.ChatIntel);
         Assert.Same(before, pilot.Now);

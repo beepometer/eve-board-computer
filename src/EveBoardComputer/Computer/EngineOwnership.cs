@@ -113,11 +113,11 @@ internal sealed class EngineOwnership
         {
             var retries = requestYield is null ? Task.CompletedTask : RetryYieldAsync(contended.Task, requestYield, waiting.Token);
             bool held;
-            try { held = await acquired.Task; }
+            try { held = await acquired.Task.ConfigureAwait(false); }
             finally
             {
                 waiting.Cancel();
-                await retries;
+                await retries.ConfigureAwait(false);
             }
             if (!held) return false;
             if (stop.IsCancellationRequested) return true;
@@ -128,7 +128,7 @@ internal sealed class EngineOwnership
                 _stop = ownedStop.Token;
                 _accepting = true;
             }
-            await run(ownedStop.Token);
+            await run(ownedStop.Token).ConfigureAwait(false);
             return true;
         }
         finally
@@ -137,9 +137,9 @@ internal sealed class EngineOwnership
             try { ownedStop.Cancel(); }
             finally
             {
-                await _drained.Task;
+                await _drained.Task.ConfigureAwait(false);
                 release.Set();
-                await exited.Task;
+                await exited.Task.ConfigureAwait(false);
             }
         }
     }
@@ -148,11 +148,11 @@ internal sealed class EngineOwnership
     {
         try
         {
-            await contended.WaitAsync(stop);
+            await contended.WaitAsync(stop).ConfigureAwait(false);
             while (!stop.IsCancellationRequested)
             {
-                await requestYield(stop);
-                await Task.Delay(TimeSpan.FromMilliseconds(500), stop);
+                await requestYield(stop).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(500), stop).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
