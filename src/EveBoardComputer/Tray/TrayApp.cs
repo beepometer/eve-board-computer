@@ -136,6 +136,7 @@ public static class TrayApp
             if (_window is null || _window.IsDisposed)
             {
                 _window = new MainWindow(_computer, _sso, _setup, page);
+                _window.LoginFinished += message => _ui.Post(_ => Balloon("EVE Board Computer", message, ToolTipIcon.Info), null);
                 _window.FormClosed += (_, _) => _window = null;
                 _window.Show();
             }

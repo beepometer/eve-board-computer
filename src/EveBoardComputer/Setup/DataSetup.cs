@@ -184,7 +184,7 @@ public sealed class DataSetup
                 File.Move(tmp, target, overwrite: true);
                 break;
             }
-            catch (IOException) when (attempt < 5)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
             {
                 await Task.Delay(500 * attempt, ct); // target briefly open by a reader
             }

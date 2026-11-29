@@ -99,7 +99,7 @@ public sealed partial class BoardComputer : BackgroundService
     {
         string text;
         try { text = File.ReadAllText(ConfigPath); }
-        catch (IOException) { return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
         lock (_lock)
         {
             if (text == _lastWrittenConfig) return; // our own write
@@ -125,10 +125,15 @@ public sealed partial class BoardComputer : BackgroundService
 
     private bool _demo;
 
+    /// <summary>True only in --render-ui (screenshots with sample data).</summary>
+    internal bool IsDemo => _demo;
+
     /// <summary>Screenshots only (--render-ui): sample state and alerts, nothing personal, nothing spoken.</summary>
     internal void UseDemoData()
     {
         _demo = true;
+        if (_configWatcher is not null)
+            _configWatcher.EnableRaisingEvents = false; // the real computer.json must not replace the sample settings
         lock (_lock) _config = new ComputerConfig(); // defaults, in memory only
         var now = DateTime.UtcNow;
         lock (_lock)

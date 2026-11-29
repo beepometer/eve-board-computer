@@ -311,10 +311,15 @@ public sealed class EveSsoService
                 }
                 catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
                 {
-                    // The other instance (tray or Claude) may have rotated the token a moment ago: retry with the new one
-                    var now = _store.Load().FirstOrDefault(c => c.CharacterId == characterId);
-                    if (attempt == 0 && now is not null && now.RefreshToken != stored.RefreshToken)
-                        continue;
+                    // The other instance (tray or Claude) may be rotating this token right now:
+                    // give it a moment to save the new one, then retry with it
+                    if (attempt == 0)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                        var now = _store.Load().FirstOrDefault(c => c.CharacterId == characterId);
+                        if (now is not null && now.RefreshToken != stored.RefreshToken)
+                            continue;
+                    }
                     _store.Remove(characterId, onlyIfRefreshToken: stored.RefreshToken);
                     throw new SsoException($"The login for {stored.Name} was revoked or expired. Run eve_auth_login again.");
                 }
