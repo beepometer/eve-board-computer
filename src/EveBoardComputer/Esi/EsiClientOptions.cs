@@ -37,4 +37,10 @@ public sealed class EsiClientOptions
 
     /// <summary>Upper bound on memory used by the response cache, in bytes.</summary>
     public long MaxCacheSizeBytes { get; set; } = 32 * 1024 * 1024;
+
+    /// <summary>
+    /// Upper bound on the separate cache for bulk routes (public contract lists and contents),
+    /// in bytes. Kept apart so a contract scan cannot evict the small polled routes.
+    /// </summary>
+    public long MaxBulkCacheSizeBytes { get; set; } = 16 * 1024 * 1024;
 }
