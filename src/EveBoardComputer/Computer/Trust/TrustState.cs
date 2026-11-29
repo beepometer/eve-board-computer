@@ -7,8 +7,8 @@ namespace EveBoardComputer.Computer;
 /// <param name="How">jumped out, docked, warped out.</param>
 public sealed record ReactionSample(DateTime At, string Rule, double Seconds, string How);
 
-/// <summary>A proposal the pilot said "not now" to, and how many reaction samples there were then.</summary>
-public sealed record Dismissed(string Id, int Samples);
+/// <summary>A dismissed proposal and the number of reactions observed when it was dismissed.</summary>
+public sealed record Dismissed(string Id, long Observations);
 
 /// <summary>
 /// What the trust feature learns about the pilot, kept in trust-state.json in the data folder:
@@ -20,6 +20,7 @@ public sealed class TrustState
     public const int KeepReactions = 30;
 
     public List<ReactionSample> Reactions { get; set; } = [];
+    public long ReactionObservations { get; set; }
     public List<Dismissed> Dismissed { get; set; } = [];
 
     private static readonly JsonSerializerOptions Json = new(AlertJournal.LineJson) { WriteIndented = true };
@@ -53,6 +54,7 @@ public sealed class TrustState
 
     public void AddReaction(ReactionSample r)
     {
+        ReactionObservations++;
         Reactions.Add(r);
         if (Reactions.Count > KeepReactions) Reactions.RemoveRange(0, Reactions.Count - KeepReactions);
     }
@@ -100,14 +102,15 @@ public static class ReactionLearning
     }
 
     /// <summary>A proposal when the learned reaction differs from the setting by a second or more (and was not just dismissed).</summary>
-    public static TrustFeature.Proposal? Propose(IReadOnlyList<ReactionSample> samples, double? setting, IReadOnlyList<Dismissed> dismissed)
+    public static TrustFeature.Proposal? Propose(TrustState state, double? setting)
     {
+        var samples = state.Reactions;
         if (Learned(samples) is not { } learned) return null;
         var current = setting ?? DefaultSeconds;
         if (Math.Abs(learned - current) < 1) return null;
         var id = $"reaction:{learned:0.#}";
         // "Not now" holds until five more reactions came in
-        if (dismissed.Any(d => d.Id == id && samples.Count - d.Samples < MinSamples)) return null;
+        if (state.Dismissed.Any(d => d.Id == id && state.ReactionObservations - d.Observations < MinSamples)) return null;
         var recent = samples.TakeLast(15).ToList();
         var shift = 1.5 * (learned - current);
         return new TrustFeature.Proposal(id,

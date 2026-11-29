@@ -34,17 +34,37 @@ public sealed class ReactionLearningTests
     [Fact]
     public void Propose_OnlyWithEnoughSamples_AndASecondOfDifference()
     {
-        List<ReactionSample> R(params double[] s) => s.Select((x, i) => new ReactionSample(T0.AddMinutes(i), "fight.leave", x, "jumped out")).ToList();
-        Assert.Null(ReactionLearning.Propose(R(5, 5, 5, 5), null, []));              // four: too few
-        Assert.Null(ReactionLearning.Propose(R(3.5, 3.6, 3.2, 3.9, 3.4), null, [])); // about the default
-        var p = ReactionLearning.Propose(R(4.5, 5, 6, 5, 4.8, 9), null, [])!;
+        TrustState R(params double[] seconds)
+        {
+            var state = new TrustState();
+            foreach (var value in seconds) state.AddReaction(new ReactionSample(T0, "fight.leave", value, "jumped out"));
+            return state;
+        }
+        Assert.Null(ReactionLearning.Propose(R(5, 5, 5, 5), null));
+        Assert.Null(ReactionLearning.Propose(R(3.5, 3.6, 3.2, 3.9, 3.4), null));
+        var state = R(4.5, 5, 6, 5, 4.8, 9);
+        var p = ReactionLearning.Propose(state, null)!;
         Assert.Equal(("reaction:5", "ReactionSeconds", 3.0, 5.0), (p.Id, p.Setting, (double)p.From!, (double)p.To));
         Assert.Contains("about 3 s earlier", p.Why);
-        // "Not now" holds until five more reactions came in
-        Assert.Null(ReactionLearning.Propose(R(4.5, 5, 6, 5, 4.8, 9), null, [new Dismissed("reaction:5", 6)]));
-        Assert.NotNull(ReactionLearning.Propose(R(4.5, 5, 6, 5, 4.8, 9, 5, 5, 5, 5, 5), null, [new Dismissed("reaction:5", 6)]));
-        // Already accepted: nothing left to propose
-        Assert.Null(ReactionLearning.Propose(R(4.5, 5, 6, 5, 4.8, 9), 5, []));
+        Assert.Null(ReactionLearning.Propose(state, 5));
+    }
+
+    [Fact]
+    public void DismissalExpiresAfterFiveNewReactionsEvenAtRetentionCap()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var sample = new ReactionSample(T0, "fight.leave", 5, "jumped out");
+        for (var i = 0; i < TrustState.KeepReactions; i++) replay.Trust.Learn(sample);
+        var proposal = Assert.Single(replay.Trust.Proposals());
+        replay.Trust.Dismiss(proposal.Id);
+        for (var i = 0; i < ReactionLearning.MinSamples - 1; i++) replay.Trust.Learn(sample);
+        Assert.Empty(replay.Trust.Proposals());
+        replay.Trust.Learn(sample);
+        var folder = Path.GetDirectoryName(replay.Trust.Debriefs.FilePath!);
+        var state = TrustState.Load(folder);
+        Assert.Equal(TrustState.KeepReactions, state.Reactions.Count);
+        Assert.Equal(TrustState.KeepReactions + ReactionLearning.MinSamples, (int)state.ReactionObservations);
+        Assert.Equal(proposal.Id, ReactionLearning.Propose(state, null)?.Id);
     }
 
     [Fact]
