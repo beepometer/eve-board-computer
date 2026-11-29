@@ -5,10 +5,17 @@ public sealed partial class TrustFeature
 {
     public const string DebriefsFile = "debriefs.jsonl";
 
-    private JsonLineStore<Debrief>? _debriefs;
+    private readonly JsonLineStore<Debrief> _debriefs;
 
     /// <summary>The last fights' debriefs (debriefs.jsonl).</summary>
-    public JsonLineStore<Debrief> Debriefs => _debriefs ??= new JsonLineStore<Debrief>(_folder, DebriefsFile, d => d.Id);
+    public JsonLineStore<Debrief> Debriefs
+    {
+        get
+        {
+            ReconcileDebriefs();
+            return _debriefs;
+        }
+    }
 
     // The fight's calls: alerts with a fight.* rule, kept a while (a call is often raised in the same
     // moment the fight starts, before this feature's next look)
@@ -87,7 +94,9 @@ public sealed partial class TrustFeature
         lock (track.Samples) samples = track.Samples.ToList();
         var d = MarkLoss(DebriefBuilder.Build($"{track.Start:yyyyMMddHHmmss}", track.Start, track.LastEvent, track.Ship, system, damageIn, damageOut,
             samples, calls, left, how, leftAt));
-        Debriefs.Put(d);
+        _debriefs.Put(d);
+        ReconcileDebriefs();
+        d = _debriefs.Find(d.Id) ?? d;
         ReactionsFrom(d, track);
         _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d), key: "debrief", cooldown: TimeSpan.FromSeconds(20),
             facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
@@ -98,13 +107,28 @@ public sealed partial class TrustFeature
     }
 
     /// <summary>A call the debrief listed as pending was settled: show its outcome there.</summary>
-    partial void DebriefSettled(PredictionOutcome o)
+    partial void DebriefSettled(PredictionOutcome o) => ReconcileDebriefs();
+
+    private void ReconcileDebriefs()
     {
-        foreach (var d in Debriefs.All().Where(d => d.Calls.Any(c => c.PredictionId == o.Prediction.Id)))
+        (Dictionary<string, PredictionOutcome> Settled, HashSet<string> Open)? status = null;
+        _debriefs.UpdateAll(d =>
         {
-            var calls = d.Calls.Select(c => c.PredictionId == o.Prediction.Id ? c with { Outcome = o.Outcome, Why = o.Evidence } : c).ToList();
-            Debriefs.Put(d with { Calls = calls });
-        }
+            if (!d.Calls.Any(c => c.Outcome == "pending")) return d;
+            status ??= Ledger.CallStatus();
+            if (status is not { } known) return d;
+            List<DebriefCall>? calls = null;
+            for (var i = 0; i < d.Calls.Count; i++)
+            {
+                var call = d.Calls[i];
+                if (call.Outcome != "pending") continue;
+                if (call.PredictionId is { } id && known.Settled.TryGetValue(id, out var outcome))
+                    (calls ??= [.. d.Calls])[i] = call with { Outcome = outcome.Outcome, Why = outcome.Evidence };
+                else if (call.PredictionId is null || !known.Open.Contains(call.PredictionId))
+                    (calls ??= [.. d.Calls])[i] = call with { Outcome = PredictionOutcome.Unresolved, Why = "Evidence check unavailable" };
+            }
+            return calls is null ? d : d with { Calls = calls };
+        });
     }
 
     private partial object DebriefsSnapshot(int count) => Debriefs.All().TakeLast(count).Reverse().Select(d => new

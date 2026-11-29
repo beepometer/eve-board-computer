@@ -105,6 +105,17 @@ public sealed class PredictionLedger
         lock (_lock) return _open.ToList();
     }
 
+    internal (Dictionary<string, PredictionOutcome> Settled, HashSet<string> Open)? CallStatus()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (!_loaded) return null;
+            return (_settled.GroupBy(o => o.Prediction.Id).ToDictionary(g => g.Key, g => g.Last()),
+                _open.Select(p => p.Id).ToHashSet());
+        }
+    }
+
     /// <summary>Settled predictions, oldest first.</summary>
     public List<PredictionOutcome> Outcomes(DateTime? since = null)
     {
@@ -143,17 +154,33 @@ public sealed class PredictionLedger
     private void EnsureLoaded()
     {
         if (_loaded) return;
-        _loaded = true;
-        if (Path is not { } path || !File.Exists(path)) return;
+        if (Path is not { } path)
+        {
+            _loaded = true;
+            return;
+        }
+        var loaded = new Queue<PredictionOutcome>();
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream, Encoding.UTF8);
             while (reader.ReadLine() is { } line)
                 if (line.Length > 0 && FromLine(line) is { Prediction: not null } o)
-                    Remember(o);
+                {
+                    loaded.Enqueue(o);
+                    if (loaded.Count > Keep) loaded.Dequeue();
+                }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a locked ledger starts empty */ }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        var recorded = loaded.Select(o => o.Prediction.Id).ToHashSet();
+        _settled.InsertRange(0, loaded);
+        // Some outcomes may have been appended while the initial read was unavailable.
+        for (var i = _settled.Count - 1; i >= loaded.Count; i--)
+            if (recorded.Contains(_settled[i].Prediction.Id)) _settled.RemoveAt(i);
+        if (_settled.Count > Keep) _settled.RemoveRange(0, _settled.Count - Keep);
+        _loaded = true;
     }
 
     private void Write(PredictionOutcome o)

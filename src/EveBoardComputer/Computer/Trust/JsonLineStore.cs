@@ -76,6 +76,22 @@ public sealed class JsonLineStore<T> where T : class
         }
     }
 
+    internal void UpdateAll(Func<T, T> update)
+    {
+        lock (_lock)
+        {
+            if (!Recover()) return;
+            for (var i = 0; i < _items.Count; i++)
+            {
+                var item = update(_items[i]);
+                if (ReferenceEquals(item, _items[i])) continue;
+                _items[i] = item;
+                _needsRewrite = true;
+            }
+            if (_needsRewrite) _needsRewrite = !Rewrite();
+        }
+    }
+
     /// <summary>Screenshots and tests: replace what is in memory (nothing written).</summary>
     internal void Replace(IEnumerable<T> items)
     {

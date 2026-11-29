@@ -20,6 +20,7 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly TimeProvider _time;
     private readonly HashSet<long> _seenKills = [];
     private readonly string _folder;
+    private readonly object _reviewLock = new();
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -35,6 +36,7 @@ public sealed partial class TrustFeature : IBoardFeature
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;
+        _debriefs = new JsonLineStore<Debrief>(_folder, DebriefsFile, d => d.Id);
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
@@ -61,8 +63,11 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         var now = Now;
         ApplySettings();
-        WatchPilot(now);
-        WatchFight(now);
+        lock (_reviewLock)
+        {
+            WatchPilot(now);
+            WatchFight(now);
+        }
         await PollKillmailsAsync(now, stop);
         Ledger.Feed(new Evidence.Clock(now));
         AfterStep(now);
@@ -77,9 +82,12 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         try
         {
-            RememberCall(a);
-            if (PredictionRules.Open(a, GateTo) is { } p)
-                Ledger.Open(p);
+            lock (_reviewLock)
+            {
+                RememberCall(a);
+                if (PredictionRules.Open(a, GateTo) is { } p)
+                    Ledger.Open(p);
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -126,8 +134,11 @@ public sealed partial class TrustFeature : IBoardFeature
 
     private void Feed(Evidence e)
     {
-        Ledger.Feed(e);
-        OnEvidence(e);
+        lock (_reviewLock)
+        {
+            Ledger.Feed(e);
+            OnEvidence(e);
+        }
     }
 
     /// <summary>Evidence for the parts beyond the ledger (the loss autopsy).</summary>

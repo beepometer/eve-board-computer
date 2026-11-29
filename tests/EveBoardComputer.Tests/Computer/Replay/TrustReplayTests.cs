@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
@@ -163,6 +164,21 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         var autopsy = Assert.Single(replay.Trust.Autopsies.All());
         Assert.Contains(autopsy.Timeline, e => e.At == last && e.Text == "Tackled by Hostile Pilot");
         Assert.Equal(last, autopsy.PointOfNoReturn);
+    }
+
+    [Fact]
+    public async Task RestartDuringLossChecksReconcilesOrphanedCalls()
+    {
+        using var replay = Evening();
+        await replay.RunAsync(until: At(21, 10, 0));
+        var original = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Contains(original.Calls, c => c.Outcome == "pending");
+
+        var restarted = new TrustFeature(replay.Get<AlertBus>(), replay.GameLog, replay.Killfeed, replay.Get<IPilotContext>(),
+            replay.Get<SettingsStore>(), replay.Get<ComputerOptions>(), replay.PilotKillmails, NullLogger<TrustFeature>.Instance, replay.Time);
+        var debrief = Assert.Single(restarted.Debriefs.All());
+        Assert.Equal(PredictionOutcome.Unresolved, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
+        Assert.DoesNotContain(debrief.Calls, c => c.Outcome == "pending");
     }
 
     [Fact]
