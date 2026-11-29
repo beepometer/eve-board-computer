@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
 
@@ -113,7 +114,7 @@ public sealed class RouteWatchTests
     [Fact]
     public async Task OnAutopilot_ACampOnTheGatesAhead_IsSpokenBeforeTheJump()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         replay.Pilot.SetOnline(true);
@@ -130,8 +131,6 @@ public sealed class RouteWatchTests
         threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
         // One kill on Delta's gate to Charlie
         threats.Add(GateKill(T0.AddMinutes(-5), Delta, DeltaToCharlie));
-        Assert.True(route.Covers(Charlie, CharlieToBravo));             // the plain camp alert leaves it to the route check
-        Assert.False(route.Covers(Charlie, 50_000_999));
 
         route.Step();
         route.Step();                                                  // the cooldown holds the repeat back
@@ -162,9 +161,59 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
+    public void RouteWarnsForTheExitCampWhileTheStrongerArrivalCampIsOnCooldown()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Bravo, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Bravo, Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
+        threats.Add(GateKill(T0.AddMinutes(-3).AddSeconds(20), Charlie, CharlieToBravo, pod: true));
+        route.Step();
+
+        threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
+        threats.Add(GateKill(T0.AddMinutes(-1), Charlie, CharlieToDelta));
+        route.Step();
+
+        Assert.Equal(["arrival", "exit"], replay.Alerts.All.Where(a => a.RuleId == "route.camp_ahead")
+            .Select(a => a.Payload!.Value.GetProperty("side").GetString()));
+    }
+
+    [Fact]
+    public void RouteCooldownDoesNotSuppressAnOrdinaryCampAlert()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Bravo, 5);
+        replay.Pilot.SetOnline(true);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Bravo, Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToDelta));
+        threats.Add(GateKill(T0.AddMinutes(-2), Charlie, CharlieToDelta));
+        route.Step();
+
+        replay.Killfeed.ProcessKill(new LiveKill
+        {
+            KillmailId = 1,
+            Esi = new LiveKillEsi
+            {
+                SolarSystemId = Charlie, KillmailTime = T0, Victim = new() { ShipTypeId = 587 },
+                Attackers = [new() { CharacterId = 11, AllianceId = 99, ShipTypeId = 16240 }]
+            },
+            Zkb = new() { LocationId = CharlieToDelta }
+        });
+
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "route.camp_ahead");
+        Assert.Single(replay.Alerts.All, a => a.RuleId == "threat.camp");
+    }
+
+    [Fact]
     public async Task NoRouteSet_NothingIsChecked()
     {
-        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false, Voice = true });
         replay.Pilot.SetSde(Sde);
         replay.Pilot.MoveTo(Alpha, 5);
         var route = replay.Get<RouteFeature>();
