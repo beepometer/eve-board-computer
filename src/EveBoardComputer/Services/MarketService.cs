@@ -50,15 +50,24 @@ public sealed class MarketService
     /// All orders for one type in a region, following pagination up to maxPages.
     /// </summary>
     public async Task<(List<MarketOrder> Orders, int TotalPages, bool Truncated)> GetAllOrdersForTypeAsync(
-        long regionId, long typeId, int maxPages = 5, CancellationToken ct = default)
+        long regionId, long typeId, int maxPages = 5, CancellationToken ct = default, bool keepPartial = false)
     {
         var first = await GetOrdersPageAsync(regionId, "all", typeId, 1, ct);
-        var orders = new List<MarketOrder>(first.Data ?? []);
+        if (first.Data is not { } initial) return ([], 0, false);
+        var orders = new List<MarketOrder>(initial);
         var lastPage = Math.Min(first.TotalPages, maxPages);
         for (var page = 2; page <= lastPage; page++)
         {
-            var next = await GetOrdersPageAsync(regionId, "all", typeId, page, ct);
-            orders.AddRange(next.Data ?? []);
+            try
+            {
+                var next = await GetOrdersPageAsync(regionId, "all", typeId, page, ct);
+                if (next.Data is null) return (orders, first.TotalPages, true);
+                orders.AddRange(next.Data);
+            }
+            catch (EsiApiException) when (keepPartial)
+            {
+                return (orders, first.TotalPages, true);
+            }
         }
         return (orders, first.TotalPages, first.TotalPages > maxPages);
     }

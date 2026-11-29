@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -129,29 +130,60 @@ public static partial class MarketAdvisorTools
 
     // ---- pricing ----
 
-    internal sealed record Quote(double? BestSell, double? BestBuy, long SellVolume, long BuyVolume);
+    internal sealed record Quote(List<MarketOrder> Asks, List<MarketOrder> Bids, string Coverage)
+    {
+        public double? BestSell => Asks.FirstOrDefault()?.Price;
+        public double? BestBuy => Bids.FirstOrDefault()?.Price;
 
-    /// <summary>Best sell/buy at one station for many types (bounded parallel order-book reads).</summary>
+        public Fill BuyNow(long quantity, double budget = double.PositiveInfinity) => FillOrders(Asks, quantity, budget);
+        public Fill InstantSell(long quantity) => FillOrders(Bids, quantity, double.PositiveInfinity);
+
+        public string SellStatus(long requested, Fill fill) => Coverage != "complete" ? Coverage :
+            Asks.Count == 0 ? "empty" : fill.Quantity < requested ? "insufficient_depth" : "available";
+
+        private static Fill FillOrders(List<MarketOrder> orders, long quantity, double budget)
+        {
+            long filled = 0;
+            double total = 0;
+            foreach (var order in orders)
+            {
+                var take = Math.Min(quantity - filled, order.VolumeRemain);
+                if (take * order.Price > budget - total)
+                    take = Math.Max(0, (long)Math.Floor((budget - total) / order.Price));
+                if (take < Math.Min(Math.Max(1, order.MinVolume), order.VolumeRemain))
+                    continue;
+                filled += take;
+                total += take * order.Price;
+                if (filled == quantity) break;
+            }
+            return new Fill(filled, total);
+        }
+    }
+
+    internal readonly record struct Fill(long Quantity, double Total)
+    {
+        public double? QuotedTotal => Quantity == 0 ? null : Math.Round(Total);
+    }
+
+    /// <summary>Orders at one station for many types, with coverage (bounded parallel reads).</summary>
     internal static async Task<Dictionary<long, Quote>> QuoteAsync(MarketService market, Hub hub, IEnumerable<long> typeIds, CancellationToken ct)
     {
         using var gate = new SemaphoreSlim(6);
-        var ids = typeIds.Distinct().ToList();
-        var quotes = await Task.WhenAll(ids.Select(async id =>
+        var quotes = await Task.WhenAll(typeIds.Distinct().Select(async id =>
         {
             await gate.WaitAsync(ct);
             try
             {
-                // PLEX lives in the global market: any station's orders count, not just this hub's
-                var book = (await market.GetAllOrdersForTypeAsync(hub.RegionId, id, 3, ct)).Orders
-                    .Where(o => MarketService.TradesGlobally(id) || o.LocationId == hub.StationId).ToList();
-                var sells = book.Where(o => !o.IsBuyOrder).ToList();
-                var buys = book.Where(o => o.IsBuyOrder).ToList();
-                return (id, new Quote(sells.Count > 0 ? sells.Min(o => o.Price) : null, buys.Count > 0 ? buys.Max(o => o.Price) : null,
-                    sells.Sum(o => o.VolumeRemain), buys.Sum(o => o.VolumeRemain)));
+                var (orders, pages, truncated) = await market.GetAllOrdersForTypeAsync(hub.RegionId, id, 3, ct, keepPartial: true);
+                var book = orders.Where(o => (MarketService.TradesGlobally(id) || o.LocationId == hub.StationId)
+                    && o.VolumeRemain > 0 && double.IsFinite(o.Price) && o.Price > 0).ToList();
+                return (id, new Quote(book.Where(o => !o.IsBuyOrder).OrderBy(o => o.Price).ToList(),
+                    book.Where(o => o.IsBuyOrder).OrderByDescending(o => o.Price).ToList(),
+                    pages == 0 ? "unavailable" : truncated ? "partial" : "complete"));
             }
             catch (Esi.EsiApiException)
             {
-                return (id, new Quote(null, null, 0, 0));
+                return (id, new Quote([], [], "unavailable"));
             }
             finally
             {
@@ -180,27 +212,35 @@ public static partial class MarketAdvisorTools
             var rows = merged.Select(m =>
             {
                 var q = quotes[m.Id];
+                var buyNow = q.BuyNow(m.Qty);
+                var instantSell = q.InstantSell(m.Qty);
                 return new
                 {
                     item = m.Name,
                     quantity = m.Qty,
+                    coverage = q.Coverage,
+                    buy_now_status = q.SellStatus(m.Qty, buyNow),
                     sell_each = q.BestSell,
                     buy_each = q.BestBuy,
-                    buy_now_total = q.BestSell is { } s ? Math.Round(s * m.Qty) : (double?)null,
-                    instant_sell_total = q.BestBuy is { } b ? Math.Round(b * m.Qty) : (double?)null,
-                    thin = q.SellVolume < m.Qty ? true : (bool?)null
+                    buy_now_quantity = buyNow.Quantity,
+                    instant_sell_quantity = instantSell.Quantity,
+                    buy_now_total = buyNow.QuotedTotal,
+                    instant_sell_total = instantSell.QuotedTotal
                 };
             }).OrderByDescending(r => r.buy_now_total ?? 0).ToList();
+            var fullBuy = unknown.Count == 0 && rows.All(r => r.coverage == "complete" && r.buy_now_quantity == r.quantity);
+            var fullSell = unknown.Count == 0 && rows.All(r => r.coverage == "complete" && r.instant_sell_quantity == r.quantity);
             return new
             {
                 hub = h.Name,
                 lines = rows.Count,
-                total_buy_now = Math.Round(rows.Sum(r => r.buy_now_total ?? 0)),
-                total_instant_sell = Math.Round(rows.Sum(r => r.instant_sell_total ?? 0)),
-                no_sell_orders = rows.Where(r => r.sell_each is null).Select(r => r.item).ToList() is { Count: > 0 } ns ? ns : null,
+                total_buy_now = fullBuy ? rows.Sum(r => r.buy_now_total) : null,
+                total_instant_sell = fullSell ? rows.Sum(r => r.instant_sell_total) : null,
+                partial_buy_now_total = !fullBuy && rows.Any(r => r.buy_now_total.HasValue) ? rows.Sum(r => r.buy_now_total) : null,
+                partial_instant_sell_total = !fullSell && rows.Any(r => r.instant_sell_total.HasValue) ? rows.Sum(r => r.instant_sell_total) : null,
+                no_sell_orders = rows.Where(r => r.buy_now_status == "empty").Select(r => r.item).ToList() is { Count: > 0 } ns ? ns : null,
                 unknown = unknown.Count > 0 ? unknown : null,
-                items = rows,
-                note = "thin = fewer units on sale at the hub than requested"
+                items = rows
             };
         });
 
@@ -267,7 +307,15 @@ public static partial class MarketAdvisorTools
 
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
-            var cost = merged.Sum(m => (quotes[m.Id].BestSell ?? 0) * m.Qty);
+            var priced = merged.Select(m =>
+            {
+                var quote = quotes[m.Id];
+                var fill = quote.BuyNow(m.Qty);
+                return new { item = m.Name, qty = m.Qty, each = quote.BestSell, fillable = fill.Quantity,
+                    coverage = quote.Coverage, status = quote.SellStatus(m.Qty, fill), cost = fill.QuotedTotal };
+            }).OrderByDescending(i => i.cost).ToList();
+            var complete = unknown.Count == 0 && priced.All(p => p.status == "available");
+            var cost = priced.Any(p => p.cost.HasValue) ? priced.Sum(p => p.cost) : null;
 
             object? skills = null;
             try
@@ -304,10 +352,11 @@ public static partial class MarketAdvisorTools
             {
                 ship = shipName,
                 hub = h.Name,
-                total_cost_buy_now = Math.Round(cost),
-                missing_on_market = merged.Where(m => quotes[m.Id].BestSell is null).Select(m => m.Name).ToList() is { Count: > 0 } x ? x : null,
+                total_cost_buy_now = complete ? cost : null,
+                partial_cost_buy_now = complete ? null : cost,
+                missing_on_market = priced.Where(p => p.status == "empty").Select(p => p.item).ToList() is { Count: > 0 } x ? x : null,
                 unknown = unknown.Count > 0 ? unknown : null,
-                items = merged.Select(m => new { item = m.Name, qty = m.Qty, each = quotes[m.Id].BestSell }).OrderByDescending(i => (i.each ?? 0) * i.qty).ToList(),
+                items = priced,
                 skills
             };
         });

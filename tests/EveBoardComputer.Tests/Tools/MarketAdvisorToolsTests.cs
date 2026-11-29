@@ -1,10 +1,39 @@
+using System.Text.Json;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Tools;
 
 public sealed class MarketAdvisorToolsTests
 {
+    [Theory]
+    [InlineData(1, 100, 19900, 7030)]
+    [InlineData(4, 50, 9900, 3530)]
+    public async Task PriceCheck_FillsBothSidesAcrossTiersAndDisclosesCoverage(int pages, int volume, double buy, double sell)
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        handler.QueueJsonResponse(new[] { Order(1, 100, 1), Order(2, 200, volume - 1),
+            Order(3, 100, 1, buy: true), Order(4, 70, volume - 1, buy: true) }, pages: pages);
+        if (pages > 1)
+            for (var p = 2; p <= 3; p++) handler.QueueJsonResponse(Array.Empty<object>(), pages: pages);
+        using var json = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, new MarketService(esi), "Tritanium x100"));
+        var root = json.RootElement;
+        var row = root.GetProperty("items")[0];
+        Assert.Equal(pages == 1 ? "complete" : "partial", row.GetProperty("coverage").GetString());
+        Assert.Equal(volume, row.GetProperty("buy_now_quantity").GetInt64());
+        Assert.Equal(volume, row.GetProperty("instant_sell_quantity").GetInt64());
+        Assert.Equal(buy, row.GetProperty("buy_now_total").GetDouble());
+        Assert.Equal(sell, row.GetProperty("instant_sell_total").GetDouble());
+        Assert.Equal(pages == 1, root.TryGetProperty("total_buy_now", out _));
+    }
+
+    private static object Order(long id, double price, long quantity, bool buy = false, long station = 60003760)
+        => new { order_id = id, price, volume_remain = quantity, location_id = station, is_buy_order = buy };
+
     [Theory]
     [InlineData("Tritanium, Pyerite x1000", "Tritanium", "Pyerite", 1000)]
     [InlineData("Tritanium, 1,000x Pyerite", "Tritanium", "Pyerite", 1000)]
@@ -23,5 +52,23 @@ public sealed class MarketAdvisorToolsTests
         Assert.Empty(unknown);
         Assert.Collection(items, item => { Assert.Equal(first, item.Name); Assert.Equal(1, item.Quantity); },
             item => { Assert.Equal(second, item.Name); Assert.Equal(quantity, item.Quantity); });
+    }
+
+    [Fact]
+    public async Task FitCheck_BuysTheFullFitAcrossAskTiers()
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.QueueJsonResponse(new[] { Order(1, 1000, 1) })
+            .QueueJsonResponse(new[] { Order(2, 100, 1), Order(3, 200, 99) });
+
+        using var result = JsonDocument.Parse(await MarketAdvisorTools.FitCheck(data.Service, market, me,
+            "[Rifter, Test]\n\nTritanium x100"));
+        Assert.Equal(20_900, result.RootElement.GetProperty("total_cost_buy_now").GetDouble());
     }
 }
