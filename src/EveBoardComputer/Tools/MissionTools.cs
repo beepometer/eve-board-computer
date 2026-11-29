@@ -70,9 +70,12 @@ public static partial class MissionTools
         return [parts[0], .. parts.Skip(1).Select(p => $"{prefix} {p}")];
     }
 
-    /// <summary>The NPCs a table row can be (averaged when the spawn picks one of several).</summary>
-    internal static List<NpcInfo> Resolve(string name, NpcCatalog catalog)
-        => Variants(name).Select(catalog.Find).Where(i => i is not null).Select(i => i!).ToList();
+    /// <summary>
+    /// The NPCs a table row can be (averaged when the spawn picks one of several). Structures and sentries
+    /// the wiki names without their faction ("Stasis Tower") resolve through the mission's factions.
+    /// </summary>
+    internal static List<NpcInfo> Resolve(string name, NpcCatalog catalog, IReadOnlyCollection<string>? factions = null)
+        => Variants(name).SelectMany(v => catalog.Resolve(v, factions)).Distinct().ToList();
 
     private static List<string> Args(string template)
     {
@@ -132,7 +135,8 @@ public static partial class MissionTools
         var catalog = await Task.Run(() => (npcs ?? NpcCatalogStore.Shared).Catalog, ct) ?? throw new InvalidOperationException("The NPC catalog needs CCP's static data (first start downloads it).");
         var who = me.ResolveCharacter(character);
         // The mission's overall damage mix, to fit your tank numbers against it
-        var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog).FirstOrDefault())).Where(x => x.info is not null).ToList();
+        var factions = NpcCatalog.FactionsIn(plan.Title);
+        var all = plan.Waves.SelectMany(w => w.Rows).Select(r => (r, info: Resolve(r.Name, catalog, factions).FirstOrDefault())).Where(x => x.info is not null).ToList();
         var mix = Enumerable.Range(0, 4).Select(i => all.Sum(x => x.info!.Damage[i] * x.r.Count)).ToArray();
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
@@ -144,7 +148,7 @@ public static partial class MissionTools
 
         var waves = plan.Waves.Select(w =>
         {
-            var rows = w.Rows.Select(x => (Row: x, Infos: Resolve(x.Name, catalog))).Select(x => (x.Row, x.Infos, Info: x.Infos.FirstOrDefault())).ToList();
+            var rows = w.Rows.Select(x => (Row: x, Infos: Resolve(x.Name, catalog, factions))).Select(x => (x.Row, x.Infos, Info: x.Infos.FirstOrDefault())).ToList();
             var incoming = rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Dps)) * x.Row.Count);
             var clearS = myDps > 0 ? rows.Sum(x => (x.Infos.Count == 0 ? 0 : x.Infos.Average(i => i.Ehp(myMix))) * x.Row.Count) / myDps : double.PositiveInfinity;
             var tankS = incoming - reps > 1 ? ehp / (incoming - reps) : double.PositiveInfinity;
