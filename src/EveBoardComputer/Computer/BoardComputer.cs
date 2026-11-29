@@ -202,6 +202,9 @@ public sealed partial class BoardComputer : BackgroundService
             _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
     }
 
+    /// <summary>Raise an alert from outside the engine (clipboard intel in the tray app).</summary>
+    public void Announce(int priority, string kind, string text, string? speech = null) => Raise(priority, kind, text, speech);
+
     public void Say(string text, int priority = 1) => _speech.Writer.TryWrite((text, priority, "say"));
 
     private string ConfigPath => Path.Combine(_options.Folder, "computer.json");

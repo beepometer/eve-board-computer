@@ -330,6 +330,8 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Toggle("Jump reports (security and recent player kills of each new system)", c.SystemReports, v => Set(x => x.SystemReports = v)));
         page.Controls.Add(Toggle("Watchers: skill queue, industry, wars and attacks, undercut orders, PI", c.Watchers, v => Set(x => x.Watchers = v)));
         page.Controls.Add(Toggle("Windows notifications for urgent alerts", c.Notifications, v => Set(x => x.Notifications = v)));
+        page.Controls.Add(Toggle("Clipboard intel: when you copy Local, a d-scan or the probe scanner in EVE, read it out", c.ClipboardIntel, v => Set(x => x.ClipboardIntel = v)));
+        page.Controls.Add(P("In Local or the scanner: click, Ctrl+A, Ctrl+C. Only copies made while EVE is the active window are read; nothing leaves your PC except pilot lookups on zKillboard and ESI.").Also(l => l.Margin = new Padding(24, 0, 0, 8)));
 
         page.Controls.Add(H("Range"));
         var radius = new NumericUpDown { Minimum = 0, Maximum = 30, Value = c.Radius, Width = 70 };

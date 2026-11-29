@@ -120,6 +120,7 @@ public static class TrayApp
             _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
             _icon.BalloonTipClicked += (_, _) => ShowWindow();
             _showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => _ui.Post(_ => ShowWindow(), null), null, Timeout.Infinite, executeOnlyOnce: false);
+            _clipboard = new ClipboardIntel(services);
             _computer.AlertRaised += OnAlert;
             Build();
 
@@ -130,6 +131,7 @@ public static class TrayApp
 
         private MainWindow? _window;
         private readonly RegisteredWaitHandle _showWait;
+        private readonly ClipboardIntel _clipboard;
 
         private void ShowWindow(string? page = null)
         {
@@ -404,6 +406,7 @@ public static class TrayApp
             {
                 _computer.AlertRaised -= OnAlert;
                 _showWait.Unregister(null);
+                _clipboard.Dispose();
                 _window?.Dispose();
                 _icon.Dispose();
                 _menu.Dispose();
