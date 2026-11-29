@@ -151,6 +151,7 @@ public static class EngineChannel
                 return true;
             case "route":
                 return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct));
+            case "intel": return ToNode(await view.IntelAsync(ct));
             default:
                 throw new ArgumentException($"unknown method '{method}' (the engine host may be an older version)");
         }
@@ -336,6 +337,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     public async Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
         => (await CallAsync("route", new JsonObject { ["request"] = JsonSerializer.SerializeToNode(request, EngineChannel.Wire) }, ct))?.Deserialize<JsonElement>()
            ?? (object)new { };
+
+    public Task<object> IntelAsync(CancellationToken ct) => RawAsync("intel", ct);
 }
 
 /// <summary>

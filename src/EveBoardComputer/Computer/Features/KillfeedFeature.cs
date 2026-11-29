@@ -28,9 +28,13 @@ public sealed class KillfeedFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     /// <param name="hazard">The hour-of-week hazard prior for camps and gangs (none: no prior).</param>
+    private readonly ReporterReliability? _reporters;
+
+    /// <param name="reporters">Intel reporters whose open reports a kill confirms.</param>
     public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null,
-        HazardPriorStore? hazard = null)
+        HazardPriorStore? hazard = null, ReporterReliability? reporters = null)
     {
+        _reporters = reporters;
         _time = time ?? TimeProvider.System;
         _threats = new ThreatField(hazard is null ? null : hazard.LogitShift);
         _feed = feed;
@@ -234,6 +238,9 @@ public sealed class KillfeedFeature : IBoardFeature
     {
         var fix = _pilot.Now;
         if (fix.Sde is not { } sde || kill.Esi is not { } wideEsi) return;
+        // A player kill confirms the intel reports on its system
+        if (kill.Zkb?.Npc != true)
+            _reporters?.Kill(wideEsi.SolarSystemId, wideEsi.KillmailTime.ToUniversalTime(), Now);
         if (_pilot.JumpsTo(wideEsi.SolarSystemId) is { } far && far <= 10)
             TrackThreats(fix, kill, wideEsi, far, speak: fix.Online && Fresh(wideEsi));
         // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on;

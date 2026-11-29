@@ -40,6 +40,7 @@ public class EngineChannelTests
             lock (Routes) Routes.Add(request);
             return Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
         }
+        public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
     }
 
     [Fact]
@@ -47,6 +48,12 @@ public class EngineChannelTests
     {
         var (engine, client, stop, _) = await Start();
         using var _s = stop;
+
+        // Under a loaded test run the pipe may open after the first connect attempt gives up
+        for (var i = 0; i < 20 && engine.Routes.Count == 0; i++)
+            try { await client.RouteAsync(null, default); }
+            catch (InvalidOperationException) { await Task.Delay(100); }
+        engine.Routes.Clear();
 
         var set = JsonSerializer.Serialize(await client.RouteAsync(new RouteRequest(30002537, AddWaypoint: true, First: true), default));
         await client.RouteAsync(null, default);

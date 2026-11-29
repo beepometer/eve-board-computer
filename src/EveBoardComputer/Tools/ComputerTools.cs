@@ -10,10 +10,10 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'route' (the route set with eve_set_destination it checks ahead for camps; 'route_clear' forgets it).")]
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'route' (the route set with eve_set_destination it checks ahead for camps; 'route_clear' forgets it), 'intel' (how often each intel-channel reporter's reports were confirmed; the confidence intel alerts carry).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | configure | say | test | voices | mute | unmute | route | route_clear")] string action = "status",
+        [Description("status | alerts | configure | say | test | voices | mute | unmute | route | route_clear | intel")] string action = "status",
         [Description("say: text to speak")] string? text = null,
         [Description("alerts: how many (default 20)")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
@@ -54,7 +54,8 @@ public static class ComputerTools
                     contractMinDiscount, contractMaxPrice), ct),
                 "route" => await computer.RouteAsync(null, ct),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
-                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute, route or route_clear.", nameof(action))
+                "intel" => await computer.IntelAsync(ct),
+                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute, route, route_clear or intel.", nameof(action))
             };
         });
 

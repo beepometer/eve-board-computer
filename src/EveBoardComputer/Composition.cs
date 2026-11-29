@@ -148,6 +148,8 @@ public static class Composition
         services.AddSingleton(_ => new EveClientProbe());
         // Local and d-scan pastes (the tray's clipboard intel writes; the duel reads who is in Local)
         services.AddSingleton<ScanMemory>();
+        // How often each intel reporter's reports were confirmed (intel-reporters.json in the data folder, local only)
+        services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
         // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
         services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
@@ -164,7 +166,8 @@ public static class Composition
         services.AddBoardFeature<ModuleHostFeature>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
-        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>()));
+        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>(),
+            sp.GetRequiredService<ReporterReliability>()));
         services.AddHostedService<EngineChannelServer>();
         return builder;
     }
