@@ -30,7 +30,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
     public async Task Evening_ScoresTheClaims()
     {
         using var replay = Evening();
-        await replay.RunAsync(until: At(21, 30, 0));
+        await replay.RunAsync(until: At(21, 40, 0));
         var outcomes = replay.Trust.Ledger.Outcomes();
         foreach (var o in outcomes)
             output.WriteLine($"{o.Prediction.At:HH:mm:ss} {o.Prediction.RuleId} {o.Prediction.Band} → {o.Outcome} at {o.ResolvedAt:HH:mm:ss}: {o.Evidence}");
@@ -40,15 +40,15 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal(PredictionOutcome.Right, Of("threat.camp"));
         // "Tama +4": the killfeed had the gate kill five seconds before the scout's report
         Assert.Equal(PredictionOutcome.Right, Of("intel.report"));
-        // "Okkamon clr" right after the kill there: nothing more in 15 minutes
-        Assert.Equal(PredictionOutcome.Right, Of("intel.clear"));
+        // The feed cannot verify a clear.
+        Assert.Equal(PredictionOutcome.Unresolved, Of("intel.clear"));
         // The Sabre fight: "Warp out now" and "Tank fading", but the Rifter held and nobody died
         Assert.Equal(PredictionOutcome.Wrong, Of("fight.leave"));
         Assert.Equal(PredictionOutcome.Wrong, Of("fight.tackled_fading"));
         Assert.Contains("the tank held", outcomes.First(o => o.Prediction.RuleId == "fight.leave").Evidence);
         // "sabre left tama": nothing seen there, and the pilot never went back
         Assert.Equal(PredictionOutcome.Unresolved, Of("intel.report", 1));
-        // The Atron gang is still being watched (30 minutes)
+        // The Atron gang is still being watched through the delivery grace.
         Assert.Contains(replay.Trust.Ledger.Pending(), p => p.RuleId == "threat.gang");
         // ESI was asked (no character logged in: the killfeed alone checks for losses)
         Assert.Contains("killfeed only", replay.Trust.LossSource);

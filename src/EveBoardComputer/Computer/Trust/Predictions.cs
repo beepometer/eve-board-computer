@@ -83,8 +83,11 @@ public static class PredictionRules
     /// <summary>After a fight ends, how long a loss may take to show up (killfeed delay, ESI's 5-minute cache).</summary>
     public static readonly TimeSpan LossGrace = TimeSpan.FromMinutes(6);
 
-    /// <summary>After passing a camp's gate or entering a reported system: how long without a player shooting means "nobody there".</summary>
+    /// <summary>How long an engagement can be associated with a gate crossing.</summary>
     public static readonly TimeSpan PassQuiet = TimeSpan.FromSeconds(90);
+
+    /// <summary>Time allowed for in-window killmails to arrive after the forecast window.</summary>
+    public static readonly TimeSpan IntelDeliveryGrace = ReporterReliability.FeedLag;
 
     /// <summary>Confidence the wording of a fight call implies (the calls carry no number of their own).</summary>
     public static readonly IReadOnlyDictionary<string, double> ImpliedConfidence = new Dictionary<string, double>
@@ -187,13 +190,12 @@ public static class PredictionRules
             case Evidence.Arrived ar when p.PassedAt is null && ar.Time > p.At && ar.Time <= p.Due && p.GateTo is { } other && p.SystemId is { } sys
                                           && ((ar.FromSystemId == sys && ar.SystemId == other) || (ar.FromSystemId == other && ar.SystemId == sys)):
                 return Step.Update(p with { PassedAt = ar.Time });
-            case Evidence.PlayerEngaged pe when p.PassedAt is { } passed && pe.Time >= passed && pe.Time - passed <= PassQuiet
+            case Evidence.PlayerEngaged pe when p.PassedAt is { } passed && pe.Time >= passed && pe.Time <= p.Due && pe.Time - passed <= PassQuiet
                                                 && (pe.SystemId == p.SystemId || pe.SystemId == p.GateTo):
                 return Settle(p, e, PredictionOutcome.Right, $"{pe.Pilot} engaged you {(pe.Time - passed).TotalSeconds:0} s after you went through the gate", true);
-            case Evidence.Clock c when p.PassedAt is { } passed && c.Time - passed > PassQuiet:
-                return Settle(p, e, PredictionOutcome.Wrong, $"you went through the gate at {T(passed)} and no player engaged you", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "no more kills on the gate, and you did not go through it");
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, p.PassedAt is { } crossing
+                    ? $"quiet crossing at {T(crossing)}; no camp confirmed" : "no camp confirmed");
         }
         return Step.None;
     }
@@ -209,10 +211,9 @@ public static class PredictionRules
                 return Settle(p, e, PredictionOutcome.Right, $"{pe.Pilot} engaged you in {p.Subject ?? "the system"} at {T(pe.Time)}", true);
             case Evidence.Arrived ar when p.PassedAt is null && ar.SystemId == p.SystemId && ar.Time >= p.At && ar.Time <= p.Due:
                 return Step.Update(p with { PassedAt = ar.Time });
-            case Evidence.Clock c when p.PassedAt is { } passed && c.Time - passed > PassQuiet:
-                return Settle(p, e, PredictionOutcome.Wrong, $"you were in {p.Subject ?? "the system"} at {T(passed)}: no kill, no player on you", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "no kill there, and you did not go there");
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, p.PassedAt is { } visit
+                    ? $"quiet visit at {T(visit)}; no hostiles confirmed" : "no hostiles confirmed");
         }
         return Step.None;
     }
@@ -225,8 +226,8 @@ public static class PredictionRules
                 return Settle(p, e, PredictionOutcome.Wrong, $"a kill in {p.Subject ?? "the system"} at {T(k.Time)}", false);
             case Evidence.PlayerEngaged pe when pe.SystemId == p.SystemId && pe.Time >= p.At && pe.Time <= p.Due:
                 return Settle(p, e, PredictionOutcome.Wrong, $"{pe.Pilot} engaged you there at {T(pe.Time)}", false);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Right, $"no kill in {p.Subject ?? "the system"} and nobody on you there for {(p.Due - p.At).TotalMinutes:0} minutes", true);
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, "the system could not be verified clear");
         }
         return Step.None;
     }
@@ -235,10 +236,10 @@ public static class PredictionRules
     {
         switch (e)
         {
-            case Evidence.Kill k when k.Time > p.At && k.Time <= p.Due && p.Subject is { } key && k.GangKeys.Contains(key) && k.JumpsFromPilot is <= 1:
+            case Evidence.Kill k when !k.Npc && k.Time > p.At && k.Time <= p.Due && p.Subject is { } key && k.GangKeys.Contains(key) && k.JumpsFromPilot is <= 1:
                 return Settle(p, e, PredictionOutcome.Right, $"the gang killed {(k.JumpsFromPilot == 0 ? "in your system" : "one jump from you")} at {T(k.Time)}", true);
-            case Evidence.Clock c when c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Wrong, "the gang did not come within one jump of you in 30 minutes", false);
+            case Evidence.Clock c when c.Time >= p.Due + IntelDeliveryGrace:
+                return Settle(p, e, PredictionOutcome.Unresolved, "the gang's arrival was not observed");
         }
         return Step.None;
     }

@@ -70,19 +70,23 @@ public sealed class PredictionRulesTests
     }
 
     [Fact]
-    public void Camp_WrongWhenThePilotWentThroughUnengaged_RightWhenEngaged()
+    public void Camp_QuietPassingDoesNotPreventLaterConfirmation()
     {
         var passed = new Evidence.Arrived(T0.AddMinutes(5), Tama, Nourvukaiken);
-        var wrong = Run(Camp(), passed, new Evidence.Clock(T0.AddMinutes(5).AddSeconds(60)), new Evidence.Clock(T0.AddMinutes(5).AddSeconds(91)))!;
-        Assert.Equal(PredictionOutcome.Wrong, wrong.Outcome);
-        Assert.Contains("went through the gate", wrong.Evidence);
+        var oldSettlement = new Evidence.Clock(T0.AddMinutes(5).AddSeconds(91));
+        Assert.Null(Run(Camp(), passed, oldSettlement));
+        var lateKill = Run(Camp(), passed, oldSettlement, new Evidence.Clock(T0.AddMinutes(31)), Kill(600, Tama, Gate))!;
+        Assert.Equal(PredictionOutcome.Right, lateKill.Outcome);
+        var quiet = Run(Camp(), passed, new Evidence.Clock(T0.AddMinutes(40)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, quiet.Outcome);
+        Assert.Contains("quiet crossing", quiet.Evidence);
 
         var right = Run(Camp(), passed, new Evidence.PlayerEngaged(T0.AddMinutes(5).AddSeconds(12), Nourvukaiken, "Hostile Pilot"))!;
         Assert.Equal(PredictionOutcome.Right, right.Outcome);
 
         // Another gate of the same system does not count as passing the camp
         Assert.Null(Run(Camp(), new Evidence.Arrived(T0.AddMinutes(5), Tama, Kedama), new Evidence.Clock(T0.AddMinutes(8))));
-        var expired = Run(Camp(), new Evidence.Clock(T0.AddMinutes(31)))!;
+        var expired = Run(Camp(), new Evidence.Clock(T0.AddMinutes(40)))!;
         Assert.Equal(PredictionOutcome.Unresolved, expired.Outcome);
         Assert.False(expired.Scored);
     }
@@ -93,21 +97,28 @@ public sealed class PredictionRulesTests
         var report = PredictionRules.Open(A("intel.report", system: Tama, subject: "Tama"))!;
         Assert.Equal(PredictionOutcome.Right, Run(report, Kill(-60, Tama))!.Outcome); // the kill the scout saw
         Assert.Null(Run(report, Kill(-60, Kedama), Kill(-300, Tama), Kill(60, Tama, npc: true)));
-        Assert.Equal(PredictionOutcome.Wrong, Run(report, new Evidence.Arrived(T0.AddMinutes(2), Kedama, Tama), new Evidence.Clock(T0.AddMinutes(4)))!.Outcome);
-        Assert.Equal(PredictionOutcome.Unresolved, Run(report, new Evidence.Clock(T0.AddMinutes(21)))!.Outcome);
+        var visit = new Evidence.Arrived(T0.AddMinutes(2), Kedama, Tama);
+        var oldSettlement = new Evidence.Clock(T0.AddMinutes(4));
+        Assert.Null(Run(report, visit, oldSettlement));
+        Assert.Equal(PredictionOutcome.Right, Run(report, visit, oldSettlement, new Evidence.Clock(T0.AddMinutes(21)), Kill(600, Tama))!.Outcome);
+        Assert.Equal(PredictionOutcome.Unresolved, Run(report, new Evidence.Clock(T0.AddMinutes(30)))!.Outcome);
 
         var clear = PredictionRules.Open(A("intel.clear", system: Tama, subject: "Tama"))!;
         Assert.Equal(PredictionOutcome.Wrong, Run(clear, Kill(120, Tama))!.Outcome);
-        Assert.Equal(PredictionOutcome.Right, Run(clear, Kill(-30, Tama), new Evidence.Clock(T0.AddMinutes(16)))!.Outcome);
+        var unobserved = Run(clear, new Evidence.Clock(T0.AddMinutes(25)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, unobserved.Outcome);
+        Assert.False(unobserved.Scored);
     }
 
     [Fact]
-    public void Gang_RightWhenItKillsNextToYou_WrongWhenItNeverCame()
+    public void Gang_RightWhenItKillsNextToYou_UnresolvedWithoutObservation()
     {
         var p = PredictionRules.Open(A("threat.gang", system: Kedama, subject: "a99000777", payload: new { closing = true }))!;
         Assert.Null(Run(p, Kill(60, Kedama, gangs: ["a99000777"], jumps: 2)));
         Assert.Equal(PredictionOutcome.Right, Run(p, Kill(120, Tama, gangs: ["c1", "a99000777"], jumps: 1))!.Outcome);
-        Assert.Equal(PredictionOutcome.Wrong, Run(p, Kill(120, Tama, gangs: ["a1"], jumps: 0), new Evidence.Clock(T0.AddMinutes(31)))!.Outcome);
+        var unobserved = Run(p, Kill(120, Tama, gangs: ["a1"], jumps: 0), new Evidence.Clock(T0.AddMinutes(40)))!;
+        Assert.Equal(PredictionOutcome.Unresolved, unobserved.Outcome);
+        Assert.False(unobserved.Scored);
     }
 
     [Fact]
