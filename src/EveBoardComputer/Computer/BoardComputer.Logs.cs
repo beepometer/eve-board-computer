@@ -1,0 +1,173 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Channels;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>Board computer: intel channels and the combat log (local game logs).</summary>
+public sealed partial class BoardComputer
+{
+    // ---- chat intel ----
+
+    private sealed class Tail
+    {
+        public long Offset;
+        public string? Channel;
+        public string? Listener;
+    }
+
+    // Chat and combat loops run concurrently
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Tail> _tails = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task ChatLoop(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5), stop);
+            if (!_config.Enabled || !_config.ChatIntel || _sde is null || !_logs.Exists)
+                continue;
+            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Chatlogs"));
+            if (!dir.Exists)
+                continue;
+            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
+            {
+                if (!_tails.TryGetValue(file.FullName, out var tail))
+                {
+                    var info = _logs.Describe(file, LogKind.Chat);
+                    // Start at the end: only new messages matter
+                    _tails[file.FullName] = tail = new Tail { Offset = file.Length, Channel = info.Channel, Listener = info.Listener };
+                    continue;
+                }
+                if (tail.Channel is null || !_config.IntelChannels.Any(c => tail.Channel.Contains(c, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                foreach (var line in ReadNew(file, tail, Encoding.Unicode))
+                    HandleIntel(tail.Channel, line);
+            }
+        }
+    }
+
+    /// <summary>New complete lines since the last read (UTF-16 chat logs or UTF-8 game logs).</summary>
+    private static IEnumerable<string> ReadNew(FileInfo file, Tail tail, Encoding encoding)
+    {
+        file.Refresh();
+        if (file.Length < tail.Offset)
+            tail.Offset = 0; // file was replaced
+        if (file.Length == tail.Offset)
+            return [];
+        using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        stream.Seek(tail.Offset, SeekOrigin.Begin);
+        var buffer = new byte[file.Length - tail.Offset];
+        var read = stream.Read(buffer, 0, buffer.Length);
+        if (encoding is UnicodeEncoding && read % 2 == 1)
+            read--;
+        var text = encoding.GetString(buffer, 0, read);
+        var lastNewline = text.LastIndexOf('\n');
+        if (lastNewline < 0)
+            return [];
+        var complete = text[..(lastNewline + 1)];
+        tail.Offset += encoding.GetByteCount(complete);
+        return complete.Split('\n').Select(l => l.Replace("﻿", "").Trim()).Where(l => l.Length > 0).ToList();
+    }
+
+    private void HandleIntel(string channel, string line)
+    {
+        var m = ChatLine().Match(line);
+        if (!m.Success || _sde is null)
+            return;
+        var speaker = m.Groups[1].Value.Trim();
+        var message = EveLogService.StripTags(m.Groups[2].Value);
+        if (speaker == "EVE System")
+            return;
+        var near = _near;
+        var systems = FindSystems(message).Where(near.ContainsKey).Distinct().ToList();
+        if (systems.Count == 0)
+            return;
+        var nearest = systems.OrderBy(s => near[s]).First();
+        var jumps = near[nearest];
+        var name = _sde.Systems[nearest].Name;
+        var clear = ClearWords().IsMatch(message);
+        var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
+        var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
+        var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
+        var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
+        Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45));
+    }
+
+    /// <summary>System names mentioned in a message (1–3 word names, any case).</summary>
+    internal IEnumerable<long> FindSystems(string message)
+    {
+        if (_sde is null)
+            yield break;
+        var words = Word().Matches(message).Select(w => w.Value).ToList();
+        for (var i = 0; i < words.Count; i++)
+            for (var n = 3; n >= 1; n--)
+            {
+                if (i + n > words.Count) continue;
+                var candidate = string.Join(' ', words.Skip(i).Take(n));
+                if (candidate.Length >= 3 && _sde.SystemByName.TryGetValue(candidate, out var id))
+                {
+                    yield return id;
+                    break;
+                }
+            }
+    }
+
+    [GeneratedRegex(@"^\[\s*[\d\. :]+\]\s*(.+?)\s>\s(.*)$")]
+    private static partial Regex ChatLine();
+
+    [GeneratedRegex(@"\b(clr|clear|cleared|nv|no visual)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ClearWords();
+
+    [GeneratedRegex(@"[A-Za-z0-9][A-Za-z0-9\-]*")]
+    private static partial Regex Word();
+
+    // ---- combat log ----
+
+    private async Task CombatLoop(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), stop);
+            if (!_config.Enabled || !_config.CombatAlerts || !_logs.Exists)
+                continue;
+            var dir = new DirectoryInfo(Path.Combine(_logs.Root, "Gamelogs"));
+            if (!dir.Exists)
+                continue;
+            foreach (var file in dir.EnumerateFiles("*.txt").Where(f => f.LastWriteTimeUtc > DateTime.UtcNow.AddHours(-12)))
+            {
+                if (!_tails.TryGetValue(file.FullName, out var tail))
+                {
+                    _tails[file.FullName] = new Tail { Offset = file.Length };
+                    continue;
+                }
+                foreach (var line in ReadNew(file, tail, Encoding.UTF8))
+                    HandleCombat(EveLogService.StripTags(line));
+            }
+        }
+    }
+
+    private void HandleCombat(string line)
+    {
+        // "(combat) Warp scramble attempt from Pilot [CORP](Ship) to you!" and disruption/web variants
+        var m = Tackle().Match(line);
+        if (!m.Success)
+            return;
+        var kind = m.Groups[1].Value.ToLowerInvariant();
+        var from = m.Groups[2].Value.Trim();
+        var shortName = from.Split('[', '(')[0].Trim();
+        Raise(2, "combat", $"{m.Groups[1].Value} from {from}.", $"Warning. {kind} from {shortName}.", key: $"tackle:{kind}:{shortName}", cooldown: TimeSpan.FromSeconds(30));
+    }
+
+    [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
+    private static partial Regex Tackle();
+}
