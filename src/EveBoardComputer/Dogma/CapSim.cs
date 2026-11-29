@@ -32,6 +32,7 @@ public static class CapSim
         for (var i = 0; i < active.Count; i++) queue.Enqueue((i, 0), 0);
         var waiting = new List<(int Index, int Shot)>();
 
+        var drains = new List<(int Index, int Shot)>();
         double cap = capacity, lowestAfter = capacity, lowestBefore = capacity, tLast = 0;
 
         void Schedule(int index, int shot, double now)
@@ -65,32 +66,36 @@ public static class CapSim
                 lowestBefore = Math.Min(lowestBefore, cap);
                 tLast = now;
             }
-            var m = active[item.Index];
-
-            if (m.Injector && cap - m.Need > capacity)
+            // Every injector ready at this timestamp can cover a drain in the same batch.
+            drains.Clear();
+            while (true)
             {
-                waiting.Add(item); // would overflow: hold it until the capacitor has room
-                continue;
+                if (active[item.Index].Injector) waiting.Add(item);
+                else drains.Add(item);
+                if (!queue.TryPeek(out _, out var next) || next != now) break;
+                item = queue.Dequeue();
             }
 
-            // A module needs more than is left: top up from waiting boosters first
-            while (!m.Injector && m.Need > cap && cap < capacity && waiting.Count > 0)
+            foreach (var drain in drains)
             {
-                var needed = Math.Min(m.Need - cap, capacity - cap);
-                var enough = waiting.Where(w => -active[w.Index].Need >= needed).ToList();
-                var pick = enough.Count > 0
-                    ? enough.MinBy(w => -active[w.Index].Need)
-                    : waiting.MaxBy(w => -active[w.Index].Need);
-                Inject(pick, now);
+                var need = active[drain.Index].Need;
+                while (need > cap && cap < capacity && waiting.Count > 0)
+                {
+                    var needed = Math.Min(need - cap, capacity - cap);
+                    var enough = waiting.Where(w => -active[w.Index].Need >= needed).ToList();
+                    var pick = enough.Count > 0
+                        ? enough.MinBy(w => -active[w.Index].Need)
+                        : waiting.MaxBy(w => -active[w.Index].Need);
+                    Inject(pick, now);
+                }
+                cap -= need;
+                if (cap < 0)
+                    return new Result(false, 0, now);
+                lowestAfter = Math.Min(lowestAfter, cap);
+                Schedule(drain.Index, drain.Shot, now);
             }
 
-            cap = Math.Min(capacity, cap - m.Need);
-            if (cap < 0)
-                return new Result(false, 0, now);
-            lowestAfter = Math.Min(lowestAfter, cap);
-            Schedule(item.Index, item.Shot, now);
-
-            // Top up with waiting boosters that fit without overflowing
+            // Top up with ready boosters that fit without overflowing
             while (waiting.Count > 0 && cap < capacity)
             {
                 var room = capacity - cap;
