@@ -112,6 +112,11 @@ builder.Services.AddHttpClient(nameof(ZkillClient), http =>
 });
 builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
 
+// Other community/third-party services (Fuzzwork, wiki, EVE-Scout, ...): own timeout, per-host pacing
+builder.Services.AddHttpClient(ThirdPartyHttp.Name, http => ThirdPartyHttp.Configure(http, esiOptions.UserAgent))
+    .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler)
+    .AddHttpMessageHandler(() => new ThirdPartyPacing());
+
 // Board computer: background intel engine with voice (one active instance per Windows session)
 builder.Services.AddSingleton(builder.Configuration.GetSection("Computer").Get<EveBoardComputer.Computer.ComputerOptions>() ?? new EveBoardComputer.Computer.ComputerOptions());
 builder.Services.AddSingleton<EveBoardComputer.Computer.HistoryStore>();
