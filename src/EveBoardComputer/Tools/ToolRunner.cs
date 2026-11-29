@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using EveBoardComputer.Esi;
 using ModelContextProtocol.Protocol;
 
@@ -17,10 +16,7 @@ namespace EveBoardComputer.Tools;
 internal static class ToolRunner
 {
     // Compact output: every byte returned here lands in the model's context window
-    internal static readonly JsonSerializerOptions OutputOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
+    internal static readonly JsonSerializerOptions OutputOptions = Services.CompactJson.Options;
 
     /// <summary>Parse a comma-separated list of numeric IDs (deduplicated, order kept).</summary>
     public static List<long> ParseIds(string? csv, string paramName, int max = 1000)
