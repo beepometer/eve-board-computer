@@ -164,7 +164,11 @@ public sealed class BoardComputer : BackgroundService
     public void Configure(Action<ComputerConfig> change) => Settings.Update(change);
 
     /// <summary>Raise an alert from outside the engine (clipboard intel in the tray app).</summary>
-    public void Announce(int priority, string kind, string text, string? speech = null) => _bus.Raise(priority, kind, text, speech);
+    public void Announce(int priority, string kind, string text, string? speech = null, AlertFacts? facts = null)
+        => _bus.Raise(priority, kind, text, speech, facts: facts);
+
+    /// <summary>The structured event journal (events.jsonl) the recent alerts are read from.</summary>
+    public AlertJournal Journal => _bus.Journal;
 
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null) => _voice.Say(text, priority, raisedAt);
@@ -279,11 +283,11 @@ public sealed class BoardComputer : BackgroundService
         {
             if (!_setup.SdeInstalled)
                 _bus.Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
-                    "First start. Downloading EVE static data.");
+                    "First start. Downloading EVE static data.", facts: new AlertFacts("setup.download"));
             try { await _setup.EnsureRequiredAsync(stop); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
-                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.");
+                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.", facts: new AlertFacts("setup.failed"));
             }
         }
 

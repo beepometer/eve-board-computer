@@ -132,8 +132,25 @@ public sealed class ComputerConfig
     public List<string> RedList { get; set; } = [];
 }
 
+/// <summary>
+/// One alert as the engine raised it: the text for people (and what was spoken), plus the
+/// structured facts behind it for the event journal, the trust page and debriefs.
+/// </summary>
 /// <param name="Url">A link we built ourselves (zKillboard kill), never taken from chat or game text.</param>
-public sealed record Alert(DateTime Time, int Priority, string Kind, string Text, string? Url = null);
+/// <param name="RuleId">The rule that fired ("killfeed.kill", "threat.camp", "fight.call"…), stable across versions; the kind when none was given.</param>
+/// <param name="Confidence">How sure the rule is, 0–1 (a camp's probability), when it has a measure.</param>
+/// <param name="SystemId">The solar system it is about, when there is one.</param>
+/// <param name="Subject">What it is about: a ship, a pilot, a gate, a module…</param>
+/// <param name="Payload">The rule's numbers (jumps, kills, ISK…) as a JSON object.</param>
+/// <param name="Speech">The spoken form, when it differs from the text.</param>
+/// <param name="Spoken">Queued for speech (voice on, loud enough, not silenced by a rule).</param>
+public sealed record Alert(DateTime Time, int Priority, string Kind, string Text, string? Url = null,
+    string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null,
+    System.Text.Json.JsonElement? Payload = null, string? Speech = null, bool Spoken = false);
+
+/// <summary>The structured side of an alert, given by the rule that raises it (see <see cref="Alert"/>).</summary>
+/// <param name="Payload">Any object; serialized once into the alert (keep it small: numbers and short strings).</param>
+public sealed record AlertFacts(string? RuleId = null, double? Confidence = null, long? SystemId = null, string? Subject = null, object? Payload = null);
 
 public sealed class ComputerOptions
 {

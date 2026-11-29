@@ -132,6 +132,7 @@ public static class Composition
         // The engine's parts: settings, alerts, speech, the pilot's position, then the features in the order they start
         services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
             sp.GetRequiredService<ILogger<SettingsStore>>()));
+        services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));
         services.AddSingleton<AlertBus>();
         services.AddSingleton<PilotTracker>();
         services.AddSingleton<IPilotContext>(sp => sp.GetRequiredService<PilotTracker>());

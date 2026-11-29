@@ -1,42 +1,47 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// Where every alert goes: the per-event rules (off, silent, priority), cooldowns per key, the
-/// recent list, alerts.log, the speech queue and the listeners (tray, web stream). Features raise
-/// here and know nothing about who reads the result.
+/// event journal (<see cref="AlertJournal"/>, which also holds the recent list), the human-readable
+/// alerts.log, the speech queue and the listeners (tray, web stream). Features raise here and know
+/// nothing about who reads the result.
 /// </summary>
 public sealed class AlertBus
 {
-    /// <summary>Alerts kept in memory for the tools, the tray and the web page.</summary>
-    public const int Keep = 300;
-
     private readonly SettingsStore _settings;
     private readonly string _folder;
     private readonly SpeechService _speech;
+    private readonly AlertJournal _journal;
     private readonly object _lock = new();
-    private readonly LinkedList<Alert> _alerts = new();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
-    public AlertBus(SettingsStore settings, ComputerOptions options, SpeechService speech)
+    public AlertBus(SettingsStore settings, ComputerOptions options, SpeechService speech, AlertJournal journal)
     {
         _settings = settings;
         _folder = options.Folder;
         _speech = speech;
+        _journal = journal;
     }
 
     public string LogPath => Path.Combine(_folder, "alerts.log");
 
-    /// <summary>Raised for every alert that passed its rules and cooldown.</summary>
+    /// <summary>The structured journal (events.jsonl) the recent list is read from.</summary>
+    public AlertJournal Journal => _journal;
+
+    /// <summary>Raised for every alert that passed its rules and cooldown, once it is in the journal.</summary>
     public event Action<Alert>? Raised;
 
     /// <summary>An urgent alert (priority 2 or more), with its cooldown key (the kind when it has none): for the phone and the lights.</summary>
     public event Action<Alert, string>? Urgent;
 
     /// <summary>Record an alert; speak it if loud enough and not a repeat of the same key within the cooldown.</summary>
+    /// <param name="facts">The structured side for the journal (rule, confidence, system, subject, numbers).</param>
     /// <returns>The alert, or null when a rule switched it off or the cooldown held it back.</returns>
-    public Alert? Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null)
+    public Alert? Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null,
+        AlertFacts? facts = null)
     {
         var config = _settings.Current;
         // Per-event rules: switch an alert type off, keep it silent, or change its priority
@@ -56,13 +61,12 @@ public sealed class AlertBus
                 _cooldowns[key] = DateTime.UtcNow + (cooldown ?? TimeSpan.FromMinutes(2));
             }
         }
-        var alert = new Alert(DateTime.UtcNow, priority, kind, text, url);
-        lock (_lock)
-        {
-            _alerts.AddLast(alert);
-            while (_alerts.Count > Keep)
-                _alerts.RemoveFirst();
-        }
+        var spoken = config.Voice && speak && priority >= config.SpeakPriority;
+        var alert = new Alert(DateTime.UtcNow, priority, kind, text, url,
+            facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
+            facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
+            speech is not null && speech != text ? speech : null, spoken);
+        _journal.Append(alert);
         try
         {
             Directory.CreateDirectory(_folder);
@@ -71,7 +75,7 @@ public sealed class AlertBus
             File.AppendAllText(LogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {line}{Environment.NewLine}");
         }
         catch (IOException) { /* log is best effort */ }
-        if (config.Voice && speak && priority >= config.SpeakPriority)
+        if (spoken)
             // "Everything" also speaks info items, at quiet moments like notable ones
             _speech.Enqueue(new SpeechArbiter.Item(speech ?? text, Math.Max(priority, config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
         Raised?.Invoke(alert);
@@ -80,22 +84,10 @@ public sealed class AlertBus
         return alert;
     }
 
-    public List<Alert> Recent(int count, DateTime? since = null)
-    {
-        lock (_lock)
-            return _alerts.Where(a => since is null || a.Time >= since).TakeLast(count).ToList();
-    }
+    public List<Alert> Recent(int count, DateTime? since = null) => _journal.Recent(count, since);
 
     /// <summary>Screenshots only: replace the recent list (nothing logged, spoken or sent).</summary>
-    internal void ReplaceRecent(IEnumerable<Alert> alerts)
-    {
-        lock (_lock)
-        {
-            _alerts.Clear();
-            foreach (var a in alerts)
-                _alerts.AddLast(a);
-        }
-    }
+    internal void ReplaceRecent(IEnumerable<Alert> alerts) => _journal.ReplaceRecent(alerts);
 
     internal static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
 }
