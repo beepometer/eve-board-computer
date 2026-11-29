@@ -6,6 +6,15 @@ namespace EveBoardComputer.Tests.Tray;
 public sealed class MainWindowTests
 {
     [Theory]
+    [InlineData(true, 1, "1 job ready")]
+    [InlineData(true, 3, "3 jobs ready")]
+    [InlineData(false, 3, "Jobs ready")]
+    public void DeadlineCountRequiresCompleteCoverage(bool complete, int count, string label)
+    {
+        Assert.Equal(label, MainWindow.DeadlineLabel(new("jobs_ready", Count: count), complete));
+    }
+
+    [Theory]
     [InlineData("contract.first")]
     [InlineData("contract.find")]
     public void ContractWatchHasNoBrowserAction(string rule)

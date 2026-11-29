@@ -18,7 +18,7 @@ namespace EveBoardComputer;
 /// <list type="bullet">
 /// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <see cref="AddTray"/></item>
 /// <item>--computer: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
-/// <item>MCP (Claude's process): <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
+/// <item>The MCP process: <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
 /// </list>
 /// </summary>
 public static class Composition
@@ -71,6 +71,7 @@ public static class Composition
         services.AddSingleton<TradingOrderService>();
         services.AddSingleton<TradingLedger>();
         services.AddSingleton<TradingFeeService>();
+        services.AddSingleton<TradingOpportunities>();
 
         // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
         services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
@@ -93,7 +94,7 @@ public static class Composition
             .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler)
             .AddHttpMessageHandler(() => new ThirdPartyPacing());
 
-        // Board computer settings and history: read by the engine and by Claude's history tools alike
+        // Board computer settings and history: read by the engine and by the MCP history tools alike
         var computerOptions = config.GetSection("Computer").Get<ComputerOptions>() ?? new ComputerOptions();
         computerOptions.DataPath = string.IsNullOrWhiteSpace(computerOptions.DataPath)
             ? null
@@ -127,12 +128,12 @@ public static class Composition
         });
 
     /// <summary>
-    /// The board computer engine: background intel with voice, the engine channel Claude's process
+    /// The board computer engine: background intel with voice, the engine channel the MCP process
     /// talks to, and the optional modules. Only the tray or --computer hosts it (one active per
     /// Windows session, named mutex). Requires <see cref="AddEveCore"/>.
     /// </summary>
     /// <param name="host">"tray" or "computer", reported over the engine channel.</param>
-    /// <param name="exitIfPassive">Started on demand by Claude's process: exit when another engine host is active.</param>
+    /// <param name="exitIfPassive">Started on demand by the MCP process: exit when another engine host is active.</param>
     public static IHostApplicationBuilder AddBoardComputerEngine(this IHostApplicationBuilder builder, string host, bool exitIfPassive)
     {
         var services = builder.Services;
@@ -190,7 +191,7 @@ public static class Composition
 
     /// <summary>
     /// The web control center (phone dashboard). Only next to the engine (<see cref="AddBoardComputerEngine"/>),
-    /// never in Claude's MCP instance.
+    /// never in the MCP process.
     /// </summary>
     public static IHostApplicationBuilder AddWebUi(this IHostApplicationBuilder builder)
     {
@@ -227,7 +228,7 @@ public static class Composition
     }
 
     /// <summary>
-    /// Claude's process never takes the engine role: it asks the tray over the engine channel
+    /// The MCP process never takes the engine role: it asks the tray over the engine channel
     /// (starting --computer when nothing answers).
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)

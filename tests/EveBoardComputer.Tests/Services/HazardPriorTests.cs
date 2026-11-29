@@ -119,7 +119,7 @@ public sealed class HazardPriorTests : IDisposable
         Assert.Equal(0, await service.EnsureAsync([Busy, Quiet], 5, CancellationToken.None));
         Assert.Equal(2, source.Asked.Count);
 
-        // Another process (Claude's tools) reads the same file
+        // Another process (MCP tools) reads the same file
         var other = new HazardPriorStore(_folder);
         Assert.Equal("usually busy at this hour", other.Get(Busy)!.Usually(SaturdayNight));
 

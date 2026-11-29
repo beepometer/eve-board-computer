@@ -148,33 +148,17 @@ public static class WorldTools
             catch (NotLoggedInException) { /* default tax */ }
             var tax = (double)TradingFeeService.SalesTaxRate(accounting);
 
-            // Candidates: published market items whose CCP reference price makes a haul worthwhile
-            var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
-            var candidates = reference.Where(kv => kv.Value >= 50_000).Select(kv => kv.Key).Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
-
-            using var http = ThirdPartyHttp.Create(httpFactory);
-            var origin = await FuzzworkClient.AggregatesAsync(http, a.StationId, candidates, ct);
-            var dest = await FuzzworkClient.AggregatesAsync(http, b.StationId, candidates, ct);
-
             var limit = Math.Clamp(top, 1, 50);
-            var shortlist = candidates.Where(t => origin.TryGetValue(t, out var o) && o.SellPrice > 0
-                && dest.TryGetValue(t, out var d) && d.BuyPrice > 0)
-                .Select(t =>
-                {
-                    var o = origin[t];
-                    var d = dest[t];
-                    var volume = sde.Types[t].Volume!.Value;
-                    var units = Math.Min(Math.Min(o.SellVolume, d.BuyVolume), Math.Min(cargo / volume, budget / o.SellPrice));
-                    return (TypeId: t, EstimatedProfit: units * (d.BuyPrice * (1 - tax) - o.SellPrice));
-                })
-                .OrderByDescending(t => t.EstimatedProfit).Take(Math.Min(50, limit * 2)).ToList();
-            var ids = shortlist.Select(t => t.TypeId).ToList();
+            var shortlist = await ShortlistHaulsAsync(sde, market, httpFactory, a, b, cargo, budget, tax,
+                Math.Min(50, limit * 2), ct);
+            var ids = shortlist.Ids;
             var asks = await MarketAdvisorTools.QuoteAsync(market, a, ids, ct);
             var bids = await MarketAdvisorTools.QuoteAsync(market, b, ids, ct);
             var deals = ids.Select(id =>
             {
-                var volume = sde.Types[id].Volume!.Value;
-                var fill = VerifyHaul(asks[id], bids[id], (long)Math.Floor(cargo / volume), budget, tax, minMargin, minProfit);
+                var volume = CargoVolume(sde, id)!.Value;
+                if (!asks[id].Fresh() || !bids[id].Fresh()) return null;
+                var fill = VerifyHaul(asks[id], bids[id], UnitCapacity(cargo, volume), budget, tax, minMargin, minProfit);
                 if (fill is null) return null;
                 return new
                 {
@@ -195,7 +179,7 @@ public static class WorldTools
                 from = a.Name,
                 to = b.Name,
                 sales_tax_pct = Math.Round(tax * 100, 2),
-                items_scanned = candidates.Count,
+                items_scanned = shortlist.Scanned,
                 deals,
                 books_checked = ids.Count,
                 route_risk = "Look up separately with eve_route_danger."
@@ -203,11 +187,45 @@ public static class WorldTools
         });
 
 
+    internal static double? CargoVolume(SdeLite sde, long typeId)
+    {
+        if (!sde.Types.TryGetValue(typeId, out var type)) return null;
+        var volume = type.PackagedVolume ?? (sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6 ? null : type.Volume);
+        return volume is > 0 && double.IsFinite(volume.Value) ? volume : null;
+    }
+
+    internal static long UnitCapacity(double cargo, double volume)
+        => (long)Math.Min(long.MaxValue / 2, Math.Floor(cargo / volume));
+
+    internal static async Task<(List<long> Ids, int Scanned)> ShortlistHaulsAsync(SdeLite sde, MarketService market,
+        IHttpClientFactory httpFactory, TradeHub origin, TradeHub destination, double cargo, double budget, double tax, int limit,
+        CancellationToken ct)
+    {
+        var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
+        var candidates = reference.Where(p => p.Value >= 50_000).Select(p => p.Key)
+            .Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var type)
+            && type.Published && CargoVolume(sde, t) is { } volume && volume <= cargo).ToList();
+        using var http = ThirdPartyHttp.Create(httpFactory);
+        var asks = await FuzzworkClient.AggregatesAsync(http, origin.StationId, candidates, ct);
+        var bids = await FuzzworkClient.AggregatesAsync(http, destination.StationId, candidates, ct);
+        var ids = candidates.Where(t => asks.TryGetValue(t, out var a) && a.SellPrice > 0
+            && bids.TryGetValue(t, out var b) && b.BuyPrice > 0)
+            .OrderByDescending(t =>
+            {
+                var a = asks[t];
+                var b = bids[t];
+                var units = Math.Min(Math.Min(a.SellVolume, b.BuyVolume), Math.Min(cargo / CargoVolume(sde, t)!.Value, budget / a.SellPrice));
+                return units * (b.BuyPrice * (1 - tax) - a.SellPrice);
+            }).Take(limit).ToList();
+        return (ids, candidates.Count);
+    }
+
     internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin);
 
     internal static HaulFill? VerifyHaul(MarketAdvisorTools.Quote origin, MarketAdvisorTools.Quote destination,
         long capacity, double budget, double tax, double minMargin, double minProfit)
     {
+        if (origin.Coverage != "complete" || destination.Coverage != "complete" || capacity <= 0) return null;
         var max = origin.BuyNow(capacity, budget).Quantity;
         var quantities = new HashSet<long> { max };
         // Try depth tiers as smaller alternatives when a full hold would erode the margin.
@@ -216,6 +234,8 @@ public static class WorldTools
             long depth = 0;
             foreach (var order in orders)
             {
+                var minimum = Math.Min(Math.Max(1, order.MinVolume), order.VolumeRemain);
+                if (minimum <= max - depth) quantities.Add(depth + minimum - 1);
                 depth += Math.Min(order.VolumeRemain, max - depth);
                 quantities.Add(depth);
                 if (depth == max) break;

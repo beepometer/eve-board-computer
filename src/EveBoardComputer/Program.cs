@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 //   (double-click, no args)        → tray app: the board computer with a menu in the notification area
 //   started by an MCP client       → MCP server over stdio (detected: stdin is a pipe), or --mcp
 //   --computer                     → headless board computer, no tray, no MCP
-//   --computer --on-demand         → the same, started by Claude's process when no engine answered;
+//   --computer --on-demand         → the same, started by the MCP process when no engine answered;
 //                                    exits if another engine host is active, steps aside when the tray starts
 var mcpMode = args.Contains("--mcp") || (!args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
 var trayMode = !mcpMode && !args.Contains("--computer");
@@ -33,13 +33,13 @@ EveBoardComputer.Sde.StaticDataServices.AddDataServices(builder.Services, DataPa
 builder.AddEveCore();
 if (computerOnly)
 {
-    // The engine host: tray or --computer. The web control center lives here, never in Claude's MCP instance.
+    // The engine host: tray or --computer. The web control center lives here, never in the MCP process.
     builder.AddBoardComputerEngine(host: trayMode ? "tray" : "computer", exitIfPassive: !trayMode && args.Contains("--on-demand"));
     builder.AddWebUi();
 }
 else
 {
-    // Claude's process: tools over stdio, and the engine only through the engine channel
+    // The MCP process: tools over stdio, and the engine only through the engine channel
     builder.AddMcpSurface();
     builder.AddRemoteBoardComputer();
 }

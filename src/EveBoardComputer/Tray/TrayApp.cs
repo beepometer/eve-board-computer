@@ -114,6 +114,13 @@ public static class TrayApp
             Capture("trading-partial");
             window.ShowTradingDemo("closed");
             Capture("trading-closed");
+            foreach (var mode in new[] { "hubs", "haul", "contracts" })
+            {
+                window.ShowOpportunityDemo(mode);
+                Capture($"trading-{mode}");
+            }
+            window.ShowOpportunityMatchDemo();
+            Capture("trading-contract-match");
             window.ShowRouteDemo();
             Capture("route");
             window.ShowRouteDemo("confirm");
@@ -126,6 +133,11 @@ public static class TrayApp
             Capture("route-partial");
             window.ShowInbox();
             Capture("inbox");
+            ActivateInboxRow("inbox-order-1-1");
+            Capture("inbox-order");
+            window.ShowInbox();
+            ActivateInboxRow("inbox-order-2-6");
+            Capture("inbox-order-alt");
             window.ShowInbox(history: true);
             Capture("inbox-history");
             window.OpenEvent(computer.Recent(1)[0]);
@@ -134,18 +146,20 @@ public static class TrayApp
             Capture("review");
             window.ShowLossDemo();
             Capture("review-killmail");
-            window.ShowContractDemo();
+            window.ShowInbox();
+            ActivateInboxRow("inbox-contract-1-710001");
             Capture("inbox-contract");
-            window.ShowContractDemo(confirm: true);
+            window.ShowContractDemo(expired: false);
             Capture("inbox-contract-confirm");
-            window.ShowContractDemo(partial: true);
+            window.ShowInbox();
+            ActivateInboxRow("inbox-contract-2-710002");
             Capture("inbox-contract-partial");
             window.ShowContractDemo(expired: true);
             Capture("inbox-contract-expired");
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);
-                Capture($"settings-{section.ToLowerInvariant()}");
+                Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
             window.ShowPairingDemo(paired: false);
             Capture("settings-devices-pairing");
@@ -173,6 +187,8 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
+            void ActivateInboxRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
+
             void Capture(string name)
             {
                 Application.DoEvents();
@@ -225,7 +241,9 @@ public static class TrayApp
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
-            _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested += OnTradingOrderRequested;
+            var web = _services.GetRequiredService<WebUi.WebUiServer>();
+            web.TradingOrderRequested += OnTradingOrderRequested;
+            web.TradingContractRequested += OnTradingContractRequested;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -244,6 +262,11 @@ public static class TrayApp
         private void OnTradingOrderRequested(long pilotId, long orderId) => _ui.Post(_ =>
         {
             if (!_disposed) ShowWindow().OpenTradingOrder(pilotId, orderId);
+        }, null);
+
+        private void OnTradingContractRequested(ContractWatchFeature.ContractMatch match) => _ui.Post(_ =>
+        {
+            if (!_disposed) ShowWindow().OpenTradingContract(match);
         }, null);
 
         private void UpdateVoiceCommands()
@@ -325,7 +348,9 @@ public static class TrayApp
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
                 _computer.Interrupt -= OnAlert;
-                _services.GetRequiredService<WebUi.WebUiServer>().TradingOrderRequested -= OnTradingOrderRequested;
+                var web = _services.GetRequiredService<WebUi.WebUiServer>();
+                web.TradingOrderRequested -= OnTradingOrderRequested;
+                web.TradingContractRequested -= OnTradingContractRequested;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
                 _voiceCommands?.Dispose();

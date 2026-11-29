@@ -182,7 +182,7 @@ public sealed class DataSetup
         await DownloadStaticsCoreAsync(c);
     }, ct);
 
-    /// <summary>One download at a time (first-run setup, tray, Claude's eve_sde_update).</summary>
+    /// <summary>One download at a time (first-run setup, tray, the eve_sde_update MCP tool).</summary>
     private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
@@ -304,7 +304,7 @@ public sealed class DataSetup
     private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct,
         Func<string, CancellationToken, Task>? install = null)
     {
-        // The tray and Claude's instance may both be downloading.
+        // The tray and the MCP process may both be downloading.
         var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
         DownloadPercent = null;
         Progress = $"Downloading {label}…";

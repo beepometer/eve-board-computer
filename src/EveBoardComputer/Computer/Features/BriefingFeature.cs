@@ -81,7 +81,7 @@ public sealed class BriefingFeature : IBoardFeature
         }
     }
 
-    /// <summary>The briefing sentences (also used by Claude's sitrep via <see cref="BriefingAsync"/>).</summary>
+    /// <summary>The briefing sentences (also used by the MCP sitrep via <see cref="BriefingAsync"/>).</summary>
     internal async Task<List<string>> BriefingLinesAsync(long characterId, CancellationToken stop)
     {
         var lines = new List<string>();

@@ -256,9 +256,13 @@ internal sealed partial class MainWindow
         _ => "Watch unavailable"
     };
 
+    private bool _checkRouteOnOpen;
+
     private Control RoutePage()
     {
         var page = Page();
+        var checkOnOpen = _checkRouteOnOpen;
+        _checkRouteOnOpen = false;
         page.Controls.Add(Heading("Check route"));
         var pilot = Followed(Characters());
         if (pilot is null)
@@ -303,6 +307,13 @@ internal sealed partial class MainWindow
             }
         };
         _refreshPage = Update;
+        if (checkOnOpen)
+        {
+            page.HandleCreated += (_, _) => page.BeginInvoke(() =>
+            {
+                if (!page.IsDisposed && !_computer.IsDemo) check.PerformClick();
+            });
+        }
 
         void Edited()
         {
@@ -552,13 +563,14 @@ internal sealed partial class MainWindow
 
     private Control InboxPage()
     {
+        var recent = !_history && _inboxEvent is null;
         var page = Page();
         page.Controls.Add(Heading("Inbox"));
-        page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: !_history && _inboxEvent is null),
+        page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: recent),
             Action("History", () => ShowInbox(history: true), primary: _history && _inboxEvent is null)));
         var cover = Column();
         page.Controls.Add(cover);
-        cover.Visible = !_history && _inboxEvent is null;
+        cover.Visible = recent;
         var events = Column();
         page.Controls.Add(events);
         var coverageKey = "";
@@ -570,9 +582,9 @@ internal sealed partial class MainWindow
 
         void RefreshEvents()
         {
-            if (!_history && _inboxEvent is null) RefreshInboxCoverage(cover, ref coverageKey);
+            if (recent) RefreshInboxCoverage(cover, ref coverageKey);
             IEnumerable<Alert> source = _computer.Recent(100);
-            if (_computer.IsDemo) source = source.Append(DemoContractEvent()).Append(Demo<Alert>("loss-event"))
+            if (_computer.IsDemo) source = source.Append(DemoContractEvent()).Append(Demo<Alert>("loss-event") with { Priority = 1 })
                 .Append(DemoCamp()).OrderBy(a => a.Time);
             var shown = _inboxEvent is { } selected ? [selected] : source.Reverse()
                 .Where(a => _history || a.Priority > 0 && !IsWatchedInboxEvent(a)).Take(_history ? 40 : 20).ToArray();
@@ -582,41 +594,35 @@ internal sealed partial class MainWindow
             latest = first;
             events.SuspendLayout();
             foreach (Control child in events.Controls.Cast<Control>().ToArray()) child.Dispose();
-            if (shown.Length == 0 && cover.Controls.Count == 0) events.Controls.Add(Caption("No events"));
-
-            foreach (var alert in shown)
+            if (recent) events.Controls.Add(RecentInboxEvents(shown));
+            else
             {
-                var card = Column(card: true);
-                var label = alert.Kind switch
+                if (shown.Length == 0) events.Controls.Add(Caption("No events"));
+                foreach (var alert in shown)
                 {
-                    "market" when alert.RuleId is "contract.first" or "contract.find" => "Contract watch",
-                    "skills" => "Skills",
-                    "intel" or "kill" => "Intel",
-                    "combat" => "Combat",
-                    "debrief" => "Fight review",
-                    _ => char.ToUpperInvariant(alert.Kind[0]) + alert.Kind[1..]
-                };
-                var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
-                var delivery = _inboxEvent is not null ? alert.Delivery : null;
-                var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
-                card.Controls.Add(Caption($"{delivery?.Title ?? label}  ·  {when.ToLocalTime():MMM d, HH:mm}", color: color));
-                if (delivery is not null)
-                    card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
-                if (delivery?.Deadline is null)
-                    card.Controls.Add(Caption(TrustFeature.InboxText(alert), color: Theme.Text));
-                if (AlertActionFor(alert) is { } action)
-                    card.Controls.Add(Action(action.Label, () => Open(action.Target)));
-                if (TradingTarget(alert) is { } target)
-                    card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
-                if (TrustFeature.ReviewId(alert) is not null)
-                    card.Controls.Add(Action("Review fight", () => OpenEvent(alert)));
-                if (alert.RuleId is "contract.first" or "contract.find")
-                    card.Controls.Add(Action(alert.RuleId == "contract.first" ? "Watch matches" : "Review contract", () => OpenEvent(alert)));
-                events.Controls.Add(card);
+                    var card = Column(card: true);
+                    var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
+                    var delivery = _inboxEvent is not null ? alert.Delivery : null;
+                    var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
+                    card.Controls.Add(Caption($"{delivery?.Title ?? InboxEventKind(alert)}  ·  {when.ToLocalTime():MMM d, HH:mm}", color: color));
+                    if (delivery is not null)
+                        card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
+                    if (delivery?.Deadline is null)
+                        card.Controls.Add(Caption(TrustFeature.InboxText(alert), color: Theme.Text));
+                    if (AlertActionFor(alert) is { } action)
+                        card.Controls.Add(Action(action.Label, () => Open(action.Target)));
+                    if (TradingTarget(alert) is { } target)
+                        card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
+                    if (TrustFeature.ReviewId(alert) is not null)
+                        card.Controls.Add(Action("Review fight", () => OpenEvent(alert)));
+                    if (alert.RuleId is "contract.first" or "contract.find")
+                        card.Controls.Add(Action(alert.RuleId == "contract.first" ? "Watch matches" : "Review contract", () => OpenEvent(alert)));
+                    events.Controls.Add(card);
+                }
             }
             if (!_updating)
             {
-                events.Scale(new SizeF(S, S));
+                foreach (Control child in events.Controls) child.Scale(new SizeF(S, S));
                 Theme.Apply(events);
             }
             events.ResumeLayout();

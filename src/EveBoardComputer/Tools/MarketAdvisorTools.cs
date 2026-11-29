@@ -28,7 +28,7 @@ public static partial class MarketAdvisorTools
     /// Parse EFT fits, inventory copy-paste (name TAB qty), "Name x5", "5x Name", or comma lists.
     /// Unknown names are returned separately.
     /// </summary>
-    internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde)
+    internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde, bool fuzzy = true)
     {
         var lines = new List<Line>();
         var unknown = new List<string>();
@@ -44,8 +44,9 @@ public static partial class MarketAdvisorTools
 
         void Add(string name, long qty, bool charge)
         {
-            var hit = sde.TryResolveType(name, fuzzy: true);
+            var hit = sde.TryResolveType(name, fuzzy);
             if (hit is null) { unknown.Add(name); return; }
+            if (!fuzzy && qty <= 0) throw new ArgumentException("Quantity must be positive");
             lines.Add(new Line(hit.Value.Item1, hit.Value.Item2, Math.Max(1, qty), charge));
         }
 
@@ -130,8 +131,11 @@ public static partial class MarketAdvisorTools
 
     // ---- pricing ----
 
-    internal sealed record Quote(List<MarketOrder> Asks, List<MarketOrder> Bids, string Coverage)
+    internal sealed record Quote(List<MarketOrder> Asks, List<MarketOrder> Bids, string Coverage,
+        DateTimeOffset? ObservedAt = null, DateTimeOffset? FreshUntil = null)
     {
+        public bool Fresh() => Coverage == "complete" && ObservedAt.HasValue && FreshUntil > DateTimeOffset.UtcNow;
+
         public double? BestSell => Asks.FirstOrDefault()?.Price;
         public double? BestBuy => Bids.FirstOrDefault()?.Price;
 
@@ -143,6 +147,7 @@ public static partial class MarketAdvisorTools
 
         private static Fill FillOrders(List<MarketOrder> orders, long quantity, double budget)
         {
+            if (quantity <= 0) return default;
             long filled = 0;
             double total = 0;
             foreach (var order in orders)
@@ -174,12 +179,13 @@ public static partial class MarketAdvisorTools
             await gate.WaitAsync(ct);
             try
             {
-                var (orders, pages, truncated) = await market.GetAllOrdersForTypeAsync(hub.RegionId, id, 3, ct, keepPartial: true);
-                var book = orders.Where(o => (MarketService.TradesGlobally(id) || o.LocationId == hub.StationId)
+                var snapshot = await market.GetOrderBookAsync(hub.RegionId, id, 3, ct);
+                var book = snapshot.Orders.Where(o => (MarketService.TradesGlobally(id) || o.LocationId == hub.StationId)
                     && o.VolumeRemain > 0 && double.IsFinite(o.Price) && o.Price > 0).ToList();
                 return (id, new Quote(book.Where(o => !o.IsBuyOrder).OrderBy(o => o.Price).ToList(),
                     book.Where(o => o.IsBuyOrder).OrderByDescending(o => o.Price).ToList(),
-                    pages == 0 ? "unavailable" : truncated ? "partial" : "complete"));
+                    snapshot.TotalPages == 0 ? "unavailable" : snapshot.Partial ? "partial" : "complete",
+                    snapshot.ObservedAt, snapshot.FreshUntil));
             }
             catch (Esi.EsiApiException)
             {

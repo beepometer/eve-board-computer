@@ -145,7 +145,7 @@ internal sealed partial class MainWindow
         if (fight.DamageTaken is { } taken && fight.DamageDealt is { } dealt)
             card.Controls.Add(Caption($"Logged damage · {taken:N0} taken · {dealt:N0} dealt"));
         if (fight.Change is { } change) card.Controls.Add(Caption(change, color: Theme.Text));
-        var actions = Row(Action("Copy Claude prompt", () =>
+        var actions = Row(Action("Copy prompt", () =>
         {
             Clipboard.SetText(EvePrompts.ReviewPrompt(fight));
             Feedback("Copied", Theme.Good);
@@ -201,16 +201,11 @@ internal sealed partial class MainWindow
             { CharacterId = match.PilotId };
     }
 
-    internal void ShowContractDemo(bool partial = false, bool confirm = false, bool expired = false)
+    internal void ShowContractDemo(bool expired)
     {
-        if (!partial && !confirm && !expired)
-        {
-            OpenEvent(DemoContractEvent());
-            return;
-        }
-        _contract = Demo<ContractMatch>(partial ? "contract-partial" : "contract");
+        _contract = Demo<ContractMatch>("contract");
         if (expired) _contract = _contract with { Expires = _computer.UtcNow.AddMinutes(-3) };
-        _confirmContract = confirm;
+        _confirmContract = !expired;
         ShowPage("Contract");
     }
 

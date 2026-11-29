@@ -17,7 +17,7 @@ namespace EveBoardComputer.Tests.Computer;
 [CollectionDefinition("Engine channel", DisableParallelization = true)]
 public sealed class EngineChannelCollection { }
 
-/// <summary>The engine channel: Claude's process (client) against an engine host (server) over a real named pipe.</summary>
+/// <summary>The engine channel: the MCP process (client) against an engine host (server) over a real named pipe.</summary>
 [Collection("Engine channel")]
 public class EngineChannelTests
 {

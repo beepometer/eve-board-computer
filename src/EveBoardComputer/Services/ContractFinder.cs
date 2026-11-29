@@ -97,6 +97,106 @@ public static class ContractFinder
         return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals);
     }
 
+    internal sealed record Opportunity(long Id, string Contents, string Pickup, double Price, double? Parts,
+        double? Discount, double? Resale, DateTimeOffset Expires, string Flags, string Detail, TradingOpportunities.Books Books,
+        bool Buyout = false, string PickupFlag = "");
+
+    internal static async Task<(List<Opportunity> Rows, string Coverage)> OpportunitiesAsync(ContractService contracts,
+        SdeLite sde, CharacterDataService me, MarketService market, TradeHub hub, long region, string items, double? maxPrice,
+        double? freight, double? tax, Auth.StoredCharacter? pilot, long? focus, CancellationToken ct)
+    {
+        var wants = string.IsNullOrWhiteSpace(items) ? new HashSet<long>()
+            : TradingOpportunities.Items(items, sde, 10).Select(i => i.TypeId).ToHashSet();
+        var scan = await contracts.ScanAsync([region], c => focus is { } id ? c.ContractId == id
+            : c.IssuerId != pilot?.CharacterId && (maxPrice is null || Price(c) <= maxPrice),
+            TimeSpan.FromSeconds(8), ct);
+        var candidates = scan.Contracts.Where(c => c.Items.Any(i => i.IsIncluded && (wants.Count == 0 || wants.Contains(i.TypeId))))
+            .OrderByDescending(x => x.Contract.DateIssued).ToList();
+        var shortlisted = candidates.Take(20).ToList();
+        var quotes = await MarketAdvisorTools.QuoteAsync(market, hub, shortlisted.SelectMany(c => c.Items)
+            .Where(i => i.IsBlueprintCopy != true && !ContractAppraiser.IsMutated(sde, i.TypeId)).Select(i => i.TypeId), ct);
+        var rows = new List<Opportunity>();
+        foreach (var (contract, contents) in shortlisted)
+        {
+            var included = contents.Where(i => i.IsIncluded).ToList();
+            var requested = contents.Where(i => !i.IsIncluded).ToList();
+            string Names(IEnumerable<ContractItem> lines) => string.Join(", ", lines.Select(i => $"{i.Quantity:N0}× {sde.TypeName(i.TypeId)}"));
+            var flags = new List<string>();
+            if (requested.Count > 0) flags.Add("Hand-ins");
+            if (contents.Any(i => i.IsBlueprintCopy == true)) flags.Add("BPC");
+            if (contents.Any(i => ContractAppraiser.IsMutated(sde, i.TypeId))) flags.Add("Mutated");
+            var price = Price(contract);
+            var listing = new TradingOpportunities.Books(scan.ObservedAt, scan.FreshUntil,
+                scan.ObservedAt is null || scan.FreshUntil is null ? "Unverified" : null);
+            var books = TradingOpportunities.Books.From(contents.Where(i => quotes.ContainsKey(i.TypeId))
+                .Select(i => quotes[i.TypeId]));
+            var evidence = new TradingOpportunities.Books(
+                new[] { listing.ObservedAt, books.ObservedAt }.Min(),
+                new[] { listing.FreshUntil, books.FreshUntil }.Min(), listing.Problem ?? books.Problem);
+            var location = contract.StartLocationId;
+            var isStation = sde.StationSystem.TryGetValue(location, out var system);
+            string? pickup;
+            var pickupFlag = "";
+            if (isStation)
+            {
+                var station = await CharacterDataService.TryReadAsync(() => me.Universe.GetStationAsync(location, ct), ct);
+                pickup = station?.Name ?? sde.Systems.GetValueOrDefault(system)?.Name;
+                if (sde.Systems.GetValueOrDefault(system)?.Security < 0.45) pickupFlag = "Low / null sec";
+            }
+            else
+            {
+                var structure = await CharacterDataService.TryReadAsync(() => StructureAsync(me, pilot, location, ct), ct);
+                pickup = structure?.Name;
+                pickupFlag = pickup is null ? "Access unverified" : "Structure pickup";
+            }
+            var partValue = Basket(included, true);
+            var handIns = Basket(requested, true);
+            var exit = Basket(included, false);
+            var shipping = location == hub.StationId ? 0 : freight;
+            var valid = scan.FreshUntil > DateTimeOffset.UtcNow && contract.DateExpired > DateTime.UtcNow
+                && double.IsFinite(price) && price >= 0 && double.IsFinite(contract.Reward) && contract.Reward >= 0;
+            var discount = valid && partValue > 0 ? (partValue - handIns - price + contract.Reward) / partValue * 100 : null;
+            var resale = valid && pickup is not null ? exit * (1 - tax) - handIns - price + contract.Reward - shipping : null;
+            var state = !valid ? "Unverified" : partValue is null || handIns is null || exit is null ? "Unpriced"
+                : pickup is null ? "Access unknown" : shipping is null ? "Freight needed" : tax is null ? "Tax unknown" : null;
+            var detail = $"Included · {Names(included)}"
+                + (requested.Count > 0 ? $"\nHand-ins · {Names(requested)}" : "");
+            var groups = included.GroupBy(i => i.TypeId).ToList();
+            var first = groups[0];
+            var summary = $"{first.Sum(i => i.Quantity):N0}× {sde.TypeName(first.Key)}";
+            if (groups.Count > 1) summary += $" + {groups.Count - 1:N0}";
+            rows.Add(new(contract.ContractId, summary, pickup ?? "Unknown pickup", price,
+                valid ? partValue : null, discount, resale, contract.DateExpired, string.Join(" · ", flags), detail,
+                evidence.With(state), contract.Type == "auction", pickupFlag));
+
+            double? Basket(IEnumerable<ContractItem> basket, bool buy)
+            {
+                var total = 0d;
+                foreach (var group in basket.GroupBy(i => i.TypeId))
+                {
+                    if (group.Any(i => i.IsBlueprintCopy == true || i.Quantity <= 0)
+                        || ContractAppraiser.IsMutated(sde, group.Key) || !quotes.TryGetValue(group.Key, out var quote))
+                        return null;
+                    // Fitted rigs and specialized containers may not yield individually marketable parts.
+                    if (!buy && sde.Groups.GetValueOrDefault(sde.Types.GetValueOrDefault(group.Key)?.GroupId ?? 0)
+                            ?.Name is { } name && (name.StartsWith("Rig ", StringComparison.Ordinal) || name.Contains("Container")))
+                        return null;
+                    var quantity = group.Sum(i => i.Quantity);
+                    var value = buy ? TradingOpportunities.Buy(quote, quantity) : TradingOpportunities.Sell(quote, quantity);
+                    if (value is null) return null;
+                    total += value.Value;
+                }
+                return total;
+            }
+        }
+        var coverage = !scan.Complete ? $"Partial scan · {scan.Known:N0}/{scan.Listed:N0}"
+            : $"{scan.Known:N0}/{scan.Listed:N0} checked";
+        if (shortlisted.Count < candidates.Count) coverage += $" · {shortlisted.Count:N0}/{candidates.Count:N0} priced";
+        return (rows.OrderByDescending(r => r.Discount).ToList(), coverage);
+
+        static double Price(PublicContract c) => c.Type == "auction" ? c.Buyout ?? c.Price : c.Price;
+    }
+
     internal static async Task<(long System, string Name)?> StructureAsync(CharacterDataService me, Auth.StoredCharacter? who, long id, CancellationToken ct)
     {
         if (who is null) return null;
