@@ -286,7 +286,7 @@ public static class EconomyTools
                 var buys = g.Where(t => t.IsBuy).ToList();
                 var sells = g.Where(t => !t.IsBuy).ToList();
                 double Avg(List<Transaction> l) => l.Sum(t => t.Quantity) == 0 ? 0 : l.Sum(t => t.UnitPrice * t.Quantity) / l.Sum(t => t.Quantity);
-                var matched = Math.Min(buys.Sum(t => t.Quantity), sells.Sum(t => t.Quantity));
+                var realized = MatchSales(g);
                 var avgBuy = Avg(buys);
                 var avgSell = Avg(sells);
                 return new
@@ -296,8 +296,10 @@ public static class EconomyTools
                     sold = sells.Sum(t => t.Quantity),
                     avg_buy = buys.Count > 0 ? Math.Round(avgBuy, 2) : (double?)null,
                     avg_sell = sells.Count > 0 ? Math.Round(avgSell, 2) : (double?)null,
-                    margin_pct = buys.Count > 0 && sells.Count > 0 && avgBuy > 0 ? Math.Round((avgSell - avgBuy) / avgBuy * 100, 1) : (double?)null,
-                    realized_profit = buys.Count > 0 && sells.Count > 0 ? Math.Round(matched * (avgSell - avgBuy)) : (double?)null,
+                    period_price_spread_pct = buys.Count > 0 && sells.Count > 0 && avgBuy > 0 ? Math.Round((avgSell - avgBuy) / avgBuy * 100, 1) : (double?)null,
+                    matched_quantity = realized.Matched,
+                    unmatched_sale_quantity = realized.Unmatched,
+                    realized_profit = realized.Matched > 0 ? Math.Round(realized.Profit) : (double?)null,
                     isk_spent = Math.Round(buys.Sum(t => t.UnitPrice * t.Quantity)),
                     isk_earned = Math.Round(sells.Sum(t => t.UnitPrice * t.Quantity))
                 };
@@ -308,14 +310,44 @@ public static class EconomyTools
                 transactions = tx.Count,
                 total_spent = rows.Sum(r => r.isk_spent),
                 total_earned = rows.Sum(r => r.isk_earned),
-                realized_profit = rows.Sum(r => r.realized_profit ?? 0),
+                unmatched_sale_quantity = rows.Sum(r => r.unmatched_sale_quantity),
+                realized_profit = rows.Any(r => r.matched_quantity > 0) ? rows.Sum(r => r.realized_profit) : null,
                 items = rows.Take(40).ToList(),
-                note = "Realized profit = matched units × (avg sell − avg buy), before broker fees and sales tax. Items bought before the 30-day window show as sells without a buy price."
+                note = "Realized profit uses prior purchases in first-in, first-out order, before fees and tax."
             };
         });
 
-    private sealed class Transaction
+    internal static (long Matched, long Unmatched, double Profit) MatchSales(IEnumerable<Transaction> transactions)
     {
+        var lots = new LinkedList<(long Quantity, double Cost)>();
+        long matched = 0, unmatched = 0;
+        double profit = 0;
+        foreach (var transaction in transactions.OrderBy(t => t.Date).ThenBy(t => t.Id).ThenBy(t => t.IsBuy))
+        {
+            if (transaction.IsBuy)
+            {
+                lots.AddLast((transaction.Quantity, transaction.UnitPrice));
+                continue;
+            }
+            var remaining = transaction.Quantity;
+            while (remaining > 0 && lots.First is { } lot)
+            {
+                var (quantity, cost) = lot.Value;
+                var sold = Math.Min(quantity, remaining);
+                matched += sold;
+                remaining -= sold;
+                profit += sold * (transaction.UnitPrice - cost);
+                if (sold == quantity) lots.RemoveFirst();
+                else lot.Value = (quantity - sold, cost);
+            }
+            unmatched += remaining;
+        }
+        return (matched, unmatched, profit);
+    }
+
+    internal sealed class Transaction
+    {
+        [JsonPropertyName("transaction_id")] public long Id { get; set; }
         [JsonPropertyName("type_id")] public long TypeId { get; set; }
         [JsonPropertyName("quantity")] public long Quantity { get; set; }
         [JsonPropertyName("unit_price")] public double UnitPrice { get; set; }
