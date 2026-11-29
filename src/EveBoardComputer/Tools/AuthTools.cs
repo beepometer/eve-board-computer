@@ -5,10 +5,10 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>EVE SSO login management. Tokens stay on this PC, encrypted per Windows user.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), Description("Log an EVE character in through EVE SSO (read-only scopes). Opens the browser on this PC; the user picks the character and approves. Waits up to ~2 minutes; if the login is not finished by then, call eve_auth_status afterwards. Run once per character; the login is remembered.")]
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Log an EVE character in through EVE SSO (read-only scopes). Opens the browser on this PC; the user picks the character and approves. Waits up to ~2 minutes; if the login is not finished by then, call eve_auth_status afterwards. Run once per character; the login is remembered.")]
     public static Task<string> Login(EveSsoService sso, CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -56,7 +56,7 @@ public static class AuthTools
             });
         });
 
-    [McpServerTool(Name = "eve_auth_logout"), Description("Forget a character's EVE login on this PC (deletes its stored token). To revoke the app's access entirely, also remove it on the EVE third-party applications page.")]
+    [McpServerTool(Name = "eve_auth_logout"), ToolSafety(ToolSafety.Blocked), Description("Forget a character's EVE login on this PC (deletes its stored token). To revoke the app's access entirely, also remove it on the EVE third-party applications page.")]
     public static Task<string> Logout(
         EveSsoService sso,
         [Description("Character name or ID")] string character)

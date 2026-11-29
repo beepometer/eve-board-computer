@@ -14,7 +14,7 @@ namespace EveBoardComputer.Tools;
 /// (SDE) and kill activity: skill plans with Alpha/Omega timing, which
 /// agents the character can use nearby, and how dangerous a route is.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class StrategyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

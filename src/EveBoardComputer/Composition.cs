@@ -1,0 +1,195 @@
+using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer;
+
+/// <summary>
+/// The app's container, one piece per role, so each mode composes only what it needs:
+/// <list type="bullet">
+/// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <see cref="AddTray"/></item>
+/// <item>--computer: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
+/// <item>MCP (Claude's process): <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
+/// </list>
+/// </summary>
+public static class Composition
+{
+    /// <summary>Data, ESI, SSO, static data, community services: what every mode's tools and engine use.</summary>
+    public static IHostApplicationBuilder AddEveCore(this IHostApplicationBuilder builder)
+    {
+        var services = builder.Services;
+        var config = builder.Configuration;
+
+        // Overridable via appsettings.json or ESI__* environment variables
+        var esiOptions = config.GetSection("ESI").Get<EsiClientOptions>() ?? new EsiClientOptions();
+        services.AddSingleton(esiOptions);
+        services
+            .AddHttpClient(nameof(EsiClient), http => http.Timeout = TimeSpan.FromSeconds(esiOptions.TimeoutSeconds))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                // EsiClient is a singleton: rotate pooled connections so DNS changes are picked up
+                PooledConnectionLifetime = TimeSpan.FromMinutes(15)
+            });
+
+        // One shared EsiClient so the response cache and ESI error-limit state see all traffic
+        services.AddSingleton(sp => new EsiClient(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EsiClient)),
+            sp.GetRequiredService<EsiClientOptions>(),
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EsiClient>()));
+
+        services.AddSingleton<UniverseService>();
+        services.AddSingleton<MarketService>();
+        services.AddSingleton<SearchService>();
+        services.AddSingleton<CharacterService>();
+        services.AddSingleton<GameplayService>();
+        services.AddSingleton<InfrastructureService>();
+        services.AddSingleton<ContractService>();
+
+        // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
+        services.AddSingleton(config.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions());
+        services.AddSingleton<EveLogService>();
+
+        // EVE SSO (PKCE, no client secret). EveSso__ClientId enables the character tools.
+        services.AddSingleton(config.GetSection("EveSso").Get<SsoOptions>() ?? new SsoOptions());
+        services.AddSingleton<TokenStore>();
+        services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
+        services.AddSingleton(sp => new EveSsoService(
+            sp.GetRequiredService<SsoOptions>(),
+            sp.GetRequiredService<TokenStore>(),
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveSsoService)),
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
+        services.AddSingleton<CharacterDataService>();
+
+        // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
+        services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
+        services.AddSingleton<SdeService>();
+        services.AddSingleton<SdeTables>();
+        services.AddSingleton<Dogma.DogmaService>();
+        services.AddThirdPartyHttpClient<Setup.DataSetup>(esiOptions.UserAgent, TimeSpan.FromMinutes(15));
+        services.AddSingleton<Setup.DataSetup>();
+
+        // zKillboard (recent kills for route danger)
+        services.AddThirdPartyHttpClient<ZkillClient>(esiOptions.UserAgent, TimeSpan.FromSeconds(20))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
+            });
+        services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
+
+        // Other community/third-party services (Fuzzwork, wiki, EVE-Scout, ...): own timeout, per-host pacing
+        services.AddHttpClient(ThirdPartyHttp.Name, http => ThirdPartyHttp.Configure(http, esiOptions.UserAgent))
+            .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler)
+            .AddHttpMessageHandler(() => new ThirdPartyPacing());
+
+        // Board computer settings and history: read by the engine and by Claude's history tools alike
+        var computerOptions = config.GetSection("Computer").Get<ComputerOptions>() ?? new ComputerOptions();
+        services.AddSingleton(computerOptions);
+        services.AddSingleton<HistoryStore>();
+
+        // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
+        services.AddSingleton<MissionService>();
+
+        // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)
+        services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
+        return builder;
+    }
+
+    /// <summary>
+    /// A named HTTP client for one service class (named after <typeparamref name="T"/>): its own
+    /// timeout and the app's User-Agent, as community services ask.
+    /// </summary>
+    public static IHttpClientBuilder AddThirdPartyHttpClient<T>(this IServiceCollection services, string userAgent, TimeSpan timeout)
+        => services.AddHttpClient(typeof(T).Name, http =>
+        {
+            http.Timeout = timeout;
+            http.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        });
+
+    /// <summary>
+    /// The board computer engine: background intel with voice, the engine channel Claude's process
+    /// talks to, and the optional modules. Only the tray or --computer hosts it (one active per
+    /// Windows session, named mutex). Requires <see cref="AddEveCore"/>.
+    /// </summary>
+    /// <param name="host">"tray" or "computer", reported over the engine channel.</param>
+    /// <param name="exitIfPassive">Started on demand by Claude's process: exit when another engine host is active.</param>
+    public static IHostApplicationBuilder AddBoardComputerEngine(this IHostApplicationBuilder builder, string host, bool exitIfPassive)
+    {
+        var services = builder.Services;
+        services.PostConfigureComputerOptions(o =>
+        {
+            o.Host = host;
+            o.ExitIfPassive = exitIfPassive;
+        });
+        services.AddSingleton<BoardComputer>();
+        services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
+        services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>()));
+        services.AddHostedService<EngineChannelServer>();
+        return builder;
+    }
+
+    /// <summary>
+    /// The web control center (phone dashboard). Only next to the engine (<see cref="AddBoardComputerEngine"/>),
+    /// never in Claude's MCP instance.
+    /// </summary>
+    public static IHostApplicationBuilder AddWebUi(this IHostApplicationBuilder builder)
+    {
+        builder.Services.AddSingleton<WebUi.WebUiServer>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<WebUi.WebUiServer>());
+        return builder;
+    }
+
+    /// <summary>The tray: logs to app.log in the data folder as well (the window runs from <see cref="Tray.TrayApp.Run"/>).</summary>
+    public static IHostApplicationBuilder AddTray(this IHostApplicationBuilder builder)
+    {
+        builder.Logging.AddProvider(new Tray.FileLoggerProvider(Path.Combine(
+            builder.Configuration["DataPath"] is { Length: > 0 } dp ? dp : DataPaths.Root, "app.log")));
+        return builder;
+    }
+
+    /// <summary>The MCP server over stdio: tools (with their safety from <see cref="ToolSafetyAttribute"/>), prompts and resources.</summary>
+    public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)
+    {
+        builder.Services
+            .AddMcpServer()
+            .WithStdioServerTransport()
+            .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
+            .WithToolsFromAssembly()
+            .WithPromptsFromAssembly()
+            .WithResourcesFromAssembly();
+
+        // Tool hints (read-only, destructive) come from [ToolSafety], the same source as the web page's rules
+        var services = builder.Services;
+        for (var i = 0; i < services.Count; i++)
+            if (services[i] is { ServiceType: var type, ImplementationFactory: { } create } d && type == typeof(ModelContextProtocol.Server.McpServerTool))
+                services[i] = new ServiceDescriptor(type, sp => ToolSafetyAttribute.Annotate((ModelContextProtocol.Server.McpServerTool)create(sp)), d.Lifetime);
+        return builder;
+    }
+
+    /// <summary>
+    /// Claude's process never takes the engine role: it asks the tray over the engine channel
+    /// (starting --computer when nothing answers).
+    /// </summary>
+    public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)
+    {
+        builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
+            EngineChannel.PipeName, RemoteBoardComputer.StartEngineProcess,
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<RemoteBoardComputer>()));
+        return builder;
+    }
+
+    /// <summary>Adjust the one <see cref="ComputerOptions"/> instance <see cref="AddEveCore"/> registered.</summary>
+    private static void PostConfigureComputerOptions(this IServiceCollection services, Action<ComputerOptions> change)
+    {
+        var registered = services.LastOrDefault(d => d.ServiceType == typeof(ComputerOptions))?.ImplementationInstance as ComputerOptions
+                         ?? throw new InvalidOperationException("AddEveCore must come before AddBoardComputerEngine.");
+        change(registered);
+    }
+}

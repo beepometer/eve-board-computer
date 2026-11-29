@@ -16,7 +16,7 @@ namespace EveBoardComputer.Tools;
 /// current ship, both ways: time to kill each other with the other's damage mix, tackle, neuts,
 /// speed. Paper numbers: range, tracking, heat and piloting decide the rest.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class DuelTools
 {
     public sealed record Side(double Dps, double Ehp, double RepairEhp, double Speed, double[] DamageMix);

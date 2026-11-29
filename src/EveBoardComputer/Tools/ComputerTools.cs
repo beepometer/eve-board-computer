@@ -7,10 +7,10 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Control and read the board computer (live intel engine with voice).</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute'.")]
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute'.")]
     public static Task<string> Computer(
         IBoardComputerView computer,
         [Description("status | alerts | configure | say | test | voices | mute | unmute")] string action = "status",

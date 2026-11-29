@@ -1,10 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
@@ -158,188 +155,18 @@ public sealed class WebUiServer : BackgroundService
 
     // ---- HTTP ----
 
-    private const string Cookie = "evebc";
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = null };
+    private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
 
-    /// <summary>A live device session, from the cookie or an "Authorization: Bearer" header.</summary>
-    internal static bool Authorized(HttpContext http, Func<string?, bool> valid)
-    {
-        var given = http.Request.Cookies.TryGetValue(Cookie, out var c) ? c
-            : http.Request.Headers.Authorization.ToString() is { } h && h.StartsWith("Bearer ") ? h[7..] : null;
-        return valid(given);
-    }
-
-    /// <summary>
-    /// Requests must be addressed to this server by a name it serves (no DNS rebinding), and
-    /// changes must come from its own page: JSON bodies (a cross-site form or no-cors fetch cannot
-    /// send that without a CORS preflight, which is never granted) and no foreign Origin.
-    /// </summary>
-    internal static string? Reject(HttpContext http, IEnumerable<string> hosts)
-    {
-        var host = http.Request.Host.Host;
-        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase))
-            return "unknown host";
-        if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)) return null;
-        var origin = http.Request.Headers.Origin.ToString();
-        if (origin.Length > 0 && !origin.Equals($"{http.Request.Scheme}://{http.Request.Host}", StringComparison.OrdinalIgnoreCase))
-            return "foreign origin";
-        var site = http.Request.Headers["Sec-Fetch-Site"].ToString();
-        if (site.Length > 0 && site is not ("same-origin" or "none"))
-            return "cross-site request";
-        if (!(http.Request.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
-            return "JSON required";
-        return null;
-    }
-
+    /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app)
     {
         // Security headers; everything under /api needs the token
-        app.Use(async (http, next) =>
-        {
-            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-            http.Response.Headers["X-Frame-Options"] = "DENY";
-            http.Response.Headers["Referrer-Policy"] = "no-referrer";
-            http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://images.evetech.net; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
-            var hosts = new[] { "localhost", "127.0.0.1" }.Concat(Addresses(_computer.Config.WebUiPort).Select(a => new Uri(a.Url).Host));
-            if (Reject(http, hosts) is { } why)
-            {
-                http.Response.StatusCode = 403;
-                await http.Response.WriteAsync(why);
-                return;
-            }
-            if (http.Request.Path.StartsWithSegments("/api") && !http.Request.Path.StartsWithSegments("/api/pair") && !Authorized(http, WebUiAccess.Valid))
-            {
-                http.Response.StatusCode = 401;
-                return;
-            }
-            try
-            {
-                await next();
-            }
-            catch (JsonException) when (!http.Response.HasStarted)
-            {
-                http.Response.StatusCode = 400; // a malformed body is the caller's mistake, not a server error
-                await http.Response.WriteAsync("malformed JSON");
-            }
-        });
-
-        app.MapPost("/api/pair", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var code = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
-            if (WebUiAccess.Pair(code, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent)) is not { } session)
-            {
-                await Task.Delay(1500); // slow guessing down
-                return Results.Unauthorized();
-            }
-            // The cookie holds this device's own session, never the pairing code
-            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(180), IsEssential = true });
-            _logger.LogInformation("Web control center: a device paired ({Device})", WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent));
-            return Results.Ok(new { ok = true });
-        });
-
-        app.MapGet("/api/status", () => Results.Json(new
-        {
-            summary = new { _computer.Summary.Active, _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, _computer.Summary.KillsSeen, _computer.Summary.Setup },
-            muted = !_computer.Config.Voice,
-            status = _computer.Status()
-        }, Json));
-
-        app.MapGet("/api/alerts", (int? count) => Results.Json(_computer.Recent(Math.Clamp(count ?? 100, 1, 500)), Json));
-
-        app.MapGet("/api/config", () => Results.Json(ConfigForPage(), Json));
-        app.MapPost("/api/config", async (HttpContext http) =>
-        {
-            var patch = await JsonSerializer.DeserializeAsync<JsonObject>(http.Request.Body) ?? [];
-            ApplyConfig(patch);
-            return Results.Json(ConfigForPage(), Json);
-        });
-
-        app.MapPost("/api/say", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            if (body.TryGetProperty("text", out var t) && t.GetString() is { Length: > 0 } text)
-                _computer.Say(text.Length > 300 ? text[..300] : text);
-            return Results.Ok();
-        });
-        app.MapPost("/api/mute", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var on = body.TryGetProperty("muted", out var m) && m.GetBoolean();
-            _computer.Configure(c => c.Voice = !on);
-            return Results.Ok(new { muted = on });
-        });
-
-        // The fight (flight assistant): live state, and the pilot pinning HP or the repairer
-        app.MapGet("/api/fight", () => Results.Json(_computer.FightSnapshot(), Json));
-        app.MapPost("/api/fight/anchor", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var layer = body.TryGetProperty("layer", out var l) ? l.GetString() : null;
-            if (!body.TryGetProperty("pct", out var p) || p.ValueKind != JsonValueKind.Number || layer is not ("shield" or "armor" or "hull"))
-                return Results.BadRequest(new { error = "layer (shield/armor/hull) and pct (0-100) are required" });
-            var f = Math.Clamp(p.GetDouble(), 0, 100) / 100;
-            _computer.FightAnchor(layer == "shield" ? f : null, layer == "armor" ? f : null, layer == "hull" ? f : null, $"pilot set {layer} {p.GetDouble():0} (phone)");
-            return Results.Json(_computer.FightSnapshot(), Json);
-        });
-        app.MapPost("/api/fight/repairer", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            _computer.FightRepairer(body.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True);
-            return Results.Json(_computer.FightSnapshot(), Json);
-        });
-
-        app.MapPost("/api/mission", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            string? S(string k) => body.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-            if (S("name") is not { Length: > 0 } name)
-            {
-                _computer.FightMission("", null);
-                return Results.Json(new { cleared = true }, Json);
-            }
-            var level = body.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.Number ? lv.GetInt32() : 0;
-            try
-            {
-                var sp = _services;
-                var plan = await Tools.MissionTools.FetchAsync(sp.GetRequiredService<IHttpClientFactory>(), name, level, S("faction"), http.RequestAborted);
-                var analysis = await Tools.MissionTools.AnalyzeAsync(plan, sp.GetRequiredService<Dogma.DogmaService>(), sp.GetRequiredService<Sde.SdeService>(),
-                    sp.GetRequiredService<Services.CharacterDataService>(), null, http.RequestAborted);
-                _computer.FightMission(plan.Title, plan.Waves.Select(w => new FightState.MissionWave(w.Title,
-                    w.Rows.FirstOrDefault(r => r.Trigger is not null) is { } trig ? string.Join("|", Tools.MissionTools.Variants(trig.Name)) : null,
-                    string.Join(", ", w.Rows.Select(r => $"{r.Count} {r.Name}")))).ToList());
-                return Results.Text(JsonSerializer.Serialize(analysis, Tools.ToolRunner.OutputOptions), "application/json");
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
-            {
-                return Results.BadRequest(new { error = ex.Message });
-            }
-        });
-
-        app.MapGet("/api/threats", () => Results.Json(_computer.ThreatSnapshot(), Json));
-
-        app.MapGet("/api/tools", () => Results.Json(_tools!.Tools.Values.Select(t => new { t.Name, t.Description, t.Action, t.Params }), Json));
-        app.MapPost("/api/tool/{name}", async (string name, HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var args = body.TryGetProperty("args", out var a) ? a : default;
-            var confirmed = body.TryGetProperty("confirm", out var cf) && cf.ValueKind == JsonValueKind.True;
-            if (!await _toolGate.WaitAsync(TimeSpan.FromSeconds(30), http.RequestAborted))
-                return Results.Json(new { error = "busy: other tool calls are still running" }, statusCode: 429);
-            try
-            {
-                var text = await _tools!.InvokeAsync(name, args, confirmed, http.RequestAborted);
-                return Results.Text(text, text.StartsWith('{') || text.StartsWith('[') ? "application/json" : "text/plain");
-            }
-            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException)
-            {
-                return Results.BadRequest(new { error = ex.Message });
-            }
-            finally
-            {
-                _toolGate.Release();
-            }
-        });
+        app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(_computer.Config.WebUiPort).Select(a => new Uri(a.Url).Host)));
+        app.MapPairingEndpoints(_logger);
+        app.MapConfigEndpoints(_computer, () => Problem);
+        app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
+        app.MapFightEndpoints(_computer);
+        app.MapToolEndpoints(_tools!, _toolGate);
 
         // Live: alerts as they happen, status every 10 s (Server-Sent Events)
         app.MapGet("/api/events", async (HttpContext http) =>
@@ -404,42 +231,5 @@ public sealed class WebUiServer : BackgroundService
             };
             return Results.Stream(stream, type);
         });
-    }
-
-    // ---- settings ----
-
-    private JsonObject ConfigForPage()
-    {
-        var all = JsonSerializer.SerializeToNode(_computer.Config, Json)!.AsObject();
-        var node = new JsonObject();
-        foreach (var key in WebEditable)
-            node[key] = all[key]?.DeepClone();
-        node["_web"] = new JsonObject
-        {
-            ["push"] = string.IsNullOrEmpty(_computer.Config.PushUrl) ? "not set" : "set (change it in the board computer window)",
-            ["hue"] = string.IsNullOrEmpty(_computer.Config.HueKey) ? "not paired" : "paired",
-            ["addresses"] = new JsonArray(Addresses(_computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
-            ["voices"] = JsonSerializer.SerializeToNode(BoardComputer.WindowsVoiceNames()),
-            ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
-            ["events"] = new JsonArray(EventRule.Kinds.Select(k => (JsonNode)new JsonObject
-            {
-                ["kind"] = k.Kind, ["label"] = k.Label, ["mode"] = EventRule.ModeOf(_computer.Config.Events.GetValueOrDefault(k.Kind))
-            }).ToArray()),
-            ["problem"] = Problem
-        };
-        return node;
-    }
-
-    /// <summary>Apply the page's changes (property names as in computer.json); keys the page may not change are ignored.</summary>
-    internal void ApplyConfig(JsonObject patch) => _computer.Settings.Apply(patch, SettingsScope.Web, strict: false);
-
-    /// <summary>What the web page may change (see <see cref="SettingsStore.WebKeys"/>).</summary>
-    internal static readonly string[] WebEditable = SettingsStore.WebKeys.Where(k => !k.StartsWith('_')).ToArray();
-
-    /// <summary>The page's rules on a plain settings object (the same path as <see cref="ApplyConfig"/>, without saving).</summary>
-    internal static void ApplyTo(ComputerConfig c, JsonObject patch)
-    {
-        SettingsStore.ApplyPatch(c, patch, SettingsScope.Web);
-        SettingsStore.Normalize(c);
     }
 }

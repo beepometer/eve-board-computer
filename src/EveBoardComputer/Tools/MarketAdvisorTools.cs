@@ -11,7 +11,7 @@ namespace EveBoardComputer.Tools;
 /// inventory copy-paste, EFT fits), hub-to-hub comparison, fit checks
 /// (price + can-I-fly + training), and LP store ISK/LP ranking.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class MarketAdvisorTools
 {
     internal sealed record Hub(string Key, string Name, long RegionId, long StationId);

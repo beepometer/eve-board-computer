@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Long-term trends from the board computer's history store.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class HistoryTools
 {
     [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet + assets) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. Takes a fresh snapshot first if the last is over an hour old. History grows while the board computer runs.")]

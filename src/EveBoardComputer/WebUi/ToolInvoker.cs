@@ -1,23 +1,19 @@
 using System.ComponentModel;
 using System.Reflection;
 using System.Text.Json;
-using ModelContextProtocol.Server;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// Runs the MCP tools in-process for the web control center: services come from the app's
-/// container, the rest from the request's JSON. Tools that send things in the pilot's name are
-/// not offered; in-game actions need an explicit confirmation from the page.
+/// container, the rest from the request's JSON. What may run comes from each tool's
+/// <see cref="ToolSafetyAttribute"/> (the same source as the MCP hints): <see cref="ToolSafety.Blocked"/>
+/// tools (and unmarked ones) are not offered; <see cref="ToolSafety.InGameAction"/> needs an explicit
+/// confirmation from the page.
 /// </summary>
 public sealed class ToolInvoker
 {
-    /// <summary>Never from the web page: mail, contacts, fleet invites, login, settings (they have their own pages).</summary>
-    public static readonly HashSet<string> Blocked = ["eve_send_mail", "eve_set_contact", "eve_fleet", "eve_auth_login", "eve_auth_logout", "eve_sde_update", "eve_computer"];
-
-    /// <summary>Change something in game: allowed after the pilot confirms on the page.</summary>
-    public static readonly HashSet<string> Actions = ["eve_set_destination", "eve_open_window", "eve_save_fitting", "eve_calendar"];
-
     public sealed record Param(string Name, string Type, bool Required, object? Default, string? Description);
     public sealed record Tool(string Name, string Description, bool Action, List<Param> Params, MethodInfo Method);
 
@@ -35,27 +31,27 @@ public sealed class ToolInvoker
     internal static List<Tool> Discover(Func<Type, bool> isService)
     {
         var tools = new List<Tool>();
-        foreach (var type in typeof(ToolInvoker).Assembly.GetTypes().Where(t => t.GetCustomAttribute<McpServerToolTypeAttribute>() is not null))
-            foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+        foreach (var (name, m) in ToolSafetyAttribute.ToolMethods)
+        {
+            var safety = ToolSafetyAttribute.Of(m);
+            if (safety == ToolSafety.Blocked || !m.IsStatic || !m.IsPublic) continue;
+            if (m.ReturnType != typeof(Task<string>)) continue;
+            var ps = new List<Param>();
+            var usable = true;
+            foreach (var p in m.GetParameters())
             {
-                if (m.GetCustomAttribute<McpServerToolAttribute>()?.Name is not { } name || Blocked.Contains(name)) continue;
-                if (m.ReturnType != typeof(Task<string>)) continue;
-                var ps = new List<Param>();
-                var usable = true;
-                foreach (var p in m.GetParameters())
+                if (p.ParameterType == typeof(CancellationToken) || isService(p.ParameterType)) continue;
+                if (!IsSimple(p.ParameterType))
                 {
-                    if (p.ParameterType == typeof(CancellationToken) || isService(p.ParameterType)) continue;
-                    if (!IsSimple(p.ParameterType))
-                    {
-                        if (!p.HasDefaultValue) usable = false;
-                        continue;
-                    }
-                    ps.Add(new Param(p.Name!, TypeName(p.ParameterType), !p.HasDefaultValue, p.HasDefaultValue ? p.DefaultValue : null,
-                        p.GetCustomAttribute<DescriptionAttribute>()?.Description));
+                    if (!p.HasDefaultValue) usable = false;
+                    continue;
                 }
-                if (usable)
-                    tools.Add(new Tool(name, m.GetCustomAttribute<DescriptionAttribute>()?.Description ?? "", Actions.Contains(name), ps, m));
+                ps.Add(new Param(p.Name!, TypeName(p.ParameterType), !p.HasDefaultValue, p.HasDefaultValue ? p.DefaultValue : null,
+                    p.GetCustomAttribute<DescriptionAttribute>()?.Description));
             }
+            if (usable)
+                tools.Add(new Tool(name, m.GetCustomAttribute<DescriptionAttribute>()?.Description ?? "", safety == ToolSafety.InGameAction, ps, m));
+        }
         return tools.OrderBy(t => t.Name).ToList();
     }
 

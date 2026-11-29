@@ -1,76 +1,106 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Modules;
 
+// The module API (IOptionalModule, IModuleHost, readings) lives in EveBoardComputer.Modules.Abstractions:
+// modules compile against that small versioned assembly only, never against the app.
+
 /// <summary>
-/// An optional module: a separate assembly the pilot builds and drops into the data folder's
-/// "modules" directory. Releases ship none. The interface only lets a module talk and report,
-/// but it runs inside the app with the user's rights, so only modules the pilot approved in the
-/// tray (by the file's SHA-256) are loaded; a changed file needs approving again.
+/// One module's own collectible load context. It shares only the abstractions assembly (so the
+/// module's IOptionalModule is the app's) and .NET's own libraries with the app; anything else comes
+/// from the module's folder, whose DLLs the pilot approved together (<see cref="ModuleLoader.Scan()"/>).
+/// The app's own assembly and its private dependencies are never handed to a module.
 /// </summary>
-public interface IOptionalModule
+public sealed class ModuleLoadContext(string name, string folder) : AssemblyLoadContext("module:" + name, isCollectible: true)
 {
-    /// <summary>Short name shown in the tray, e.g. "HUD reader".</summary>
-    string Name { get; }
+    /// <summary>The one app assembly modules share.</summary>
+    public static readonly string SharedAssembly = typeof(IOptionalModule).Assembly.GetName().Name!;
 
-    /// <summary>One line on what it does.</summary>
-    string Description { get; }
+    public string Folder { get; } = folder;
 
-    /// <summary>True when it does something outside the project's clean methods (e.g. reads the screen).</summary>
-    bool GreyArea { get; }
+    /// <summary>Libraries a module gets from the app's context: .NET itself (not the app or its packages).</summary>
+    internal static bool IsFramework(string assembly)
+        => assembly is "mscorlib" or "netstandard" or "WindowsBase" or "Accessibility" or "Microsoft.CSharp"
+           || assembly.StartsWith("System", StringComparison.Ordinal)
+           || assembly.StartsWith("Microsoft.Win32.", StringComparison.Ordinal)
+           || assembly.StartsWith("Microsoft.VisualBasic", StringComparison.Ordinal);
 
-    /// <summary>Runs until <paramref name="stop"/> is cancelled.</summary>
-    Task RunAsync(IModuleHost host, CancellationToken stop);
+    protected override Assembly? Load(AssemblyName assemblyName)
+    {
+        var name = assemblyName.Name ?? "";
+        if (name == SharedAssembly) return null; // the app's copy: one IOptionalModule type for all
+        var local = Path.Combine(Folder, name + ".dll");
+        if (File.Exists(local)) return LoadFromAssemblyPath(local);
+        if (IsFramework(name)) return null;
+        throw new FileLoadException($"{name} is not available to modules: reference only {SharedAssembly} and ship other libraries in the module's folder.");
+    }
+
+    protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+    {
+        var local = Path.Combine(Folder, unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? unmanagedDllName : unmanagedDllName + ".dll");
+        return File.Exists(local) ? LoadUnmanagedDllFromPath(local) : IntPtr.Zero;
+    }
 }
 
-/// <summary>What a module may do: talk to the pilot and report readings.</summary>
-public interface IModuleHost
-{
-    ILogger Logger { get; }
-
-    /// <summary>The module's own folder for settings and calibration files.</summary>
-    string Folder { get; }
-
-    /// <summary>Raise an alert (0 info, 1 notable, 2 urgent).</summary>
-    void Announce(int priority, string text, string? speech = null);
-
-    /// <summary>A measured ship state (fractions 0..1; null when not read).</summary>
-    void Report(ShipStateReading reading);
-}
-
-/// <param name="Source">Which module measured it (shown wherever the value is used).</param>
-public sealed record ShipStateReading(DateTime Time, double? Shield, double? Armor, double? Hull, double? Capacitor, string Source);
-
-/// <summary>Finds and runs optional modules. Nothing loads unless the pilot switched it on.</summary>
+/// <summary>Finds and runs optional modules. Nothing loads unless the pilot switched it on; only the engine host loads them.</summary>
 public static class ModuleLoader
 {
     public static string Folder => Path.Combine(DataPaths.Root, "modules");
 
-    public sealed record Loaded(IOptionalModule Module, string Path);
+    /// <summary>A running module and the load context it lives in (shared by the modules of one DLL).</summary>
+    public sealed record Loaded(IOptionalModule Module, string Path, ModuleLoadContext Context);
 
-    /// <summary>A module DLL in the folder: its name, path and SHA-256 (hex).</summary>
+    /// <summary>A module DLL in the folder: its name, path and SHA-256 (hex; over all its folder's DLLs when it ships more than one).</summary>
     public sealed record Found(string Name, string Path, string Sha256);
 
+    /// <summary>A module that was approved but could not be loaded, and why.</summary>
+    public sealed record Failed(Found Module, string Reason);
+
+    public sealed record Result(List<Loaded> Loaded, List<Found> NotApproved, List<Failed> Failed);
+
     /// <summary>Every module DLL in the folder (modules\&lt;Name&gt;\&lt;Name&gt;.dll), approved or not.</summary>
-    public static List<Found> Scan()
+    public static List<Found> Scan() => Scan(Folder);
+
+    public static List<Found> Scan(string folder)
     {
         var found = new List<Found>();
-        if (!Directory.Exists(Folder)) return found;
-        foreach (var dir in Directory.GetDirectories(Folder))
+        if (!Directory.Exists(folder)) return found;
+        foreach (var dir in Directory.GetDirectories(folder))
         {
-            var name = System.IO.Path.GetFileName(dir);
-            var dll = System.IO.Path.Combine(dir, name + ".dll");
+            var name = Path.GetFileName(dir);
+            var dll = Path.Combine(dir, name + ".dll");
             if (!File.Exists(dll)) continue;
             try
             {
-                using var f = File.OpenRead(dll);
-                found.Add(new Found(name, dll, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f))));
+                found.Add(new Found(name, dll, Hash(dir, dll)));
             }
             catch (IOException) { }
         }
         return found;
+    }
+
+    /// <summary>
+    /// What the pilot approves: the module DLL's SHA-256, or, when its folder holds more DLLs (its
+    /// own dependencies, loaded into its context), one SHA-256 over every DLL's name and hash, so a
+    /// changed dependency needs approving again too.
+    /// </summary>
+    internal static string Hash(string dir, string dll)
+    {
+        static string FileHash(string path)
+        {
+            using var f = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(f));
+        }
+        var dlls = Directory.GetFiles(dir, "*.dll").Order(StringComparer.OrdinalIgnoreCase).ToList();
+        if (dlls.Count <= 1) return FileHash(dll);
+        var all = new StringBuilder();
+        foreach (var d in dlls)
+            all.Append(Path.GetFileName(d).ToLowerInvariant()).Append('\n').Append(FileHash(d)).Append('\n');
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
     }
 
     /// <summary>Module types in an assembly (public, concrete, with a parameterless constructor).</summary>
@@ -80,29 +110,62 @@ public static class ModuleLoader
             .Select(t => (IOptionalModule)Activator.CreateInstance(t)!)
             .ToList();
 
-    /// <summary>Load the approved modules (name → SHA-256); anything else in the folder is skipped and reported.</summary>
-    public static (List<Loaded> Loaded, List<Found> NotApproved) LoadAll(ILogger logger, IReadOnlyDictionary<string, string> approved)
+    /// <summary>Why an assembly cannot run as a module on this app (null when it can): API version, references.</summary>
+    internal static string? Incompatible(Assembly assembly)
+    {
+        var refs = assembly.GetReferencedAssemblies();
+        var app = typeof(ModuleLoader).Assembly.GetName().Name;
+        if (refs.Any(r => r.Name == app))
+            return $"it references the app itself; build it against {ModuleLoadContext.SharedAssembly} only (see optional/README.md)";
+        if (refs.FirstOrDefault(r => r.Name == ModuleLoadContext.SharedAssembly)?.Version is not { } built)
+            return $"it does not reference {ModuleLoadContext.SharedAssembly}";
+        if (!ModuleApi.Supports(built))
+            return $"it was built for module API {built.Major}.{built.Minor}; this app has {ModuleApi.Version}";
+        return null;
+    }
+
+    /// <summary>Load the approved modules from the data folder (name → SHA-256); anything else there is skipped and reported.</summary>
+    public static Result LoadAll(ILogger logger, IReadOnlyDictionary<string, string> approved) => LoadAll(logger, approved, Folder);
+
+    public static Result LoadAll(ILogger logger, IReadOnlyDictionary<string, string> approved, string folder)
     {
         var loaded = new List<Loaded>();
         var skipped = new List<Found>();
-        foreach (var f in Scan())
+        var failed = new List<Failed>();
+        foreach (var f in Scan(folder))
         {
             if (!approved.TryGetValue(f.Name, out var hash) || !hash.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 skipped.Add(f);
                 continue;
             }
+            var context = new ModuleLoadContext(f.Name, Path.GetDirectoryName(f.Path)!);
             try
             {
-                var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(f.Path);
-                loaded.AddRange(FindIn(assembly).Select(m => new Loaded(m, f.Path)));
+                var assembly = context.LoadFromAssemblyPath(f.Path);
+                if (Incompatible(assembly) is { } why)
+                {
+                    failed.Add(new Failed(f, why));
+                    context.Unload();
+                    continue;
+                }
+                var modules = FindIn(assembly).Select(m => new Loaded(m, f.Path, context)).ToList();
+                if (modules.Count == 0)
+                {
+                    failed.Add(new Failed(f, "it contains no public IOptionalModule class with a parameterless constructor"));
+                    context.Unload();
+                    continue;
+                }
+                loaded.AddRange(modules);
             }
             catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or FileNotFoundException or ReflectionTypeLoadException
                                        or TypeLoadException or MissingMethodException or TargetInvocationException)
             {
                 logger.LogWarning(ex, "Optional module {Path} could not be loaded", f.Path);
+                failed.Add(new Failed(f, ex.Message));
+                context.Unload();
             }
         }
-        return (loaded, skipped);
+        return new Result(loaded, skipped, failed);
     }
 }

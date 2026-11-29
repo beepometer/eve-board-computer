@@ -8,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Outside knowledge: CCP news and patch notes, SDE changes per build, and the EVE University wiki.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class KnowledgeTools
 {
     [McpServerTool(Name = "eve_news"), Description("Latest official EVE Online news and patch notes from CCP's RSS feed: title, date, link and a short summary. Use to check what changed in the game recently.")]

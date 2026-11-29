@@ -13,7 +13,7 @@ namespace EveBoardComputer.Tools;
 /// ship masteries, mission intel from the SDE, killmail review,
 /// notification digest, and SDE updates.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AdvisorTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
@@ -547,7 +547,7 @@ public static class AdvisorTools
 
     // ---- SDE update ----
 
-    [McpServerTool(Name = "eve_sde_update"), Description("Check CCP's static data export (SDE) for a newer build and download it if there is one (~100 MB), then rebuild the local cache. Run after big EVE patches.")]
+    [McpServerTool(Name = "eve_sde_update"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Check CCP's static data export (SDE) for a newer build and download it if there is one (~100 MB), then rebuild the local cache. Run after big EVE patches.")]
     public static Task<string> SdeUpdate(
         SdeService sdeService,
         Dogma.DogmaService dogma,
