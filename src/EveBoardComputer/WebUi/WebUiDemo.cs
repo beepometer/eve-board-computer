@@ -1,0 +1,240 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using EveBoardComputer.Computer;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.WebUi;
+
+/// <summary>
+/// <c>--render-web [folder]</c>: the README screenshots of the phone pages, made reproducibly without a
+/// live session. Serves the real page on a free localhost port with fixed sample answers (WebUi/Demo/demo.json
+/// and the demo alerts of <see cref="BoardComputer.UseDemoData"/>), photographs each page with headless
+/// Chrome (or Edge) at a phone width, and stops. No pairing, nothing but localhost, nothing personal; the
+/// browser gets a fresh throw-away profile per shot. Browser: EVEBC_BROWSER, else Chrome or Edge where installed.
+/// </summary>
+internal static class WebUiDemo
+{
+    /// <summary>
+    /// The phone screen in CSS pixels. Headless Chrome will not make a window this narrow (and its viewport
+    /// does not follow --window-size exactly), so the page runs in an iframe of exactly this size inside a
+    /// larger window (/demo-frame) and the picture is cut to it.
+    /// </summary>
+    internal const int Width = 400, Height = 860;
+
+    private const int WindowWidth = 640, WindowHeight = 1000;
+
+    /// <summary>How long the page's load event is held so its data is drawn before the picture.</summary>
+    internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
+
+    /// <param name="Hash">The page and its deep-link arguments (see app.js hashArgs).</param>
+    internal sealed record Shot(string Name, string Hash);
+
+    internal static readonly Shot[] Shots =
+    [
+        new("web-bridge", "dash"),
+        new("web-fight", "fight"),
+        new("web-mission", "fight?mission=The%20Blockade&level=4"),
+        new("web-intel", "intel"),
+        new("web-contracts", "contracts?want="),
+    ];
+
+    internal static JsonNode LoadDemo()
+    {
+        using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui-demo.json")
+                           ?? throw new InvalidOperationException("webui-demo.json is not embedded.");
+        return JsonNode.Parse(stream)!;
+    }
+
+    /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
+    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo)
+    {
+        IResult Demo(string key) => Results.Text(demo[key]!.ToJsonString(), "application/json");
+        var json = WebUiEndpoints.Json;
+
+        app.MapGet("/api/status", () =>
+        {
+            var s = computer.Summary;
+            return Results.Json(new { summary = new { s.Active, s.Character, s.Online, s.System, s.KillsSeen, s.Setup }, muted = false, status = demo["status"] }, json);
+        });
+        app.MapGet("/api/alerts", (int? count) => Results.Json(computer.Recent(Math.Clamp(count ?? 100, 1, 500)), json));
+        app.MapGet("/api/config", () => Demo("config"));
+        app.MapPost("/api/config", () => Demo("config"));
+        app.MapPost("/api/say", () => Results.Ok());
+        app.MapPost("/api/mute", () => Results.Ok(new { muted = false }));
+        app.MapGet("/api/fight", () => Demo("fight"));
+        app.MapPost("/api/fight/anchor", () => Demo("fight"));
+        app.MapPost("/api/fight/repairer", () => Demo("fight"));
+        app.MapGet("/api/threats", () => Demo("threats"));
+        app.MapPost("/api/mission", async (HttpContext http) =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
+            return body.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } ? Demo("mission") : Results.Json(new { cleared = true }, json);
+        });
+        app.MapGet("/api/tools", () => Results.Json(Array.Empty<object>(), json));
+        app.MapPost("/api/tool/{name}", (string name) => demo["tools"]?[name] is { } answer
+            ? Results.Text(answer.ToJsonString(), "application/json")
+            : Results.BadRequest(new { error = $"{name} is not part of the demo." }));
+        app.MapGet("/api/events", () => Results.StatusCode(204)); // no live stream (the shots use ?nolive)
+
+        // Headless Chrome takes its picture at the load event, before the page's own fetches have drawn
+        // anything: a hidden image that answers a moment late holds the load event until they have
+        app.MapGet("/", async () =>
+        {
+            await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
+            var html = await new StreamReader(stream).ReadToEndAsync();
+            html = html.Replace("</body>", "<img src=\"/demo-settle.png\" alt=\"\" hidden>\n</body>", StringComparison.Ordinal);
+            return Results.Content(html, "text/html; charset=utf-8");
+        });
+        app.MapGet("/demo-settle.png", async () =>
+        {
+            await Task.Delay(SettleDelay);
+            return Results.StatusCode(204);
+        });
+        // The page at exactly phone size, for the pictures (see Width)
+        app.MapGet("/demo-frame", (string? page) => Results.Content(
+            "<!doctype html><html><body style=\"margin:0;background:#000\">" +
+            $"<iframe src=\"/?nolive#{WebUtility.HtmlEncode(page ?? "dash")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            "</body></html>", "text/html; charset=utf-8"));
+        WebUiServer.MapPage(app);
+    }
+
+    private static WebApplication Start(IServiceProvider services)
+    {
+        var computer = services.GetRequiredService<BoardComputer>();
+        computer.UseDemoData();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
+        var app = builder.Build();
+        Map(app, computer, LoadDemo());
+        app.StartAsync().GetAwaiter().GetResult();
+        return app;
+    }
+
+    /// <summary><c>--serve-web [minutes]</c>: the demo page for a browser on this PC (working on the page); prints its address.</summary>
+    internal static int Serve(IServiceProvider services, int minutes)
+    {
+        var app = Start(services);
+        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive#dash");
+        Console.Out.Flush();
+        Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
+        app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        return 0;
+    }
+
+    /// <summary>Render every shot into <paramref name="dir"/>; 0 when all were written.</summary>
+    internal static int Render(IServiceProvider services, string dir)
+    {
+        if (FindBrowser() is not { } browser)
+        {
+            Console.Error.WriteLine("No Chrome or Edge found: set EVEBC_BROWSER to chrome.exe or msedge.exe.");
+            return 2;
+        }
+        Directory.CreateDirectory(dir);
+        var app = Start(services);
+        var failed = 0;
+        try
+        {
+            var origin = app.Urls.First().TrimEnd('/');
+            foreach (var shot in Shots)
+            {
+                var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
+                File.Delete(file);
+                Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}", file);
+                var ok = File.Exists(file) && CropToPhone(file);
+                if (!ok) failed++;
+                Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
+            }
+        }
+        finally
+        {
+            app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>Cut the window's picture down to the phone frame in its top-left corner.</summary>
+    private static bool CropToPhone(string file)
+    {
+        using var image = new System.Drawing.Bitmap(file);
+        if (image.Width < Width || image.Height < Height) return false;
+        using var phone = image.Clone(new System.Drawing.Rectangle(0, 0, Width, Height), image.PixelFormat);
+        image.Dispose();
+        phone.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+        return true;
+    }
+
+    private static void Capture(string browser, string url, string file)
+    {
+        var profile = Path.Combine(Path.GetTempPath(), "evebc-shot-" + Guid.NewGuid().ToString("N"));
+        var psi = new ProcessStartInfo(browser) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in new[]
+                 {
+                     "--headless=new", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
+                     "--disable-extensions", "--disable-sync", "--force-device-scale-factor=1", $"--user-data-dir={profile}",
+                     $"--window-size={WindowWidth},{WindowHeight}", "--virtual-time-budget=6000", $"--screenshot={file}", url
+                 })
+            psi.ArgumentList.Add(arg);
+        try
+        {
+            using var p = Process.Start(psi)!;
+            p.OutputDataReceived += (_, _) => { };
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            // chrome.exe hands over to a browser process of its own and returns at once: wait for the picture
+            var until = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < until && !Complete(file))
+                Thread.Sleep(250);
+            if (!p.WaitForExit(TimeSpan.FromSeconds(5)))
+                p.Kill(entireProcessTree: true);
+        }
+        finally
+        {
+            // The browser lets go of its profile a moment after the picture is written
+            for (var i = 0; i < 40 && Directory.Exists(profile); i++)
+            {
+                try { Directory.Delete(profile, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(250); }
+            }
+        }
+    }
+
+    /// <summary>The PNG is there, and nobody is writing it any more.</summary>
+    private static bool Complete(string file)
+    {
+        try
+        {
+            if (!File.Exists(file)) return false;
+            using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+            return f.Length > 0;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static string? FindBrowser()
+    {
+        if (Environment.GetEnvironmentVariable("EVEBC_BROWSER") is { Length: > 0 } set)
+            return File.Exists(set) ? set : null;
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        ];
+        return roots.Where(r => r.Length > 0)
+            .SelectMany(r => new[] { Path.Combine(r, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(r, "Microsoft", "Edge", "Application", "msedge.exe") })
+            .FirstOrDefault(File.Exists);
+    }
+}

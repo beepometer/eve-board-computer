@@ -24,6 +24,22 @@ public static class TrayApp
         var render = Array.IndexOf(args, "--render-ui");
         if (render >= 0)
             return RenderUi(host, render + 1 < args.Length ? args[render + 1] : Environment.CurrentDirectory);
+        var renderWeb = Array.IndexOf(args, "--render-web");
+        if (renderWeb >= 0)
+        {
+            // The phone pages with sample data, photographed by headless Chrome (docs/images)
+            var code = WebUi.WebUiDemo.Render(host.Services, renderWeb + 1 < args.Length ? args[renderWeb + 1] : Environment.CurrentDirectory);
+            host.Dispose();
+            return code;
+        }
+        var serveWeb = Array.IndexOf(args, "--serve-web");
+        if (serveWeb >= 0)
+        {
+            // The same sample page for a browser on this PC, for a while (default 10 minutes)
+            var code = WebUi.WebUiDemo.Serve(host.Services, serveWeb + 1 < args.Length && int.TryParse(args[serveWeb + 1], out var m) ? m : 10);
+            host.Dispose();
+            return code;
+        }
 
         using var single = new Mutex(true, @"Local\EveBoardComputerTray", out var first);
         using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\EveBoardComputerShow");

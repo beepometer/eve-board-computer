@@ -1,0 +1,175 @@
+{
+  "_about": "Sample answers for --render-web (README screenshots of the phone pages). Made up: no real pilots, nothing personal. Shapes follow the live endpoints.",
+  "status": {
+    "systems_watched": 96,
+    "radius": 5,
+    "killfeed": "on (1284 kills processed)",
+    "chat_intel": "Intel"
+  },
+  "config": {
+    "ContractWatch": "Confessor, Imperial Navy Heat Sink",
+    "ContractMinDiscount": 15,
+    "ContractJumps": 10
+  },
+  "fight": {
+    "active": true,
+    "verdict": "thinning",
+    "why": "Armor falls about 160 a second against 95 repaired; at this rate the armor is gone in about 45 s and your exit takes about 30 s. The two Pithi Arrogators hold the web and scram: kill them first or warp out while you can.",
+    "ship": "Myrmidon",
+    "incoming_dps": 412,
+    "outgoing_dps": 538,
+    "repairs_per_s": 95,
+    "time_to_hull_s": 46,
+    "exit_s": 31,
+    "hp": {
+      "shield": { "low": 0, "mid": 0, "high": 4 },
+      "armor": { "low": 38, "mid": 47, "high": 58 },
+      "hull": { "low": 100, "mid": 100, "high": 100 },
+      "source": "pilot set armor 60 (voice)",
+      "since_s": 14
+    },
+    "repairer": "on",
+    "tackle": [
+      { "Kind": "scram", "Source": "Pithi Arrogator" },
+      { "Kind": "web", "Source": "Pithi Arrogator" }
+    ],
+    "attackers": [
+      { "Name": "Pith Eliminator", "Ship": null, "Player": false, "Damage": 8260, "Hits": 41, "Misses": 3, "Ewar": null },
+      { "Name": "Pith Destructor", "Ship": null, "Player": false, "Damage": 5120, "Hits": 33, "Misses": 6, "Ewar": null },
+      { "Name": "Pithi Arrogator", "Ship": null, "Player": false, "Damage": 940, "Hits": 22, "Misses": 2, "Ewar": "scram, web" },
+      { "Name": "Pithi Arrogator", "Ship": null, "Player": false, "Damage": 810, "Hits": 19, "Misses": 4, "Ewar": "scram, web" }
+    ],
+    "hit_quality": { "weak_pct": 18, "miss_pct": 7 },
+    "kills": [
+      { "name": "Pithi Despoiler", "count": 4 },
+      { "name": "Pith Infiltrator", "count": 2 }
+    ],
+    "kill_order": [
+      { "name": "Pithi Arrogator", "reason": "warp scrambler and web: kill it to be able to leave" },
+      { "name": "Pith Eliminator", "reason": "most damage on you" },
+      { "name": "Pith Destructor", "reason": "next most damage" }
+    ],
+    "target": "Pithi Arrogator",
+    "mission": { "title": "The Blockade (Guristas)", "next_wave": "Second group (trigger: Pith Destructor)" },
+    "capacitor": { "pct": 61, "empty_in_s": 210, "neutralized_gj": 0 },
+    "log_delay_s": 1.2
+  },
+  "threats": {
+    "kills_tracked": 412,
+    "camps": [
+      {
+        "system": "Rancer", "gate": "the Miroitem gate", "jumps": 3, "probability": 0.86, "verdict": "avoid",
+        "kills": 7, "pods": 4, "pilots": 9, "smartbombs": false, "ships": ["Sabre", "Loki", "Cerberus"],
+        "minutes_ago": 6, "why": "7 kills on one gate in 40 minutes, the same attackers each time, interdictor present"
+      },
+      {
+        "system": "Tama", "gate": "the Nourvukaiken gate", "jumps": 2, "probability": 0.52, "verdict": "scout or wait",
+        "kills": 2, "pods": 1, "pilots": 4, "smartbombs": false, "ships": ["Hound", "Kikimora"],
+        "minutes_ago": 18, "why": "2 kills on one gate, stealth bomber"
+      }
+    ],
+    "gangs": [
+      {
+        "pilots": 12, "ships": ["Loki", "Hecate", "Huginn", "Sabre"], "last_system": "Hevrice", "jumps": 4,
+        "closing": true, "earliest_arrival_min": 3.5, "trail": ["Ladistier", "Aufay", "Hevrice"], "minutes_ago": 2
+      }
+    ]
+  },
+  "mission": {
+    "mission": "The Blockade (Guristas)",
+    "source": "https://wiki.eveuniversity.org/The_Blockade_(Guristas)_(Level_4)",
+    "blitz": "kill the last group's Pith Destructor; the acceleration gate opens without clearing the first pocket",
+    "ewar": ["ECM"],
+    "your_fit": { "ehp_vs_this_mission": 48600, "repairs_ehp_per_s": 142, "dps": 538 },
+    "enemy_damage_mix": { "em": 0, "thermal": 0.2, "kinetic": 0.8, "explosive": 0 },
+    "waves": [
+      {
+        "pocket": "Pocket 1", "wave": "Initial group",
+        "npcs": ["4× Pithi Despoiler", "3× Pith Infiltrator", "2× Pith Eliminator"],
+        "incoming_dps_paper": 286, "clear_s": 96, "tank_lasts_s": null,
+        "verdict": "your repairs hold", "ewar": null,
+        "kill_order": ["Pith Eliminator", "Pith Infiltrator", "Pithi Despoiler"], "trigger": null
+      },
+      {
+        "pocket": "Pocket 1", "wave": "Second group",
+        "npcs": ["2× Pithi Arrogator", "3× Pith Destructor [trigger: last]", "2× Pith Eliminator"],
+        "incoming_dps_paper": 524, "clear_s": 154, "tank_lasts_s": 129,
+        "verdict": "tight: watch your armor", "ewar": ["Pithi Arrogator: warp scrambler, stasis webifier"],
+        "kill_order": ["Pithi Arrogator", "Pith Eliminator", "Pith Destructor"], "trigger": "Pith Destructor: last"
+      },
+      {
+        "pocket": "Pocket 2", "wave": "Bunker group",
+        "npcs": ["1× Guristas Bunker", "4× Pith Massacrer", "2× Pithi Wrecker"],
+        "incoming_dps_paper": 610, "clear_s": 188, "tank_lasts_s": 103,
+        "verdict": "dangerous: your tank breaks before the wave dies (pull range, take groups one at a time, or overheat)",
+        "ewar": ["Pithi Wrecker: ECM"], "kill_order": ["Pithi Wrecker", "Pith Massacrer"], "trigger": null
+      }
+    ],
+    "most_likely_trouble": "Bunker group (Pocket 2): dangerous: your tank breaks before the wave dies (pull range, take groups one at a time, or overheat).",
+    "note": "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully. Waves and NPCs from the EVE University wiki (CC BY-SA)."
+  },
+  "tools": {
+    "eve_briefing": {
+      "character": "Demo Pilot",
+      "server": { "players": 23418 },
+      "clone": "Omega",
+      "location": { "system": "Amamake", "docked": true },
+      "ship": "Myrmidon \"Demo\"",
+      "attention": ["Skill queue runs out tomorrow 18:20 UTC: add skills.", "1 market order(s) undercut/outbid: see eve_me_orders."],
+      "wallet": {
+        "balance": 1284500000,
+        "last_24h_net": 86400000,
+        "last_24h_by_source": [
+          { "source": "bounty_prizes", "isk": 61200000 },
+          { "source": "agent_mission_reward", "isk": 18300000 },
+          { "source": "market_transaction", "isk": 12100000 },
+          { "source": "transaction_tax", "isk": -5200000 }
+        ]
+      },
+      "training": { "now": "Drones V", "queue_length": 4, "total_sp": 48210000 },
+      "market": { "open_orders": 6, "undercut_or_outbid": 1 }
+    },
+    "eve_hot_systems": {
+      "centre": "Amamake",
+      "radius": 10,
+      "metric": "ship",
+      "systems": [
+        { "system": "Tama", "jumps_away": 2, "security": 0.3, "ship_kills": 31, "pod_kills": 12, "npc_kills": 40, "jumps_last_hour": 702 },
+        { "system": "Rancer", "jumps_away": 3, "security": 0.4, "ship_kills": 24, "pod_kills": 15, "npc_kills": 6, "jumps_last_hour": 488 },
+        { "system": "Amamake", "jumps_away": 0, "security": 0.4, "ship_kills": 14, "pod_kills": 5, "npc_kills": 120, "jumps_last_hour": 391 },
+        { "system": "Hevrice", "jumps_away": 4, "security": 0.4, "ship_kills": 9, "pod_kills": 3, "npc_kills": 77, "jumps_last_hour": 214 }
+      ]
+    },
+    "eve_contract_deals": {
+      "from": "Amamake, within 10 jumps",
+      "searched": 1840,
+      "coverage": "contents known for all 312 contracts in range",
+      "prices": "parts valued at Jita sell prices (5th percentile, Fuzzwork); resale = its buy orders, before tax",
+      "results": [
+        {
+          "contract_id": 900000101, "where": "Dal VII - Moon 1 - Republic Military School", "jumps": 3, "security": 0.4,
+          "title": "Ready to fly", "price": "38.5M", "parts_value": "52.1M", "discount_pct": 26,
+          "verdict": "26% under the parts", "saving": "13.6M",
+          "instant_resale": "44.0M into buy orders (profit before tax 5.5M)",
+          "contains": ["Confessor", "2× Small Focused Pulse Laser II", "Small Armor Repairer II", "3× Imperial Navy Heat Sink", "Multispectrum Coating II"],
+          "more_lines": 3, "warnings": null, "expires": "2026-12-04 20:15 UTC"
+        },
+        {
+          "contract_id": 900000102, "where": "Rens VI - Moon 8 - Brutor Tribe Treasury", "jumps": 7, "security": 0.9,
+          "title": null, "price": "9.9M", "parts_value": "12.4M", "discount_pct": 20,
+          "verdict": "20% under the parts", "saving": "2.5M", "instant_resale": null,
+          "contains": ["6× Imperial Navy Heat Sink"], "more_lines": 0, "warnings": null, "expires": "2026-12-02 09:40 UTC"
+        },
+        {
+          "contract_id": 900000103, "where": "Hek VIII - Moon 12 - Boundless Creation Factory", "jumps": 5, "security": 0.5,
+          "title": "cheap fit", "price": "61.0M", "parts_value": "64.8M", "discount_pct": 6,
+          "verdict": "6% under the parts", "saving": "3.8M", "instant_resale": null,
+          "contains": ["Myrmidon", "Medium Armor Repairer II", "5× Hammerhead II", "Drone Damage Amplifier II"],
+          "more_lines": 6, "warnings": ["Fitted modules you would not use are worth only their resale.", "Drones count at full price: check the quantity in the contract window."],
+          "expires": "2026-12-06 14:05 UTC"
+        }
+      ],
+      "notes": ["Always read the contract window before accepting: check every line, the price's digits and the location."]
+    }
+  }
+}
