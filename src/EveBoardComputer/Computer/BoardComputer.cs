@@ -339,6 +339,17 @@ public sealed partial class BoardComputer : BackgroundService
                 }
             }, stop);
 
+        // A Piper voice downloaded from another revision crashes the pinned Piper: fetch the pinned one (background)
+        if (_config.VoiceEngine == "piper" && _config.PiperPath is null)
+            _ = Task.Run(async () =>
+            {
+                try { await _setup.RepairVoiceAsync(_config.PiperVoice, stop); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+                {
+                    _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
+                }
+            }, stop);
+
         var tasks = new List<Task>
         {
             Guard("speech", SpeechLoop, stop),

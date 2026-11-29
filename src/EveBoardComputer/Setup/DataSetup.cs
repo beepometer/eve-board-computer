@@ -22,17 +22,53 @@ public sealed class DataSetup
 
     private const string PiperZipUrl = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
     private const string PiperZipSha256 = "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea";
-    private const string VoiceBaseUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/";
 
-    /// <summary>Voices offered for download: name → (path under VoiceBaseUrl, model SHA-256, config SHA-256).</summary>
-    public static readonly IReadOnlyDictionary<string, (string Path, string ModelSha, string ConfigSha)> Voices =
-        new Dictionary<string, (string, string, string)>
-        {
-            ["en_GB-jenny_dioco-medium"] = ("en_GB/jenny_dioco/medium/", "62ba183a504cfcd8816ec1b50ee856ed318ccc9dd22fd0bedd7d839c95dfa20e", "2d28804145e37cf6b277d17417769a2c84f6e4157273678dfe495240cc6e00e9"),
-            ["en_GB-alan-medium"] = ("en_GB/alan/medium/", "0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330", "c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"),
-            ["en_US-amy-medium"] = ("en_US/amy/medium/", "cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c", "27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5"),
-            ["en_US-lessac-medium"] = ("en_US/lessac/medium/", "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f", "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"),
-        };
+    /// <summary>
+    /// The rhasspy/piper-voices commit the voices are downloaded from (the v1.0.0 tag), never "main":
+    /// on 2026-11-09 jenny_dioco and amy were retrained on main with diphthong phonemes ("aɪ") that the
+    /// pinned Piper 2023.11.14-2 cannot read ("is not a single codepoint"). Models and configs at this
+    /// commit are the ones that Piper build speaks with.
+    /// </summary>
+    internal const string VoiceRevision = "375a0fe641dea077c2a47b4e9a056d6da521eed3";
+    private const string VoiceBaseUrl = $"https://huggingface.co/rhasspy/piper-voices/resolve/{VoiceRevision}/en/";
+
+    /// <summary>A downloadable voice: its folder under the voice repository and the SHA-256 of the model and its config at <see cref="VoiceRevision"/>.</summary>
+    public sealed record PiperVoiceFiles(string Path, string ModelSha, string ConfigSha);
+
+    /// <summary>Voices offered for download (all verified with the pinned Piper build).</summary>
+    public static readonly IReadOnlyDictionary<string, PiperVoiceFiles> Voices = new Dictionary<string, PiperVoiceFiles>
+    {
+        ["en_GB-jenny_dioco-medium"] = new("en_GB/jenny_dioco/medium/", "469c630d209e139dd392a66bf4abde4ab86390a0269c1e47b4e5d7ce81526b01", "a9a7a93a317c9a3cb6563e37eb057df9ef09c06188a8a4341b0fcb58cba54dd4"),
+        ["en_GB-alan-medium"] = new("en_GB/alan/medium/", "0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330", "c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"),
+        ["en_US-amy-medium"] = new("en_US/amy/medium/", "b3a6e47b57b8c7fbe6a0ce2518161a50f59a9cdd8a50835c02cb02bdd6206c18", "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77"),
+        ["en_US-lessac-medium"] = new("en_US/lessac/medium/", "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f", "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"),
+    };
+
+    /// <summary>Download address of a voice file at the pinned revision.</summary>
+    internal static string VoiceUrl(string voice, string extension) => $"{VoiceBaseUrl}{Voices[voice].Path}{voice}{extension}";
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when a known voice in <paramref name="folder"/> (piper folder with voices\) has the pinned config
+    /// (a voice from another revision, such as an earlier download from "main", may crash the pinned Piper).
+    /// Hashes the small config only, once per file version.
+    /// </summary>
+    public static bool VoiceCurrent(string folder, string voice)
+    {
+        if (!Voices.TryGetValue(voice, out var v)) return false;
+        var model = System.IO.Path.Combine(folder, "voices", voice + ".onnx");
+        var config = model + ".json";
+        if (!File.Exists(model) || !File.Exists(config)) return false;
+        var info = new FileInfo(config);
+        if (VoiceChecks.TryGetValue(config, out var seen) && seen.Length == info.Length && seen.Written == info.LastWriteTimeUtc)
+            return seen.Current;
+        bool current;
+        try { current = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(config))) == v.ConfigSha; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        VoiceChecks[config] = (info.Length, info.LastWriteTimeUtc, current);
+        return current;
+    }
 
     private readonly SdeService _sde;
     private readonly IHttpClientFactory _http;
@@ -53,9 +89,8 @@ public sealed class DataSetup
     public bool StaticsInstalled => File.Exists(Path.Combine(DataPaths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(DataPaths.Wormholes, f)));
     public bool PiperInstalled => File.Exists(Path.Combine(DataPaths.Piper, "piper", "piper.exe"));
-    public IEnumerable<string> InstalledVoices => Directory.Exists(Path.Combine(DataPaths.Piper, "voices"))
-        ? Directory.GetFiles(Path.Combine(DataPaths.Piper, "voices"), "*.onnx").Select(Path.GetFileNameWithoutExtension).OfType<string>()
-        : [];
+    /// <summary>Known voices installed at the pinned revision (one from another revision counts as not installed: it is downloaded again).</summary>
+    public IEnumerable<string> InstalledVoices => Voices.Keys.Where(v => VoiceCurrent(DataPaths.Piper, v));
 
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
@@ -180,18 +215,47 @@ public sealed class DataSetup
                 ZipFile.ExtractToDirectory(zip, DataPaths.Piper, overwriteFiles: true);
                 File.Delete(zip);
             }
-            var model = Path.Combine(DataPaths.Piper, "voices", voice + ".onnx");
-            if (!File.Exists(model))
-            {
-                await DownloadAsync($"{VoiceBaseUrl}{v.Path}{voice}.onnx", model, $"voice {voice}", v.ModelSha, ct);
-                await DownloadAsync($"{VoiceBaseUrl}{v.Path}{voice}.onnx.json", model + ".json", $"voice {voice} config", v.ConfigSha, ct);
-            }
+            await DownloadVoiceCoreAsync(voice, v, ct);
         }
         finally
         {
             Progress = null;
             _lock.Release();
         }
+    }
+
+    /// <summary>
+    /// Replace an installed voice that is not the pinned revision (an earlier download from "main"
+    /// crashes the pinned Piper). Runs without the pilot: only for a voice they already installed.
+    /// True when the voice was downloaded again.
+    /// </summary>
+    public async Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
+    {
+        if (!Voices.TryGetValue(voice, out var v) || !PiperInstalled
+            || !File.Exists(Path.Combine(DataPaths.Piper, "voices", voice + ".onnx")) || VoiceCurrent(DataPaths.Piper, voice))
+            return false;
+        await _lock.WaitAsync(ct);
+        try
+        {
+            if (VoiceCurrent(DataPaths.Piper, voice)) return false;
+            _logger.LogInformation("Piper voice {Voice} is not the pinned version; downloading it again", voice);
+            await DownloadVoiceCoreAsync(voice, v, ct);
+            return true;
+        }
+        finally
+        {
+            Progress = null;
+            _lock.Release();
+        }
+    }
+
+    /// <summary>Model, then config: the config last, so a voice never looks current with a model from elsewhere.</summary>
+    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles v, CancellationToken ct)
+    {
+        if (VoiceCurrent(DataPaths.Piper, voice)) return;
+        var model = Path.Combine(DataPaths.Piper, "voices", voice + ".onnx");
+        await DownloadAsync(VoiceUrl(voice, ".onnx"), model, $"voice {voice}", v.ModelSha, ct);
+        await DownloadAsync(VoiceUrl(voice, ".onnx.json"), model + ".json", $"voice {voice} config", v.ConfigSha, ct);
     }
 
     /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
