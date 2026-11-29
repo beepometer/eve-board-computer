@@ -269,9 +269,9 @@ pages.fight = async main => {
   main.dispose = () => state.fightListeners.delete(on);
 };
 
-/** Plan a mission before undocking, and arm its trigger calls for the fight (#fight?mission=…&level=…&faction=… plans it at once). */
+/** A mission link fills the form. Tracking changes only on submit or Clear. */
 function missionCard(args) {
-  const name = h("input", { placeholder: "Mission, e.g. The Blockade" });
+  const name = h("input", { placeholder: "Mission name", "aria-label": "Mission name", required: true });
   const level = h("select", {}, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
   const faction = h("input", { placeholder: "Faction (if several)" });
   const out = h("div", {});
@@ -290,22 +290,25 @@ function missionCard(args) {
         w.kill_order?.length ? h("div", { class: "small" }, "Kill order: " + w.kill_order.join(" → ")) : null))),
       h("p", { class: "dim small" }, plan.note));
   };
-  const plan = async quiet => {
+  const plan = async () => {
+    const mission = name.value.trim();
+    if (!mission) return handle(new Error("Enter a mission name."), out);
     out.replaceChildren(loading("Reading the mission and simulating your fit…"));
-    try { show(await api("/api/mission", { name: name.value, level: +level.value, faction: faction.value || null })); if (!quiet) toast("Mission armed: trigger calls are on."); }
+    try { show(await api("/api/mission", { name: mission, level: +level.value, faction: faction.value.trim() || null })); }
     catch (er) { handle(er, out); }
   };
   if (args?.get("mission")) {
     name.value = args.get("mission");
-    if (+args.get("level")) level.value = String(Math.min(5, Math.max(1, +args.get("level"))));
+    if (["1", "2", "3", "4", "5"].includes(args.get("level"))) level.value = args.get("level");
     faction.value = args.get("faction") || "";
-    history.replaceState(null, "", location.pathname + location.search + "#fight"); // a reload does not arm it again
-    plan(true);
   }
   return h("section", { class: "card", style: "margin-bottom:12px" },
     h("div", { class: "card-head" }, h("h2", {}, "Mission plan"),
-      h("button", { class: "btn small", onclick: async () => { await api("/api/mission", {}); out.replaceChildren(); toast("Mission cleared."); } }, "Clear")),
-    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(false); } }, name, level, faction, h("button", { class: "btn primary" }, "Plan and track")),
+      h("button", { class: "btn small", onclick: async () => {
+        try { await api("/api/mission/clear", {}); out.replaceChildren(); toast("Tracking cleared."); }
+        catch (e) { handle(e, out); }
+      } }, "Clear tracking")),
+    h("form", { class: "row", onsubmit: e => { e.preventDefault(); plan(); } }, name, level, faction, h("button", { class: "btn primary" }, "Track mission")),
     out);
 }
 

@@ -9,6 +9,16 @@ namespace EveBoardComputer.Tests.WebUi;
 
 public sealed class WebUiTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t ")]
+    public async Task TrackMission_RejectsABlankNameBeforeCallingTheService(string? name)
+    {
+        var result = await WebUiEndpoints.TrackMissionAsync(new(name, 4, null), null!, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+    }
+
     private static readonly HashSet<Type> Services =
     [
         typeof(CharacterDataService), typeof(MarketService), typeof(UniverseService), typeof(EveBoardComputer.Sde.SdeService), typeof(ContractService),

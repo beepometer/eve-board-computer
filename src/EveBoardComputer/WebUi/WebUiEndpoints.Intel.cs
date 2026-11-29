@@ -1,4 +1,3 @@
-using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using Microsoft.AspNetCore.Builder;
@@ -16,26 +15,29 @@ internal static partial class WebUiEndpoints
         app.MapGet("/api/threats", () => Results.Json(computer.ThreatSnapshot(), Json));
 
         // The same planning and arming as Claude's eve_mission_plan
-        app.MapPost("/api/mission", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            string? S(string k) => body.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-            if (S("name") is not { Length: > 0 } name)
-            {
-                await missions.ClearAsync(http.RequestAborted);
-                return Results.Json(new { cleared = true }, Json);
-            }
-            var level = body.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.Number ? lv.GetInt32() : 0;
-            try
-            {
-                var result = await missions.ArmAsync(name, level, S("faction"), null, http.RequestAborted);
-                return Results.Text(JsonSerializer.Serialize(result.Analysis, Tools.ToolRunner.OutputOptions), "application/json");
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
-            {
-                return Results.BadRequest(new { error = ex.Message });
-            }
-        });
+        app.MapPost("/api/mission", (MissionRequest request, CancellationToken ct) => TrackMissionAsync(request, missions, ct));
+        app.MapPost("/api/mission/clear", async (CancellationToken ct) => await missions.ClearAsync(ct)
+            ? Results.NoContent()
+            : Results.BadRequest(new { error = "Could not clear mission tracking." }));
         return app;
+    }
+
+    internal sealed record MissionRequest(string? Name, int Level, string? Faction);
+
+    internal static async Task<IResult> TrackMissionAsync(MissionRequest request, MissionService missions, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            return Results.BadRequest(new { error = "Enter a mission name." });
+        try
+        {
+            var result = await missions.ArmAsync(request.Name.Trim(), request.Level, request.Faction, null, ct);
+            return result.Armed
+                ? Results.Json(result.Analysis, Tools.ToolRunner.OutputOptions)
+                : Results.BadRequest(new { error = $"Could not track mission: {result.Problem}" });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
     }
 }

@@ -75,11 +75,10 @@ internal static class WebUiDemo
         app.MapGet("/api/threats", () => Demo("threats"));
         app.MapGet("/api/trust", () => Demo("trust"));
         app.MapPost("/api/trust/proposal", () => Demo("trust"));
-        app.MapPost("/api/mission", async (HttpContext http) =>
-        {
-            var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            return body.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } ? Demo("mission") : Results.Json(new { cleared = true }, json);
-        });
+        app.MapPost("/api/mission", (WebUiEndpoints.MissionRequest request) => string.IsNullOrWhiteSpace(request.Name)
+            ? Results.BadRequest(new { error = "Enter a mission name." })
+            : Demo("mission"));
+        app.MapPost("/api/mission/clear", () => Results.NoContent());
         app.MapGet("/api/tools", () => Results.Json(Array.Empty<object>(), json));
         app.MapPost("/api/tool/{name}", (string name) => demo["tools"]?[name] is { } answer
             ? Results.Text(answer.ToJsonString(), "application/json")
