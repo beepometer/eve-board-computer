@@ -551,7 +551,7 @@ pages.settings = async main => {
           field(c, "Radius", "Near = within jumps", { type: "number", min: 0, max: 30 }),
           field(c, "IntelChannels", "Intel channels (comma list)", { list: true }))),
       h("section", { class: "card" }, h("h2", {}, "Voice"),
-        sw(c, "Voice", "Speak alerts"), sw(c, "Chimes", "Chime before alerts"), sw(c, "DuckEve", "Turn EVE's sound down while speaking"),
+        sw(c, "Voice", "Speak alerts"), sw(c, "Chimes", "Chime before alerts"), sw(c, "Instructor", "Instructor: say why after fight calls", "retires itself call by call as you follow them"), sw(c, "DuckEve", "Turn EVE's sound down while speaking"),
         h("div", { class: "grid two", style: "margin-top:8px" },
           field(c, "SpeakPriority", "Speak", { options: [[0, "everything"], [1, "notable and urgent"], [2, "urgent only"]] }),
           field(c, "VoiceEngine", "Engine", { options: [["windows", "Windows voices"], ["piper", "Piper (natural, local)"]] }),

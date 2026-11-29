@@ -78,6 +78,7 @@ public sealed partial class TrustFeature : IBoardFeature
         try
         {
             RememberCall(a);
+            Explain(a);
             if (PredictionRules.Open(a, GateTo) is { } p)
                 Ledger.Open(p);
         }
@@ -88,6 +89,8 @@ public sealed partial class TrustFeature : IBoardFeature
     }
 
     partial void RememberCall(Alert a);
+    partial void Explain(Alert a);
+    partial void CountFollowed(Debrief d, IReadOnlyList<FightSample> samples);
 
     private long? GateTo(long gateId) => _pilot.Now.Sde?.GateDestinations.TryGetValue(gateId, out var to) == true ? to : null;
 

@@ -20,6 +20,7 @@ public sealed class EventRule
         ("notification", "Wars, attacks and important notifications"),
         ("session", "Session reports (ISK/hour, damage)"),
         ("debrief", "Debriefs after fights and loss autopsies"),
+        ("instructor", "Instructor: why each fight call was made"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),
@@ -134,6 +135,8 @@ public sealed class ComputerConfig
     /// Learned from debriefs and only ever changed when the pilot accepts the Trust page's proposal.
     /// </summary>
     public double? ReactionSeconds { get; set; }
+    /// <summary>Instructor mode: a short spoken "why" after each fight call, retiring rule by rule as the pilot follows them.</summary>
+    public bool Instructor { get; set; }
     /// <summary>Your own KOS list: pilot, corporation or alliance names (case-insensitive).</summary>
     public List<string> RedList { get; set; } = [];
 }
