@@ -183,7 +183,7 @@ public sealed partial class BoardComputer
             foreach (var (id, events) in idle)
                 await HandleSessionEvents(id, events, stop);
             if (Session is { } current && current.InCombat(DateTime.UtcNow))
-                _lastCombat = current.LastCombat > _lastCombat ? current.LastCombat : _lastCombat;
+                _voice.NoteCombat(current.LastCombat);
         }
     }
 

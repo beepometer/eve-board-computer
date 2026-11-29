@@ -1,0 +1,170 @@
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// Everything that leaves the PC as sound or light: the spoken queue (through the
+/// <see cref="SpeechArbiter"/>), ducking EVE while speaking, and urgent alerts to the phone and the lights.
+/// </summary>
+public sealed class SpeechService
+{
+    private readonly SettingsStore _settings;
+    private readonly ComputerOptions _options;
+    private readonly ILogger _logger;
+
+    // Every line keeps the time it was raised: one that waited (for example while this instance was passive) is dropped, not spoken late
+    private readonly Channel<SpeechArbiter.Item> _queue = Channel.CreateBounded<SpeechArbiter.Item>(new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest });
+    private readonly SpeechArbiter _arbiter = new();
+    private readonly Dictionary<string, DateTime> _ambientSent = [];
+    private readonly SemaphoreSlim _signal = new(0);
+    private volatile int _playingPriority = -1;
+    private long _lastCombatTicks = DateTime.MinValue.Ticks;
+    private Ambient? _ambient;
+
+    public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger)
+    {
+        _settings = settings;
+        _options = options;
+        _logger = logger;
+    }
+
+    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
+
+    /// <summary>Queue a line (the arbiter decides when, and drops it once stale).</summary>
+    public void Enqueue(SpeechArbiter.Item item) => _queue.Writer.TryWrite(item);
+
+    /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
+    public void Say(string text, int priority = 1, DateTime? raisedAt = null)
+        => Enqueue(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? DateTime.UtcNow));
+
+    /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
+    public List<SpeechArbiter.Item> Digest(DateTime since) => _arbiter.Digest(since);
+
+    /// <summary>Combat seen in the game log at this time (keeps lesser lines for quiet moments).</summary>
+    public void NoteCombat(DateTime at)
+    {
+        long seen;
+        do
+        {
+            seen = Interlocked.Read(ref _lastCombatTicks);
+            if (at.Ticks <= seen) return;
+        } while (Interlocked.CompareExchange(ref _lastCombatTicks, at.Ticks, seen) != seen);
+    }
+
+    /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
+    private bool InCombat => DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
+
+    /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
+    public void BeyondSpeakers(string kind, string text, string key)
+    {
+        lock (_ambientSent)
+        {
+            if (_ambientSent.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30)) return;
+            _ambientSent[key] = DateTime.UtcNow;
+        }
+        var c = _settings.Current;
+        if (!string.IsNullOrWhiteSpace(c.PushUrl) && (c.PushIdleMinutes <= 0 || Ambient.Idle() >= TimeSpan.FromMinutes(c.PushIdleMinutes)))
+            _ = Ambient.PushAsync(c.PushUrl, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
+        if (!string.IsNullOrWhiteSpace(c.HueBridge) && !string.IsNullOrWhiteSpace(c.HueKey))
+            _ = Ambient.HueFlashAsync(c.HueBridge, c.HueKey, c.HueGroup, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
+    /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
+    /// </summary>
+    public async Task RunAsync(CancellationToken stop)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        // If either half fails, fail both so the guard restarts the pair (WhenAll would hang on the other)
+        var first = await Task.WhenAny(IntakeLoop(stop), SpeakLoop(stop));
+        await first;
+    }
+
+    private async Task IntakeLoop(CancellationToken stop)
+    {
+        while (await _queue.Reader.WaitToReadAsync(stop))
+            while (_queue.Reader.TryRead(out var item))
+            {
+                if (SpeechArbiter.Stale(item, DateTime.UtcNow))
+                {
+                    _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
+                    continue;
+                }
+                if (_arbiter.Add(item, _playingPriority))
+                    VoiceOutput.Stop();
+                _signal.Release();
+            }
+    }
+
+    private async Task SpeakLoop(CancellationToken stop)
+    {
+        using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
+        using var cut = stop.Register(VoiceOutput.Stop);
+        using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
+        while (!stop.IsCancellationRequested)
+        {
+            await _signal.WaitAsync(_arbiter.WaitHint(DateTime.UtcNow), stop);
+            var config = _settings.Current;
+            if (!config.Voice)
+                continue;
+            voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
+            foreach (var (text, priority) in _arbiter.Take(DateTime.UtcNow, InCombat))
+            {
+                try
+                {
+                    var generation = VoiceOutput.Generation; // before _playingPriority: an interrupt from now on counts
+                    _playingPriority = priority;
+                    if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
+                    // Cut off by an urgent line: leave the rest of this batch, speak that one next
+                    if (!await Task.Run(() => voice.Speak(text, priority, config, generation), stop))
+                        break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Speech failed");
+                }
+                finally
+                {
+                    _playingPriority = -1;
+                    if (_arbiter.Pending == 0) Ambient.RestoreEve();
+                }
+            }
+        }
+    }
+
+    /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
+    public static List<string> WindowsVoiceNames()
+    {
+        if (!OperatingSystem.IsWindows()) return [];
+        try
+        {
+            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+            return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
+
+    public object Voices()
+    {
+        var windows = new List<string>();
+        if (OperatingSystem.IsWindows())
+        {
+            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        }
+        var config = _settings.Current;
+        return new
+        {
+            engine = config.VoiceEngine,
+            windows_voices = windows,
+            piper_voices = VoiceOutput.PiperVoices(config),
+            note = "Piper is a local neural voice (offline). Enable with configure voiceEngine=piper piperVoice=<name>."
+        };
+    }
+}

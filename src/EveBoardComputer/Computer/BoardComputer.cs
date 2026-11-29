@@ -38,11 +38,8 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly NpcCatalogStore _npcs;
     private readonly DangerBaselineStore _dangerBaseline;
 
-    private readonly object _lock = new();
-    private readonly LinkedList<Alert> _alerts = new();
-    // Every line keeps the time it was raised: one that waited (for example while this instance was passive) is dropped, not spoken late
-    private readonly Channel<SpeechArbiter.Item> _speech = Channel.CreateBounded<SpeechArbiter.Item>(new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest });
-    private readonly Dictionary<string, DateTime> _cooldowns = new();
+    private readonly AlertBus _bus;
+    private readonly SpeechService _voice;
     private readonly IHostApplicationLifetime? _lifetime;
     private readonly TaskCompletionSource _activated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -64,7 +61,7 @@ public sealed partial class BoardComputer : BackgroundService
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
         SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null,
-        IHostApplicationLifetime? lifetime = null, NpcCatalogStore? npcs = null, DangerBaselineStore? dangerBaseline = null)
+        IHostApplicationLifetime? lifetime = null, NpcCatalogStore? npcs = null, DangerBaselineStore? dangerBaseline = null, ILoggerFactory? loggers = null)
     {
         // Shared with the tools (one NPC catalog for the fight assistant and the mission planner)
         _npcs = npcs ?? NpcCatalogStore.Shared;
@@ -86,6 +83,12 @@ public sealed partial class BoardComputer : BackgroundService
         _lifetime = lifetime;
         Settings = new SettingsStore(ConfigPath, logger);
         Settings.Changed += OnSettingsChanged;
+        _voice = new SpeechService(Settings, options, (loggers ?? Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance).CreateLogger<SpeechService>());
+        _bus = new AlertBus(Settings, options, _voice);
+        _bus.Urgent += (alert, key) =>
+        {
+            if (_active) _voice.BeyondSpeakers(alert.Kind, alert.Text, key);
+        };
     }
 
     /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
@@ -108,7 +111,11 @@ public sealed partial class BoardComputer : BackgroundService
     public event Action? ConfigChanged;
 
     /// <summary>Raised for every alert (the tray shows urgent ones as Windows notifications).</summary>
-    public event Action<Alert>? AlertRaised;
+    public event Action<Alert>? AlertRaised
+    {
+        add => _bus.Raised += value;
+        remove => _bus.Raised -= value;
+    }
 
     /// <summary>Compact state for the tray menu.</summary>
     public (bool Active, string? Character, bool Online, string? System, int KillsSeen, string? Setup) Summary =>
@@ -126,10 +133,7 @@ public sealed partial class BoardComputer : BackgroundService
         _demo = true;
         Settings.Freeze(new ComputerConfig()); // defaults, in memory only: the real computer.json is neither read nor written
         var now = DateTime.UtcNow;
-        lock (_lock)
-        {
-            _alerts.Clear();
-            foreach (var a in new Alert[]
+        _bus.ReplaceRecent(new Alert[]
             {
                 new(now.AddMinutes(-41), 0, "system", "Jumped to Hek (0.5): 2 ship kills in the last hour."),
                 new(now.AddMinutes(-38), 1, "skills", "Skill queue ends tomorrow 18:20 UTC (in 26 h)."),
@@ -138,9 +142,7 @@ public sealed partial class BoardComputer : BackgroundService
                 new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
                 new(now.AddMinutes(-9), 1, "market", "Undercut on Small Focused Pulse Laser II (your price 1,249,000.00)."),
                 new(now.AddMinutes(-3), 2, "combat", "Warp scramble attempt from Hostile Pilot [Svipul]."),
-            })
-                _alerts.AddLast(a);
-        }
+            });
     }
 
     // ---- public surface for the tools ----
@@ -173,11 +175,7 @@ public sealed partial class BoardComputer : BackgroundService
         last_alerts = Recent(5)
     };
 
-    public List<Alert> Recent(int count, DateTime? since = null)
-    {
-        lock (_lock)
-            return _alerts.Where(a => since is null || a.Time >= since).TakeLast(count).ToList();
-    }
+    public List<Alert> Recent(int count, DateTime? since = null) => _bus.Recent(count, since);
 
     /// <summary>Change settings on a copy (see <see cref="SettingsStore.Update"/>): a change that throws leaves them as they were.</summary>
     public void Configure(Action<ComputerConfig> change) => Settings.Update(change);
@@ -187,72 +185,15 @@ public sealed partial class BoardComputer : BackgroundService
 
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null)
-        => _speech.Writer.TryWrite(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? DateTime.UtcNow));
+        => _voice.Say(text, priority, raisedAt);
 
     private string ConfigPath => Path.Combine(_options.Folder, "computer.json");
-    public string AlertLogPath => Path.Combine(_options.Folder, "alerts.log");
+    public string AlertLogPath => _bus.LogPath;
 
     // ---- alerts ----
 
-    /// <summary>Record an alert; speak it if loud enough and not a repeat of the same key within the cooldown.</summary>
     private void Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null)
-    {
-        // Per-event rules: switch an alert type off, keep it silent, or change its priority
-        var speak = true;
-        if (_config.Events.TryGetValue(kind, out var rule))
-        {
-            if (!rule.Enabled) return;
-            speak = rule.Speak;
-            priority = rule.Priority ?? priority;
-        }
-        if (key is not null)
-        {
-            lock (_lock)
-            {
-                if (_cooldowns.TryGetValue(key, out var until) && until > DateTime.UtcNow)
-                    return;
-                _cooldowns[key] = DateTime.UtcNow + (cooldown ?? TimeSpan.FromMinutes(2));
-            }
-        }
-        var alert = new Alert(DateTime.UtcNow, priority, kind, text, url);
-        lock (_lock)
-        {
-            _alerts.AddLast(alert);
-            while (_alerts.Count > 300)
-                _alerts.RemoveFirst();
-        }
-        try
-        {
-            Directory.CreateDirectory(_options.Folder);
-            // Control characters (from chat, names, modules) must not forge extra log lines
-            var line = System.Text.RegularExpressions.Regex.Replace($"{kind}: {text}{(url is null ? "" : " " + url)}", @"\p{Cc}", " ");
-            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {line}{Environment.NewLine}");
-        }
-        catch (IOException) { /* log is best effort */ }
-        if (_config.Voice && speak && priority >= _config.SpeakPriority)
-            // "Everything" also speaks info items, at quiet moments like notable ones
-            _speech.Writer.TryWrite(new SpeechArbiter.Item(speech ?? text, Math.Max(priority, _config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
-        AlertRaised?.Invoke(alert);
-        if (priority >= 2 && _active)
-            BeyondSpeakers(kind, text, key ?? kind);
-    }
-
-    /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
-    private void BeyondSpeakers(string kind, string text, string key)
-    {
-        lock (_ambientSent)
-        {
-            if (_ambientSent.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30)) return;
-            _ambientSent[key] = DateTime.UtcNow;
-        }
-        var c = _config;
-        if (!string.IsNullOrWhiteSpace(c.PushUrl) && (c.PushIdleMinutes <= 0 || Ambient.Idle() >= TimeSpan.FromMinutes(c.PushIdleMinutes)))
-            _ = Ambient.PushAsync(c.PushUrl, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
-        if (!string.IsNullOrWhiteSpace(c.HueBridge) && !string.IsNullOrWhiteSpace(c.HueKey))
-            _ = Ambient.HueFlashAsync(c.HueBridge, c.HueKey, c.HueGroup, CancellationToken.None);
-    }
-
-    private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
+        => _bus.Raise(priority, kind, text, speech, key, cooldown, url);
 
     // ---- main loop ----
 
@@ -356,7 +297,7 @@ public sealed partial class BoardComputer : BackgroundService
 
         var tasks = new List<Task>
         {
-            Guard("speech", SpeechLoop, stop),
+            Guard("speech", _voice.RunAsync, stop),
             Guard("position", PositionLoop, stop),
             Guard("killfeed", KillfeedLoop, stop),
             Guard("chat", ChatLoop, stop),
@@ -390,116 +331,15 @@ public sealed partial class BoardComputer : BackgroundService
 
     // ---- speech ----
 
-    private readonly SpeechArbiter _arbiter = new();
-    private Ambient? _ambient;
-    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
-    private readonly Dictionary<string, DateTime> _ambientSent = [];
-    private volatile int _playingPriority = -1;
-    private readonly SemaphoreSlim _speechSignal = new(0);
+    internal Ambient Ambient => _voice.Ambient;
 
     /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
-    public List<SpeechArbiter.Item> Digest(DateTime since) => _arbiter.Digest(since);
-
-    /// <summary>
-    /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
-    /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
-    /// </summary>
-    private async Task SpeechLoop(CancellationToken stop)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-        // If either half fails, fail both so the guard restarts the pair (WhenAll would hang on the other)
-        var first = await Task.WhenAny(IntakeLoop(stop), SpeakLoop(stop));
-        await first;
-    }
-
-    private async Task IntakeLoop(CancellationToken stop)
-    {
-        while (await _speech.Reader.WaitToReadAsync(stop))
-            while (_speech.Reader.TryRead(out var item))
-            {
-                if (SpeechArbiter.Stale(item, DateTime.UtcNow))
-                {
-                    _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
-                    continue;
-                }
-                if (_arbiter.Add(item, _playingPriority))
-                    VoiceOutput.Stop();
-                _speechSignal.Release();
-            }
-    }
-
-    private async Task SpeakLoop(CancellationToken stop)
-    {
-        using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
-        using var cut = stop.Register(VoiceOutput.Stop);
-        using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
-        while (!stop.IsCancellationRequested)
-        {
-            await _speechSignal.WaitAsync(_arbiter.WaitHint(DateTime.UtcNow), stop);
-            var config = _config;
-            if (!config.Voice)
-                continue;
-            voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
-            foreach (var (text, priority) in _arbiter.Take(DateTime.UtcNow, InCombat))
-            {
-                try
-                {
-                    var generation = VoiceOutput.Generation; // before _playingPriority: an interrupt from now on counts
-                    _playingPriority = priority;
-                    if (config.DuckEve) Ambient.DuckEve(config.DuckLevel);
-                    // Cut off by an urgent line: leave the rest of this batch, speak that one next
-                    if (!await Task.Run(() => voice.Speak(text, priority, config, generation), stop))
-                        break;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning(ex, "Speech failed");
-                }
-                finally
-                {
-                    _playingPriority = -1;
-                    if (_arbiter.Pending == 0) Ambient.RestoreEve();
-                }
-            }
-        }
-    }
-
-    /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
-    private bool InCombat => DateTime.UtcNow - _lastCombat < TimeSpan.FromSeconds(30);
-    private DateTime _lastCombat = DateTime.MinValue;
+    public List<SpeechArbiter.Item> Digest(DateTime since) => _voice.Digest(since);
 
     /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
-    public static List<string> WindowsVoiceNames()
-    {
-        if (!OperatingSystem.IsWindows()) return [];
-        try
-        {
-            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-            return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
-        }
-        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
-        {
-            return [];
-        }
-    }
+    public static List<string> WindowsVoiceNames() => SpeechService.WindowsVoiceNames();
 
-    public object Voices()
-    {
-        var windows = new List<string>();
-        if (OperatingSystem.IsWindows())
-        {
-            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
-        }
-        return new
-        {
-            engine = _config.VoiceEngine,
-            windows_voices = windows,
-            piper_voices = VoiceOutput.PiperVoices(_config),
-            note = "Piper is a local neural voice (offline). Enable with configure voiceEngine=piper piperVoice=<name>."
-        };
-    }
+    public object Voices() => _voice.Voices();
 
     // ---- position ----
 
