@@ -182,8 +182,41 @@ public sealed partial class FightState
         if (Wave(at) is { } wave) calls.Add(wave);
         var decision = Decide(at);
         if (decision is not null) calls.Add(decision);
-        calls.AddRange(Advice(at));
+        // Kill order, hit quality and capacitor at most 4 times a second (a busy fight writes dozens of
+        // lines in one read); what is held back runs on the next line or Tick, at most one interval later
+        if (AdviceDue(_lastAdviceAt, at)) calls.AddRange(RunAdvice(at));
+        else _adviceOwed = true;
         return calls;
+    }
+
+    /// <summary>Advice (kill order, hit quality, capacitor) runs at most once per this interval.</summary>
+    public static readonly TimeSpan AdviceInterval = TimeSpan.FromMilliseconds(250);
+
+    internal static bool AdviceDue(DateTime? last, DateTime now) => last is not { } l || now - l >= AdviceInterval || now < l;
+
+    private DateTime? _lastAdviceAt;
+    private bool _adviceOwed;
+
+    /// <summary>How often the advice ran (tests: the throttle).</summary>
+    internal int AdviceRuns { get; private set; }
+
+    private List<Call> RunAdvice(DateTime now)
+    {
+        _lastAdviceAt = now;
+        _adviceOwed = false;
+        AdviceRuns++;
+        return Advice(now);
+    }
+
+    /// <summary>
+    /// Call on every log read during a fight: runs the advice a throttled line left owed, so no call
+    /// comes later than one <see cref="AdviceInterval"/> (plus the read cadence) after its line.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public List<Call> Tick(DateTime now)
+    {
+        if (!_adviceOwed || !Active(now) || !AdviceDue(_lastAdviceAt, now)) return [];
+        return RunAdvice(now);
     }
 
     /// <summary>The pilot (or a measured reading) says what a layer is at, as a fraction.</summary>
@@ -223,6 +256,7 @@ public sealed partial class FightState
         _streak.Clear(); _kills.Clear(); _seenNames.Clear(); _waveNames.Clear();
         _waveSince = null; _waves = 0; _neutedGj = 0; _saidGrazing = _saidMissing = false;
         _lastPrimary = null; _capSaid.Clear();
+        _lastAdviceAt = null; _adviceOwed = false;
         if (Ship is { } s)
         {
             _anchorShield = s.Shield; _anchorArmor = s.Armor; _anchorHull = s.Hull;
@@ -329,17 +363,33 @@ public sealed partial class FightState
     /// <summary>Who you are shooting: the last name your hits landed on.</summary>
     public string? CurrentTarget => _out.Count == 0 ? null : _out[^1].Who;
 
+    // Capacitor replay, advanced second by second as the fight goes on (not replayed from the start each time)
+    private ShipProfile? _capShip;
+    private DateTime _capStart;
+    private int _capSecond;
+    private double _capValue;
+    private (int Second, double Neuted, (double Pct, double? SecondsLeft) Result)? _capLast;
+
+    /// <summary>Simulated capacitor seconds so far (tests: the replay is incremental).</summary>
+    internal long CapSteps { get; private set; }
+
     /// <summary>Capacitor estimate: started full, everything running, neuts subtracted as logged.</summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
     public (double Pct, double? SecondsLeft)? Cap(DateTime now)
     {
         if (Ship is not { CapCapacity: > 0, CapRechargeSeconds: > 0 } s || Started is not { } start) return null;
         double Regen(double c) => 10 * s.CapCapacity / s.CapRechargeSeconds * (Math.Sqrt(Math.Clamp(c, 0, 1)) - Math.Clamp(c, 0, 1));
-        var cap = s.CapCapacity;
         var elapsed = (int)Math.Max(0, (now - start).TotalSeconds);
-        for (var t = 0; t < elapsed; t++)
-            cap = Math.Clamp(cap + Regen(cap / s.CapCapacity) - s.CapUsagePerSecond, 0, s.CapCapacity);
-        cap = Math.Max(0, cap - _neutedGj);
+        // A new fight, a new fit, or a question about an earlier moment: replay from the start
+        if (!ReferenceEquals(_capShip, s) || _capStart != start || elapsed < _capSecond)
+        {
+            (_capShip, _capStart, _capSecond, _capValue, _capLast) = (s, start, 0, s.CapCapacity, null);
+        }
+        for (; _capSecond < elapsed; _capSecond++, CapSteps++)
+            _capValue = Math.Clamp(_capValue + Regen(_capValue / s.CapCapacity) - s.CapUsagePerSecond, 0, s.CapCapacity);
+        // The same second and the same neuts: the same answer (the advice and the web snapshot both ask)
+        if (_capLast is { } last && last.Second == elapsed && last.Neuted == _neutedGj) return last.Result;
+        var cap = Math.Max(0, _capValue - _neutedGj);
         // Run forward to see when it hits zero (at most 10 minutes)
         double? left = null;
         var c2 = cap;
@@ -348,7 +398,9 @@ public sealed partial class FightState
             c2 += Regen(c2 / s.CapCapacity) - s.CapUsagePerSecond - (_neutedGj > 0 ? _neutedGj / Math.Max(10, elapsed) : 0);
             if (c2 <= 0) { left = t; break; }
         }
-        return (Math.Round(cap / s.CapCapacity * 100), left);
+        var result = (Math.Round(cap / s.CapCapacity * 100), left);
+        _capLast = (elapsed, _neutedGj, result);
+        return result;
     }
 
     /// <summary>Advice that is not the stay/leave call: kill order, hit quality, capacitor. Each said once, or on change.</summary>

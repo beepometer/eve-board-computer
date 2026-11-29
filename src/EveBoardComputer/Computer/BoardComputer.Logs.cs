@@ -222,6 +222,9 @@ public sealed partial class BoardComputer
             if (characterId is { } id && events.Count > 0)
                 await HandleSessionEvents(id, events, stop);
         }
+        // Advice held back by the throttle (kill order, capacitor) is due now even without a new line
+        if (_config.CombatAlerts)
+            TickFight();
     }
 
     private PilotSession SessionOf(long characterId)
@@ -358,6 +361,20 @@ public sealed partial class BoardComputer
         List<FightState.Call> calls;
         lock (_fight)
             calls = _fight.Feed(line, DateTime.UtcNow);
+        RaiseFightCalls(calls);
+    }
+
+    /// <summary>Advice the throttle held back (see <see cref="FightState.Tick"/>).</summary>
+    private void TickFight()
+    {
+        List<FightState.Call> calls;
+        lock (_fight)
+            calls = _fight.Tick(DateTime.UtcNow);
+        RaiseFightCalls(calls);
+    }
+
+    private void RaiseFightCalls(List<FightState.Call> calls)
+    {
         foreach (var c in calls)
             Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30));
     }
