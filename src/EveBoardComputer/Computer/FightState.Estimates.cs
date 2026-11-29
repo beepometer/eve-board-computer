@@ -151,11 +151,28 @@ public sealed partial class FightState
         return CrystalAdvisor.Advise(Ship?.DamageMix, targets);
     }
 
-    /// <summary>The crystal call, once per family per fight, after a few of your own shots.</summary>
+    /// <summary>
+    /// The ammunition for the NPCs on you with projectiles, hybrids or missiles (from the loaded charge of your
+    /// main weapon; null for lasers, an unknown charge, or when no other charge kills them clearly faster).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public AmmoAdvisor.Advice? AmmoChoice(DateTime now)
+    {
+        if (Ship is not { Charge: { } charge } ship) return null;
+        var targets = Attackers(now).Where(a => !a.Player).Select(a => (Info: Npcs?.Invoke(a.Name), Count: CountOrOne(a.Name, now)))
+            .Where(x => x.Info is not null).Select(x => (x.Info!, x.Count)).ToList();
+        return AmmoAdvisor.Advise(charge, ship.Weapon, targets);
+    }
+
+    /// <summary>The crystal or ammunition call, once per family per fight, after a few of your own shots.</summary>
     private Call? CrystalCall(DateTime now)
     {
-        if (_shotLog.Count < 6 || CrystalChoice(now) is not { } advice || !_crystalSaid.Add(advice.Family)) return null;
-        return new Call(1, advice.Text, advice.Speech, advice.Why) { Rule = "fight.crystal" };
+        if (_shotLog.Count < 6) return null;
+        if (CrystalChoice(now) is { } advice)
+            return _crystalSaid.Add(advice.Family) ? new Call(1, advice.Text, advice.Speech, advice.Why) { Rule = "fight.crystal" } : null;
+        if (AmmoChoice(now) is { } ammo && _crystalSaid.Add(ammo.Family))
+            return new Call(1, ammo.Text, ammo.Speech, ammo.Why) { Rule = "fight.ammo" };
+        return null;
     }
 
     /// <summary>The grazing call's range part: only a confident estimate is spoken.</summary>

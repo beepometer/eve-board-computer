@@ -346,6 +346,105 @@ public static class CrystalAdvisor
     }
 }
 
+/// <summary>
+/// Which ammunition damage type suits the targets' resists, for projectile and hybrid turrets and missile
+/// launchers (lasers: <see cref="CrystalAdvisor"/>). The same principle as the crystals: the loaded charge's
+/// damage split against the targets' static-data resists, per point of damage, advised only when another
+/// charge kills them at least <see cref="CrystalAdvisor.MinGain"/> faster. Charges of one range class share
+/// range, tracking and raw damage (EMP, Phased Plasma and Fusion; Proton, Nuclear and Carbonized Lead;
+/// Mjolnir, Inferno, Scourge and Nova of one missile), so there the comparison is the whole story; a charge of
+/// another range class is named with its range, and the estimate ignores that difference. Hybrid charges
+/// are all thermal and kinetic in similar shares, so a hybrid swap rarely clears the bar. Pure.
+/// </summary>
+public static partial class AmmoAdvisor
+{
+    /// <summary>
+    /// One charge (CCP's static data, the small version: the other sizes scale every damage type alike):
+    /// damage EM, thermal, kinetic, explosive; range multiplier; the turret it needs when it is Tech II.
+    /// </summary>
+    public sealed record Charge(string Name, string Kind, double[] Damage, double Range, string? Needs = null)
+    {
+        public double[] Shares => Damage.Select(d => d / Damage.Sum()).ToArray();
+        public int Main => Array.IndexOf(Damage, Damage.Max());
+    }
+
+    public sealed record Advice(string Family, string Kind, string Current, string Suggested, double Gain, string Text, string Speech, string Why);
+
+    internal static readonly Charge[] Charges =
+    [
+        // Projectiles: three range classes with equal raw damage inside each
+        new("EMP", "projectile", [9, 0, 1, 2], 0.5), new("Phased Plasma", "projectile", [0, 10, 2, 0], 0.5), new("Fusion", "projectile", [0, 0, 2, 10], 0.5),
+        new("Titanium Sabot", "projectile", [0, 0, 6, 2], 1.0), new("Depleted Uranium", "projectile", [0, 3, 2, 3], 1.0),
+        new("Proton", "projectile", [3, 0, 2, 0], 1.6), new("Nuclear", "projectile", [0, 0, 1, 4], 1.6), new("Carbonized Lead", "projectile", [0, 0, 4, 1], 1.6),
+        new("Hail", "projectile", [0, 0, 3.8, 13.9], 0.5, "AutoCannon"), new("Barrage", "projectile", [0, 0, 5, 6], 1.0, "AutoCannon"),
+        new("Quake", "projectile", [0, 0, 5, 9], 0.25, "Artillery"), new("Tremor", "projectile", [0, 0, 3, 5], 1.8, "Artillery"),
+        // Hybrids: thermal and kinetic only
+        new("Antimatter", "hybrid", [0, 5, 7, 0], 0.5), new("Plutonium", "hybrid", [0, 5, 6, 0], 0.625), new("Uranium", "hybrid", [0, 4, 6, 0], 0.75),
+        new("Thorium", "hybrid", [0, 4, 5, 0], 0.875), new("Lead", "hybrid", [0, 3, 5, 0], 1.0), new("Iridium", "hybrid", [0, 3, 4, 0], 1.2),
+        new("Tungsten", "hybrid", [0, 2, 4, 0], 1.4), new("Iron", "hybrid", [0, 2, 3, 0], 1.6),
+        new("Void", "hybrid", [0, 8.9, 8.9, 0], 0.75, "Blaster"), new("Null", "hybrid", [0, 6, 5, 0], 1.4, "Blaster"),
+        new("Javelin", "hybrid", [0, 8, 6, 0], 0.25, "Railgun"), new("Spike", "hybrid", [0, 4, 4, 0], 1.8, "Railgun"),
+    ];
+
+    /// <summary>Missile damage words: one damage type each, the rest of the name (Fury, Precision, size) the same.</summary>
+    internal static readonly (string Word, int Type)[] MissileTypes = [("Mjolnir", 0), ("Inferno", 1), ("Scourge", 2), ("Nova", 3)];
+
+    private static readonly string[] TypeNames = ["EM", "thermal", "kinetic", "explosive"];
+
+    /// <summary>
+    /// The charge a loaded name is ("Republic Fleet EMP S", "Caldari Navy Antimatter Charge M", "Scourge Fury
+    /// Heavy Missile"), null when it is not a projectile, hybrid or missile charge it knows.
+    /// </summary>
+    public static Charge? Identify(string? charge)
+    {
+        if (charge is not { Length: > 0 }) return null;
+        if (Launched().IsMatch(charge))
+            return MissileTypes.FirstOrDefault(m => Regex.IsMatch(charge, $@"\b{m.Word}\b", RegexOptions.IgnoreCase)) is { Word: not null } t
+                ? new Charge(charge, "missile", Enumerable.Range(0, 4).Select(i => i == t.Type ? 1.0 : 0).ToArray(), 1)
+                : null;
+        // Longest names first: "Depleted Uranium" before "Uranium", "Carbonized Lead" before "Lead"
+        return Charges.OrderByDescending(c => c.Name.Length).FirstOrDefault(c => Regex.IsMatch(charge, $@"\b{c.Name}\b", RegexOptions.IgnoreCase));
+    }
+
+    /// <summary>Whether a Tech II charge fits this turret (Tech II guns of its kind only).</summary>
+    private static bool Fits(Charge c, string? weapon)
+        => c.Needs is null || weapon is { } w && w.Contains(c.Needs, StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(w, @"\bII$");
+
+    /// <summary>Advice for the loaded charge against these targets (null: lasers, an unknown charge, or no charge clearly better).</summary>
+    public static Advice? Advise(string? charge, string? weapon, IReadOnlyCollection<(NpcInfo Info, int Count)> targets)
+    {
+        if (Identify(charge) is not { } now || targets.Count == 0) return null;
+        double Work(double[] shares) => targets.Sum(t => t.Count * t.Info.Ehp(shares));
+        var current = Work(now.Shares);
+        if (current <= 0) return null;
+        IEnumerable<Charge> options = now.Kind == "missile"
+            ? MissileTypes.Where(m => m.Type != now.Main).Select(m => new Charge(SwapMissile(charge!, m.Word), "missile", Enumerable.Range(0, 4).Select(i => i == m.Type ? 1.0 : 0).ToArray(), 1))
+            // Tech I against Tech I, Tech II against Tech II of the same turret: their raw damage differs too much across
+            : Charges.Where(c => c.Kind == now.Kind && c.Name != now.Name && (c.Needs is null) == (now.Needs is null) && (c.Needs is null || c.Needs == now.Needs) && Fits(c, weapon));
+        // The best per point of damage; among near-equals (within 5 points) the one closest in range
+        var scored = options.Select(c => (Charge: c, Gain: current / Work(c.Shares) - 1)).Where(x => x.Gain >= CrystalAdvisor.MinGain).ToList();
+        if (scored.Count == 0) return null;
+        var top = scored.Max(x => x.Gain);
+        var best = scored.Where(x => x.Gain >= top - 0.05).OrderBy(x => Math.Abs(Math.Log(x.Charge.Range / now.Range))).ThenByDescending(x => x.Gain).First();
+        var type = TypeNames[best.Charge.Main];
+        var names = string.Join(", ", targets.Select(t => t.Info.Name).Distinct().Take(3));
+        var sameRange = Math.Abs(best.Charge.Range / now.Range - 1) < 0.05;
+        var range = sameRange ? "same range" : $"{(best.Charge.Range > now.Range ? "longer" : "shorter")} range: {best.Charge.Range / now.Range:0.##}× the optimal of {now.Name}";
+        return new Advice($"{now.Kind}:{type}", now.Kind, now.Name, best.Charge.Name, Math.Round(best.Gain, 2),
+            $"Their {type} resists are lower: {best.Charge.Name} would kill {names} about {best.Gain:P0} faster per point of damage ({range}).",
+            $"{char.ToUpperInvariant(type[0])}{type[1..]} hole. {best.Charge.Name}.",
+            $"The targets' resists from CCP's static data against the damage split of {now.Name} and of {best.Charge.Name}: an estimate"
+            + (sameRange && best.Charge.Needs == now.Needs ? " (the two have the same range and raw damage)." : " that ignores the charges' different range, tracking and raw damage."));
+    }
+
+    /// <summary>"Scourge Fury Heavy Missile" with Nova → "Nova Fury Heavy Missile" (faction prefixes kept).</summary>
+    private static string SwapMissile(string charge, string word)
+        => Regex.Replace(charge, @"\b(Mjolnir|Inferno|Scourge|Nova)\b", word, RegexOptions.IgnoreCase);
+
+    [GeneratedRegex(@"\b(Missile|Rocket|Torpedo)s?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Launched();
+}
+
 /// <summary>The flight-assistant profile bits the fight estimators need, read from the engine's fit report.</summary>
 public static class FightProfiles
 {

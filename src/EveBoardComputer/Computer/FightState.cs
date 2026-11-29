@@ -19,7 +19,7 @@ public sealed partial class FightState
     public sealed record ShipProfile(string Ship, double Shield, double Armor, double Hull,
         double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds,
         double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null,
-        TurretGeometry? Turret = null, double[][]? Resonance = null);
+        TurretGeometry? Turret = null, double[][]? Resonance = null, string? Weapon = null, string? Charge = null);
 
     /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
     public sealed record MissionWave(string Title, string? TriggerName, string Summary)
@@ -769,6 +769,7 @@ public sealed partial class FightState
                 ? new { km = re.Km, low_km = re.LowKm, high_km = re.HighKm, regime = re.Regime, hit_chance = Math.Round(re.HitChance, 2), shots = re.Shots, confident = re.Confident, why = re.Why }
                 : null,
             crystal = CrystalChoice(now) is { } cr ? new { family = cr.Family, gain = cr.Gain, text = cr.Text, why = cr.Why } : null,
+            ammo = AmmoChoice(now) is { } am ? new { family = am.Family, current = am.Current, suggested = am.Suggested, gain = am.Gain, text = am.Text, why = am.Why } : null,
             shield_gone_at = ShieldGoneAt,
             hit_quality = HitQuality() is { } q
                 ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100), weak_of_hits_pct = ShotMix() is { Hits: > 0 } hm ? Math.Round(hm.WeakOfHits * 100) : (double?)null }
