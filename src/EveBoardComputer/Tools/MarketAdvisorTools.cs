@@ -260,15 +260,19 @@ public static partial class MarketAdvisorTools
             var types = lines.Select(l => (l.TypeId, l.Name)).Distinct().Take(10).ToList();
             if (types.Count == 0)
                 throw new ArgumentException("No known item names found.");
+            var global = await QuoteAsync(market, Hubs[0], types.Select(t => t.TypeId).Where(MarketService.TradesGlobally), ct);
+            var regional = types.Select(t => t.TypeId).Where(id => !MarketService.TradesGlobally(id)).ToList();
             var perHub = new Dictionary<string, Dictionary<long, Quote>>();
             foreach (var h in Hubs)
-                perHub[h.Key] = await QuoteAsync(market, h, types.Select(t => t.TypeId), ct);
+                perHub[h.Key] = await QuoteAsync(market, h, regional, ct);
 
             return new
             {
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = types.Select(t =>
                 {
+                    if (global.TryGetValue(t.TypeId, out var worldwide))
+                        return (object)new { item = t.Name, market = "global", sell = worldwide.BestSell, buy = worldwide.BestBuy, coverage = worldwide.Coverage };
                     var q = Hubs.Select(h => (Hub: h.Key, Q: perHub[h.Key][t.TypeId])).ToList();
                     var cheapest = q.Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
                     var bestBid = q.Where(x => x.Q.BestBuy is not null).OrderByDescending(x => x.Q.BestBuy).FirstOrDefault();
@@ -276,14 +280,14 @@ public static partial class MarketAdvisorTools
                     return new
                     {
                         item = t.Name,
-                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy }),
+                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy, coverage = x.Q.Coverage }),
                         buy_cheapest_at = cheapest.Hub,
                         instant_sell_best_at = bestBid.Hub,
                         // Buy at the cheapest sell order, sell into the best buy order elsewhere
-                        instant_haul_margin_pct = cheapest.Q?.BestSell is { } c && bestBid.Q?.BestBuy is { } b && c > 0
+                        instant_haul_margin_pct = cheapest.Hub != bestBid.Hub && cheapest.Q?.BestSell is { } c && bestBid.Q?.BestBuy is { } b && c > 0
                             ? Math.Round((b - c) / c * 100, 1) : (double?)null,
                         // Buy cheapest, relist as a sell order at the priciest hub
-                        relist_margin_pct = cheapest.Q?.BestSell is { } c2 && bestAsk.Q?.BestSell is { } a && c2 > 0
+                        relist_margin_pct = cheapest.Hub != bestAsk.Hub && cheapest.Q?.BestSell is { } c2 && bestAsk.Q?.BestSell is { } a && c2 > 0
                             ? Math.Round((a - c2) / c2 * 100, 1) : (double?)null
                     };
                 }).ToList(),

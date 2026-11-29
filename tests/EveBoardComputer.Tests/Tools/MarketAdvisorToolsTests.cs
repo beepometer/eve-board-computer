@@ -62,6 +62,28 @@ public sealed class MarketAdvisorToolsTests
         Assert.Equal(2, omitted.GetProperty("quantity").GetInt64());
     }
 
+    [Fact]
+    public async Task CompareHubs_QuotesGlobalItemsOnceWithoutHubRankings()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[44992] = new("PLEX", 18, true, 1);
+        sde.Index();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        handler.QueueJsonResponse(new[] { Order(1, 500, 10, station: 123) });
+        foreach (var hub in TradeHubs.All)
+            handler.QueueJsonResponse(new[] { Order(hub.StationId, 10, 100, station: hub.StationId) });
+
+        using var quoted = JsonDocument.Parse(await MarketAdvisorTools.CompareHubs(data.Service, new MarketService(esi), "PLEX, Tritanium"));
+        Assert.Single(handler.Requests.Where(r => r.RequestUri!.Query.Contains("type_id=44992")));
+        var items = quoted.RootElement.GetProperty("items");
+        Assert.Equal("global", items[0].GetProperty("market").GetString());
+        Assert.Equal(500, items[0].GetProperty("sell").GetDouble());
+        Assert.False(items[0].TryGetProperty("hubs", out _));
+        Assert.False(items[0].TryGetProperty("instant_haul_margin_pct", out _));
+        Assert.Equal(5, items[1].GetProperty("hubs").EnumerateObject().Count());
+    }
+
     [Theory]
     [InlineData(1, 100, 19900, 7030)]
     [InlineData(4, 50, 9900, 3530)]
