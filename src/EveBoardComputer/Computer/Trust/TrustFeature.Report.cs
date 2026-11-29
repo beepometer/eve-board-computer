@@ -13,7 +13,10 @@ public sealed partial class TrustFeature
     {
         _report = null;
         _demotions = null;
+        DebriefSettled(o);
     }
+
+    partial void DebriefSettled(PredictionOutcome o);
 
     /// <summary>The alert bus's wording hook: a demoted rule's hedge word one or two steps softer.</summary>
     private string Wording(string rule, string speech)

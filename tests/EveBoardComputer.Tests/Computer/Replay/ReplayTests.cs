@@ -71,6 +71,8 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.report", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
+            // The fight's log has been quiet 45 s: its debrief (phase E)
+            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, took 1,166, dealt 275"),
             // Twenty quiet minutes end the session
             (At(21, 27, 1), 1, "session.report", "Session 21:06-21:06 UTC: 0 thousand ISK bounties, damage taken 1,166, dealt 275, 1 jumps."),
         ];

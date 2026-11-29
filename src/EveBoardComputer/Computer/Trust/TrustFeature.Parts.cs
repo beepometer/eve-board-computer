@@ -3,7 +3,6 @@ namespace EveBoardComputer.Computer;
 // Parts of the Trust page still to come (debriefs, loss autopsies, learning); each replaces its stub.
 public sealed partial class TrustFeature
 {
-    private partial object DebriefsSnapshot(int count) => Array.Empty<object>();
     private partial object AutopsiesSnapshot(int count) => Array.Empty<object>();
     private partial object? InstructorSnapshot() => null;
     public partial List<Proposal> Proposals() => [];

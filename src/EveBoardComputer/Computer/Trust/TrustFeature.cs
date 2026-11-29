@@ -19,6 +19,7 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly HashSet<long> _seenKills = [];
+    private readonly string _folder;
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -33,6 +34,7 @@ public sealed partial class TrustFeature : IBoardFeature
         _killmails = killmails;
         _logger = logger;
         _time = time ?? TimeProvider.System;
+        _folder = options.Folder;
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
@@ -62,7 +64,10 @@ public sealed partial class TrustFeature : IBoardFeature
         WatchFight(now);
         await PollKillmailsAsync(now, stop);
         Ledger.Feed(new Evidence.Clock(now));
+        AfterStep(now);
     }
+
+    partial void AfterStep(DateTime now);
 
     // ---- alerts in: predictions opened ----
 
@@ -70,6 +75,7 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         try
         {
+            RememberCall(a);
             if (PredictionRules.Open(a, GateTo) is { } p)
                 Ledger.Open(p);
         }
@@ -78,6 +84,8 @@ public sealed partial class TrustFeature : IBoardFeature
             _logger.LogDebug(ex, "Prediction not opened for {Rule}", a.RuleId);
         }
     }
+
+    partial void RememberCall(Alert a);
 
     private long? GateTo(long gateId) => _pilot.Now.Sde?.GateDestinations.TryGetValue(gateId, out var to) == true ? to : null;
 
@@ -152,9 +160,17 @@ public sealed partial class TrustFeature : IBoardFeature
         public DateTime LastEvent;
         public FightState.View? Last;
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
+        /// <summary>The fight once a second (debrief, autopsy, reaction times).</summary>
+        public readonly List<FightSample> Samples = [];
+        /// <summary>The session's damage totals before the fight, and the latest seen during it.</summary>
+        public long BaseIn, BaseOut, In, Out;
+        public string? Ship;
+        public long SystemId;
     }
 
     private Track? _track;
+    /// <summary>The last fight that ended (the loss autopsy looks at it).</summary>
+    private Track? _lastFight;
     private DateTime _trackEnded = DateTime.MinValue;
 
     private void WatchFight(DateTime now)
@@ -185,20 +201,22 @@ public sealed partial class TrustFeature : IBoardFeature
         {
             track.LastEvent = lastEvent;
             track.Last = view;
-            FightSample(track, view, now);
+            RecordSample(track, view, now);
         }
 
         // The end: docked or jumped out of it, or the log quiet long enough
         string? how = null;
         var left = false;
-        if (_dockedAt is { } docked && docked >= track.LastEvent - TimeSpan.FromSeconds(5)) { how = "docked"; left = true; }
-        else if (_jumpedAt is { } jumped && jumped >= track.LastEvent - TimeSpan.FromSeconds(5) && jumped > track.Start) { how = "jumped out"; left = true; }
+        DateTime? leftAt = null;
+        if (_dockedAt is { } docked && docked >= track.LastEvent - TimeSpan.FromSeconds(5)) { how = "docked"; left = true; leftAt = docked; }
+        else if (_jumpedAt is { } jumped && jumped >= track.LastEvent - TimeSpan.FromSeconds(5) && jumped > track.Start) { how = "jumped out"; left = true; leftAt = jumped; }
         else if (!view.Active)
         {
             // Hits that stopped while the call was "losing" or "leave": the pilot warped out (inferred)
             var verdict = track.Last?.Verdict;
             left = verdict is FightState.Verdict.Leave or FightState.Verdict.Thinning;
             how = left ? "warped out (inferred: the hits stopped while losing)" : verdict == FightState.Verdict.Tackled ? "stayed (tackled)" : "stayed";
+            if (left) leftAt = track.LastEvent;
         }
         if (how is null) return;
         _track = null;
@@ -207,12 +225,13 @@ public sealed partial class TrustFeature : IBoardFeature
         var lossCheck = LossCheckAvailable();
         Feed(new Evidence.FightEnded(track.LastEvent, left, how, lossCheck));
         CheckKillmails(now, TimeSpan.FromSeconds(45), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5.5));
-        FightEnded(track, left, how, now);
+        FightEnded(track, left, how, leftAt, now);
     }
 
     partial void FightStarted(Track track, FightState.View view, DateTime now);
-    partial void FightSample(Track track, FightState.View view, DateTime now);
-    partial void FightEnded(Track track, bool left, string how, DateTime now);
+    partial void RecordSample(Track track, FightState.View view, DateTime now);
+    partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now);
+    partial void ReactionsFrom(Debrief d, Track track);
 
     // ---- the pilot's own killmails (ESI) ----
 
