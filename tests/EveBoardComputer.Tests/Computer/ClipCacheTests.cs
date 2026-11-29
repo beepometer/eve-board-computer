@@ -46,7 +46,7 @@ public sealed class ClipCacheTests : IDisposable
         Assert.Equal("+Pointed.|-Hostile Pilot.|+Propulsion still works.", Show("Pointed. Hostile Pilot. Propulsion still works."));
         Assert.Equal("+Tank fading.|+12 seconds.|-Kill Guristas Enforcer, or overheat.", Show("Tank fading. 12 seconds. Kill Guristas Enforcer, or overheat."));
         Assert.Equal("+Cap 9 seconds.|+Pulse the rep.", Show("Cap 9 seconds. Pulse the rep."));
-        Assert.Equal("+Trigger down.|-Next wave: 3 frigates.", Show("Trigger down. Next wave: 3 frigates."));
+        Assert.Equal("+New wave.|-Three frigates.", Show("New wave. Three frigates."));
         Assert.Equal("+Losing.|+Plan exit.", Show("Losing. Plan exit."));
     }
 

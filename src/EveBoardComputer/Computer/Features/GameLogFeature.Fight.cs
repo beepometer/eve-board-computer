@@ -85,7 +85,7 @@ public sealed partial class GameLogFeature
             others = Math.Max(0, _fight.PlayersOnYou(now) - 1);
             fire = _fight.FireOf(pilot);
         }
-        var local = _scans?.RecentLocal(_pilot.Now.SystemId, now);
+        var local = _scans?.RecentLocal(ScanMemory.Scope.For(_pilot.Now), now);
         return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
     }
 
@@ -175,11 +175,24 @@ public sealed partial class GameLogFeature
 
     private DateTime _profileAt = DateTime.MinValue;
 
+    private void ResetFollowedFight()
+    {
+        lock (_fight)
+        {
+            _fight.ClearFollowedPilot();
+            _profileAt = DateTime.MinValue;
+        }
+    }
+
     /// <summary>The flown ship through the fitting engine (raw HP per layer, repairs, align), refreshed every 15 minutes.</summary>
     public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false)
     {
-        if (_dogma is null || _pilot.Now.Who is not { } who || (!force && Now - _profileAt < TimeSpan.FromMinutes(15))) return;
-        _profileAt = Now;
+        if (_dogma is null || _pilot.Now.Who is not { } who) return;
+        lock (_fight)
+        {
+            if (_pilot.Now.Who?.CharacterId != who.CharacterId || !force && Now - _profileAt < TimeSpan.FromMinutes(15)) return;
+            _profileAt = Now;
+        }
         try
         {
             var fit = await new FitAnalysisService(_dogma, _sdeService, _me).CurrentShipAsync(who.Name, null, stop);
@@ -190,7 +203,11 @@ public sealed partial class GameLogFeature
                 s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
                 s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares(),
                 TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank), main?.Weapon, main?.Charge);
-            lock (_fight) _fight.Ship = profile;
+            lock (_fight)
+            {
+                if (_pilot.Now.Who?.CharacterId != who.CharacterId) return;
+                _fight.Ship = profile;
+            }
             _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException

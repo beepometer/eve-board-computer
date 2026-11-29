@@ -146,7 +146,7 @@ public static class WorldTools
             var accounting = 0;
             try { accounting = (await SkillService.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels.Active.GetValueOrDefault(16622); }
             catch (NotLoggedInException) { /* default tax */ }
-            var tax = 0.075 * (1 - 0.11 * accounting);
+            var tax = (double)TradingFeeService.SalesTaxRate(accounting);
 
             // Candidates: published market items whose CCP reference price makes a haul worthwhile
             var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);

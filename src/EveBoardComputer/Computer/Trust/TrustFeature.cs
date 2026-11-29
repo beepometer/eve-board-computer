@@ -41,6 +41,7 @@ public sealed partial class TrustFeature : IBoardFeature
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;
         _debriefs = new JsonLineStore<Debrief>(_folder, DebriefsFile, d => d.Id);
+        Autopsies = new JsonLineStore<Autopsy>(_folder, AutopsiesFile, a => a.Id, keep: 50);
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
@@ -55,10 +56,21 @@ public sealed partial class TrustFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        while (!stop.IsCancellationRequested)
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var killmails = CheckRecentKillmailsAsync(lifetime.Token);
+        try
         {
-            await Task.Delay(_track is null ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(1), _time, stop);
-            await StepAsync(stop);
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(_track is null ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(1), _time, stop);
+                await StepAsync(stop);
+            }
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+            try { await killmails; }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         }
     }
 
@@ -197,6 +209,7 @@ public sealed partial class TrustFeature : IBoardFeature
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
         public readonly List<FightSample> Samples = [];
         public long BaseIn, BaseOut, In, Out;
+        public bool DamageObserved;
         public string? Ship;
     }
 

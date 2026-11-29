@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
@@ -10,18 +12,17 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Tray;
 
-/// <summary>
-/// Analyze clipboard text on request, or automatically when the foreground EVE client owns the copy.
-/// </summary>
+/// <summary>Analyze EVE copies on request, or listen for copies from the followed pilot's client.</summary>
 internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 {
-    public enum Kind { None, Local, DScan, Probe, Fit }
+    public enum Kind { None, Local, DScan, Probe }
 
     private const int WmClipboardUpdate = 0x031D;
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
-    private string? _last;
-    private DateTime _lastAt;
+    private (uint Sequence, ScanMemory.Scope? Scope, DateTime At)? _identifiedCopy;
+    private (uint Sequence, ScanMemory.Scope Scope)? _analyzed;
+    private readonly CancellationTokenSource _stop = new();
 
     public ClipboardIntel(IServiceProvider services)
     {
@@ -40,163 +41,172 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 
     private void OnClipboard()
     {
-        if (!_computer.Config.ClipboardIntel) return;
         var sequence = GetClipboardSequenceNumber();
-        var foreground = WindowProcessId(GetForegroundWindow());
-        var owner = WindowProcessId(GetClipboardOwner());
-        if (sequence == 0 || !CanReadAutomatically(foreground, owner, IsEveProcess)) return;
-
-        string? text;
-        try { text = ReadClipboard(); }
-        catch (ExternalException) { return; }
-        // Another application may replace the text between checking the owner and reading it.
-        if (text is null || sequence != GetClipboardSequenceNumber()) return;
-        // The same copy twice in a row (re-copying Local) within a minute: once is enough
-        if (text == _last && DateTime.UtcNow - _lastAt < TimeSpan.FromMinutes(1)) return;
-        _last = text;
-        _lastAt = DateTime.UtcNow;
-
-        var kind = Classify(text);
-        if (kind is Kind.None or Kind.Fit) return;
-        _ = Task.Run(async () =>
-        {
-            try { await AnalyzeAsync(kind, text); }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                Debug.WriteLine($"Clipboard intel failed: {ex.Message}");
-            }
-        });
-    }
-
-    internal async Task<string?> AnalyzeClipboardAsync()
-    {
-        string? text;
-        try { text = ReadClipboard(); }
-        catch (ExternalException) { return "Clipboard busy"; }
-        var kind = text is null ? Kind.None : Classify(text);
-        if (text is null || kind is Kind.None or Kind.Fit)
-            return "Copy Local, d-scan or probe results";
-        try
-        {
-            await Task.Run(() => AnalyzeAsync(kind, text));
-            return null;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            Debug.WriteLine($"Clipboard intel failed: {ex.Message}");
-            return "Analysis failed";
-        }
-    }
-
-    private static string? ReadClipboard()
-        => Clipboard.GetText() is { Length: > 0 and <= 200_000 } text ? text : null;
-
-    private async Task AnalyzeAsync(Kind kind, string text)
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var s = _services;
+        var window = GetForegroundWindow();
         var fix = _computer.FollowedPilot;
-        var copiedAt = DateTime.UtcNow;
+        var ownerWindow = GetClipboardOwner();
+        var owner = WindowProcessId(ownerWindow);
+        if (sequence == 0 || owner == 0 || !IsEveProcess(owner)) return;
+        var foregroundOwnsCopy = WindowProcessId(window) == owner;
+        var title = WindowTitle(foregroundOwnsCopy ? window : ownerWindow);
+        if (!title.StartsWith("EVE - ", StringComparison.OrdinalIgnoreCase)) return;
+        var scope = IsPilotWindow(title, fix.Who?.Name) && fix.Online ? ScanMemory.Scope.For(fix) : null;
+        // Record known provenance in manual mode without reading the clipboard contents.
+        _identifiedCopy = (sequence, scope, _computer.UtcNow);
+        if (_computer.Config.ClipboardIntel && foregroundOwnsCopy && scope is not null)
+            AnalyzeClipboard();
+    }
+
+    internal string? AnalyzeClipboard()
+    {
+        var fix = _computer.FollowedPilot;
+        if (!_computer.Summary.Active || !fix.Online || fix.SystemName is not { } system || ScanMemory.Scope.For(fix) is not { } scope)
+            return "Pilot or system unavailable";
+
+        var sequence = GetClipboardSequenceNumber();
+        var copiedAt = _computer.UtcNow;
+        if (_identifiedCopy is { } copy && copy.Sequence == sequence)
+        {
+            if (copy.Scope != scope) return "Copy from the followed pilot in this system";
+            copiedAt = copy.At;
+        }
+        if (sequence != 0 && _analyzed == (sequence, scope)) return null;
+
+        string text;
+        try { text = Clipboard.GetText(); }
+        catch (ExternalException) { return "Clipboard busy"; }
+        if (sequence != GetClipboardSequenceNumber()) return "Clipboard changed";
+        var kind = text.Length is > 0 and <= 200_000 ? Classify(text) : Kind.None;
+        if (kind == Kind.None) return "Copy Local, d-scan or probe results";
+
+        // Take the comparison at capture time. Network responses can complete out of order.
+        var (result, arrivals) = Observe(kind, text, scope, copiedAt, system);
+        var pending = kind == Kind.DScan || arrivals.Count > 0;
+        _computer.Scans.RecordResult(scope, pending ? result with { Findings = [.. result.Findings, "Checking intel…"] } : result);
+        _analyzed = (sequence, scope);
+        if (pending)
+        {
+            var redList = _computer.Config.RedList;
+            var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            _ = Task.Run(async () =>
+            {
+                using (timeout)
+                    await EnrichAsync(kind, text, scope, result, arrivals, redList, timeout.Token);
+            });
+        }
+        return null;
+    }
+
+    private (ScanMemory.ScanResult Result, List<string> Arrivals) Observe(
+        Kind kind, string text, ScanMemory.Scope scope, DateTime at, string system)
+    {
+        var findings = new List<string>();
         switch (kind)
         {
             case Kind.Local:
             {
-                // A repeat paste in the same system: only who arrived matters
-                var names = text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(n => n.Trim()).ToList();
-                var diff = _computer.Scans.Local(names, fix.SystemId, copiedAt);
-                if (diff is { Arrived.Count: 0 })
-                {
-                    RecordLocal(false, []);
-                    _computer.Announce(0, "intel", $"Local: no new pilots{(diff.Left.Count > 0 ? $", {diff.Left.Count} left" : "")} ({names.Count} now).");
-                    break;
-                }
-                if (diff is not null)
-                    text = string.Join("\n", diff.Arrived);
-                var intel = new PilotIntelService(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
-                    s.GetRequiredService<CharacterDataService>(), s.GetRequiredService<ZkillClient>(), s.GetRequiredService<SdeService>(),
-                    s.GetRequiredService<EsiClient>(), s.GetRequiredService<IHttpClientFactory>());
-                var a = await intel.AssessAsync(text, null, _computer.Config.RedList, cts.Token);
-                var count = a.Pilots;
-                var detail = a.Detail.ToList();
-                var dangerous = detail.Where(p => p.Dangerous).Select(p => p.Name).ToList();
-                var red = detail.Count(p => p.RedListed);
-                // "Kador Zealot (dangerous, Hecate)": the name, the rating and what they fly
-                static string Who(PilotIntel p) => $"{p.Name} ({p.Threat}{(p.RecentShips?.FirstOrDefault() is { } ship ? $", {ship}" : "")})";
-                var worst = detail.Where(p => p.Dangerous).Take(2).Select(Who).ToList();
-                var summary = diff is not null
-                    ? $"Local: plus {diff.Arrived.Count}{(diff.Left.Count > 0 ? $", minus {diff.Left.Count}" : "")}. " +
-                      (worst.Count > 0 ? $"Dangerous: {string.Join("; ", worst)}." : $"New: {string.Join(", ", diff.Arrived.Take(3))}{(diff.Arrived.Count > 3 ? " and more" : "")}, nobody dangerous.")
-                    : dangerous.Count == 0
-                        ? $"Local: {count} pilots, nobody dangerous."
-                        : $"Local: {count} pilots, {dangerous.Count} dangerous: {string.Join("; ", worst)}{(dangerous.Count > 2 ? " and more" : "")}.";
-                if (red > 0) summary += $" {red} on your red list.";
-                RecordLocal(dangerous.Count > 0 || red > 0, worst.Count > 0 ? worst : diff?.Arrived.Take(3).ToList() ?? []);
-                _computer.Announce(dangerous.Count > 0 || red > 0 ? 2 : 1, "intel", summary);
-                break;
-
-                void RecordLocal(bool warning, IReadOnlyList<string> findings)
-                    => _computer.Scans.RecordResult(fix.Who?.CharacterId,
-                        new("Local", copiedAt, fix.SystemName, names.Count, diff?.Arrived.Count, diff?.Left.Count, warning, findings));
+                var names = Lines(text).Select(line => line.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var diff = _computer.Scans.Local(scope, names, at);
+                var summary = $"{names.Count} copied" + (diff is null ? "" : $" · +{diff.Arrived.Count} / −{diff.Left.Count}");
+                if (diff?.Arrived is { Count: > 0 } arrivals)
+                    findings.Add($"Added · {string.Join(", ", arrivals.Take(3))}{(arrivals.Count > 3 ? "…" : "")}");
+                return (new("Local", at, system, summary, false, findings), diff?.Arrived ?? names);
             }
             case Kind.DScan:
             {
-                var report = DScanAnalyzer.Analyze(text, await s.GetRequiredService<SdeService>().GetAsync(cts.Token));
-                var read = report.Read;
-                var urgent = report.Urgent;
-                // Compared with the last scan: probes, ships closing in warp, new contacts
-                var change = _computer.Scans.Scan(text, copiedAt);
-                var findings = new List<string>();
-                if (change.CombatProbes) findings.Add("Combat scanner probes");
-                findings.AddRange(report.Threats.Select(t => t.Threat));
-                findings.AddRange(change.Closing.Take(2).Select(c => $"{c.Type} closing · {c.ToAu:0.#} AU"));
-                if (change.NewTypes.Count > 0) findings.Add($"New · {string.Join(", ", change.NewTypes.Take(4))}");
-                _computer.Scans.RecordResult(fix.Who?.CharacterId,
-                    new("D-scan", copiedAt, fix.SystemName, report.Ships, null, null,
-                        urgent || change.CombatProbes || change.Closing.Count > 0, findings.Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
-                if (change.CombatProbes)
-                    _computer.Announce(2, "intel", "Combat probes on d-scan.");
-                foreach (var c in change.Closing.Take(2))
-                    _computer.Announce(2, "intel", $"{c.Type} ({c.Name}) closing: {c.FromAu} AU to {c.ToAu} AU in {change.Since.TotalSeconds:0} s{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}.",
-                        $"{c.Type} closing{(c.AuPerSecond >= 0.5 ? ", in warp" : "")}. {c.ToAu} AU.");
-                var added = change.NewTypes.Count > 0 ? $" New: {string.Join(", ", change.NewTypes.Take(4))}." : "";
-                _computer.Announce(urgent ? 2 : 1, "intel", $"D-scan. {read}{added}");
-                break;
+                var entries = DScanParser.Parse(text);
+                var probes = entries.Any(e => e.Type.Contains("Combat Scanner Probe", StringComparison.OrdinalIgnoreCase));
+                if (probes) findings.Add("Combat scanner probes");
+                var added = _computer.Scans.Scan(scope, entries, at);
+                if (added.Count > 0) findings.Add($"Added · {string.Join(", ", added.Take(4))}{(added.Count > 4 ? "…" : "")}");
+                return (new("D-scan", at, system, null, probes, findings), []);
             }
-            case Kind.Probe:
+            default:
             {
-                var sigs = text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(l => l.Split('\t')).Where(c => c.Length >= 3).ToList();
-                var groups = sigs.GroupBy(c => string.IsNullOrWhiteSpace(c[2]) ? "unscanned" : c[2].Replace(" Site", "").Trim().ToLowerInvariant())
-                    .Select(g => $"{g.Count()} {g.Key}").ToList();
-                _computer.Announce(1, "intel", $"Probe scan: {sigs.Count} signatures, {string.Join(", ", groups)}.");
-                break;
+                var rows = Lines(text).Select(line => line.Split('\t')).DistinctBy(c => c[0], StringComparer.OrdinalIgnoreCase).ToList();
+                findings.AddRange(rows.GroupBy(c => string.IsNullOrWhiteSpace(c[2]) ? "Unclassified" : c[2].Trim(), StringComparer.OrdinalIgnoreCase)
+                    .Take(8).Select(g => $"{g.Key} · {g.Count()}"));
+                return (new("Probe", at, system, $"{rows.Count} copied", false, findings), []);
             }
         }
     }
 
-    /// <summary>What a copied text is (pure; tested).</summary>
+    private async Task EnrichAsync(Kind kind, string text, ScanMemory.Scope scope, ScanMemory.ScanResult result,
+        List<string> arrivals, IReadOnlyList<string> redList, CancellationToken stop)
+    {
+        var s = _services;
+        try
+        {
+            if (kind == Kind.Local)
+            {
+                var intel = new PilotIntelService(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
+                    s.GetRequiredService<CharacterDataService>(), s.GetRequiredService<ZkillClient>(), s.GetRequiredService<SdeService>(),
+                    s.GetRequiredService<EsiClient>(), s.GetRequiredService<IHttpClientFactory>());
+                var assessment = await intel.AssessAsync(string.Join("\n", arrivals), scope.PilotId.ToString(CultureInfo.InvariantCulture), redList, stop);
+                var flagged = assessment.Ranked.Where(p => p.Dangerous || p.RedListed).Take(2)
+                    .Select(p => $"{p.Name} · {(p.RedListed ? "Red list" : p.Threat)}{(p.RecentShips?.FirstOrDefault() is { } ship ? $" · {ship}" : "")}").ToList();
+                var findings = flagged.Concat(result.Findings).ToList();
+                if (assessment.Pilots < arrivals.Count || assessment.ZkillChecked < assessment.Ranked.Count(p => !p.Friendly && p.Standing <= 0))
+                    findings.Add("Partial intel");
+                result = result with { Warning = flagged.Count > 0, Findings = findings };
+            }
+            else
+            {
+                var report = DScanAnalyzer.Analyze(text, await s.GetRequiredService<SdeService>().GetAsync(stop));
+                var threats = report.Threats.Select(t => t.Threat.StartsWith("probes out", StringComparison.OrdinalIgnoreCase)
+                    ? result.Warning ? null : "Scanner probes" : t.Threat).OfType<string>();
+                result = result with
+                {
+                    Summary = report.UnknownTypes is null ? $"{report.Ships} ships copied" : "Unclassified contacts",
+                    Warning = result.Warning || report.Urgent,
+                    Findings = [.. result.Findings, .. threats.Take(4)]
+                };
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Clipboard intel failed: {ex.Message}");
+            result = result with { Findings = [.. result.Findings, "Intel unavailable"] };
+        }
+        _computer.Scans.RecordResult(scope, result);
+    }
+
+    private static string[] Lines(string text)
+        => text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+
     internal static Kind Classify(string text)
     {
-        var lines = text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var lines = Lines(text);
         if (lines.Length == 0) return Kind.None;
-        if (FitHeader().IsMatch(lines[0])) return Kind.Fit;
-        var tabbed = lines.Count(l => l.Contains('\t'));
-        if (tabbed >= Math.Max(1, lines.Length * 0.7))
-        {
-            if (lines.Any(l => l.Contains("Cosmic Signature", StringComparison.OrdinalIgnoreCase) || l.Contains("Cosmic Anomaly", StringComparison.OrdinalIgnoreCase)))
-                return Kind.Probe;
-            if (lines.Count(l => DistanceCell().IsMatch(l.Split('\t')[^1].Trim())) >= Math.Max(1, lines.Length * 0.6))
-                return Kind.DScan;
-            return Kind.None;
-        }
-        // Local: one character name per line (3-37 chars: letters, digits, spaces, ' . -)
-        if (lines.Length >= 2 && lines.Length <= 1000 && tabbed == 0 && lines.All(l => PilotName().IsMatch(l)))
-            return Kind.Local;
-        return Kind.None;
+        var cols = lines.Select(line => line.Split('\t')).ToList();
+        if (cols.All(IsProbeRow)) return Kind.Probe;
+        if (cols.All(IsDScanRow)) return Kind.DScan;
+        // A single line of ordinary text is indistinguishable from a character name.
+        return lines.Length is >= 2 and <= 1000 && lines.All(line => !line.Contains('\t') && PilotName().IsMatch(line.Trim())) ? Kind.Local : Kind.None;
     }
 
-    internal static bool CanReadAutomatically(uint foreground, uint owner, Func<uint, bool> isEve)
-        => owner != 0 && foreground == owner && isEve(owner);
+    private static bool IsDScanRow(string[] cols)
+        => (cols.Length == 3 || (cols.Length == 4 && long.TryParse(cols[0], out _)))
+            && !string.IsNullOrWhiteSpace(cols[^2]) && !string.IsNullOrWhiteSpace(cols[^3])
+            && (cols[^1].Trim() == "-" || DScanParser.ParseDistance(cols[^1]) is not null);
+
+    private static bool IsProbeRow(string[] cols)
+        => cols.Length is 5 or 6 && SignatureId().IsMatch(cols[0].Trim())
+            && (cols[1].Trim().Equals("Cosmic Signature", StringComparison.OrdinalIgnoreCase)
+                || cols[1].Trim().Equals("Cosmic Anomaly", StringComparison.OrdinalIgnoreCase))
+            && cols[2].Trim().Length <= 60 && ProbeStrength().IsMatch(cols[4].Trim());
+
+    internal static bool IsPilotWindow(string title, string? pilot)
+        => pilot is not null && title.Equals($"EVE - {pilot}", StringComparison.OrdinalIgnoreCase);
+
+    private static string WindowTitle(IntPtr hwnd)
+    {
+        var title = new StringBuilder(128);
+        GetWindowText(hwnd, title, title.Capacity);
+        return title.ToString();
+    }
 
     private static uint WindowProcessId(IntPtr hwnd)
     {
@@ -223,14 +233,16 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         {
             RemoveClipboardFormatListener(Handle);
             DestroyHandle();
+            _stop.Cancel();
+            _stop.Dispose();
         }
     }
 
-    [GeneratedRegex(@"^\[[^,\]]+,[^\]]*\]$")]
-    private static partial Regex FitHeader();
+    [GeneratedRegex(@"^[0-9]{1,3}(?:[.,][0-9]+)?\s*%$")]
+    private static partial Regex ProbeStrength();
 
-    [GeneratedRegex(@"^(-|[\d.,\s ]+\s*(m|km|AU))$", RegexOptions.IgnoreCase)]
-    private static partial Regex DistanceCell();
+    [GeneratedRegex(@"^[a-zA-Z]{3}-[0-9]{3}$")]
+    private static partial Regex SignatureId();
 
     [GeneratedRegex(@"^[\p{L}\p{N}][\p{L}\p{N} '\.\-]{1,35}[\p{L}\p{N}\.]$")]
     private static partial Regex PilotName();
@@ -242,6 +254,9 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

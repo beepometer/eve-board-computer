@@ -3,16 +3,38 @@ using System.Text.Json.Serialization;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Services;
+using static EveBoardComputer.Services.CharacterDataService;
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>One point in a character's history.</summary>
 public sealed record Snapshot(DateTime Time, long CharacterId, double? Wallet, long? TotalSp, long? UnallocatedSp,
-    double? AssetValue, long? SystemId, long? ShipTypeId, bool AssetsIncomplete = false)
+    double? AssetValue, long? SystemId, long? ShipTypeId,
+    double? BuyEscrow = null, double? SellStock = null)
 {
     [JsonIgnore]
-    public double? NetWorth => !AssetsIncomplete && Wallet is { } wallet && AssetValue is { } assets ? wallet + assets : null;
+    public double? NetWorth => Wallet + AssetValue + BuyEscrow + SellStock;
 }
+
+internal sealed record LedgerSpan(DateTime From, DateTime Until)
+{
+    internal static List<LedgerSpan> Add(List<LedgerSpan> spans, LedgerSpan? added)
+    {
+        if (added is null) return spans;
+        var merged = new List<LedgerSpan>();
+        foreach (var span in spans.Append(added).OrderBy(s => s.From))
+        {
+            if (merged.Count == 0 || merged[^1].Until < span.From)
+                merged.Add(span);
+            else if (merged[^1].Until < span.Until)
+                merged[^1] = merged[^1] with { Until = span.Until };
+        }
+        return merged;
+    }
+}
+
+internal sealed record TradingArchive(Dictionary<long, WalletTransaction> Transactions,
+    List<LedgerSpan> Fills, List<LedgerSpan> Journal);
 
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
@@ -43,6 +65,46 @@ public sealed class HistoryStore
     private string Dir => Path.Combine(_options.Folder, "history");
     private string SnapshotPath(long id) => Path.Combine(Dir, $"{id}-snapshots.jsonl");
     private string JournalPath(long id) => Path.Combine(Dir, $"{id}-journal.jsonl");
+    private string TradePath(long id) => Path.Combine(Dir, $"{id}-trades.json");
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, SemaphoreSlim> _tradeSync = new();
+    internal SemaphoreSlim TradeSync(long id) => _tradeSync.GetOrAdd(id, _ => new(1));
+
+    internal TradingArchive ReadTradingArchive(long id) => WithFileLock(TradePath(id), ReadTradingArchive);
+
+    internal TradingArchive MergeTradingArchive(long id, IEnumerable<WalletTransaction> trades,
+        LedgerSpan? fills, LedgerSpan? journal) => WithFileLock(TradePath(id), path =>
+    {
+        var archive = ReadTradingArchive(path);
+        var changed = false;
+        foreach (var trade in trades)
+            changed |= archive.Transactions.TryAdd(trade.Id, trade);
+        var mergedFills = LedgerSpan.Add(archive.Fills, fills);
+        var mergedJournal = LedgerSpan.Add(archive.Journal, journal);
+        if (!changed && mergedFills.SequenceEqual(archive.Fills) && mergedJournal.SequenceEqual(archive.Journal))
+            return archive;
+
+        archive = new(archive.Transactions, mergedFills, mergedJournal);
+        Directory.CreateDirectory(Dir);
+        var temp = path + ".tmp";
+        try
+        {
+            using (var file = File.Create(temp))
+            {
+                JsonSerializer.Serialize(file, archive);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
+        return archive;
+    });
+
+    private static TradingArchive ReadTradingArchive(string path)
+    {
+        if (!File.Exists(path)) return new([], [], []);
+        using var file = File.OpenRead(path);
+        return JsonSerializer.Deserialize<TradingArchive>(file) ?? throw new IOException("Wallet ledger is unreadable.");
+    }
 
     private string SessionPath(long id) => Path.Combine(Dir, $"{id}-sessions.jsonl");
 
@@ -153,6 +215,7 @@ public sealed class HistoryStore
                 using (var writer = new StreamWriter(file, leaveOpen: true))
                     foreach (var line in serialized)
                         writer.WriteLine(line);
+                file.Flush(flushToDisk: true);
                 known.Ids.UnionWith(batch);
                 known.Offset = file.Position;
             }
@@ -183,16 +246,19 @@ public sealed class HistoryStore
                 .DistinctBy(j => j.Id).ToList());
 
     private T WithJournalLock<T>(long characterId, Func<string, T> action)
+        => WithFileLock(JournalPath(characterId), action);
+
+    private T WithFileLock<T>(string path, Func<string, T> action)
     {
-        var path = Path.GetFullPath(JournalPath(characterId));
+        path = Path.GetFullPath(path);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
         lock (_lock)
         {
-            using var mutex = new Mutex(false, $"EveBoardComputerJournal-{key}");
+            using var mutex = new Mutex(false, $"EveBoardComputerHistory-{key}");
             try
             {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
-                    throw new IOException("Wallet journal is busy.");
+                    throw new IOException("Wallet history is busy.");
             }
             catch (AbandonedMutexException) { }
             try { return action(path); }
@@ -294,44 +360,41 @@ public sealed class HistoryStore
         return Encoding.UTF8.GetString(data, start, length);
     }
 
-    /// <summary>Take a snapshot now (wallet, skills, assets valued at CCP prices, location, ship) and merge the journal.</summary>
+    /// <summary>Capture character history and retain the wallet data available from ESI.</summary>
     public static async Task<Snapshot> CaptureAsync(HistoryStore store, CharacterDataService me, Auth.StoredCharacter who, CancellationToken ct)
     {
-        async Task<T?> Try<T>(Func<Task<T?>> f)
-        {
-            try { return await f(); }
-            catch (Exception ex) when (ex is Esi.EsiApiException or Auth.SsoException or HttpRequestException) { return default; }
-        }
-        var wallet = await Try(() => me.GetAsync<double?>(who, "wallet", ct));
-        var skills = await Try(() => me.GetAsync<CharSkills>(who, "skills", ct));
-        var location = await Try(() => me.GetAsync<CharLocation>(who, "location", ct));
-        var ship = await Try(() => me.GetAsync<CharShip>(who, "ship", ct));
-        var assets = await Try<(double? Value, bool Incomplete)?>(async () =>
-        {
-            const int pageLimit = 20;
-            var first = await me.GetPageAsync<List<CharAsset>>(who, "assets?page=1", ct);
-            if (first.Data is not { } items) return null;
-            var holdings = new List<CharAsset>(items);
-            var incomplete = first.TotalPages > pageLimit;
-            for (int page = 2; page <= Math.Min(first.TotalPages, pageLimit); page++)
-            {
-                var next = await Try(() => me.GetAsync<List<CharAsset>>(who, $"assets?page={page}", ct));
-                if (next is null) incomplete = true;
-                else holdings.AddRange(next);
-            }
-            if (holdings.Count == 0) return (0, incomplete);
-            var prices = await me.GetReferencePricesAsync(ct);
-            if (prices.Count == 0) return null;
-            incomplete |= holdings.Any(a => prices.GetValueOrDefault(a.TypeId) <= 0);
-            return (Math.Round(holdings.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity))), incomplete);
-        });
-        var journal = await Try(async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct));
-        if (journal is not null)
-            store.MergeJournal(who.CharacterId, journal);
+        var wallet = await TryReadAsync(() => me.GetPageAsync<double?>(who, "wallet", ct), ct);
+        var skills = await TryReadAsync(() => me.GetAsync<CharSkills>(who, "skills", ct), ct);
+        var location = await TryReadAsync(() => me.GetAsync<CharLocation>(who, "location", ct), ct);
+        var ship = await TryReadAsync(() => me.GetAsync<CharShip>(who, "ship", ct), ct);
+        var assets = await TryReadAsync(() => me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct), ct);
+        var active = await TryReadAsync(() => me.GetOpenOrdersAsync(who, ct), ct);
+        var holdings = assets?.Data?.Where(a => a.IsBlueprintCopy != true).ToArray();
+        var sellOrders = active?.Where(o => o.IsBuyOrder != true && !o.IsCorporation && o.VolumeRemain > 0).ToArray();
+        var buys = active?.Where(o => o.IsBuyOrder == true && !o.IsCorporation && o.VolumeRemain > 0).ToArray();
+        double? escrow = buys is not null && buys.All(o => o.Escrow >= 0) ? buys.Sum(o => o.Escrow) : null;
 
-        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet, skills?.TotalSp, skills?.UnallocatedSp, assets?.Value,
-            location?.SolarSystemId, ship?.ShipTypeId, assets?.Incomplete ?? true);
+        var prices = holdings?.Length > 0 || sellOrders?.Length > 0
+            ? await TryReadAsync(() => me.GetReferencePricesAsync(ct), ct) : null;
+        var assetValue = holdings is null ? null : Value(holdings.Select(a => (a.TypeId, a.Quantity)), prices);
+        // Listed stock is held by the market. ESI assets enumerate the character's inventory.
+        var sellStock = sellOrders is null ? null : Value(sellOrders.Select(o => (o.TypeId, o.VolumeRemain)), prices);
+        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet is not null && IsFresh(wallet) ? wallet.Data : null,
+            skills?.TotalSp, skills?.UnallocatedSp, assetValue, location?.SolarSystemId, ship?.ShipTypeId,
+            BuyEscrow: escrow, SellStock: sellStock);
         store.Add(snapshot);
+        await TryReadAsync(() => new TradingLedger(me, store).RefreshAsync(who, ct), ct);
         return snapshot;
+    }
+
+    private static double? Value(IEnumerable<(long TypeId, long Quantity)> items, Dictionary<long, double>? prices)
+    {
+        double total = 0;
+        foreach (var (type, quantity) in items)
+        {
+            if (quantity <= 0 || prices?.GetValueOrDefault(type) is not > 0) return null;
+            total += prices[type] * quantity;
+        }
+        return Math.Round(total);
     }
 }

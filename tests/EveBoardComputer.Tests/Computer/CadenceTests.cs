@@ -51,12 +51,13 @@ public sealed class CadenceTests
     }
 
     [Fact]
-    public void Jobs_LandOnTheirInterval_DespiteRoundJitter()
+    public void Jobs_WaitForTheFullRouteInterval()
     {
-        // Notifications every 10 minutes on 5-minute rounds that drift a few seconds: every other round
+        // Polling early can reuse the previous response for another full round.
         var last = T0;
         Assert.False(Cadence.JobDue(last, T0.AddMinutes(5).AddSeconds(2), Cadence.NotificationsEvery));
-        Assert.True(Cadence.JobDue(last, T0.AddMinutes(10).AddSeconds(-3), Cadence.NotificationsEvery));
+        Assert.False(Cadence.JobDue(last, T0.AddMinutes(10).AddSeconds(-3), Cadence.NotificationsEvery));
+        Assert.True(Cadence.JobDue(last, T0.AddMinutes(10), Cadence.NotificationsEvery));
         Assert.True(Cadence.JobDue(DateTime.MinValue, T0, Cadence.PlanetsEvery));
         // Offline rounds of 20 minutes: planets every other round, still well inside the 2-hour warning window
         Assert.False(Cadence.JobDue(last, T0.AddMinutes(20), Cadence.PlanetsEvery));

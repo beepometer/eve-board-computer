@@ -69,6 +69,8 @@ public static class Composition
             sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
         services.AddSingleton<CharacterDataService>();
         services.AddSingleton<TradingOrderService>();
+        services.AddSingleton<TradingLedger>();
+        services.AddSingleton<TradingFeeService>();
 
         // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
         services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
@@ -105,7 +107,7 @@ public static class Composition
         services.AddSingleton(sp => new HazardPriorService(sp.GetRequiredService<HazardPriorStore>(), sp.GetRequiredService<IHazardSource>(),
             sp.GetService<TimeProvider>()));
 
-        // Mission plans arm the engine's fight (local in the engine host, over the engine channel from Claude's process)
+        // Mission lookup and desktop tracking.
         services.AddSingleton<MissionService>();
 
         // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)

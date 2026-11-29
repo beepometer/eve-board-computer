@@ -92,14 +92,28 @@ public static class TrayApp
             window.ShowFirstRunDemo(failed: true);
             Capture("first-run-retry");
             window.ShowConnectedDemo();
+            foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
+            {
+                window.ShowPrepDemo(state);
+                Capture($"prep-{state}");
+            }
+            computer.Fight.SetMission("", null);
             window.ShowTradingDemo("review");
             Capture("trading-orders");
             window.ShowTradingDemo("buy");
             Capture("trading-buy");
             window.ShowTradingDemo("all");
             Capture("trading-all");
+            window.ShowTradingDemo("alt");
+            Capture("trading-alt");
             window.ShowTradingDemo("empty");
             Capture("trading-empty");
+            window.ShowTradingDemo("performance");
+            Capture("trading-performance");
+            window.ShowTradingDemo("partial");
+            Capture("trading-partial");
+            window.ShowTradingDemo("closed");
+            Capture("trading-closed");
             window.ShowRouteDemo();
             Capture("route");
             window.ShowRouteDemo("confirm");
@@ -118,6 +132,16 @@ public static class TrayApp
             Capture("inbox-event");
             window.ReviewLastFight();
             Capture("review");
+            window.ShowLossDemo();
+            Capture("review-killmail");
+            window.ShowContractDemo();
+            Capture("inbox-contract");
+            window.ShowContractDemo(confirm: true);
+            Capture("inbox-contract-confirm");
+            window.ShowContractDemo(partial: true);
+            Capture("inbox-contract-partial");
+            window.ShowContractDemo(expired: true);
+            Capture("inbox-contract-expired");
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);
@@ -149,8 +173,6 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
-            window.Close();
-
             void Capture(string name)
             {
                 Application.DoEvents();
@@ -282,7 +304,7 @@ public static class TrayApp
 
         private void Build() => BuildMenu(_menu, _computer.AlertsMutedUntil is not null,
             () => ShowWindow(),
-            async () => await ShowWindow().AnalyzeClipboardAsync(),
+            () => ShowWindow().AnalyzeClipboard(),
             () => ShowWindow().ReviewLastFight(),
             () =>
             {

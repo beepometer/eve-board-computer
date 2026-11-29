@@ -13,7 +13,7 @@ internal static partial class WebUiEndpoints
         var summary = computer.Summary;
         var config = computer.Config;
         var now = computer.UtcNow;
-        var mission = computer.Fight.LiveMission();
+        var mission = computer.FlightMission(fix);
         var session = fix.Who is null ? null : computer.Session;
         var coverage = !config.Enabled ? "paused"
             : !config.CombatAlerts ? "off"
@@ -25,7 +25,8 @@ internal static partial class WebUiEndpoints
             Combat = coverage,
             Cue = summary.Active ? computer.LiveAlert : null,
             MutedUntil = computer.AlertsMutedUntil,
-            Mission = config.Enabled ? mission : null,
+            ScanRevision = computer.Scans.Revision(ScanMemory.Scope.For(fix)),
+            Mission = mission is null ? null : new { mission.Title, mission.Next },
             Gate = computer.Feature<RouteFeature>()?.PhoneNextGate(fix)
         };
     }
@@ -39,6 +40,8 @@ internal static partial class WebUiEndpoints
             .Where(a => a.CharacterId == fix.Who?.CharacterId).TakeLast(100).ToList()));
         app.MapGet("/api/event/{id:guid}", (Guid id) =>
             computer.Journal.Find(id) is { } alert ? Results.Json(alert, Json) : Results.NotFound());
+        app.MapContractDetails(computer);
+        app.MapFightDetails(computer);
     }
 
     private static IResult Scoped(BoardComputer computer, long? characterId, Func<PilotFix, object> read)

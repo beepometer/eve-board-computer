@@ -24,18 +24,23 @@ public sealed partial class FightState
     /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
     public sealed record MissionWave(string Title, string? TriggerName, string Summary)
     {
+        public string? Pocket { get; init; }
+        public string? TriggerEffect { get; init; }
+
         /// <summary>Expected count per NPC name in this wave (the wiki's counts, a range as its middle); null when the plan has none.</summary>
         public Dictionary<string, double>? Counts { get; init; }
     }
 
     private List<MissionWave>? _mission;
     private int _missionWave;
+    private long _missionRevision;
 
     [MethodImpl(MethodImplOptions.Synchronized)]
     public void SetMission(string title, List<MissionWave>? waves)
     {
         _mission = waves;
         _missionWave = 0;
+        _missionRevision++;
         MissionTitle = waves is null ? null : title;
     }
 
@@ -47,7 +52,36 @@ public sealed partial class FightState
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
     internal sealed record CombatCue(string Kind, string Source, string? Ship, DateTime At, DateTime Expires, bool Player);
-    internal sealed record MissionTrigger(string Mission, string Trigger);
+    internal sealed record MissionTrigger(string Trigger, string? Effect, string? Pocket, string Wave);
+    internal sealed record MissionProgress(string Title, long Revision, MissionTrigger? Next);
+
+    internal static MissionTrigger? NextTrigger(IReadOnlyList<MissionWave> waves, int start = 0)
+        => waves.Skip(start).FirstOrDefault(w => !string.IsNullOrWhiteSpace(w.TriggerName)) is { } wave
+            ? new(wave.TriggerName!.Replace("|", " / "), wave.TriggerEffect, wave.Pocket, wave.Title) : null;
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal MissionProgress? TrackedMission() => MissionTitle is { } title && _mission is { } waves
+        ? new(title, _missionRevision, NextTrigger(waves, _missionWave)) : null;
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal bool AdvanceMission(long revision)
+    {
+        if (_mission is null || _missionRevision != revision) return false;
+        var index = _mission.FindIndex(_missionWave, wave => !string.IsNullOrWhiteSpace(wave.TriggerName));
+        if (index < 0) return false;
+        _missionWave = index + 1;
+        _missionRevision++;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal bool StopMission(long revision)
+    {
+        if (_mission is null || _missionRevision != revision) return false;
+        SetMission("", null);
+        return true;
+    }
+
     public sealed record Call(int Priority, string Text, string Speech, string Why)
     {
         /// <summary>Which rule made the call ("fight.tackle", "fight.kill_order", "fight.range"…), for the event journal.</summary>
@@ -60,7 +94,7 @@ public sealed partial class FightState
     /// <summary>A player appeared in the fight (name, ship): the board computer looks up a duel verdict.</summary>
     public event Action<string, string?>? PlayerSeen;
 
-    private const int Window = 10;                       // seconds for damage rates
+    internal const int DamageWindowSeconds = 10;
     private static readonly TimeSpan FightGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan TackleHold = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ContactHold = TimeSpan.FromSeconds(30);
@@ -72,11 +106,6 @@ public sealed partial class FightState
     private readonly Dictionary<string, Attacker> _attackers = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Kind, string Source), DateTime> _tackle = [];
     private readonly List<double> _lagSeconds = [];
-    [MethodImpl(MethodImplOptions.Synchronized)]
-    internal MissionTrigger? LiveMission() => MissionTitle is { } title && _mission is { } waves && _missionWave < waves.Count
-        && !string.IsNullOrWhiteSpace(waves[_missionWave].TriggerName)
-        ? new MissionTrigger(title, waves[_missionWave].TriggerName!) : null;
-
     // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
     private DateTime? _anchorTime;
     private double _anchorShield, _anchorArmor, _anchorHull;
@@ -172,7 +201,6 @@ public sealed partial class FightState
                 {
                     _kills[who] = _kills.GetValueOrDefault(who) + 1;
                     _streak[who] = 0;
-                    if (TriggerKilled(who) is { } next) calls.Add(next);
                 }
             }
         }
@@ -328,6 +356,18 @@ public sealed partial class FightState
         _repairHistory = default;
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal void ClearFollowedPilot()
+    {
+        Ship = null;
+        SetMission("", null);
+        StartFight(default);
+        Started = null;
+        LastEvent = default;
+        LastWhy = null;
+        _lagSeconds.Clear();
+    }
+
     private static bool HasTankCapacity(ShipProfile profile)
         => double.IsFinite(profile.Shield) && profile.Shield >= 0
             && double.IsFinite(profile.Armor) && profile.Armor >= 0
@@ -377,23 +417,6 @@ public sealed partial class FightState
     }
 
     // ---- phase C: what is on you, and what to do about it ----
-
-    /// <summary>The mission's current trigger died: the next wave is coming.</summary>
-    private Call? TriggerKilled(string name)
-    {
-        if (_mission is null) return null;
-        for (var i = _missionWave; i < _mission.Count; i++)
-        {
-            // "a|b|c": the spawn picked one of several names
-            if (_mission[i].TriggerName?.Split('|').Any(t => TriggerIs(t, name)) != true) continue;
-            _missionWave = i + 1;
-            if (_missionWave >= _mission.Count) return null;
-            var next = _mission[_missionWave];
-            return new Call(1, $"Trigger down ({name}). Next: {next.Title}: {next.Summary}.",
-                $"Trigger down. Next wave: {next.Summary}.", "The mission plan marks this NPC as the trigger for the next wave.") { Rule = "fight.trigger" };
-        }
-        return null;
-    }
 
     /// <summary>
     /// Whether a log name is the plan's trigger: the same name, or the wiki's faction-less short name of a
@@ -643,9 +666,9 @@ public sealed partial class FightState
 
     private double Rate(List<(DateTime Time, long Amount, string Who)> events, DateTime now)
     {
-        var from = now.AddSeconds(-Window);
-        var span = Math.Max(3, Math.Min(Window, (now - (Started ?? now)).TotalSeconds));
-        return events.Where(e => e.Time > from).Sum(e => e.Amount) / span;
+        var from = now.AddSeconds(-DamageWindowSeconds);
+        var span = Math.Max(3, Math.Min(DamageWindowSeconds, (now - (Started ?? now)).TotalSeconds));
+        return events.Where(e => e.Time > from && e.Time <= now).Sum(e => e.Amount) / span;
     }
 
     /// <summary>Share of your last shots that grazed/glanced or missed (null under 8 shots).</summary>

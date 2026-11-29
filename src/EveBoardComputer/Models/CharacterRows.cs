@@ -29,6 +29,10 @@ public sealed class ContractRow
     [JsonPropertyName("type")] public string Type { get; set; } = "";
     [JsonPropertyName("issuer_id")] public long IssuerId { get; set; }
     [JsonPropertyName("assignee_id")] public long AssigneeId { get; set; }
+    [JsonPropertyName("title")] public string? Title { get; set; }
+    [JsonPropertyName("date_expired")] public DateTime? DateExpired { get; set; }
+    [JsonPropertyName("date_accepted")] public DateTime? DateAccepted { get; set; }
+    [JsonPropertyName("days_to_complete")] public int DaysToComplete { get; set; }
 }
 
 public sealed class PlanetRow

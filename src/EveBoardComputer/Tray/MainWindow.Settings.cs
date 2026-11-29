@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using EveBoardComputer.Modules;
 using EveBoardComputer.WebUi;
 
@@ -40,7 +41,7 @@ internal sealed partial class MainWindow
     {
         var card = Column(card: true);
         var logins = _computer.IsDemo ? null : _sso.ReadLogins();
-        var characters = logins?.Characters ?? Characters();
+        var characters = logins?.Characters ?? TradingDemoRoster();
         var followed = Followed(characters);
         if (logins?.Recovery is { } recovery)
             card.Controls.Add(Caption(recovery, color: Theme.Warn));
@@ -60,13 +61,25 @@ internal sealed partial class MainWindow
                         ShowSetting("Characters");
                     }
                 }, 118);
-            card.Controls.Add(Row(name, follow, Action("Remove", () =>
+            var enrolled = _computer.Config.TradingAlts.Contains(pilot.CharacterId) || _computer.IsDemo && pilot.CharacterId == 2;
+            var trading = Toggle("Trading alt", enrolled, enabled => Set(c =>
+            {
+                if (enabled) c.TradingAlts.Add(pilot.CharacterId);
+                else c.TradingAlts.Remove(pilot.CharacterId);
+            }));
+            trading.Enabled = pilot.Scopes.Contains(TradingOrderService.OrdersScope);
+            trading.MinimumSize = new Size(105, 0);
+            trading.AccessibleName = $"Trading alt · {pilot.Name}";
+            card.Controls.Add(Row(name, follow, trading, Action("Remove", () =>
             {
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                if (string.Equals(_computer.Config.Character, pilot.Name, StringComparison.OrdinalIgnoreCase)
-                    && !Set(c => c.Character = null)) return;
+                if (!Set(c =>
+                {
+                    if (string.Equals(c.Character, pilot.Name, StringComparison.OrdinalIgnoreCase)) c.Character = null;
+                    c.TradingAlts.Remove(pilot.CharacterId);
+                })) return;
                 _sso.Logout(pilot.CharacterId);
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
                 _routeResult = null;
@@ -473,7 +486,6 @@ internal sealed partial class MainWindow
             if (Set(c => { c.IntelChannels = names; c.Radius = (int)radius.Value; })) Feedback("Intel settings saved");
         })));
         intel.Controls.Add(Row(Field("Radius (jumps)"), radius));
-        intel.Controls.Add(Toggle("Watch EVE clipboard", _computer.Config.ClipboardIntel, value => Set(c => c.ClipboardIntel = value)));
         body.Controls.Add(intel);
 
         if (!_computer.IsDemo)
@@ -518,31 +530,12 @@ internal sealed partial class MainWindow
         return body;
     }
 
-    internal static (string Label, string Target, bool Dashboard)? AlertActionFor(Alert alert)
+    internal static (string Label, string Target)? AlertActionFor(Alert alert)
     {
-        if (alert.RuleId is "contract.first" or "contract.find")
-            return ("Open web Inbox", "inbox", true);
-
         if (alert.Kind == "kill" && Uri.TryCreate(alert.Url, UriKind.Absolute, out var kill)
             && kill.Scheme == Uri.UriSchemeHttps && kill.Host == "zkillboard.com")
-            return ("Open kill", kill.AbsoluteUri, false);
+            return ("Open kill", kill.AbsoluteUri);
         return null;
-    }
-
-    private void OpenAlert(Alert alert)
-    {
-        if (AlertActionFor(alert) is not { } action) return;
-        if (!action.Dashboard)
-        {
-            Open(action.Target);
-            return;
-        }
-        if (!_computer.Config.WebUi || _web.CurrentListener is not { } listener)
-        {
-            ShowSetting("Devices");
-            return;
-        }
-        LaunchDashboard(DashboardAddress(listener.Port, action.Target));
     }
 
     private void LaunchDashboard(Uri address)

@@ -277,117 +277,60 @@ public static class EconomyTools
 
     // ---- trading P&L ----
 
-    [McpServerTool(Name = "eve_me_trading"), Description("Trading performance from the character's market transactions (ESI keeps ~30 days): per item units bought/sold, average buy and sell price, gross margin and realized profit on matched units, plus totals.")]
+    [McpServerTool(Name = "eve_me_trading"), Description("Personal market performance over completed UTC days. Uses stored FIFO purchase lots and posted wallet fees. Reports sales with cost basis, net realized P&L, and fees without a confirmed item link.")]
     public static Task<string> Trading(
-        CharacterDataService me, SdeService sdeService,
+        CharacterDataService me, TradingLedger ledger, SdeService sdeService,
+        [Description(CharacterParam)] string? character = null,
+        [Description("Completed UTC days to cover (default 7, max 3650)")] int days = 7,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var until = DateTime.UtcNow.Date;
+            var report = await ledger.GetPerformanceAsync([who], until.AddDays(-Math.Clamp(days, 1, 3650)), until, ct);
+            var sde = await sdeService.GetAsync(ct);
+            return new
+            {
+                character = who.Name,
+                from_utc = report.From,
+                until_utc = report.Until,
+                fills_covered = report.FillsCovered,
+                fees_covered = report.FeesCovered,
+                unmatched_sale_quantity = report.MissingBasis,
+                unallocated_fees = report.UnallocatedFees,
+                net_realized = report.Net,
+                net_per_day = report.PerDay,
+                items = report.Items.OrderByDescending(i => Math.Abs(i.Net ?? i.MatchedGross ?? 0))
+                    .ThenBy(i => i.TypeId).Take(40).Select(i => new
+                    {
+                        item = sde.Types.GetValueOrDefault(i.TypeId)?.Name ?? $"Type {i.TypeId}",
+                        bought = i.Bought, sold = i.Sold, sales_with_basis_pct = i.SalesWithBasisPercent,
+                        gross = i.Gross, attributed_fees = i.Fees, net = i.Net,
+                        matched_gross = i.Gross is null ? i.MatchedGross : null
+                    }).ToList()
+            };
+        });
+
+    [McpServerTool(Name = "eve_me_market_fees"), Description("Estimates listing, relist and sales tax rates for a pilot and market venue. Upwell quotes need the owner-set rate, before the SCC surcharge.")]
+    public static Task<string> MarketFees(
+        CharacterDataService me, TradingFeeService fees,
+        [Description("NPC station or Upwell structure ID")] long location_id,
+        [Description("Optional owner-set Upwell fee, in percent (e.g. 1 for 1%)")] decimal? structure_owner_rate_pct = null,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var sde = await sdeService.GetAsync(ct);
+            if (location_id <= 0 || structure_owner_rate_pct is < 0 or > 100)
+                throw new ArgumentException("Use a valid location ID and an Upwell owner rate from 0 to 100 percent.");
             var who = me.ResolveCharacter(character);
-            var tx = (await me.GetAsync<List<Transaction>>(who, "wallet/transactions", ct) ?? [])
-                .Where(t => t.IsPersonal).ToList();
-            var rows = tx.GroupBy(t => t.TypeId).Select(g =>
-            {
-                var buys = g.Where(t => t.IsBuy).ToList();
-                var sells = g.Where(t => !t.IsBuy).ToList();
-                double Avg(List<Transaction> l) => l.Sum(t => t.Quantity) == 0 ? 0 : l.Sum(t => t.UnitPrice * t.Quantity) / l.Sum(t => t.Quantity);
-                var realized = MatchSales(g);
-                var avgBuy = Avg(buys);
-                var avgSell = Avg(sells);
-                return new
-                {
-                    item = sde.TypeName(g.Key),
-                    bought = buys.Sum(t => t.Quantity),
-                    sold = sells.Sum(t => t.Quantity),
-                    avg_buy = buys.Count > 0 ? Math.Round(avgBuy, 2) : (double?)null,
-                    avg_sell = sells.Count > 0 ? Math.Round(avgSell, 2) : (double?)null,
-                    period_price_spread_pct = buys.Count > 0 && sells.Count > 0 && avgBuy > 0 ? Math.Round((avgSell - avgBuy) / avgBuy * 100, 1) : (double?)null,
-                    matched_quantity = realized.Matched,
-                    unmatched_sale_quantity = realized.Unmatched,
-                    realized_profit = realized.Matched > 0 ? Math.Round(realized.Profit) : (double?)null,
-                    isk_spent = Math.Round(buys.Sum(t => t.UnitPrice * t.Quantity)),
-                    isk_earned = Math.Round(sells.Sum(t => t.UnitPrice * t.Quantity))
-                };
-            }).OrderByDescending(r => Math.Abs(r.realized_profit ?? 0) + r.isk_earned).ToList();
+            var rates = await fees.AtAsync(who, location_id, structure_owner_rate_pct / 100, ct);
             return new
             {
-                character = who.Name,
-                transactions = tx.Count,
-                total_spent = rows.Sum(r => r.isk_spent),
-                total_earned = rows.Sum(r => r.isk_earned),
-                unmatched_sale_quantity = rows.Sum(r => r.unmatched_sale_quantity),
-                realized_profit = rows.Any(r => r.matched_quantity > 0) ? rows.Sum(r => r.realized_profit) : null,
-                items = rows.Take(40).ToList(),
-                note = "Realized profit uses prior purchases in first-in, first-out order, before fees and tax."
+                character = who.Name, location_id, available = rates is not null,
+                broker_pct = rates?.BrokerRate * 100, relist_discount_pct = rates?.RelistDiscount * 100,
+                sales_tax_pct = rates?.SalesTax * 100
             };
         });
-
-    internal static (long Matched, long Unmatched, double Profit) MatchSales(IEnumerable<Transaction> transactions)
-    {
-        var result = MatchSalesInWindow(transactions, DateTime.MinValue, DateTime.MaxValue);
-        return (result.Matched, result.Unmatched, result.Profit);
-    }
-
-    internal sealed record FifoResult(long Matched, long Unmatched, double Profit,
-        LinkedList<(long Quantity, double Cost)> Remaining);
-
-    internal static FifoResult MatchSalesInWindow(IEnumerable<Transaction> transactions, DateTime from, DateTime until)
-    {
-        var lots = new LinkedList<(long Quantity, double Cost)>();
-        long matched = 0, unmatched = 0;
-        double profit = 0;
-        foreach (var transaction in transactions.OrderBy(t => t.Date).ThenBy(t => t.Id).ThenBy(t => t.IsBuy))
-        {
-            var date = transaction.Date.UtcDateTime;
-            if (date >= until) break;
-            var covered = date >= from;
-            if (transaction.IsBuy)
-            {
-                lots.AddLast((transaction.Quantity, transaction.UnitPrice));
-                continue;
-            }
-            var remaining = transaction.Quantity;
-            var (filled, basis) = ConsumeLots(lots, remaining);
-            if (covered)
-            {
-                matched += filled;
-                unmatched += remaining - filled;
-                profit += filled * transaction.UnitPrice - basis;
-            }
-        }
-        return new(matched, unmatched, profit, lots);
-    }
-
-    internal static (long Filled, double Basis) ConsumeLots(LinkedList<(long Quantity, double Cost)> lots, long remaining)
-    {
-        long filled = 0;
-        double basis = 0;
-        while (remaining > 0 && lots.First is { } lot)
-        {
-            var (quantity, cost) = lot.Value;
-            var used = Math.Min(quantity, remaining);
-            filled += used;
-            remaining -= used;
-            basis += used * cost;
-            if (used == quantity) lots.RemoveFirst();
-            else lot.Value = (quantity - used, cost);
-        }
-        return (filled, basis);
-    }
-
-    internal sealed class Transaction
-    {
-        [JsonPropertyName("transaction_id")] public long Id { get; set; }
-        [JsonPropertyName("type_id")] public long TypeId { get; set; }
-        [JsonPropertyName("quantity")] public long Quantity { get; set; }
-        [JsonPropertyName("unit_price")] public double UnitPrice { get; set; }
-        [JsonPropertyName("is_buy")] public bool IsBuy { get; set; }
-        [JsonPropertyName("is_personal")] public bool IsPersonal { get; set; }
-        [JsonPropertyName("location_id")] public long LocationId { get; set; }
-        [JsonPropertyName("date")] public DateTimeOffset Date { get; set; }
-    }
 
     // ---- wormhole shortcuts ----
 

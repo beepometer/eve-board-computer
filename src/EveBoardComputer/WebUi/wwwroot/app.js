@@ -19,15 +19,17 @@ const badge = (text, tone) => h("span", { class: `badge ${tone || ""}` }, text);
 const section = (title, ...children) => h("section", { class: "card" }, h("h2", {}, title), children);
 const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 const clock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const secondsClock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
 const isk = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const orderIsk = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const titleCase = text => text ? text[0].toUpperCase() + text.slice(1) : "";
 
-function time(at, includeDate = false) {
+function time(at, includeDate = false, includeSeconds = false) {
   if (!at) return null;
   const value = new Date(at);
-  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "") + clock.format(value) + " UTC");
+  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "")
+    + (includeSeconds ? secondsClock : clock).format(value) + " UTC");
 }
 
 function age(at, now = Date.now()) {
@@ -73,15 +75,17 @@ function setConnection(label, tone) {
 
 function acceptStatus(next) {
   const pilotChanged = status?.CharacterId !== next.CharacterId;
-  const contextChanged = pilotChanged || status?.System !== next.System
+  const systemChanged = status?.System !== next.System;
+  const contextChanged = pilotChanged || systemChanged
     || status?.Enabled !== next.Enabled || status?.Gate !== next.Gate;
+  const scansChanged = activeView === "intel" && status?.ScanRevision !== next.ScanRevision;
   status = next;
   statusReceived = performance.now();
   setConnection(next.Active ? "Connected" : "Host inactive", next.Active ? "good" : "warn");
   updateCue();
   if (activeView === "now") updateNow();
-  else if (contextChanged && activeView !== undefined && !activeEvent) {
-    if (pilotChanged) {
+  else if ((contextChanged || scansChanged) && activeView !== undefined && !activeEvent) {
+    if (pilotChanged || (systemChanged && activeView === "intel")) {
       previousPanel = null;
       $("#panel")?.replaceChildren(muted("Loading…"));
     }
@@ -149,8 +153,12 @@ function updateNow() {
   watch.dataset.key = watchKey;
   watch.hidden = !current?.Mission && !current?.Gate;
   if (current?.Mission) {
+    const next = current.Mission.Next;
     watch.replaceChildren(h("h2", {}, "Mission trigger"),
-      row(current.Mission.Trigger.replaceAll("|", " / "), null, muted(current.Mission.Mission)));
+      row(next.Trigger, null, [
+        next.Effect ? h("div", { class: "meta" }, next.Effect) : null,
+        muted([current.Mission.Title, next.Pocket, next.Wave].filter(Boolean).join(" · "))
+      ]));
   } else if (current?.Gate) {
     watch.replaceChildren(h("a", { class: "watch-link row", href: "#intel" },
       h("div", {}, h("h2", {}, "Next watched gate"), h("strong", {}, `${current.Gate} gate`)),
@@ -245,60 +253,108 @@ function threatsSection(nearby, coverage, feedGapOnRoute) {
       coverage?.Through ? h("div", { class: "row" }, "Last checked", time(coverage.Through, true)) : muted("No successful check"))));
 }
 
-function scanSection(scans) {
-  return section("PC scans", !scans.length ? muted("No scans") : scans.map(scan => {
-    const summary = row(scan.Kind, time(scan.At, true), muted([
-      scan.System, plural(scan.Count, scan.Kind === "Local" ? "pilot" : "ship"),
-      scan.Arrived == null ? null : `+${scan.Arrived} / −${scan.Left}`
-    ].filter(Boolean).join(" · ")));
-    return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
-      scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
-  }));
+function scanSection(scans, pilot, system) {
+  return section("PC scans",
+    pilot && system ? muted(`${pilot} · ${system}`) : null,
+    !scans.length ? muted("No scans") : scans.map(scan => {
+      const summary = row(scan.Kind, time(scan.At, true), scan.Summary ? muted(scan.Summary) : null);
+      return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
+        scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
+    }));
 }
 
 function drawIntel(data) {
   const feedGap = data.Route?.State === "watching" && data.Coverage?.State === "gap";
-  return [routeSection(data.Route, feedGap, data.Character), threatsSection(data.Nearby, data.Coverage, feedGap), scanSection(data.Scans)];
+  return [routeSection(data.Route, feedGap, data.Character), threatsSection(data.Nearby, data.Coverage, feedGap),
+    scanSection(data.Scans, data.Character, data.System)];
 }
 
 const deadlineLabels = {
   training: "Training ends", queue_empty: "Skill queue empty", training_paused: "Training paused",
-  job_due: "Industry job completes", extractor: "Extractor expires"
+  job_due: "Industry job due", job_ready: "Industry job ready", jobs_paused: "Jobs paused",
+  extractor: "Extractor expires", contract_expires: "Contract expires", contract_due: "Courier due",
+  courier_overdue: "Courier overdue", war_starts: "War starts", war_ends: "War ends", war_active: "War active"
 };
 
+function checkBadge(state, checked, partial = "Partial") {
+  const label = { pending: "Pending", partial, unavailable: "Unavailable",
+    stale: checked ? `Stale · ${age(checked)}` : "Stale" }[state];
+  const result = label ? badge(label, state === "pending" ? undefined : "warn") : time(checked);
+  if (state === "stale" && checked) result.dataset.staleAt = checked;
+  return result;
+}
+
+function pilotGroup(pilot, meta, ...items) {
+  return h("div", { class: "order-group" },
+    h("div", { class: "row identity" }, h("strong", {}, pilot), meta), items);
+}
+
+function deadlineItem(item) {
+  const label = item.Kind === "jobs_ready" ? item.Count == null ? "Jobs ready" : `${plural(item.Count, "job")} ready`
+    : deadlineLabels[item.Kind];
+  return row(label, time(item.At, true), item.Subject && h("div", { class: "meta" }, item.Subject));
+}
+
+function pilotDeadlines(group) {
+  const items = group.Checks.flatMap(check => check.Items)
+    .sort((a, b) => (a.At ?? "").localeCompare(b.At ?? ""));
+  const checked = group.Checks.map(check => check.LastSuccess).filter(Boolean).sort()[0];
+  const issues = group.Checks.filter(check => check.State !== "ready");
+  const pending = issues.length === group.Checks.length && issues.every(check => check.State === "pending");
+  const visible = items.slice(0, 4).map(deadlineItem);
+  if (!pending && issues.length) visible.push(details(`checks-${group.PilotId}`,
+    issues.some(check => check.State === "stale") ? "Stale checks" : "Coverage",
+    issues.map(check => row(check.Source, checkBadge(check.State, check.LastSuccess)))));
+  if (items.length > 4) visible.push(details(`deadlines-${group.PilotId}`, "More deadlines", items.slice(4).map(deadlineItem)));
+  if (!issues.length && !items.length) visible.push(muted("No deadlines"));
+  return pilotGroup(group.Pilot, pending ? checkBadge("pending") : time(checked), visible);
+}
+
 function drawInbox(data) {
-  const deadlines = data.Deadlines;
-  const match = data.Matches;
   const fight = data.Fight;
-  const matches = (match?.Items || []).map(m => row(m.Name, badge(`${isk.format(m.Price)} ISK`, "good"),
-    h("div", { class: "meta" }, m.Location, ` · ${Math.round(m.DiscountPct)}% below parts`, h("br"), "Expires ", time(m.Expires, true))));
   const history = details("history", "History", h("div", { id: "history" }));
   history.addEventListener("toggle", () => {
     if (history.open) loadHistory($("#history", history));
   });
-  return [
-    section("Deadlines", h("div", { class: "row identity" }, h("strong", {}, data.Character || "No pilot"),
-      deadlines?.Checked ? time(deadlines.Checked) : null),
-    data.Character && !data.Watching ? muted("Watchers paused") : null,
-    data.Character && data.Watching && !deadlines?.Checked ? muted("Awaiting check") : null,
-    deadlines?.Partial ? badge("Partial check", "warn") : null,
-    deadlines?.Items.map(item => row(
-      item.Kind === "jobs_ready" ? `${plural(item.Count, "job")} ready` : deadlineLabels[item.Kind], time(item.At, true))),
-    data.Character && data.Watching && deadlines?.Checked && !deadlines.Partial && !deadlines.Items.length ? muted("No upcoming deadlines") : null),
-    ...(data.Orders?.length ? [section("Order exceptions", data.Orders.map(group =>
-      h("div", { class: "order-group" }, h("div", { class: "row identity" }, h("strong", {}, group.Pilot)),
-        group.Items.map(order => orderException(group.PilotId, order)))))] : []),
-    section("Watch matches",
-      !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, data.Character),
-        match.Partial ? badge("Partial scan", "warn") : time(match.Checked)),
-      match && !match.Checked ? muted("Awaiting scan") : null,
-      match?.Checked && !matches.length ? muted("No matches") : null,
-      matches.slice(0, 3), matches.length > 3 ? details("matches", "More matches", matches.slice(3)) : null),
-    section("Last fight", fight ? row(fight.Ship || "Unknown ship", time(fight.End, true),
-      h("div", {}, h("p", { class: "meta" }, [fight.System, fight.Lost ? "Ship lost" : titleCase(fight.Ending)].filter(Boolean).join(" · ")),
-        fight.ClosestCall ? h("p", {}, fight.ClosestCall) : null, fight.Change ? h("p", {}, fight.Change) : null)) : muted("No recorded fight")),
-    h("section", { class: "card history" }, history)
-  ];
+  const deadlines = section("Deadlines", !data.Deadlines.length ? muted("No pilots")
+    : !data.Watching ? muted("Paused") : data.Deadlines.map(pilotDeadlines));
+  const orders = section("Order exceptions", data.Orders.map(group => pilotGroup(
+    group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial check"),
+    group.Items.length ? group.Items.map(order => orderException(group.PilotId, order))
+      : group.State === "ready" ? muted("No exceptions") : null)));
+  orders.id = "inbox-orders";
+  const matches = section("Watch matches", data.Matches.map(group => {
+    const items = group.Items.map(m => detailLink(contractLink(group.PilotId, m.ContractId),
+      m.Name, price(m.Price), m.Location));
+    return pilotGroup(group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial scan"),
+      items.slice(0, 3), items.length > 3 ? details(`matches-${group.PilotId}`, "More matches", items.slice(3)) : null,
+      !items.length && group.State === "ready" ? muted("No matches") : null);
+  }));
+  matches.id = "inbox-matches";
+  return [deadlines, ...(data.Matches.length ? [matches] : []),
+    section("Last fight", fight ? detailLink(fightLink(fight.Id), fight.Ship || "Unknown ship", titleCase(fight.Outcome),
+      [fight.System, time(fight.At, true)].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])) : muted("No fights")),
+    ...(data.Orders.length ? [orders] : []), h("section", { class: "card history" }, history)];
+}
+
+const price = value => `${isk.format(value)} ISK`;
+const contractLink = (pilot, id) => `#contract=${pilot}/${id}`;
+const fightLink = id => `#fight=${encodeURIComponent(id)}`;
+
+function detailLink(href, name, value, meta) {
+  return h("a", { class: "item detail-link", href }, h("div", { class: "row" }, h("strong", {}, name),
+    h("span", {}, value)), h("div", { class: "meta" }, meta));
+}
+
+function inboxTarget(event) {
+  switch (event.RuleId) {
+    case "contract.first": return "#inbox";
+    case "contract.find": return event.CharacterId && event.Payload?.contract_id
+      ? contractLink(event.CharacterId, event.Payload.contract_id) : null;
+    case "debrief.fight": return event.Payload?.id ? fightLink(event.Payload.id) : null;
+    case "autopsy.loss": return event.Payload?.killmail_id ? fightLink(`loss-${event.Payload.killmail_id}`) : null;
+    default: return null;
+  }
 }
 
 function orderException(pilotId, order) {
@@ -312,16 +368,19 @@ function orderException(pilotId, order) {
       result.textContent = "Sent to PC";
     } catch (error) {
       if (error instanceof Unauthorized) showPair();
-      else result.textContent = "PC view unavailable";
+      else result.textContent = "Order unavailable";
     } finally {
       action.disabled = false;
     }
   });
+  const at = order.BookAt ?? order.EvidenceAt;
+  const state = order.Coverage === "ready" ? badge(order.Status, "bad")
+    : checkBadge(order.Coverage, at, "Partial book");
   return h("div", { class: "item order-item" },
-    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), badge(order.Status, "bad")),
-    h("div", { class: "row meta" }, h("span", {}, orderIsk.format(order.Price),
-      order.RivalPrice == null ? null : ` / ${orderIsk.format(order.RivalPrice)}`, " ISK"),
-      h("time", { datetime: order.At, title: age(order.At) }, clock.format(new Date(order.At)) + " UTC")),
+    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), state),
+    h("div", { class: "row meta" }, h("span", { "aria-label": "Own / rival price" }, orderIsk.format(order.Price),
+      " / ", order.RivalPrice == null ? "—" : orderIsk.format(order.RivalPrice), " ISK"),
+      h("time", { datetime: order.At, "data-age": order.At }, age(order.At))),
     result);
 }
 
@@ -333,10 +392,11 @@ async function loadHistory(into) {
     if (!into.isConnected) return;
     into.replaceChildren(...(events.length ? events.reverse().map(event => {
       const kill = event.Kind === "kill" && event.Url?.startsWith("https://zkillboard.com/");
-      const link = eventLink(event);
-      const title = event.Delivery?.Title || (event.RuleId?.startsWith("contract.") ? "Contract watch" : titleCase(event.Kind));
+      const link = inboxTarget(event) || eventLink(event);
+      const title = event.Delivery?.Title || (event.RuleId?.startsWith("contract.") ? "Contract watch"
+        : event.Kind === "debrief" ? "Fight review" : titleCase(event.Kind));
       return row(link ? h("a", { href: link }, title) : title,
-        time(event.Time, true), h("div", {}, h("p", {}, event.Text),
+        time(event.Time, true), h("div", {}, h("p", {}, event.Payload?.summary ?? event.Text),
           kill ? h("a", { href: event.Url, target: "_blank", rel: "noopener" }, "Open kill") : null));
     }) : [muted("No events")]));
   } catch (error) {
@@ -363,9 +423,14 @@ async function refreshPanel() {
   const request = ++refreshId;
   try {
     const data = await api(pilotRequest(`/api/${page}`));
-    if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId) return;
+    if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId
+      || (page === "intel" && (data.System ?? null) !== (status?.System ?? null))) return;
     const serialized = JSON.stringify(data);
-    if (serialized === previousPanel) return;
+    if (serialized === previousPanel) {
+      panel.querySelectorAll("[data-age]").forEach(el => { el.textContent = age(el.dataset.age); });
+      panel.querySelectorAll("[data-stale-at]").forEach(el => { el.textContent = `Stale · ${age(el.dataset.staleAt)}`; });
+      return;
+    }
     const content = views[page](data);
     const open = new Set([...panel.querySelectorAll("details[open]")].map(d => d.dataset.key));
     const focus = document.activeElement?.closest("details")?.dataset.key;
@@ -425,6 +490,13 @@ async function drawEvent(id, panel) {
   try {
     const event = await api("/api/event/" + id);
     if (!panel.isConnected) return;
+    const target = inboxTarget(event);
+    if (target === "#inbox") {
+      location.replace(target);
+      return;
+    }
+    const detail = inboxDetail(target?.slice(1));
+    if (detail) return drawInboxDetail(detail, panel, id);
     const cue = event.Delivery;
     const meta = [cue?.Pilot, cue?.Place].filter(Boolean).join(" · ");
     panel.replaceChildren(section(cue?.Title || titleCase(event.Kind),
@@ -437,15 +509,114 @@ async function drawEvent(id, panel) {
   }
 }
 
+function inboxDetail(name) {
+  const contract = name?.match(/^contract=(\d+)\/(\d+)$/);
+  if (contract) return { title: "Contract", path: `/api/inbox/contracts/${contract[1]}/${contract[2]}`, draw: drawContract, contract: true };
+  const fight = name?.match(/^fight=([a-z0-9-]+)$/i);
+  if (fight) return { title: "Fight review", path: `/api/inbox/fights/${fight[1]}`, draw: drawFight };
+  return null;
+}
+
+async function drawInboxDetail(detail, panel, eventId) {
+  const back = h("a", { href: "#inbox", class: "inbox-back" }, "‹ Inbox");
+  $("h1", $("#main")).textContent = detail.title;
+  try {
+    const data = await api(detail.path + (eventId && detail.contract ? `?eventId=${eventId}` : ""));
+    if (panel.isConnected) panel.replaceChildren(back, ...detail.draw(data));
+  } catch (error) {
+    if (!panel.isConnected) return;
+    if (error instanceof Unauthorized) showPair();
+    else panel.replaceChildren(back, muted("Unavailable"), retry(() => drawInboxDetail(detail, panel, eventId)));
+  }
+}
+
+function drawContract(match) {
+  const expired = Date.parse(match.Expires) <= Date.now();
+  const difference = match.DiscountPct;
+  const comparison = difference > 0 ? `${difference}% below` : difference < 0 ?
+    `${Math.abs(difference)}% above` : "At estimate";
+  return [
+    h("section", { class: "card detail-card" }, h("h2", {}, match.Name),
+      h("p", { class: "meta" }, `#${match.ContractId}`),
+      h("p", {}, match.Location),
+      h("div", { class: "row" }, badge(match.PickupRisk, match.Security < 0.5 ? "warn" : ""),
+        h("span", { class: "meta" }, `${match.Security.toFixed(1)} sec`,
+          match.Jumps == null ? null : ` · ${plural(match.Jumps, "jump")}`)),
+      row(match.Buyout ? "Buyout" : "Price", h("strong", {}, `${orderIsk.format(match.Price)} ISK`)),
+      match.PartsValue == null ? badge("Valuation incomplete", "warn") :
+        row("Jita parts est.", price(match.PartsValue), muted(comparison)),
+      h("div", { class: "row meta" }, "Scanned", time(match.Checked, true)),
+      h("div", { class: expired ? "row warn" : "row meta" }, expired ? "Expired" : "Expires", time(match.Expires, true))),
+    section("Included", match.Included.map(item => row(`${item.Quantity} × ${item.Name}`,
+      item.UnitValue == null ? badge("Unpriced", "warn") : null)))
+  ];
+}
+
+function drawFight({ Review: fight, Prompt: prompt }) {
+  const estimate = fight.Estimate;
+  const mail = /^\d+$/.test(fight.KillmailId ?? "") ?
+    h("a", { href: `https://zkillboard.com/kill/${fight.KillmailId}/`, rel: "noopener", target: "_blank" }, "zKillboard") : null;
+  const metrics = estimate ? [
+    estimate.Tank, estimate.IncomingDps == null ? null : `${estimate.IncomingDps} incoming DPS`,
+    estimate.OutgoingDps == null ? null : `${estimate.OutgoingDps} outgoing DPS`,
+    estimate.TimeToHull == null ? null : `${estimate.TimeToHull} s to hull`
+  ].filter(Boolean).join(" · ") : null;
+  return [
+    h("section", { class: "card detail-card" },
+      h("h2", {}, [fight.Ship || "Unknown ship", fight.System].filter(Boolean).join(" · ")),
+      h("div", { class: "row meta" }, fight.Pilot, time(fight.At, true)),
+      h("div", { class: "row" }, badge(titleCase(fight.Outcome), fight.KillmailId ? "bad" : ""),
+        badge(fight.KillmailOnly ? "Killmail only" : "Combat log")),
+      fight.Attackers ? h("p", {}, fight.Attackers) : null,
+      fight.DamageTaken == null ? null : muted(`Logged damage · ${orderIsk.format(fight.DamageTaken)} taken · ${orderIsk.format(fight.DamageDealt)} dealt`),
+      fight.Change ? h("p", {}, fight.Change) : null,
+      copyPrompt(prompt, mail)),
+    estimate || fight.Counterfactual ? section("Estimates",
+      estimate ? h("div", { class: "item" }, time(estimate.At, false, true), h("p", {}, metrics)) : null,
+      fight.Counterfactual ? h("p", {}, fight.Counterfactual.replace(/^Estimate: /, "")) : null) : null,
+    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline · UTC", fight.Timeline.map(moment =>
+      h("div", { class: "review-moment" }, h("time", { class: "time", datetime: moment.At }, secondsClock.format(new Date(moment.At))),
+        h("div", {}, moment.Text, moment.Outcome && moment.Outcome !== "fact"
+          ? muted([moment.Outcome, moment.Evidence].filter(Boolean).join(" · ")) : null)))) : null
+  ].filter(Boolean);
+}
+
+function copyPrompt(prompt, link) {
+  const button = h("button", { class: "btn", type: "button" }, "Copy Claude prompt");
+  const result = h("span", { class: "meta", role: "status" });
+  const text = h("textarea", { "aria-label": "Claude prompt", hidden: true, readonly: true });
+  text.value = prompt;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      text.hidden = false;
+      text.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch { /* allow manual copy */ }
+      if (!copied) {
+        result.textContent = "Copy selected text";
+        return;
+      }
+      text.hidden = true;
+      button.focus();
+    }
+    result.textContent = "Copied";
+  });
+  return h("div", { class: "review-actions" }, h("div", { class: "row" }, button, link, result), text);
+}
+
 function route() {
   if (pairing) return;
   const name = location.hash.slice(1);
   const id = name.match(/^event=([0-9a-f]{32})$/i)?.[1];
+  const detail = inboxDetail(name);
   const last = localStorage.getItem("evebc-tab");
-  const page = id ? "inbox" : Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
-  if (page === activeView && id === activeEvent) return;
+  const target = detail ? name : id;
+  const page = target ? "inbox" : Object.hasOwn(views, name) ? name : Object.hasOwn(views, last) ? last : "now";
+  if (page === activeView && target === activeEvent) return;
   activeView = page;
-  activeEvent = id;
+  activeEvent = target;
   localStorage.setItem("evebc-tab", page);
   previousPanel = null;
   for (const a of document.querySelectorAll("#nav a")) {
@@ -454,10 +625,11 @@ function route() {
   }
   const panel = h("div", { class: "stack", id: "panel" }, muted("Loading…"));
   const content = page === "now" ? [h("div", { class: "stack" }, drawNow())] : [cueSlot(true), panel];
-  $("#main").replaceChildren(h("h1", {}, id ? "Event" : titleCase(page)), ...content);
+  $("#main").replaceChildren(h("h1", {}, detail?.title || (id ? "Event" : titleCase(page))), ...content);
   window.scrollTo(0, 0);
   updateCue();
-  if (id) drawEvent(id, panel);
+  if (detail) drawInboxDetail(detail, panel);
+  else if (id) drawEvent(id, panel);
   else if (page === "now") updateNow();
   else refreshPanel();
 }

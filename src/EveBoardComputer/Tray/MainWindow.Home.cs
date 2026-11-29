@@ -118,7 +118,9 @@ internal sealed partial class MainWindow
             warning.Controls.AddRange([cue, evidence, warningAction]);
             page.Controls.Add(warning);
             route = Action("Check route", () => ShowPage("Route"), primary: true);
-            page.Controls.Add(Row(route, Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
+            page.Controls.Add(FlightMissionCard(pilot.CharacterId));
+            page.Controls.Add(Row(route, Action("Scans", () => ShowPage("Scans")), Action("Mission", () => ShowPage("Mission")),
+                Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
 
             _refreshPage += () =>
             {
@@ -554,27 +556,33 @@ internal sealed partial class MainWindow
         page.Controls.Add(Heading("Inbox"));
         page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: !_history && _inboxEvent is null),
             Action("History", () => ShowInbox(history: true), primary: _history && _inboxEvent is null)));
+        var cover = Column();
+        page.Controls.Add(cover);
+        cover.Visible = !_history && _inboxEvent is null;
         var events = Column();
         page.Controls.Add(events);
+        var coverageKey = "";
         Alert? latest = null;
         var initialized = false;
         RefreshEvents();
-        if (_inboxEvent is null) _refreshPage = RefreshEvents;
+        if (_inboxEvent is null) _refreshPage += RefreshEvents;
         return page;
 
         void RefreshEvents()
         {
+            if (!_history && _inboxEvent is null) RefreshInboxCoverage(cover, ref coverageKey);
             IEnumerable<Alert> source = _computer.Recent(100);
-            if (_computer.IsDemo) source = source.Append(DemoCamp());
+            if (_computer.IsDemo) source = source.Append(DemoContractEvent()).Append(Demo<Alert>("loss-event"))
+                .Append(DemoCamp()).OrderBy(a => a.Time);
             var shown = _inboxEvent is { } selected ? [selected] : source.Reverse()
-                .Where(a => _history || a.Priority > 0).Take(_history ? 40 : 20).ToArray();
+                .Where(a => _history || a.Priority > 0 && !IsWatchedInboxEvent(a)).Take(_history ? 40 : 20).ToArray();
             var first = shown.FirstOrDefault();
             if (initialized && (first == latest || _computer.IsDemo)) return;
             initialized = true;
             latest = first;
             events.SuspendLayout();
             foreach (Control child in events.Controls.Cast<Control>().ToArray()) child.Dispose();
-            if (shown.Length == 0) events.Controls.Add(Caption("No events"));
+            if (shown.Length == 0 && cover.Controls.Count == 0) events.Controls.Add(Caption("No events"));
 
             foreach (var alert in shown)
             {
@@ -595,13 +603,15 @@ internal sealed partial class MainWindow
                 if (delivery is not null)
                     card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
                 if (delivery?.Deadline is null)
-                    card.Controls.Add(Caption(alert.Text, color: Theme.Text));
+                    card.Controls.Add(Caption(TrustFeature.InboxText(alert), color: Theme.Text));
                 if (AlertActionFor(alert) is { } action)
-                    card.Controls.Add(Action(action.Label, () => OpenAlert(alert)));
+                    card.Controls.Add(Action(action.Label, () => Open(action.Target)));
                 if (TradingTarget(alert) is { } target)
                     card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
-                if (alert.RuleId == "debrief.fight")
-                    card.Controls.Add(Action("Review fight", () => ShowReviewEvent(alert)));
+                if (TrustFeature.ReviewId(alert) is not null)
+                    card.Controls.Add(Action("Review fight", () => OpenEvent(alert)));
+                if (alert.RuleId is "contract.first" or "contract.find")
+                    card.Controls.Add(Action(alert.RuleId == "contract.first" ? "Watch matches" : "Review contract", () => OpenEvent(alert)));
                 events.Controls.Add(card);
             }
             if (!_updating)
@@ -613,24 +623,12 @@ internal sealed partial class MainWindow
         }
     }
 
-    internal async Task AnalyzeClipboardAsync()
-    {
-        if (_clipboard is null) return;
-        var result = _clipboard.AnalyzeClipboardAsync();
-        ShowInbox(history: true);
-        Feedback("Analyzing clipboard…");
-        var error = await result;
-        if (IsDisposed) return;
-        if (_page == "Inbox" && _inboxEvent is null && _history)
-        {
-            _refreshPage?.Invoke();
-            Feedback(error, Theme.Warn);
-        }
-    }
-
     internal void OpenEvent(Alert alert)
     {
         if (TradingTarget(alert) is { } target) OpenTradingOrder(target.Pilot, target.Order);
+        else if (ContractWatchFeature.FromAlert(alert) is { } match) ShowContract(match);
+        else if (alert.RuleId == "contract.first") ShowInbox();
+        else if (TrustFeature.ReviewId(alert) is { } review) ShowReview(review);
         else ShowInboxEvent(alert);
     }
 
@@ -639,74 +637,4 @@ internal sealed partial class MainWindow
             && payload.TryGetProperty("pilot_id", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var pilot)
             && payload.TryGetProperty("order_id", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt64(out var order)
             ? (pilot, order) : null;
-
-    private Debrief? _reviewEvent;
-
-    internal void ReviewLastFight()
-    {
-        _reviewEvent = null;
-        ShowPage("Review");
-    }
-
-    private void ShowReviewEvent(Alert alert)
-    {
-        if (alert.Payload is { ValueKind: JsonValueKind.Object } payload && payload.TryGetProperty("id", out var id)
-            && id.ValueKind == JsonValueKind.String && id.GetString() is { } key
-            && _computer.Feature<TrustFeature>()?.Debriefs.Find(key) is { } fight)
-        {
-            _reviewEvent = fight;
-            ShowPage("Review");
-        }
-        else Feedback("Fight record unavailable", Theme.Warn);
-    }
-
-    private Control ReviewPage()
-    {
-        var page = Page();
-        page.Controls.Add(Heading(_reviewEvent is null ? "Last fight" : "Fight review"));
-        var pilot = Followed(Characters());
-        var fight = _reviewEvent ?? (_computer.IsDemo ? DemoFight() : _computer.Feature<TrustFeature>()?.Debriefs.All()
-            .Where(d => pilot is null || d.Encounter?.CharacterId == pilot.CharacterId)
-            .MaxBy(d => d.End));
-        var card = Column(card: true);
-        page.Controls.Add(card);
-        if (fight is null)
-        {
-            card.Controls.Add(Caption("No recorded fights"));
-            return page;
-        }
-
-        var character = Characters().FirstOrDefault(p => p.CharacterId == fight.Encounter?.CharacterId)?.Name;
-        var title = string.Join(" · ", new[] { fight.Ship, fight.System }.OfType<string>());
-        card.Controls.Add(Section(title.Length == 0 ? "Combat log" : title));
-        card.Controls.Add(Caption(string.Join(" · ", new[] { character, fight.Start.ToLocalTime().ToString("MMM d, HH:mm"),
-            DebriefBuilder.Duration(fight.Duration) }.OfType<string>())));
-        var outcome = fight.Lost ? "Ship lost" : fight.Ending;
-        card.Controls.Add(Row(Field("Outcome"), Caption(outcome, color: fight.Lost ? Theme.Bad : Theme.Text)
-            .Also(l => l.Margin = new Padding(0, 12, 0, 0))));
-        card.Controls.Add(Row(Field("Damage taken"), Field(fight.DamageIn.ToString("N0"), 105),
-            Field("Damage dealt"), Field(fight.DamageOut.ToString("N0"), 105)));
-        if (fight.ClosestCall is { } estimate)
-            card.Controls.Add(Row(Field("Tank estimate"), Caption(estimate, 480).Also(l => l.Margin = new Padding(0, 12, 0, 0))));
-
-        if (fight.Calls.Count > 0)
-        {
-            var timeline = Column(card: true);
-            timeline.Controls.Add(Section("Timeline"));
-            foreach (var call in fight.Calls.OrderBy(c => c.At))
-                timeline.Controls.Add(Row(Field(call.At.ToLocalTime().ToString("HH:mm:ss"), 78),
-                    Caption(call.Said, 500, Theme.Text).Also(l => l.Margin = new Padding(0, 12, 0, 4))));
-            page.Controls.Add(timeline);
-        }
-        return page;
-    }
-
-    private static Debrief DemoFight()
-    {
-        var start = DateTime.UtcNow.AddMinutes(-18);
-        return new Debrief("demo", start, start.AddSeconds(43), "Confessor", "Amamake", 1840, 1260, 0.31, "Armor about 48%",
-            start.AddSeconds(35), "Warped out", true, start.AddSeconds(43),
-            [new(start.AddSeconds(5), "fight.player", "Player contact · Svipul", "fact", null),
-             new(start.AddSeconds(13), "fight.tackle", "Warp scramble attempt · Hostile Pilot", "fact", null)], []);
-    }
 }

@@ -34,6 +34,9 @@ public static class ActionTools
     internal static Task OpenMarketAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long typeId, CancellationToken ct)
         => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/marketdetails?type_id={typeId}", null, "esi-ui.open_window.v1", ct);
 
+    internal static Task OpenContractAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long contractId, CancellationToken ct)
+        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/contract?contract_id={contractId}", null, "esi-ui.open_window.v1", ct);
+
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
         SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
@@ -139,12 +142,13 @@ public static class ActionTools
             }
             if (w == "market")
                 await OpenMarketAsync(me, sso, who, id, ct);
+            else if (w == "contract")
+                await OpenContractAsync(me, sso, who, id, ct);
             else
             {
                 var path = w switch
                 {
                     "info" => $"/ui/openwindow/information?target_id={id}",
-                    "contract" => $"/ui/openwindow/contract?contract_id={id}",
                     _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
                 };
                 await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);

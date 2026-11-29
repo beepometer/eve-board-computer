@@ -107,6 +107,18 @@ main {
 .cue-sticky .cue h2 { margin-bottom: 3px; }
 .cue-sticky .cue-source { font-size: 1.05rem; }
 .event-detail { margin-top: 8px; }
+.detail-link { display: block; color: var(--text); text-decoration: none; min-height: 44px; padding-inline-end: 18px; position: relative; }
+.detail-link::after { content: "›"; position: absolute; inset-inline-end: 0; inset-block-start: 4px; color: var(--mint); font-size: 1.15rem; }
+.detail-link:hover strong { text-decoration: underline; }
+.inbox-back { justify-self: start; padding: 4px 0; }
+.detail-card { display: grid; gap: 8px; }
+.detail-card h2 { color: var(--text); font-size: 1.22rem; margin: 0; }
+.detail-card > .badge { justify-self: start; }
+.review-actions { padding-top: 3px; }
+.review-actions textarea { display: block; width: 100%; min-height: 80px; margin-top: 8px; font: inherit; }
+.review-actions [role="status"]:empty { display: none; }
+.review-moment { display: grid; grid-template-columns: 65px minmax(0, 1fr); gap: 9px; padding: 6px 0; }
+.review-moment + .review-moment { border-top: 1px solid var(--border); }
 .watch-link { color: var(--text); text-decoration: none; min-height: 44px; align-items: center; }
 .watch-link > span { color: var(--mint); font-size: 1.4rem; }
 .route { display: flex; flex-wrap: wrap; gap: 2px 8px; list-style: none; padding: 0; margin: 4px 0; color: var(--muted); font-size: .83rem; }
@@ -134,6 +146,7 @@ summary small { display: block; font-weight: 400; }
 .evidence p + p, .evidence p + time { margin-top: 3px; }
 .evidence time { display: inline-block; }
 .scan + .scan { border-top: 1px solid var(--border); margin-top: 6px; }
+.scan.warn strong { color: var(--amber); }
 .scan ul { margin: 2px 0 0; padding-left: 18px; font-size: .82rem; }
 .history details { border: 0; }
 .history { padding-block: 2px; }

@@ -58,42 +58,28 @@ public static class MeAnalyticsTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_order_history"), Description("How the character's market orders actually went over the last 90 days (ESI order history): filled vs expired vs cancelled, fill rate by volume, average time on the market, per item, buy and sell separately. Tells a trader which items sell and which just sit.")]
+    [McpServerTool(Name = "eve_me_order_history"), Description("Personal market order outcomes over ESI's 90-day history. Shows closed, expired and cancelled orders and fill rates weighted by volume, by item and side.")]
     public static Task<string> OrderHistory(
-        CharacterDataService me,
-        SdeService sdeService,
+        CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var sde = await sdeService.GetAsync(ct);
-            var orders = await me.GetAllPagesAsync<HistOrder>(who, "orders/history", 10, ct);
-            if (orders.Count == 0)
-                return new { note = "No closed orders in the last 90 days." };
-
-            static double Filled(HistOrder o) => o.VolumeTotal == 0 ? 0 : (double)(o.VolumeTotal - o.VolumeRemain) / o.VolumeTotal;
-            var byItem = orders.GroupBy(o => (o.TypeId, o.IsBuyOrder)).Select(g => new
-            {
-                item = sde.TypeName(g.Key.TypeId),
-                side = g.Key.IsBuyOrder ? "buy" : "sell",
-                orders = g.Count(),
-                fill_rate_pct = Math.Round(100.0 * g.Sum(o => o.VolumeTotal - o.VolumeRemain) / Math.Max(1, g.Sum(o => o.VolumeTotal)), 1),
-                fully_filled = g.Count(o => o.VolumeRemain == 0),
-                expired = g.Count(o => o.State == "expired" && o.VolumeRemain > 0),
-                cancelled = g.Count(o => o.State == "cancelled"),
-                isk_traded = Math.Round(g.Sum(o => (o.VolumeTotal - o.VolumeRemain) * o.Price))
-            }).OrderByDescending(r => r.isk_traded).ToList();
-
+            var report = await trading.GetClosedAsync([who], ct);
+            if (report is null) return new { available = false };
+            var volume = report.Items.Sum(o => o.Volume);
             return new
             {
-                closed_orders = orders.Count,
-                overall_fill_rate_pct = Math.Round(100 * orders.Average(Filled), 1),
-                sell = new { orders = orders.Count(o => !o.IsBuyOrder), fill_rate_pct = orders.Any(o => !o.IsBuyOrder) ? Math.Round(100 * orders.Where(o => !o.IsBuyOrder).Average(Filled), 1) : (double?)null },
-                buy = new { orders = orders.Count(o => o.IsBuyOrder), fill_rate_pct = orders.Any(o => o.IsBuyOrder) ? Math.Round(100 * orders.Where(o => o.IsBuyOrder).Average(Filled), 1) : (double?)null },
-                items_that_sell = byItem.Where(r => r.fill_rate_pct >= 80).Take(15).ToList(),
-                items_that_sit = byItem.Where(r => r.fill_rate_pct < 30).OrderBy(r => r.fill_rate_pct).Take(15).ToList(),
-                by_item = byItem.Take(40).ToList()
+                available = true,
+                closed_orders = report.Items.Sum(o => o.Closed),
+                overall_fill_rate_pct = volume > 0 ? 100m * (volume - report.Items.Sum(o => o.Unfilled)) / volume : (decimal?)null,
+                by_item = report.Items.Take(40).Select(o => new
+                {
+                    item = report.ItemNames.GetValueOrDefault(o.TypeId) ?? $"Type {o.TypeId}",
+                    side = o.Buy ? "buy" : "sell", closed = o.Closed, fill_rate_pct = o.FillPercent,
+                    expired = o.Expired, cancelled = o.Cancelled
+                }).ToList()
             };
         });
 
@@ -107,14 +93,4 @@ public static class MeAnalyticsTools
         [JsonPropertyName("time_efficiency")] public int TimeEfficiency { get; set; }
     }
 
-    private sealed class HistOrder
-    {
-        [JsonPropertyName("type_id")] public long TypeId { get; set; }
-        [JsonPropertyName("is_buy_order")] public bool IsBuyOrder { get; set; }
-        [JsonPropertyName("price")] public double Price { get; set; }
-        [JsonPropertyName("volume_total")] public long VolumeTotal { get; set; }
-        [JsonPropertyName("volume_remain")] public long VolumeRemain { get; set; }
-        [JsonPropertyName("state")] public string State { get; set; } = "";
-        [JsonPropertyName("issued")] public DateTime Issued { get; set; }
-    }
 }

@@ -75,6 +75,21 @@ public sealed partial class TrustFeature
 
     private static bool CanReadEsi(StoredCharacter? who) => who?.Scopes.Contains(KillmailScope) == true;
 
+    private async Task CheckRecentKillmailsAsync(CancellationToken stop)
+    {
+        // A loss can have a killmail even if the game log missed the fight entirely.
+        while (!stop.IsCancellationRequested)
+        {
+            var who = _pilot.Now.Who;
+            if (who is not null && CanReadEsi(who) && _settings.Current.Enabled)
+            {
+                await ReadKillmailsAsync(who, stop);
+                await Task.Delay(TimeSpan.FromMinutes(5), _time, stop);
+            }
+            else await Task.Delay(TimeSpan.FromSeconds(15), _time, stop);
+        }
+    }
+
     private async Task PollKillmailsAsync(DateTime now, CancellationToken stop)
     {
         List<Track> due;
@@ -130,7 +145,8 @@ public sealed partial class TrustFeature
                 var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
                 AddKill(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, ids.Count == 0,
                     k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids,
-                    _pilot.JumpsTo(k.SolarSystemId), k.KillmailId, AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
+                    _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
+                    k.Attackers is null ? null : AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
                     who.CharacterId, k.Victim?.CharacterId));
             }
         }

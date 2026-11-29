@@ -32,6 +32,7 @@ public sealed class CharacterDataService
     public EsiClient Client => _client;
     public SearchService Search => _search;
     public MarketService Market => _market;
+    internal IReadOnlyList<StoredCharacter> Characters => _sso.Characters;
 
     /// <summary>Re-read the login for an already selected pilot. Never fall back to another login.</summary>
     internal StoredCharacter RequireCharacter(long characterId)
@@ -95,6 +96,66 @@ public sealed class CharacterDataService
         for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
             all.AddRange((await GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct)).Data ?? []);
         return all;
+    }
+
+    /// <summary>Read one consistent paged result. A truncated or changing result has no complete totals.</summary>
+    internal async Task<EsiPage<List<T>>?> GetCompletePagesAsync<T>(StoredCharacter who, string suffix,
+        Func<T, long> id, CancellationToken ct)
+    {
+        var (result, complete) = await ReadPagesAsync<T>(who, suffix, 20, keepPartial: false, ct);
+        return complete && result?.Data is { } rows && HasUniqueIds(rows, id) ? result : null;
+    }
+
+    internal async Task<(List<T>? Items, bool Complete)> GetBoundedPagesAsync<T>(
+        StoredCharacter who, string suffix, int maxPages, CancellationToken ct)
+    {
+        var (result, complete) = await ReadPagesAsync<T>(who, suffix, maxPages, keepPartial: true, ct);
+        return (result?.Data, complete);
+    }
+
+    private async Task<(EsiPage<List<T>>? Result, bool Complete)> ReadPagesAsync<T>(
+        StoredCharacter who, string suffix, int maxPages, bool keepPartial, CancellationToken ct)
+    {
+        var sep = suffix.Contains('?') ? '&' : '?';
+        var first = await GetPageAsync<List<T>>(who, $"{suffix}{sep}page=1", ct);
+        if (first.Data is not { } initial || first.TotalPages < 1 || !IsFresh(first)) return (null, false);
+        var complete = first.TotalPages <= maxPages;
+        if (!complete && !keepPartial) return (null, false);
+
+        var rows = new List<T>(initial);
+        for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
+        {
+            var next = await TryReadAsync(() => GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct), ct);
+            if (next?.Data is not { Count: > 0 } items || next.TotalPages != first.TotalPages || !IsFresh(next)
+                || first.ModifiedAt is { } modified && next.ModifiedAt is { } other && modified != other)
+                return (keepPartial ? first with { Data = rows } : null, false);
+            rows.AddRange(items);
+        }
+        return (first with { Data = rows }, complete);
+    }
+
+    internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)
+    {
+        var page = await GetPageAsync<List<CharOrder>>(who, "orders", ct);
+        return IsFresh(page) && page.Data is { } orders && HasUniqueIds(orders, order => order.OrderId) ? orders : null;
+    }
+
+    private static bool HasUniqueIds<T>(List<T> rows, Func<T, long> id)
+    {
+        var ids = new HashSet<long>();
+        return rows.All(row => id(row) is > 0 and var key && ids.Add(key));
+    }
+
+    internal static bool IsFresh<T>(EsiPage<T> page)
+        => page.ObservedAt.HasValue
+            && ((page.FreshUntil ?? page.ExpiresAt) is not { } expires || expires > DateTimeOffset.UtcNow);
+
+    internal static async Task<T?> TryReadAsync<T>(Func<Task<T>> read, CancellationToken ct)
+    {
+        try { return await read(); }
+        catch (Exception ex) when (ex is EsiApiException or SsoException or NotLoggedInException or HttpRequestException
+            or JsonException or IOException or UnauthorizedAccessException or ArgumentException || SdeService.IsInvalidArchive(ex)
+            || ex is OperationCanceledException && !ct.IsCancellationRequested) { return default; }
     }
 
     public async Task<long> GetCorporationIdAsync(StoredCharacter who, CancellationToken ct)
@@ -340,9 +401,24 @@ public sealed class WalletJournalEntry
     [JsonPropertyName("balance")] public double? Balance { get; set; }
     [JsonPropertyName("description")] public string Description { get; set; } = "";
     [JsonPropertyName("reason")] public string? Reason { get; set; }
+    [JsonPropertyName("context_id")] public long? ContextId { get; set; }
+    [JsonPropertyName("context_id_type")] public string? ContextIdType { get; set; }
 }
 
-public sealed class CharOrder
+public sealed class WalletTransaction
+{
+    [JsonPropertyName("transaction_id")] public long Id { get; set; }
+    [JsonPropertyName("journal_ref_id")] public long JournalRefId { get; set; }
+    [JsonPropertyName("type_id")] public long TypeId { get; set; }
+    [JsonPropertyName("quantity")] public long Quantity { get; set; }
+    [JsonPropertyName("unit_price")] public decimal UnitPrice { get; set; }
+    [JsonPropertyName("is_buy")] public bool IsBuy { get; set; }
+    [JsonPropertyName("is_personal")] public bool IsPersonal { get; set; }
+    [JsonPropertyName("location_id")] public long LocationId { get; set; }
+    [JsonPropertyName("date")] public DateTimeOffset Date { get; set; }
+}
+
+public class CharOrder
 {
     [JsonPropertyName("order_id")] public long OrderId { get; set; }
     [JsonPropertyName("type_id")] public long TypeId { get; set; }
@@ -357,6 +433,11 @@ public sealed class CharOrder
     [JsonPropertyName("escrow")] public double? Escrow { get; set; }
     [JsonPropertyName("range")] public string? Range { get; set; }
     [JsonPropertyName("is_corporation")] public bool IsCorporation { get; set; }
+}
+
+public sealed class ClosedCharOrder : CharOrder
+{
+    [JsonPropertyName("state")] public string State { get; set; } = "";
 }
 
 public sealed class CharClones

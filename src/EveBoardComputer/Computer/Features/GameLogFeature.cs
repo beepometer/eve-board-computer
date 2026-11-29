@@ -31,6 +31,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly ScanMemory? _scans;
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
+    private long _localLogPilot;
     private int _prepared;
 
     private readonly TimeProvider _time;
@@ -61,6 +62,7 @@ public sealed partial class GameLogFeature : IBoardFeature
         _dogma = dogma;
         // Shared with the tools (one NPC catalog for the fight assistant and the mission planner)
         _npcs = npcs ?? NpcCatalogStore.Shared;
+        if (pilot is PilotTracker tracker) tracker.CharacterChanged += ResetFollowedFight;
     }
 
     public string Name => "gamelog";
@@ -73,7 +75,7 @@ public sealed partial class GameLogFeature : IBoardFeature
         lock (_sessions)
             return characterId is { } id
                 ? _sessions.GetValueOrDefault(id)?.Latest
-                : _sessions.Values.Select(x => x.Latest).MaxBy(x => x.LastLine);
+                : _sessions.GetValueOrDefault(Interlocked.Read(ref _localLogPilot))?.Latest;
     }
 
     /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update; loaded on first combat).</summary>
@@ -125,29 +127,38 @@ public sealed partial class GameLogFeature : IBoardFeature
         // A log created since the last look is a login: check ESI's online status now
         if (read.Opened.Any(o => o.FromStart))
             _position.CheckOnlineSoon();
-        foreach (var file in read.Lines)
+        if (_pilot is PilotTracker tracker)
+            tracker.ForCharacter(null, fix => { Process(fix); return true; });
+        else
+            Process(_pilot.Now);
+
+        void Process(PilotFix fix)
         {
-            var characterId = EveLogService.GameLogCharacterId(file.File.Name);
-            var who = _pilot.Now.Who;
-            var followed = who is null || characterId is null || characterId == who.CharacterId;
-            // Combat lines first, for the whole batch: a jump or undock in the same batch must
-            // never delay a scram warning behind network calls
-            var events = new List<PilotSession.Event>();
-            var session = characterId is { } logPilot ? SessionOf(logPilot) : null;
-            foreach (var raw in file.Lines)
+            foreach (var file in read.Lines)
             {
-                if (session is not null)
+                if (EveLogService.GameLogCharacterId(file.File.Name) is not { } characterId) continue;
+                var session = SessionOf(characterId);
+                if (fix.Who is null && _settings.Current.Character is null)
+                    Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
+                var followed = IsFollowed(characterId);
+                var events = new List<PilotSession.Event>();
+                // Combat lines first so a jump or undock cannot hold up a scramble warning.
+                foreach (var raw in file.Lines)
+                {
                     events.AddRange(session.Feed(raw));
-                if (_settings.Current.CombatAlerts && followed)
-                    HandleCombat(EveLogService.StripTags(raw), characterId, session?.Latest);
+                    if (_settings.Current.CombatAlerts && followed)
+                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest);
+                }
+                if (events.Count > 0)
+                    HandleSessionEvents(characterId, events, stop);
             }
-            if (characterId is { } id && events.Count > 0)
-                HandleSessionEvents(id, events, stop);
+            if (_settings.Current.CombatAlerts)
+                TickFight();
         }
-        // Advice held back by the throttle (kill order, capacitor) is due now even without a new line
-        if (_settings.Current.CombatAlerts)
-            TickFight();
     }
+
+    private bool IsFollowed(long characterId)
+        => (_pilot.Now.Who?.CharacterId ?? (_settings.Current.Character is null ? Interlocked.Read(ref _localLogPilot) : 0)) == characterId;
 
     private PilotSession SessionOf(long characterId)
     {
@@ -161,8 +172,7 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private void HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
     {
-        var who = _pilot.Now.Who;
-        var followed = who is null || who.CharacterId == characterId;
+        var followed = IsFollowed(characterId);
         foreach (var e in events)
             try { HandleSessionEvent(characterId, e, followed, stop); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)

@@ -72,6 +72,23 @@ public sealed class TradingOrderServiceTests
     }
 
     [Fact]
+    public void NpcFees_UseUnmodifiedStandingsAndActiveSkills()
+    {
+        var skills = new CharSkills
+        {
+            Skills =
+            [
+                new() { SkillId = 16622, ActiveLevel = 2, TrainedLevel = 5 },
+                new() { SkillId = 3446, ActiveLevel = 3, TrainedLevel = 5 },
+                new() { SkillId = 16597, ActiveLevel = 4, TrainedLevel = 5 }
+            ]
+        };
+        var rates = TradingFeeService.NpcRates(skills, 8, 6);
+        Assert.Equal(new TradingFees(0.0174m, 0.74m, 0.0585m), rates);
+        Assert.Equal(135.72m + 174m, rates.RelistFee(20_000m, 30_000m));
+    }
+
+    [Fact]
     public void Suggest_UsesRemainingValueAndGatesOnMarginAndCoverage()
     {
         var order = Sell();
