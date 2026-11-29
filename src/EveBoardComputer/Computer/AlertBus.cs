@@ -18,8 +18,14 @@ public sealed class AlertBus
     private readonly object _lock = new();
     private readonly Dictionary<string, DateTime> _cooldowns = new();
 
-    public AlertBus(SettingsStore settings, ComputerOptions options, SpeechService speech, AlertJournal journal)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public AlertBus(SettingsStore settings, ComputerOptions options, SpeechService speech, AlertJournal journal, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _settings = settings;
         _folder = options.Folder;
         _speech = speech;
@@ -56,13 +62,13 @@ public sealed class AlertBus
         {
             lock (_lock)
             {
-                if (_cooldowns.TryGetValue(key, out var until) && until > DateTime.UtcNow)
+                if (_cooldowns.TryGetValue(key, out var until) && until > Now)
                     return null;
-                _cooldowns[key] = DateTime.UtcNow + (cooldown ?? TimeSpan.FromMinutes(2));
+                _cooldowns[key] = Now + (cooldown ?? TimeSpan.FromMinutes(2));
             }
         }
         var spoken = config.Voice && speak && priority >= config.SpeakPriority;
-        var alert = new Alert(DateTime.UtcNow, priority, kind, text, url,
+        var alert = new Alert(Now, priority, kind, text, url,
             facts?.RuleId ?? kind, facts?.Confidence, facts?.SystemId, facts?.Subject,
             facts?.Payload is { } payload ? JsonSerializer.SerializeToElement(payload, AlertJournal.LineJson) : null,
             speech is not null && speech != text ? speech : null, spoken);

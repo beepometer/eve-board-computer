@@ -27,9 +27,15 @@ public sealed class ContractWatchFeature : IBoardFeature
     private bool _primed;
     private DateTime _checkedAt = DateTime.MinValue;
 
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
     public ContractWatchFeature(UniverseService universe, CharacterDataService me, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, EveClientProbe client, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null)
+        PositionFeature position, EveClientProbe client, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _universe = universe;
         _me = me;
         _settings = settings;
@@ -48,19 +54,19 @@ public sealed class ContractWatchFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         // The watchers' rhythm: first round after 20 s, the first contract check a round after four minutes
-        await Task.Delay(TimeSpan.FromSeconds(20), stop);
-        var started = DateTime.UtcNow;
+        await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
+        var started = Now;
         while (!stop.IsCancellationRequested)
         {
             var config = _settings.Current;
-            var now = DateTime.UtcNow;
+            var now = Now;
             if (config.Enabled && config.Watchers && _position.PickCharacter() is { } who
                 && now - started >= TimeSpan.FromMinutes(4) && Cadence.JobDue(_checkedAt, now, Cadence.ContractsEvery))
             {
                 _checkedAt = now;
                 await CheckAsync(who, stop);
             }
-            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(DateTime.UtcNow)), stop);
+            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(Now)), stop, _time);
         }
     }
 

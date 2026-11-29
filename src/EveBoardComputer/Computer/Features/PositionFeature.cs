@@ -33,10 +33,16 @@ public sealed class PositionFeature : IBoardFeature
     private (long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
 
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
     public PositionFeature(EveSsoService sso, CharacterDataService me, SdeService sdeService, UniverseService universe, ZkillClient zkill,
         SettingsStore settings, AlertBus alerts, PilotTracker pilot, EveClientProbe client, ILogger<PositionFeature> logger,
-        DangerBaselineStore? dangerBaseline = null)
+        DangerBaselineStore? dangerBaseline = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _sso = sso;
         _me = me;
         _sdeService = sdeService;
@@ -77,7 +83,7 @@ public sealed class PositionFeature : IBoardFeature
     {
         var fix = _pilot.Now;
         if (systemId == fix.SystemId) return (false, false);
-        _systemFromLogAt = DateTime.UtcNow;
+        _systemFromLogAt = Now;
         _pilot.MoveTo(systemId, _settings.Current.Radius);
         return (true, fix.SystemId == 0);
     }
@@ -96,19 +102,19 @@ public sealed class PositionFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         var lastOnlineCheck = DateTime.MinValue;
-        _sdeTried = DateTime.UtcNow;
+        _sdeTried = Now;
         var failures = 0;
         var clientWas = false;
         while (!stop.IsCancellationRequested)
         {
-            var client = _client.Running(DateTime.UtcNow);
+            var client = _client.Running(Now);
             // A client starting (or a new game log) means a login is near: check at once, not in 5 minutes
             var appeared = (client && !clientWas) | _onlineCheckNow;
             clientWas = client;
             _onlineCheckNow = false;
-            if (_pilot.Now.Sde is null && DateTime.UtcNow - _sdeTried > TimeSpan.FromMinutes(1))
+            if (_pilot.Now.Sde is null && Now - _sdeTried > TimeSpan.FromMinutes(1))
             {
-                _sdeTried = DateTime.UtcNow;
+                _sdeTried = Now;
                 try { _pilot.SetSde(await _sdeService.GetAsync(stop)); }
                 catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
                 {
@@ -123,7 +129,7 @@ public sealed class PositionFeature : IBoardFeature
                 try
                 {
                     var wasOnline = _pilot.Now.Online;
-                    if (Cadence.OnlineCheckDue(lastOnlineCheck, DateTime.UtcNow, wasOnline, client, appeared))
+                    if (Cadence.OnlineCheckDue(lastOnlineCheck, Now, wasOnline, client, appeared))
                     {
                         failures = 0;
                         var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
@@ -132,7 +138,7 @@ public sealed class PositionFeature : IBoardFeature
                             _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.",
                                 facts: new AlertFacts("pilot.online", Subject: who.Name));
                         _pilot.SetOnline(online);
-                        lastOnlineCheck = DateTime.UtcNow;
+                        lastOnlineCheck = Now;
                         checkedOnline = true;
                         if (cameOnline)
                             CameOnline?.Invoke(); // watchers back to the in-game pace now, with the ship profile
@@ -143,7 +149,7 @@ public sealed class PositionFeature : IBoardFeature
                         // ESI caches the location for a few seconds: right after the game log saw a jump,
                         // a different (older) answer is ignored
                         var fix = _pilot.Now;
-                        if (loc is not null && loc.SolarSystemId != fix.SystemId && DateTime.UtcNow - _systemFromLogAt > TimeSpan.FromSeconds(30))
+                        if (loc is not null && loc.SolarSystemId != fix.SystemId && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
                             var first = fix.SystemId == 0;
                             _pilot.MoveTo(loc.SolarSystemId, _settings.Current.Radius);
@@ -165,10 +171,10 @@ public sealed class PositionFeature : IBoardFeature
                     _logger.LogDebug(ex, "Position poll failed");
                     // ESI having a bad minute: wait longer each time (up to 5 minutes), not every 10 seconds
                     failures++;
-                    lastOnlineCheck = DateTime.UtcNow;
+                    lastOnlineCheck = Now;
                 }
             }
-            await Cadence.WaitOrWake(_wake, Cadence.PositionPause(_pilot.Now.Online, failures), stop);
+            await Cadence.WaitOrWake(_wake, Cadence.PositionPause(_pilot.Now.Online, failures), stop, _time);
         }
     }
 
@@ -182,9 +188,9 @@ public sealed class PositionFeature : IBoardFeature
         // The log and the ESI poll can both see the same jump (and run on different loops)
         lock (_reportLock)
         {
-            if (_lastReport.System == systemId && DateTime.UtcNow - _lastReport.At < TimeSpan.FromMinutes(1))
+            if (_lastReport.System == systemId && Now - _lastReport.At < TimeSpan.FromMinutes(1))
                 return;
-            _lastReport = (systemId, DateTime.UtcNow);
+            _lastReport = (systemId, Now);
         }
         var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
@@ -223,7 +229,7 @@ public sealed class PositionFeature : IBoardFeature
         }
         // Against this system's usual level for this hour (CCP's monthly kill dump)
         if (_dangerBaseline.Current is { } baseline && esi is not null
-            && baseline.Compare(systemId, esi.ShipKills, DateTime.UtcNow.Hour) is { } unusual)
+            && baseline.Compare(systemId, esi.ShipKills, Now.Hour) is { } unusual)
         {
             text += $" That is {unusual} ({baseline.Month} baseline).";
             speech += $" That's {unusual}.";

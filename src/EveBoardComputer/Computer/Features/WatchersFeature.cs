@@ -31,9 +31,15 @@ public sealed class WatchersFeature : IBoardFeature
     private DateTime _notificationsAt = DateTime.MinValue, _ordersAt = DateTime.MinValue, _planetsAt = DateTime.MinValue;
     private DateTime _changelogChecked = DateTime.MinValue;
 
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
     public WatchersFeature(CharacterDataService me, HistoryStore history, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger)
+        PositionFeature position, GameLogFeature gamelog, EveClientProbe client, ComputerOptions options, ILogger<WatchersFeature> logger, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _me = me;
         _history = history;
         _settings = settings;
@@ -51,7 +57,7 @@ public sealed class WatchersFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        await Task.Delay(TimeSpan.FromSeconds(20), stop);
+        await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
         var first = true;
         while (!stop.IsCancellationRequested)
         {
@@ -71,7 +77,7 @@ public sealed class WatchersFeature : IBoardFeature
             if (_settings.Current.Enabled)
                 await CheckEsiChangelogAsync(stop);
             // Every 5 minutes in game (or with a client open), every 20 otherwise; logging in wakes it at once
-            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(DateTime.UtcNow)), stop);
+            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(Now)), stop, _time);
         }
     }
 
@@ -81,8 +87,8 @@ public sealed class WatchersFeature : IBoardFeature
     /// </summary>
     private async Task CheckEsiChangelogAsync(CancellationToken stop)
     {
-        if (DateTime.UtcNow - _changelogChecked < TimeSpan.FromHours(24)) return;
-        _changelogChecked = DateTime.UtcNow;
+        if (Now - _changelogChecked < TimeSpan.FromHours(24)) return;
+        _changelogChecked = Now;
         try
         {
             var log = await _me.Client.GetAsync<JsonElement>("/meta/changelog", stop);
@@ -119,7 +125,7 @@ public sealed class WatchersFeature : IBoardFeature
 
     private async Task Watch(StoredCharacter who, bool first, CancellationToken stop)
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         var online = _pilot.Now.Online;
         // The flown ship's profile for the fight estimate (every 15 minutes, only in game: the fit cannot change otherwise)
         if (Cadence.ProfileWanted(online))
@@ -135,24 +141,24 @@ public sealed class WatchersFeature : IBoardFeature
         // Skill queue
         var queue = await _me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", stop) ?? [];
         var end = queue.Where(q => q.FinishDate is not null).Select(q => q.FinishDate).DefaultIfEmpty(null).Max();
-        if (DateTime.UtcNow - _queueWarned > TimeSpan.FromHours(12))
+        if (Now - _queueWarned > TimeSpan.FromHours(12))
         {
             if (queue.Count == 0)
             {
                 _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
-                _queueWarned = DateTime.UtcNow;
+                _queueWarned = Now;
             }
-            else if (end is { } e && e < DateTime.UtcNow.AddHours(24) && e > DateTime.UtcNow)
+            else if (end is { } e && e < Now.AddHours(24) && e > Now)
             {
-                _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - DateTime.UtcNow).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - DateTime.UtcNow).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
-                _queueWarned = DateTime.UtcNow;
+                _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - Now).TotalHours:0} h).",
+                    $"Skill queue runs out in {(e - Now).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
+                _queueWarned = Now;
             }
         }
 
         // Industry jobs finished
         var jobs = await _me.GetAsync<List<IndustryJob>>(who, "industry/jobs", stop) ?? [];
-        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow))
+        foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= Now))
             if (_seenJobs.Add(j.JobId) && !first)
                 _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
@@ -166,7 +172,7 @@ public sealed class WatchersFeature : IBoardFeature
             notes = await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [];
         }
         foreach (var n in notes.OrderBy(n => n.Timestamp))
-            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
+            if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > Now.AddHours(-2))
             {
                 var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
                 if (important)
@@ -205,7 +211,7 @@ public sealed class WatchersFeature : IBoardFeature
             {
                 var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
                 foreach (var pin in detail?.Pins ?? [])
-                    if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
+                    if (pin.ExpiryTime is { } exp && exp > Now && exp < Now.AddHours(2))
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
                             key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
                             facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));

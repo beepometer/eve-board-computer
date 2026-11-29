@@ -25,9 +25,15 @@ public sealed class BriefingFeature : IBoardFeature
     private DateTime _lastBriefing = DateTime.MinValue;
     private (DateTime At, OpportunityService.Opportunity? Best) _bestOpportunity = (DateTime.MinValue, null);
 
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
     public BriefingFeature(EveSsoService sso, CharacterDataService me, HistoryStore history, AlertBus alerts, IPilotContext pilot,
-        ILogger<BriefingFeature> logger, SdeTables? tables = null)
+        ILogger<BriefingFeature> logger, SdeTables? tables = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _sso = sso;
         _me = me;
         _history = history;
@@ -50,9 +56,9 @@ public sealed class BriefingFeature : IBoardFeature
 
     internal async Task UndockBriefing(long characterId, CancellationToken stop)
     {
-        if (DateTime.UtcNow - _lastBriefing < TimeSpan.FromMinutes(20))
+        if (Now - _lastBriefing < TimeSpan.FromMinutes(20))
             return;
-        _lastBriefing = DateTime.UtcNow;
+        _lastBriefing = Now;
         try
         {
             var lines = await BriefingLinesAsync(characterId, stop);
@@ -78,12 +84,12 @@ public sealed class BriefingFeature : IBoardFeature
             var end = queue.Select(q => q.FinishDate).OfType<DateTime>().DefaultIfEmpty().Max();
             if (queue.Count == 0)
                 lines.Add("Your skill queue is empty.");
-            else if (end != default && end - DateTime.UtcNow < TimeSpan.FromHours(24))
-                lines.Add($"Skill queue ends in {Math.Max(1, (int)(end - DateTime.UtcNow).TotalHours)} hours.");
+            else if (end != default && end - Now < TimeSpan.FromHours(24))
+                lines.Add($"Skill queue ends in {Math.Max(1, (int)(end - Now).TotalHours)} hours.");
         }
 
         // Money: change since about a day ago, from the history snapshots
-        var snaps = _history.Snapshots(characterId, DateTime.UtcNow.AddDays(-2)).Where(s => s.Wallet is not null).ToList();
+        var snaps = _history.Snapshots(characterId, Now.AddDays(-2)).Where(s => s.Wallet is not null).ToList();
         if (snaps.Count >= 2)
         {
             var now = snaps[^1];
@@ -96,8 +102,8 @@ public sealed class BriefingFeature : IBoardFeature
         // Work: the best-paying campaign objective or freelance job for a solo pilot (cached 30 min)
         if (_tables is not null)
         {
-            if (DateTime.UtcNow - _bestOpportunity.At > TimeSpan.FromMinutes(30))
-                _bestOpportunity = (DateTime.UtcNow, await OpportunityService.BestForSoloAsync(_me.Client, _me, _tables, characterId, stop));
+            if (Now - _bestOpportunity.At > TimeSpan.FromMinutes(30))
+                _bestOpportunity = (Now, await OpportunityService.BestForSoloAsync(_me.Client, _me, _tables, characterId, stop));
             if (_bestOpportunity.Best is { } best && best.MaxIsk >= 1_000_000)
                 lines.Add($"Best paying solo work: {best.Summary}.");
         }

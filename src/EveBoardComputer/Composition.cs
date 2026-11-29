@@ -130,6 +130,7 @@ public static class Composition
             o.ExitIfPassive = exitIfPassive;
         });
         // The engine's parts: settings, alerts, speech, the pilot's position, then the features in the order they start
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
             sp.GetRequiredService<ILogger<SettingsStore>>()));
         services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));

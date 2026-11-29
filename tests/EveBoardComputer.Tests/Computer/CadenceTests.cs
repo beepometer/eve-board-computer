@@ -95,4 +95,29 @@ public sealed class CadenceTests
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
         Assert.Equal(0, wake.CurrentCount);
     }
+
+    [Fact]
+    public async Task WaitAsync_OnAFakeClock_WaitsForTheClock_OrTheSignal()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
+        var signal = new SemaphoreSlim(0);
+
+        var waiting = Cadence.WaitAsync(signal, TimeSpan.FromMinutes(5), time, CancellationToken.None);
+        await Task.Delay(50);
+        Assert.False(waiting.IsCompleted); // real time passing does not count
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.False(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var woken = Cadence.WaitAsync(signal, TimeSpan.FromMinutes(5), time, CancellationToken.None);
+        signal.Release();
+        Assert.True(await woken.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, signal.CurrentCount);
+
+        // A wait that timed out took no signal with it
+        var late = Cadence.WaitAsync(signal, TimeSpan.FromSeconds(1), time, CancellationToken.None);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(await late.WaitAsync(TimeSpan.FromSeconds(5)));
+        signal.Release();
+        Assert.Equal(1, signal.CurrentCount);
+    }
 }

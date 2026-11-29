@@ -37,12 +37,19 @@ public sealed class BoardComputer : BackgroundService
 
     private Mutex? _mutex;
     private volatile bool _active;
-    private DateTime _started = DateTime.UtcNow;
+    private DateTime _started;
+
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public BoardComputer(SettingsStore settings, AlertBus bus, SpeechService voice, PilotTracker pilot, IEnumerable<IBoardFeature> features,
         PositionFeature position, KillfeedFeature killfeed, GameLogFeature gamelog, BriefingFeature briefing, ModuleHostFeature modules,
-        CharacterDataService me, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null)
+        CharacterDataService me, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
+        _started = Now;
         Settings = settings;
         _bus = bus;
         _voice = voice;
@@ -110,7 +117,7 @@ public sealed class BoardComputer : BackgroundService
     {
         _demo = true;
         Settings.Freeze(new ComputerConfig()); // defaults, in memory only: the real computer.json is neither read nor written
-        var now = DateTime.UtcNow;
+        var now = Now;
         _bus.ReplaceRecent(new Alert[]
         {
             new(now.AddMinutes(-41), 0, "system", "Jumped to Hek (0.5): 2 ship kills in the last hour."),
@@ -274,7 +281,7 @@ public sealed class BoardComputer : BackgroundService
         try { await acquired.Task.WaitAsync(stop); }
         catch (OperationCanceledException) { return; }
         _active = true;
-        _started = DateTime.UtcNow;
+        _started = Now;
         _logger.LogInformation("Board computer: active");
         _activated.TrySetResult();
 
@@ -337,7 +344,7 @@ public sealed class BoardComputer : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Board computer {Loop} loop failed; restarting in 30s", name);
-                await Task.Delay(TimeSpan.FromSeconds(30), stop);
+                await Task.Delay(TimeSpan.FromSeconds(30), _time, stop);
             }
         }
     }

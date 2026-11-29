@@ -20,8 +20,14 @@ public sealed class ModuleHostFeature : IBoardFeature
     private volatile ShipStateReading? _shipState;
     private int _started;
 
-    public ModuleHostFeature(SettingsStore settings, AlertBus alerts, IPilotContext pilot, GameLogFeature gamelog, ILogger<ModuleHostFeature> logger)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public ModuleHostFeature(SettingsStore settings, AlertBus alerts, IPilotContext pilot, GameLogFeature gamelog, ILogger<ModuleHostFeature> logger, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _settings = settings;
         _alerts = alerts;
         _pilot = pilot;
@@ -35,7 +41,7 @@ public sealed class ModuleHostFeature : IBoardFeature
     public IReadOnlyList<ModuleLoader.Loaded> Modules => _modules;
 
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
-    public ShipStateReading? ShipState => _shipState is { } s && DateTime.UtcNow - s.Time < TimeSpan.FromSeconds(5) ? s : null;
+    public ShipStateReading? ShipState => _shipState is { } s && Now - s.Time < TimeSpan.FromSeconds(5) ? s : null;
 
     /// <summary>Loads and starts the modules once (they run on their own tasks; this returns at once).</summary>
     public Task RunAsync(CancellationToken stop)
@@ -86,13 +92,13 @@ public sealed class ModuleHostFeature : IBoardFeature
         var s = _gamelog.Session;
         var fix = _pilot.Now;
         return new PilotContext(fix.Who?.Name, s?.System ?? fix.SystemName, s?.Station, s?.State.ToString(), s?.Autopilot,
-            s?.InCombat(DateTime.UtcNow), s is null || s.LastLine == default ? null : s.LastLine);
+            s?.InCombat(Now), s is null || s.LastLine == default ? null : s.LastLine);
     }
 
     /// <summary>The fight as a module sees it.</summary>
     private FightContext FightForModules()
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         var f = _gamelog.Fight;
         var hp = f.Estimate(now);
         static double? Part(double value, double? max) => max is > 0 ? Math.Clamp(value / max.Value, 0, 1) : null;

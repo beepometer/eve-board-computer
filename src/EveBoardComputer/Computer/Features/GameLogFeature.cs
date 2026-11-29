@@ -33,10 +33,16 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private int _prepared;
 
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
     public GameLogFeature(EveLogService logs, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
         BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
-        CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null)
+        CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _logs = logs;
         _settings = settings;
         _alerts = alerts;
@@ -97,23 +103,23 @@ public sealed partial class GameLogFeature : IBoardFeature
         {
             // Four reads a second during a fight (log line → spoken call well under a second), else one;
             // without a client nothing is written: only idle sessions are ended, every few seconds
-            var client = _client.Running(DateTime.UtcNow);
-            await Task.Delay(Cadence.LogPoll(_fight.Active(DateTime.UtcNow), client), stop);
+            var client = _client.Running(Now);
+            await Task.Delay(Cadence.LogPoll(_fight.Active(Now), client), _time, stop);
             if (_settings.Current.Enabled && client)
                 await ReadGamelogs(follower, added, dropped, stop);
             List<(long, List<PilotSession.Event>)> idle;
             lock (_sessions)
-                idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(DateTime.UtcNow))).ToList();
+                idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
             foreach (var (id, events) in idle)
                 await HandleSessionEvents(id, events, stop);
-            if (Session is { } current && current.InCombat(DateTime.UtcNow))
+            if (Session is { } current && current.InCombat(Now))
                 _speech.NoteCombat(current.LastCombat);
         }
     }
 
     private async Task ReadGamelogs(LogFollower follower, List<LogFollower.Tracked> added, List<string> dropped, CancellationToken stop)
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         added.Clear(); dropped.Clear();
         var files = follower.Poll(now, added, dropped);
         foreach (var path in dropped) _tails.TryRemove(path, out _);

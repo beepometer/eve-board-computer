@@ -30,17 +30,17 @@ public sealed partial class GameLogFeature
             await _duelGate.WaitAsync();
             try
             {
-                if (!_duels.TryGetValue((pilot, ship), out var d) || DateTime.UtcNow - d.At > TimeSpan.FromMinutes(30))
+                if (!_duels.TryGetValue((pilot, ship), out var d) || Now - d.At > TimeSpan.FromMinutes(30))
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
                     var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token);
                     if (r.Fits.Count == 0) return;
                     var f = r.Fits[0];
-                    d = (DateTime.UtcNow, $"{ship}: {r.Spoken}",
+                    d = (Now, $"{ship}: {r.Spoken}",
                         $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).");
                     _duels[(pilot, ship)] = d;
                 }
-                if (_fight.Active(DateTime.UtcNow))
+                if (_fight.Active(Now))
                     _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
                         facts: new AlertFacts("fight.duel", Subject: pilot, Payload: new { ship }));
             }
@@ -66,7 +66,7 @@ public sealed partial class GameLogFeature
         }
         List<FightState.Call> calls;
         lock (_fight)
-            calls = _fight.Feed(line, DateTime.UtcNow);
+            calls = _fight.Feed(line, Now);
         RaiseFightCalls(calls);
     }
 
@@ -75,7 +75,7 @@ public sealed partial class GameLogFeature
     {
         List<FightState.Call> calls;
         lock (_fight)
-            calls = _fight.Tick(DateTime.UtcNow);
+            calls = _fight.Tick(Now);
         RaiseFightCalls(calls);
     }
 
@@ -89,7 +89,7 @@ public sealed partial class GameLogFeature
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
     public void FightAnchor(double? shield, double? armor, double? hull, string source)
     {
-        lock (_fight) _fight.Anchor(DateTime.UtcNow, shield, armor, hull, source);
+        lock (_fight) _fight.Anchor(Now, shield, armor, hull, source);
     }
 
     /// <summary>Fly this mission: its waves and triggers feed the fight calls.</summary>
@@ -97,12 +97,12 @@ public sealed partial class GameLogFeature
 
     public void FightRepairer(bool running)
     {
-        lock (_fight) _fight.Repairer(DateTime.UtcNow, running);
+        lock (_fight) _fight.Repairer(Now, running);
     }
 
     public object FightSnapshot()
     {
-        lock (_fight) return _fight.Snapshot(DateTime.UtcNow);
+        lock (_fight) return _fight.Snapshot(Now);
     }
 
     private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
@@ -115,7 +115,7 @@ public sealed partial class GameLogFeature
     /// </summary>
     public string SharedFightJson()
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         lock (_sharedFightLock)
         {
             if (_sharedFight.Json is null || FightSnapshotStale(_sharedFight.At, now))
@@ -132,8 +132,8 @@ public sealed partial class GameLogFeature
     /// <summary>The flown ship through the fitting engine (raw HP per layer, repairs, align), refreshed every 15 minutes.</summary>
     public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false)
     {
-        if (_dogma is null || _pilot.Now.Who is not { } who || (!force && DateTime.UtcNow - _profileAt < TimeSpan.FromMinutes(15))) return;
-        _profileAt = DateTime.UtcNow;
+        if (_dogma is null || _pilot.Now.Who is not { } who || (!force && Now - _profileAt < TimeSpan.FromMinutes(15))) return;
+        _profileAt = Now;
         try
         {
             var fit = await new FitAnalysisService(_dogma, _sdeService, _me).CurrentShipAsync(who.Name, null, stop);

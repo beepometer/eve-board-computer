@@ -20,8 +20,14 @@ public sealed class KillfeedFeature : IBoardFeature
     private long _killSequence;
     private int _killsSeen;
 
-    public KillfeedFeature(ZkillClient zkill, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public KillfeedFeature(ZkillClient zkill, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _zkill = zkill;
         _settings = settings;
         _alerts = alerts;
@@ -52,7 +58,7 @@ public sealed class KillfeedFeature : IBoardFeature
             if (!config.Enabled || !config.Killfeed || _pilot.Now.Near.Count == 0)
             {
                 _killSequence = 0;
-                await Task.Delay(TimeSpan.FromSeconds(10), stop);
+                await Task.Delay(TimeSpan.FromSeconds(10), _time, stop);
                 continue;
             }
             try
@@ -79,7 +85,7 @@ public sealed class KillfeedFeature : IBoardFeature
                         if (latest + 1 > _killSequence || _killSequence > latest + 1) _killSequence = latest + 1;
                         misses = 0;
                     }
-                    await Task.Delay(TimeSpan.FromSeconds(online ? 6 : 30), stop);
+                    await Task.Delay(TimeSpan.FromSeconds(online ? 6 : 30), _time, stop);
                     continue;
                 }
                 misses = 0;
@@ -94,7 +100,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
                     : backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
                 _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, backoff.TotalMinutes);
-                await Task.Delay(backoff, stop);
+                await Task.Delay(backoff, _time, stop);
                 _killSequence = 0; // rejoin at the head: kills from the pause are old news
             }
             catch (JsonException ex)
@@ -107,7 +113,7 @@ public sealed class KillfeedFeature : IBoardFeature
                 // The network or the service is down: wait (1 min doubling to 15), never skip ahead
                 backoff = backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
                 _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, backoff.TotalMinutes);
-                await Task.Delay(backoff, stop);
+                await Task.Delay(backoff, _time, stop);
                 _killSequence = 0; // rejoin at the live head
             }
         }
@@ -118,7 +124,7 @@ public sealed class KillfeedFeature : IBoardFeature
     /// <summary>Camps and gangs within 10 jumps, for the phone and voice.</summary>
     public object ThreatSnapshot()
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         var sde = _pilot.Now.Sde;
         string Sys(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
         var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && _pilot.JumpsTo(c.SystemId) is <= 10)
@@ -145,7 +151,7 @@ public sealed class KillfeedFeature : IBoardFeature
     /// <summary>One spoken line for "threats".</summary>
     public string ThreatSpoken()
     {
-        var now = DateTime.UtcNow;
+        var now = Now;
         var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && _pilot.JumpsTo(c.SystemId) is <= 5).ToList();
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
             .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
@@ -172,7 +178,7 @@ public sealed class KillfeedFeature : IBoardFeature
         var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
         _threats.Add(new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
             sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers));
-        var now = DateTime.UtcNow;
+        var now = Now;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
         if (!speak) return;
 
@@ -204,7 +210,7 @@ public sealed class KillfeedFeature : IBoardFeature
         }
     }
 
-    private static bool Fresh(LiveKillEsi esi) => DateTime.UtcNow - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
+    private bool Fresh(LiveKillEsi esi) => Now - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
 
     /// <summary>One kill from the feed: threats within 10 jumps, an alert when it is near and fresh.</summary>
     internal void ProcessKill(LiveKill kill)

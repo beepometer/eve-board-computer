@@ -16,8 +16,14 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private readonly EveClientProbe _client;
     private readonly ConcurrentDictionary<string, LogTail> _tails = new(StringComparer.OrdinalIgnoreCase);
 
-    public ChatIntelFeature(EveLogService logs, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public ChatIntelFeature(EveLogService logs, SettingsStore settings, AlertBus alerts, IPilotContext pilot, EveClientProbe client, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _logs = logs;
         _settings = settings;
         _alerts = alerts;
@@ -34,13 +40,13 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var dropped = new List<string>();
         while (!stop.IsCancellationRequested)
         {
-            var client = _client.Running(DateTime.UtcNow);
-            await Task.Delay(client ? TimeSpan.FromSeconds(1.5) : Cadence.PausedLogPoll, stop);
+            var client = _client.Running(Now);
+            await Task.Delay(client ? TimeSpan.FromSeconds(1.5) : Cadence.PausedLogPoll, _time, stop);
             var config = _settings.Current;
             // No client: nobody writes chat logs, so nothing to read (resumes within seconds of a start)
             if (!client || !config.Enabled || !config.ChatIntel || _pilot.Now.Sde is null)
                 continue;
-            var now = DateTime.UtcNow;
+            var now = Now;
             added.Clear(); dropped.Clear();
             var files = follower.Poll(now, added, dropped);
             foreach (var path in dropped) _tails.TryRemove(path, out _);

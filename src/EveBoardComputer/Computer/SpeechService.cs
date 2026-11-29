@@ -22,8 +22,14 @@ public sealed class SpeechService : IBoardFeature
     private long _lastCombatTicks = DateTime.MinValue.Ticks;
     private Ambient? _ambient;
 
-    public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger)
+    private readonly TimeProvider _time;
+
+    /// <summary>The engine's clock (a fake one in replay tests).</summary>
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _settings = settings;
         _options = options;
         _logger = logger;
@@ -38,7 +44,7 @@ public sealed class SpeechService : IBoardFeature
 
     /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
     public void Say(string text, int priority = 1, DateTime? raisedAt = null)
-        => Enqueue(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? DateTime.UtcNow));
+        => Enqueue(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? Now));
 
     /// <summary>Info-level alerts since a time (what a briefing should mention).</summary>
     public List<SpeechArbiter.Item> Digest(DateTime since) => _arbiter.Digest(since);
@@ -55,15 +61,15 @@ public sealed class SpeechService : IBoardFeature
     }
 
     /// <summary>Combat seen in the gamelog within the last 30 seconds.</summary>
-    private bool InCombat => DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
+    private bool InCombat => Now - new DateTime(Interlocked.Read(ref _lastCombatTicks), DateTimeKind.Utc) < TimeSpan.FromSeconds(30);
 
     /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
     public void BeyondSpeakers(string kind, string text, string key)
     {
         lock (_ambientSent)
         {
-            if (_ambientSent.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30)) return;
-            _ambientSent[key] = DateTime.UtcNow;
+            if (_ambientSent.TryGetValue(key, out var last) && Now - last < TimeSpan.FromSeconds(30)) return;
+            _ambientSent[key] = Now;
         }
         var c = _settings.Current;
         if (!string.IsNullOrWhiteSpace(c.PushUrl) && (c.PushIdleMinutes <= 0 || Ambient.Idle() >= TimeSpan.FromMinutes(c.PushIdleMinutes)))
@@ -90,7 +96,7 @@ public sealed class SpeechService : IBoardFeature
         while (await _queue.Reader.WaitToReadAsync(stop))
             while (_queue.Reader.TryRead(out var item))
             {
-                if (SpeechArbiter.Stale(item, DateTime.UtcNow))
+                if (SpeechArbiter.Stale(item, Now))
                 {
                     _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
                     continue;
@@ -108,12 +114,12 @@ public sealed class SpeechService : IBoardFeature
         using var restore = Ambient.RestoreAtExit(); // EVE's volume back at exit, and now if a run died while ducked
         while (!stop.IsCancellationRequested)
         {
-            await _signal.WaitAsync(_arbiter.WaitHint(DateTime.UtcNow), stop);
+            await Cadence.WaitAsync(_signal, _arbiter.WaitHint(Now), _time, stop);
             var config = _settings.Current;
             if (!config.Voice)
                 continue;
             voice.Prepare(config); // pre-renders the urgent phrases when the voice changed
-            foreach (var (text, priority) in _arbiter.Take(DateTime.UtcNow, InCombat))
+            foreach (var (text, priority) in _arbiter.Take(Now, InCombat))
             {
                 try
                 {
