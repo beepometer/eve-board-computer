@@ -23,12 +23,15 @@ public sealed class LogToolsTests : IDisposable
     private static string Now(int minutesAgo = 0) => DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
 
     private void WriteGamelog(string name, string listener, params string[] lines)
+        => WriteSession(name, listener, Now(60), lines);
+
+    private void WriteSession(string name, string listener, string started, params string[] lines)
     {
         var header = $"""
             ------------------------------------------------------------
               Gamelog
               Listener: {listener}
-              Session Started: {Now(60)}
+              Session Started: {started}
             ------------------------------------------------------------
             """;
         File.WriteAllText(Path.Combine(_root, "Gamelogs", name), header + "\n" + string.Join("\n", lines) + "\n", new UTF8Encoding(false));
@@ -59,6 +62,24 @@ public sealed class LogToolsTests : IDisposable
         Assert.Equal(1233, root.GetProperty("mined_units").GetProperty("Veldspar").GetInt64());
         Assert.Equal("Test Pilot", root.GetProperty("characters")[0].GetString());
         Assert.Contains("Clone State Omega", root.GetProperty("notable_messages")[0].GetString());
+    }
+
+    [Fact]
+    public async Task OverlappingGamelogs_UseEventTimeForLatestLineAndBountyRate()
+    {
+        var now = DateTime.UtcNow;
+        string At(int minutesAgo) => now.AddMinutes(-minutesAgo).ToString("yyyy.MM.dd HH:mm:ss");
+        WriteSession("early.txt", "Pilot", At(80),
+            $"[ {At(70)} ] (bounty) 1,000 ISK added",
+            $"[ {At(10)} ] (combat) 42 to Latest Target - Hits");
+        WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (info) Older event");
+
+        using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, last: 1));
+        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("text").GetString());
+        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs));
+        Assert.Equal(now.AddMinutes(-10).Ticks / TimeSpan.TicksPerSecond,
+            summary.RootElement.GetProperty("to").GetDateTime().Ticks / TimeSpan.TicksPerSecond);
+        Assert.Equal(1000, summary.RootElement.GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
     }
 
     [Fact]
