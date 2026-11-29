@@ -249,18 +249,23 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     }
 
     /// <summary>Start the engine host next to this executable, detached from Claude's pipes.</summary>
-    public static bool StartEngineProcess()
+    public static bool StartEngineProcess(DataPathOptions paths, ComputerOptions options)
     {
         var exe = Environment.ProcessPath;
         if (exe is null || !Path.GetFileNameWithoutExtension(exe).Equals("eve-board-computer", StringComparison.OrdinalIgnoreCase))
             return false;
         // Shell execute: the child inherits no handles, so it never holds Claude's stdin/stdout open
-        using var p = Process.Start(new ProcessStartInfo(exe, "--computer --on-demand")
+        var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = true,
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = AppContext.BaseDirectory
-        });
+        };
+        start.ArgumentList.Add("--computer");
+        start.ArgumentList.Add("--on-demand");
+        start.ArgumentList.Add($"--DataPath={paths.Root}");
+        start.ArgumentList.Add($"--Computer:DataPath={options.Folder}");
+        using var p = Process.Start(start);
         return p is not null;
     }
 

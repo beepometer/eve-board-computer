@@ -5,7 +5,11 @@ using Microsoft.Extensions.Options;
 
 namespace EveBoardComputer.Tests;
 
+[CollectionDefinition("Process working directory", DisableParallelization = true)]
+public sealed class WorkingDirectoryCollection { }
+
 /// <summary>What each mode's container holds (nothing is started or resolved that would do work).</summary>
+[Collection("Process working directory")]
 public sealed class CompositionTests
 {
     private static HostApplicationBuilder Builder() => Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
@@ -83,6 +87,39 @@ public sealed class CompositionTests
         using var sp = b.Services.BuildServiceProvider();
         Assert.Equal("computer", sp.GetRequiredService<ComputerOptions>().Host);
         Assert.True(sp.GetRequiredService<ComputerOptions>().ExitIfPassive);
+    }
+
+    [Fact]
+    public void ParentAndEngineResolveRelativeDataFoldersFromTheExecutableDirectory()
+    {
+        var previous = Directory.GetCurrentDirectory();
+        var folder = Directory.CreateTempSubdirectory("evebc-paths-");
+        try
+        {
+            (string Root, string Engine) Resolve(string workingDirectory, bool headless)
+            {
+                Directory.SetCurrentDirectory(folder.CreateSubdirectory(workingDirectory).FullName);
+                var builder = Builder();
+                builder.Configuration["DataPath"] = "data";
+                builder.Configuration["Computer:DataPath"] = Path.Combine("data", "engine");
+                var paths = new DataPathOptions(builder.Configuration["DataPath"], builder.Environment.ContentRootPath);
+                builder.AddEveCore();
+                if (headless) builder.AddBoardComputerEngine("computer", exitIfPassive: true);
+                else builder.AddRemoteBoardComputer();
+                using var host = builder.Build();
+                return (paths.Root, host.Services.GetRequiredService<ComputerOptions>().Folder);
+            }
+
+            var parent = Resolve("parent", headless: false);
+            Assert.Equal(Path.Combine(AppContext.BaseDirectory, "data"), parent.Root);
+            Assert.Equal(Path.Combine(AppContext.BaseDirectory, "data", "engine"), parent.Engine);
+            Assert.Equal(parent, Resolve("child", headless: true));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(previous);
+            folder.Delete(recursive: true);
+        }
     }
 
     [Fact]
