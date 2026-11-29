@@ -24,7 +24,7 @@ public static class FitStats
     ];
 
     /// <summary>Damage profile weights in the order em, thermal, kinetic, explosive.</summary>
-    public static object Compute(FitEngine e, double[]? profile = null)
+    public static FitReport Compute(FitEngine e, double[]? profile = null)
     {
         // (tactical mode effects are applied by the engine like any other modifier source)
         var ship = e.Ship;
@@ -34,23 +34,19 @@ public static class FitStats
         var weights = Normalize(profile ?? [0.25, 0.25, 0.25, 0.25]);
 
         // --- fitting ---
-        var fitting = new
-        {
-            cpu = $"{online.Sum(m => G(m, Cpu)):0.#} / {G(ship, CpuOutput):0.#}",
-            powergrid = $"{online.Sum(m => G(m, Power)):0.#} / {G(ship, PowerOutput):0.#}",
-            calibration = $"{e.Modules.Where(m => m.Flag.StartsWith("RigSlot")).Sum(m => G(m, Calibration)):0} / {G(ship, CalibrationOutput):0}",
-            cpu_ok = online.Sum(m => G(m, Cpu)) <= G(ship, CpuOutput) + 1e-6,
-            powergrid_ok = online.Sum(m => G(m, Power)) <= G(ship, PowerOutput) + 1e-6,
-            slots = new
-            {
-                high = $"{e.Modules.Count(m => m.Flag.StartsWith("HiSlot"))} / {G(ship, HiSlots):0}",
-                mid = $"{e.Modules.Count(m => m.Flag.StartsWith("MedSlot"))} / {G(ship, MedSlots):0}",
-                low = $"{e.Modules.Count(m => m.Flag.StartsWith("LoSlot"))} / {G(ship, LowSlots):0}",
-                rig = $"{e.Modules.Count(m => m.Flag.StartsWith("RigSlot"))} / {G(ship, RigSlots):0}",
-                turrets = $"{e.Modules.Count(m => e.HasEffect(m, "turretFitted"))} / {G(ship, Turrets):0}",
-                launchers = $"{e.Modules.Count(m => e.HasEffect(m, "launcherFitted"))} / {G(ship, Launchers):0}"
-            }
-        };
+        var fitting = new FittingReport(
+            Cpu: $"{online.Sum(m => G(m, Cpu)):0.#} / {G(ship, CpuOutput):0.#}",
+            Powergrid: $"{online.Sum(m => G(m, Power)):0.#} / {G(ship, PowerOutput):0.#}",
+            Calibration: $"{e.Modules.Where(m => m.Flag.StartsWith("RigSlot")).Sum(m => G(m, Calibration)):0} / {G(ship, CalibrationOutput):0}",
+            CpuOk: online.Sum(m => G(m, Cpu)) <= G(ship, CpuOutput) + 1e-6,
+            PowergridOk: online.Sum(m => G(m, Power)) <= G(ship, PowerOutput) + 1e-6,
+            Slots: new SlotsReport(
+                High: $"{e.Modules.Count(m => m.Flag.StartsWith("HiSlot"))} / {G(ship, HiSlots):0}",
+                Mid: $"{e.Modules.Count(m => m.Flag.StartsWith("MedSlot"))} / {G(ship, MedSlots):0}",
+                Low: $"{e.Modules.Count(m => m.Flag.StartsWith("LoSlot"))} / {G(ship, LowSlots):0}",
+                Rig: $"{e.Modules.Count(m => m.Flag.StartsWith("RigSlot"))} / {G(ship, RigSlots):0}",
+                Turrets: $"{e.Modules.Count(m => e.HasEffect(m, "turretFitted"))} / {G(ship, Turrets):0}",
+                Launchers: $"{e.Modules.Count(m => e.HasEffect(m, "launcherFitted"))} / {G(ship, Launchers):0}"));
 
         // --- tank ---
         double totalEhp = 0, totalHp = 0;
@@ -62,16 +58,10 @@ public static class FitStats
             var ehp = avg > 0 ? hp / avg : hp;
             totalEhp += ehp;
             totalHp += hp;
-            return new
-            {
-                layer = l.Layer,
-                hp = Math.Round(hp),
-                resists_pct = new { em = Pct(res[0]), thermal = Pct(res[1]), kinetic = Pct(res[2]), explosive = Pct(res[3]) },
-                ehp = Math.Round(ehp)
-            };
+            return new LayerReport(l.Layer, Math.Round(hp), new DamageSplit(Pct(res[0]), Pct(res[1]), Pct(res[2]), Pct(res[3])), Math.Round(ehp));
         }).ToList();
 
-        double Factor(string layer) => layers.First(x => x.layer == layer) is var l && l.hp > 0 ? l.ehp / l.hp : 1;
+        double Factor(string layer) => layers.First(x => x.Layer == layer) is var l && l.Hp > 0 ? l.Ehp / l.Hp : 1;
         var armorRep = active.Where(m => e.HasEffect(m, "armorRepair") || e.HasEffect(m, "fueledArmorRepair"))
             .Sum(m => G(m, ArmorRepairAmount) / Seconds(e, m, Duration));
         var shieldRep = active.Where(m => e.HasEffect(m, "shieldBoosting") || e.HasEffect(m, "fueledShieldBoosting"))
@@ -104,12 +94,11 @@ public static class FitStats
         var boosters = capModules.Where(c => c.Injector).Sum(c => -c.Need * Math.Max(c.Clip, 1) / (c.Duration * Math.Max(c.Clip, 1) + c.Reload));
         var peak = tau > 0 ? 2.5 * capacity / tau : 0;
         var sim = CapSim.Run(capacity, tau, capModules);
-        object cap = sim.Stable
-            ? new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), booster_per_s = boosters > 0 ? Math.Round(boosters, 1) : (double?)null, stable = true, stable_at_pct = sim.StablePct, lasts = (string?)null }
-            : new { capacity = Math.Round(capacity), recharge_s = Math.Round(tau, 1), peak_regen_per_s = Math.Round(peak, 1), usage_per_s = Math.Round(usage, 1), booster_per_s = boosters > 0 ? Math.Round(boosters, 1) : (double?)null, stable = false, stable_at_pct = 0.0, lasts = (string?)Clock(sim.LastsSeconds) };
+        var cap = new CapacitorReport(Math.Round(capacity), Math.Round(tau, 1), Math.Round(peak, 1), Math.Round(usage, 1), boosters > 0 ? Math.Round(boosters, 1) : null,
+            sim.Stable, sim.Stable ? sim.StablePct : 0.0, sim.Stable ? null : Clock(sim.LastsSeconds));
 
         // --- damage ---
-        var weaponsOut = new List<object>();
+        var weaponsOut = new List<WeaponReport>();
         double dps = 0, volley = 0;
         var byType = new double[4];
         foreach (var m in active)
@@ -126,16 +115,10 @@ public static class FitStats
             volley += v;
             dps += v / cycle;
             for (var i = 0; i < 4; i++) byType[i] += dmg[i] / cycle;
-            weaponsOut.Add(new
-            {
-                weapon = m.Name,
-                charge = c.Name,
-                dps = Math.Round(v / cycle, 1),
-                volley = Math.Round(v),
-                range = turret
+            weaponsOut.Add(new WeaponReport(m.Name, c.Name, Math.Round(v / cycle, 1), Math.Round(v),
+                turret
                     ? $"{G(m, Optimal) / 1000:0.#} km + {G(m, Falloff) / 1000:0.#} km falloff, tracking {G(m, Tracking):0.###}"
-                    : $"{G(c, Velocity) * G(c, ExplosionDelay) / 1000 / 1000:0.#} km"
-            });
+                    : $"{G(c, Velocity) * G(c, ExplosionDelay) / 1000 / 1000:0.#} km"));
         }
 
         // Drones: as many as bandwidth and the character's drone control allow
@@ -176,59 +159,49 @@ public static class FitStats
         }
         var align = -Math.Log(0.25) * G(ship, Mass) * G(ship, Agility) / 1_000_000;
 
-        return new
-        {
-            ship = ship.Name,
-            fitting,
-            tank = new
-            {
-                ehp = Math.Round(totalEhp),
-                hp = Math.Round(totalHp),
-                profile = profile is null ? "omni (equal damage)" : $"em {weights[0]:P0} / th {weights[1]:P0} / kin {weights[2]:P0} / exp {weights[3]:P0}",
-                layers,
+        return new FitReport(
+            Ship: ship.Name,
+            Fitting: fitting,
+            Tank: new TankReport(
+                Ehp: Math.Round(totalEhp),
+                Hp: Math.Round(totalHp),
+                Profile: profile is null ? "omni (equal damage)" : $"em {weights[0]:P0} / th {weights[1]:P0} / kin {weights[2]:P0} / exp {weights[3]:P0}",
+                Layers: layers,
                 // Where the Reactive Armor Hardener settles against this damage
-                reactive_hardener = e.Modules.Where(m => m.State >= ModuleState.Active && e.HasEffect(m, "adaptiveArmorHardener"))
-                    .Select(m => new { em = Math.Round((1 - G(m, 267)) * 100, 1), thermal = Math.Round((1 - G(m, 270)) * 100, 1), kinetic = Math.Round((1 - G(m, 269)) * 100, 1), explosive = Math.Round((1 - G(m, 268)) * 100, 1) })
+                ReactiveHardener: e.Modules.Where(m => m.State >= ModuleState.Active && e.HasEffect(m, "adaptiveArmorHardener"))
+                    .Select(m => new DamageSplit(Math.Round((1 - G(m, 267)) * 100, 1), Math.Round((1 - G(m, 270)) * 100, 1), Math.Round((1 - G(m, 269)) * 100, 1), Math.Round((1 - G(m, 268)) * 100, 1)))
                     .FirstOrDefault(),
-                active_rep_ehp_per_s = Math.Round(armorRep * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1),
-                armor_rep_hp_per_s = armorRep > 0 ? Math.Round(armorRep, 1) : (double?)null,
-                shield_boost_hp_per_s = shieldRep > 0 ? Math.Round(shieldRep, 1) : (double?)null,
-                passive_shield_regen_ehp_per_s = Math.Round(passive * Factor("shield"), 1)
-            },
-            capacitor = cap,
-            damage = new
-            {
-                dps = Math.Round(dps + droneDps, 1),
-                weapon_dps = Math.Round(dps, 1),
-                drone_dps = droneDps > 0 ? Math.Round(droneDps, 1) : (double?)null,
-                volley = Math.Round(volley + droneVolley), // weapons + launched drones, as Pyfa counts it
-                weapon_volley = droneVolley > 0 ? Math.Round(volley) : (double?)null,
-                by_type_dps = new { em = Math.Round(byType[0], 1), thermal = Math.Round(byType[1], 1), kinetic = Math.Round(byType[2], 1), explosive = Math.Round(byType[3], 1) },
-                weapons = weaponsOut,
-                drones_launched = launched.Count > 0 ? launched.GroupBy(n => n).Select(g => $"{g.Key} x{g.Count()}").ToList() : null
-            },
-            navigation = new
-            {
-                max_velocity = Math.Round(velocity),
-                velocity_with_prop = propVelocity is { } pv ? Math.Round(pv) : (double?)null,
-                prop_module = prop?.Name,
-                align_time_s = Math.Round(align, 2),
+                ActiveRepEhpPerSecond: Math.Round(armorRep * Factor("armor") + shieldRep * Factor("shield") + hullRep * Factor("hull"), 1),
+                ArmorRepHpPerSecond: armorRep > 0 ? Math.Round(armorRep, 1) : null,
+                ShieldBoostHpPerSecond: shieldRep > 0 ? Math.Round(shieldRep, 1) : null,
+                PassiveShieldRegenEhpPerSecond: Math.Round(passive * Factor("shield"), 1)),
+            Capacitor: cap,
+            Damage: new DamageReport(
+                Dps: Math.Round(dps + droneDps, 1),
+                WeaponDps: Math.Round(dps, 1),
+                DroneDps: droneDps > 0 ? Math.Round(droneDps, 1) : null,
+                Volley: Math.Round(volley + droneVolley), // weapons + launched drones, as Pyfa counts it
+                WeaponVolley: droneVolley > 0 ? Math.Round(volley) : null,
+                ByTypeDps: new DamageSplit(Math.Round(byType[0], 1), Math.Round(byType[1], 1), Math.Round(byType[2], 1), Math.Round(byType[3], 1)),
+                Weapons: weaponsOut,
+                DronesLaunched: launched.Count > 0 ? launched.GroupBy(n => n).Select(g => $"{g.Key} x{g.Count()}").ToList() : null),
+            Navigation: new NavigationReport(
+                MaxVelocity: Math.Round(velocity),
+                VelocityWithProp: propVelocity is { } pv ? Math.Round(pv) : null,
+                PropModule: prop?.Name,
+                AlignTimeSeconds: Math.Round(align, 2),
                 // The server enters warp on whole-second ticks: what you actually get after "align"
-                warps_in_s = Math.Ceiling((prop is not null ? -Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000 : align) - 1e-9),
+                WarpsInSeconds: Math.Ceiling((prop is not null ? -Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000 : align) - 1e-9),
                 // The prop module adds mass while it runs (what Pyfa shows with the module active)
-                align_with_prop_s = prop is not null ? Math.Round(-Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000, 2) : (double?)null,
-                mass_kg = Math.Round(G(ship, Mass)),
-                signature_m = Math.Round(G(ship, Signature)),
-                signature_with_prop_m = prop is not null ? Math.Round(signature) : (double?)null,
-                warp_speed_au_s = Math.Round(G(ship, WarpBase) * G(ship, WarpMultiplier), 2)
-            },
-            targeting = new
-            {
-                lock_range_km = Math.Round(G(ship, LockRange) / 1000, 1),
-                scan_resolution_mm = Math.Round(G(ship, ScanRes)),
-                max_targets = Math.Round(G(ship, MaxTargets))
-            }
-        };
+                AlignWithPropSeconds: prop is not null ? Math.Round(-Math.Log(0.25) * mass * G(ship, Agility) / 1_000_000, 2) : null,
+                MassKg: Math.Round(G(ship, Mass)),
+                SignatureM: Math.Round(G(ship, Signature)),
+                SignatureWithPropM: prop is not null ? Math.Round(signature) : null,
+                WarpSpeedAuPerSecond: Math.Round(G(ship, WarpBase) * G(ship, WarpMultiplier), 2)),
+            Targeting: new TargetingReport(
+                LockRangeKm: Math.Round(G(ship, LockRange) / 1000, 1),
+                ScanResolutionMm: Math.Round(G(ship, ScanRes)),
+                MaxTargets: Math.Round(G(ship, MaxTargets))));
     }
 
     private static double Seconds(FitEngine e, DogmaItem m, int attr)
