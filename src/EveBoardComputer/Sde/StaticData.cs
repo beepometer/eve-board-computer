@@ -80,11 +80,12 @@ public sealed class StampedCache<T> where T : class
         }
     }
 
-    /// <summary>The value if it is loaded and current, without loading it.</summary>
+    /// <summary>The current value, or null while another thread is loading or resetting it.</summary>
     public T? Peek()
     {
-        lock (_gate)
-            return _value is not null && _stamp() == _key ? _value : null;
+        if (!Monitor.TryEnter(_gate)) return null;
+        try { return _value is not null && _stamp() == _key ? _value : null; }
+        finally { Monitor.Exit(_gate); }
     }
 
     public void Reset()

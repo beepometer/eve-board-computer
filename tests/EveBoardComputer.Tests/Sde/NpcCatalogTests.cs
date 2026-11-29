@@ -1,3 +1,4 @@
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Tests.Sde;
@@ -6,6 +7,34 @@ namespace EveBoardComputer.Tests.Sde;
 public sealed class NpcCatalogTests
 {
     private static readonly Lazy<NpcCatalog?> Catalog = new(() => File.Exists(TestData.SdeZip) ? NpcCatalog.Build(TestData.SdeZip) : null);
+
+    [Fact]
+    public async Task CombatLookupDoesNotWaitForColdCatalogBuild()
+    {
+        var buildStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishBuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new NpcCatalog();
+        var store = new NpcCatalogStore(() => typeof(NpcCatalogTests).Assembly.Location, () =>
+        {
+            buildStarted.SetResult();
+            finishBuild.Task.GetAwaiter().GetResult();
+            return catalog;
+        });
+        var fight = new FightState { Npcs = store.Find };
+        var time = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.Null(store.Ready);
+        try
+        {
+            await buildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() => fight.Feed($"[ {time:yyyy.MM.dd HH:mm:ss} ] (combat) 30 from Raider - Hits", time))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(store.Ready);
+        }
+        finally { finishBuild.TrySetResult(); }
+        Assert.Same(catalog, await Task.Run(() => store.Catalog).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(catalog, store.Ready);
+    }
 
     [SdeFact]
     public void Breaker_FiresMissiles_ScramsAndWebs()
