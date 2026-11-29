@@ -41,6 +41,9 @@ public sealed class KillfeedFeature : IBoardFeature
 
     public ThreatField Threats => _threats;
 
+    /// <summary>Every kill read from the feed, before any filtering (the trust ledger takes its evidence here).</summary>
+    public event Action<LiveKill>? KillSeen;
+
     /// <summary>Kills read from the feed since start.</summary>
     public int KillsSeen => Volatile.Read(ref _killsSeen);
 
@@ -225,6 +228,7 @@ public sealed class KillfeedFeature : IBoardFeature
     /// <summary>One kill from the feed: threats within 10 jumps, an alert when it is near and fresh.</summary>
     internal void ProcessKill(LiveKill kill)
     {
+        KillSeen?.Invoke(kill);
         var fix = _pilot.Now;
         if (fix.Sde is not { } sde || kill.Esi is not { } wideEsi) return;
         if (_pilot.JumpsTo(wideEsi.SolarSystemId) is { } far && far <= 10)

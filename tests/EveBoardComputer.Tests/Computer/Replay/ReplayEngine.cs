@@ -35,6 +35,8 @@ internal sealed class ReplayEngine : IDisposable
     public GameLogFeature GameLog => _services.GetRequiredService<GameLogFeature>();
     public ChatIntelFeature Chat => _services.GetRequiredService<ChatIntelFeature>();
     public KillfeedFeature Killfeed => _services.GetRequiredService<KillfeedFeature>();
+    public TrustFeature Trust => _services.GetRequiredService<TrustFeature>();
+    public ScriptedKillmails PilotKillmails { get; } = new();
     public T Get<T>() where T : notnull => _services.GetRequiredService<T>();
     public string GameLogs => Path.Combine(_root, "logs", "Gamelogs");
     public string ChatLogs => Path.Combine(_root, "logs", "Chatlogs");
@@ -57,6 +59,7 @@ internal sealed class ReplayEngine : IDisposable
         b.Services.Replace(ServiceDescriptor.Singleton<IKillFeed>(Feed));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
         b.Services.AddSingleton<IAlertSink>(Alerts);
+        b.Services.Replace(ServiceDescriptor.Singleton<IPilotKillmails>(PilotKillmails));
         _services = b.Services.BuildServiceProvider();
         _services.GetRequiredService<SettingsStore>().Freeze(config);
         Pilot.SetSde(Sde());
@@ -152,6 +155,7 @@ internal sealed class ReplayEngine : IDisposable
     public async Task RunAsync(DateTime until)
     {
         // The first look at each folder starts at the end of the files, like at app start
+        _ = Trust; // listening from the first alert
         Chat.ReadOnce();
         await GameLog.StepAsync(true, CancellationToken.None);
         await Killfeed.StepAsync(CancellationToken.None);
@@ -160,11 +164,13 @@ internal sealed class ReplayEngine : IDisposable
             var due = at + ReadLag;
             if (due > Time.GetUtcNow().UtcDateTime) Time.SetUtcNow(new DateTimeOffset(due, TimeSpan.Zero));
             await deliver();
+            await Trust.StepAsync(CancellationToken.None);
         }
         while (Time.GetUtcNow().UtcDateTime < until)
         {
             Time.Advance(TimeSpan.FromSeconds(30));
             await GameLog.StepAsync(true, CancellationToken.None);
+            await Trust.StepAsync(CancellationToken.None);
         }
     }
 
@@ -204,6 +210,23 @@ internal sealed class RecordingSpeech : ISpeechOutput
     private readonly List<SpeechArbiter.Item> _items = [];
     public void Enqueue(SpeechArbiter.Item item) { lock (_items) _items.Add(item); }
     public List<SpeechArbiter.Item> All { get { lock (_items) return _items.ToList(); } }
+}
+
+/// <summary>The pilot's ESI killmails as a list (empty: nothing lost, nothing killed).</summary>
+internal sealed class ScriptedKillmails : IPilotKillmails
+{
+    private readonly List<Killmail> _mails = [];
+    public int Calls { get; private set; }
+    public void Add(Killmail mail) { lock (_mails) _mails.Add(mail); }
+
+    public Task<IReadOnlyList<Killmail>> RecentAsync(EveBoardComputer.Auth.StoredCharacter who, IReadOnlySet<long> known, int max, CancellationToken ct)
+    {
+        lock (_mails)
+        {
+            Calls++;
+            return Task.FromResult<IReadOnlyList<Killmail>>(_mails.Where(m => !known.Contains(m.KillmailId)).Take(max).ToList());
+        }
+    }
 }
 
 /// <summary>R2Z2 as a list: published kills get the next sequence numbers.</summary>
