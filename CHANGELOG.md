@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### One engine, one settings path
+- The tray (or `--computer`) is the only host of the board computer. Claude's MCP process no longer runs the engine: it asks the tray over a per-user named pipe (`EveBoardComputer-<your SID>`, current user only). `eve_session`, `eve_computer status/alerts/say/test`, `eve://pilot/now` and `eve://alerts/recent` now show the tray's live state, and `say` speaks through the tray.
+- When no board computer answers, Claude's process starts `eve-board-computer.exe --computer --on-demand` in the background; it exits if another one is already active and hands over when the tray starts.
+- Spoken lines keep the time they were raised; lines that waited too long (urgent 30 s, notable 2 min, `say` 1 min) are dropped instead of spoken late.
+- Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL, Hue key and module approval hashes.
+
 ## 1.0.0 — first release
 
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.

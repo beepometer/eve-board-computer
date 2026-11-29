@@ -87,7 +87,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                         text = string.Join("\n", diff.Arrived);
                     var json = await IntelTools.Pilots(s.GetRequiredService<SearchService>(), s.GetRequiredService<CharacterService>(),
                         s.GetRequiredService<CharacterDataService>(), s.GetRequiredService<ZkillClient>(), s.GetRequiredService<SdeService>(),
-                        s.GetRequiredService<EsiClient>(), _computer, s.GetRequiredService<IHttpClientFactory>(), text, ct: cts.Token);
+                        s.GetRequiredService<EsiClient>(), s.GetRequiredService<IBoardComputerView>(), s.GetRequiredService<IHttpClientFactory>(), text, ct: cts.Token);
                     if (Parse(json) is not { } doc) return;
                     var r = doc.RootElement;
                     var count = r.GetProperty("pilots").GetInt32();

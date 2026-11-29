@@ -1,0 +1,97 @@
+using System.Text.Json.Nodes;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// What Claude's tools and resources may see and do with the board computer. In the engine host
+/// (tray or --computer) this is the engine itself (<see cref="LocalBoardComputerView"/>); in Claude's
+/// MCP process it is <see cref="RemoteBoardComputer"/>, which asks the engine host over the
+/// per-user engine channel. Results are plain data so they cross the channel unchanged.
+/// </summary>
+public interface IBoardComputerView
+{
+    /// <summary>Engine state for eve_computer status.</summary>
+    Task<object> StatusAsync(CancellationToken ct);
+    Task<List<Alert>> RecentAsync(int count, CancellationToken ct);
+    /// <summary>The followed pilot right now, from the game log.</summary>
+    Task<PilotNow> PilotAsync(CancellationToken ct);
+    Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct);
+    Task<object> FightAsync(CancellationToken ct);
+    Task<object> ThreatsAsync(CancellationToken ct);
+    Task<object> VoicesAsync(CancellationToken ct);
+    /// <param name="raisedAt">When the caller asked; the engine drops the line if it could not speak it in time.</param>
+    Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct);
+    /// <summary>The settings with secrets hidden (<see cref="SettingsStore.Redacted"/>).</summary>
+    Task<ComputerConfig> ConfigAsync(CancellationToken ct);
+    /// <summary>Apply a settings patch as Claude (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
+    Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct);
+    Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
+    Task FightRepairerAsync(bool running, CancellationToken ct);
+    Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct);
+}
+
+/// <summary>The followed pilot's live state (from the game log; nulls before any log line).</summary>
+public sealed record PilotNow(
+    string? Character, string? Where, string? System, string? Station, bool? Autopilot, bool? InCombat,
+    DateTime? LastLogLine, PilotSession.Report? Session);
+
+/// <summary>The engine host's own view: straight calls into the running engine.</summary>
+public sealed class LocalBoardComputerView(BoardComputer computer) : IBoardComputerView
+{
+    public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult(computer.Status());
+
+    public Task<List<Alert>> RecentAsync(int count, CancellationToken ct) => Task.FromResult(computer.Recent(Math.Clamp(count, 1, 300)));
+
+    public Task<PilotNow> PilotAsync(CancellationToken ct)
+    {
+        var s = computer.Session;
+        var summary = computer.Summary;
+        var now = DateTime.UtcNow;
+        return Task.FromResult(new PilotNow(
+            summary.Character,
+            s?.State.ToString(),
+            s?.System ?? summary.System,
+            s?.Station,
+            s?.Autopilot,
+            s?.InCombat(now),
+            s is null || s.LastLine == default ? null : s.LastLine,
+            s?.Current(now)));
+    }
+
+    public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct) => computer.BriefingAsync(characterId, ct);
+
+    public Task<object> FightAsync(CancellationToken ct) => Task.FromResult(computer.FightSnapshot());
+
+    public Task<object> ThreatsAsync(CancellationToken ct) => Task.FromResult(computer.ThreatSnapshot());
+
+    public Task<object> VoicesAsync(CancellationToken ct) => Task.FromResult(computer.Voices());
+
+    public Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct)
+    {
+        computer.Say(text, Math.Clamp(priority, 0, 2), raisedAt);
+        return Task.CompletedTask;
+    }
+
+    public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(computer.Config));
+
+    public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
+        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true)));
+
+    public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
+    {
+        computer.FightAnchor(shield, armor, hull, source);
+        return Task.CompletedTask;
+    }
+
+    public Task FightRepairerAsync(bool running, CancellationToken ct)
+    {
+        computer.FightRepairer(running);
+        return Task.CompletedTask;
+    }
+
+    public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
+    {
+        computer.FightMission(title, waves);
+        return Task.CompletedTask;
+    }
+}

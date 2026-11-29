@@ -68,6 +68,17 @@ public sealed class SpeechArbiterTests
         Assert.Equal(["Testing."], a.Take(T0.AddMinutes(10), inCombat: true).Select(l => l.Text));
     }
 
+    [Theory]
+    [InlineData(2, "combat", 29, false)]
+    [InlineData(2, "combat", 31, true)]   // an urgent line from half a minute ago is history
+    [InlineData(1, "intel", 100, false)]
+    [InlineData(1, "intel", 130, true)]
+    [InlineData(1, "say", 50, false)]
+    [InlineData(2, "say", 70, true)]      // Claude's "say" that waited for an engine to start
+    [InlineData(0, "system", 3600, false)] // info goes to the briefing digest whatever its age
+    public void Stale_IsJudgedByWhenTheLineWasRaised(int priority, string kind, int ageSeconds, bool stale)
+        => Assert.Equal(stale, SpeechArbiter.Stale(new(kind, priority, kind, T0), T0.AddSeconds(ageSeconds)));
+
     [Fact]
     public void BurstIsSpokenAsAWhole()
     {
