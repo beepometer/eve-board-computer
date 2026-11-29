@@ -36,6 +36,21 @@ public static class EngineChannel
 
     // ---- server ----
 
+    /// <summary>
+    /// Only this Windows user may open the pipe, and the user (not the Administrators group, which an
+    /// elevated process would make the default owner) owns it: the client's current-user check then
+    /// passes whether the tray or Claude runs elevated or not.
+    /// </summary>
+    private static PipeSecurity UserOnlySecurity()
+    {
+        var user = WindowsIdentity.GetCurrent().User!;
+        var security = new PipeSecurity();
+        security.SetOwner(user);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        return security;
+    }
+
     /// <summary>Answer requests on <paramref name="pipeName"/> until cancelled.</summary>
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
     public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
@@ -43,8 +58,8 @@ public static class EngineChannel
         using var gate = new SemaphoreSlim(8);
         while (!stop.IsCancellationRequested)
         {
-            var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            var server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, UserOnlySecurity());
             try
             {
                 await server.WaitForConnectionAsync(stop);
@@ -160,13 +175,20 @@ public static class EngineChannel
     /// <summary>One request to the engine host. Throws <see cref="TimeoutException"/> or <see cref="IOException"/> when none answers.</summary>
     internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct)
     {
-        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         using (var connect = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             connect.CancelAfter(connectTimeout);
             try { await pipe.ConnectAsync(connect.Token); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("no engine host answered"); }
         }
+        // Talk only to a pipe this user created (another user could squat the name): owned by our user
+        // account, or by our own default owner (the Administrators group when this process is elevated).
+        // .NET's CurrentUserOnly checks only the latter, which fails across elevation levels.
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        using (var me = WindowsIdentity.GetCurrent())
+            if (owner is null || (owner != me.User && owner != me.Owner))
+                throw new UnauthorizedAccessException("The engine channel is not owned by this Windows user.");
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
         call.CancelAfter(callTimeout);
         var request = new JsonObject { ["v"] = Protocol, ["m"] = method, ["p"] = p ?? [] };
