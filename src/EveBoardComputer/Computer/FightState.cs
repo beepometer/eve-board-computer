@@ -439,7 +439,7 @@ public sealed partial class FightState
     public List<(string Name, double Score, string Reason)> KillOrder(DateTime now)
     {
         var mix = Ship?.DamageMix ?? [0.25, 0.25, 0.25, 0.25];
-        var tackling = TacklesOn(now).ToDictionary(t => t.Source, t => t.Kind);
+        var tackling = TacklesOn(now).ToLookup(t => t.Source, t => t.Kind, StringComparer.Ordinal);
         var list = new List<(string, double, string)>();
         foreach (var a in Attackers(now).Where(a => !a.Player))
         {
@@ -453,10 +453,20 @@ public sealed partial class FightState
             var reason = count > 1
                 ? $"about {dps:0} damage per second on you from each of ~{count} (estimated from their fire cadence), {ehp:0} effective HP each"
                 : $"about {dps:0} damage per second on you, {ehp:0} effective HP";
-            if (tackling.TryGetValue(a.Name, out var kind) && kind is "scram" or "point") { score += 1000; reason = $"it {(kind == "scram" ? "scrams" : "points")} you"; }
-            else if (info is { Web: true } || tackling.GetValueOrDefault(a.Name) == "web") { score += 300; reason = "it webs"; }
-            else if (info is { Neut: true }) { score += 200; reason = "it neuts"; }
-            else if (info is { Jam: true }) { score += 150; reason = "it jams"; }
+            var effects = tackling[a.Name];
+            var scram = effects.Contains("scram");
+            var point = effects.Contains("point");
+            var web = info is { Web: true } || effects.Contains("web");
+            var neut = info is { Neut: true } || effects.Contains("neut");
+            var jam = info is { Jam: true };
+            score += scram || point ? 1000 : web ? 300 : neut ? 200 : jam ? 150 : 0;
+            var ewar = new List<string>();
+            if (scram) ewar.Add("scrams you");
+            if (point) ewar.Add("points you");
+            if (web) ewar.Add("webs");
+            if (neut) ewar.Add("neuts");
+            if (jam) ewar.Add("jams");
+            if (ewar.Count > 0) reason = $"it {string.Join(" and ", ewar)}";
             list.Add((a.Name, score, reason));
         }
         return list.OrderByDescending(x => x.Item2).ToList();

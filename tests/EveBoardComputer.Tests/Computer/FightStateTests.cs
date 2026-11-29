@@ -93,6 +93,24 @@ public sealed class FightStateTests
     }
 
     [Fact]
+    public void KillOrderGroupsSimultaneousEffectsFromOneAttacker()
+    {
+        var f = New();
+        Feed(f, 0, "100 from Other Raider - Hits");
+        Feed(f, 1, "Stasis webifier from Corpii Herald to you!");
+        Feed(f, 1, "Warp scramble attempt from Corpii Herald to you!");
+        Feed(f, 2, "40 from Corpii Herald - Hits");
+
+        var now = T0.AddSeconds(2);
+        var top = f.KillOrder(now)[0];
+        Assert.Equal("Corpii Herald", top.Name);
+        Assert.Equal("it scrams you and webs", top.Reason);
+        var snapshot = System.Text.Json.JsonSerializer.SerializeToElement(f.Snapshot(now));
+        Assert.Equal(2, snapshot.GetProperty("tackle").GetArrayLength());
+        Assert.Equal(top.Reason, snapshot.GetProperty("kill_order")[0].GetProperty("reason").GetString());
+    }
+
+    [Fact]
     public void Damage_DrainsShieldThenArmor_BandWidensWithPossibleReps()
     {
         var f = New();
