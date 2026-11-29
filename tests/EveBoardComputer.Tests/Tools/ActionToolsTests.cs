@@ -141,6 +141,35 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(200, root.GetProperty("killmails")[0].GetProperty("estimated_isk").GetDouble());
     }
 
+    [Fact]
+    public async Task RemapPlan_UsesExactTechNamesAndExplicitSkillLevels()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[100] = new("Heavy Pulse Laser I", 1, true, 1);
+        sde.Types[101] = new("Heavy Pulse Laser II", 1, true, 1);
+        sde.Types[110] = new("Energy Turrets", 2, true, 1);
+        sde.Types[111] = new("Pulse Specialization", 2, true, 1);
+        sde.Types[112] = new("Drones", 2, true, 1);
+        sde.Skills[110] = new(1, 167, 168);
+        sde.Skills[111] = new(2, 167, 168);
+        sde.Skills[112] = new(1, 166, 167);
+        sde.Requirements[100] = [new(110, 2)];
+        sde.Requirements[101] = [new(111, 3)];
+        sde.Index();
+        var attributes = new { charisma = 20, intelligence = 20, memory = 20, perception = 20, willpower = 20 };
+        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() })
+            .QueueJsonResponse(attributes).QueueJsonResponse(attributes).QueueJsonResponse(Array.Empty<long>());
+
+        using var remap = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me,
+            "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
+        var expected = SkillPlanner.SpForLevel(1, 2) + SkillPlanner.SpForLevel(2, 3) + SkillPlanner.SpForLevel(1, 4);
+        Assert.Equal(expected, remap.RootElement.GetProperty("sp").GetInt64());
+        Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
+        Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
+        Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

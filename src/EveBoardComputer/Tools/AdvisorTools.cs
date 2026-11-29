@@ -187,10 +187,9 @@ public static class AdvisorTools
                 var needed = new Dictionary<long, int>();
                 foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    var (text, level) = StrategyTools.SplitLevel(raw);
-                    if (sde.TryResolveType(text, fuzzy: true) is not { } hit)
+                    if (SkillTarget.Resolve(sde, raw) is not { } target)
                         continue;
-                    foreach (var (s, l) in planner.RequiredSkills(hit.Id, sde.Skills.ContainsKey(hit.Id) ? level ?? 5 : null))
+                    foreach (var (s, l) in planner.RequiredSkills(target.Id, target.Level))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
                 }
                 work = planner.Plan(needed, levels, attrs).Select(s => (s.SkillId, s.Sp)).ToList();
