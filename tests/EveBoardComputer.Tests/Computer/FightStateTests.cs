@@ -75,7 +75,7 @@ public sealed class FightStateTests
         var hp = f.Estimate(T0.AddSeconds(2));
         Assert.Equal(470, hp.ShieldLow);
         Assert.Equal(1000, hp.ArmorHigh);
-        Assert.Equal("assumed full at fight start", hp.Source);
+        Assert.Equal("Assumed full at start", hp.Source);
         Assert.DoesNotContain(Feed(f, 3, "30 from Corpii Herald - Hits"), c => c.Rule == "fight.tackled_fading");
         Assert.Equal(440, f.Estimate(T0.AddSeconds(3)).ShieldLow);
     }
@@ -120,7 +120,7 @@ public sealed class FightStateTests
         Assert.Equal(0, e.ShieldLow);
         Assert.Equal(800, e.ArmorLow);          // 700 damage: 500 shield, 200 armor
         Assert.Equal(1000, e.ArmorHigh);        // a running repairer (30/s × 10 s) could have covered it
-        Assert.Equal("assumed full at fight start", e.Source);
+        Assert.Equal("Assumed full at start", e.Source);
     }
 
     [Fact]

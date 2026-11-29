@@ -42,6 +42,7 @@ internal static class WebUiDemo
         new("web-alerts", "alerts"),
         new("web-intel", "intel"),
         new("web-contracts", "contracts?want="),
+        new("web-settings", "settings"),
     ];
 
     internal static JsonNode LoadDemo()

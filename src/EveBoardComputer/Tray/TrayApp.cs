@@ -80,8 +80,9 @@ public static class TrayApp
         {
             InitWinForms();
             var s = host.Services;
-            s.GetRequiredService<BoardComputer>().UseDemoData();
-            using var window = new MainWindow(s.GetRequiredService<BoardComputer>(), s.GetRequiredService<EveSsoService>(), s.GetRequiredService<DataSetup>())
+            var computer = s.GetRequiredService<BoardComputer>();
+            computer.UseDemoData();
+            using var window = new MainWindow(computer, s.GetRequiredService<EveSsoService>(), s.GetRequiredService<DataSetup>())
             {
                 StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false
             };
@@ -96,6 +97,9 @@ public static class TrayApp
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
+            computer.Settings.Freeze(new ComputerConfig { Voice = true });
+            window.ShowSetting("Audio");
+            Capture("settings-audio-enabled");
             window.Close();
 
             void Capture(string name)
@@ -103,6 +107,7 @@ public static class TrayApp
                 Application.DoEvents();
                 using var bmp = new Bitmap(window.Width, window.Height);
                 window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
+                Theme.DrawComboSelections(window, bmp);
                 bmp.Save(Path.Combine(dir, $"window-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
 
                 // And the whole page when it scrolls (for checking long pages)
@@ -114,6 +119,7 @@ public static class TrayApp
                     Application.DoEvents();
                     using var full = new Bitmap(window.Width, window.Height);
                     window.DrawToBitmap(full, new Rectangle(Point.Empty, window.Size));
+                    Theme.DrawComboSelections(window, full);
                     full.Save(Path.Combine(dir, $"window-{name}-full.png"), System.Drawing.Imaging.ImageFormat.Png);
                     window.Height = normal;
                 }
@@ -233,7 +239,7 @@ public static class TrayApp
 
             var recent = new ToolStripMenuItem("Recent alerts");
             var last = _computer.Recent(10);
-            if (last.Count == 0) recent.DropDownItems.Add(new ToolStripMenuItem("No alerts") { Enabled = false });
+            if (last.Count == 0) recent.DropDownItems.Add(new ToolStripMenuItem("No alerts yet") { Enabled = false });
             foreach (var alert in Enumerable.Reverse(last))
             {
                 var text = alert.Text.Length > 90 ? alert.Text[..90] + "…" : alert.Text;

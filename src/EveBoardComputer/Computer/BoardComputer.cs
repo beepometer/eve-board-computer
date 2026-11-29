@@ -335,7 +335,7 @@ public sealed class BoardComputer : BackgroundService
 
         // Check installed data before the features start, including archives that exist but cannot be rebuilt.
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
-            _setupStatus = "Downloading data…";
+            _setupStatus = "Downloading EVE data (~100 MB)…";
         try
         {
             await _setup.EnsureRequiredAsync(stop);

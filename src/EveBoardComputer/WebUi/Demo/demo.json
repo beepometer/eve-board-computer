@@ -39,7 +39,7 @@
       "shield": { "low": 0, "mid": 0, "high": 4 },
       "armor": { "low": 38, "mid": 47, "high": 58 },
       "hull": { "low": 100, "mid": 100, "high": 100 },
-      "source": "pilot set armor 60 (phone)",
+      "source": "Armor set to 60%",
       "since_s": 14
     },
     "repairer": "on",
@@ -120,7 +120,7 @@
       }
     ],
     "most_likely_trouble": "Bunker group (Pocket 2): dangerous: your tank breaks before the wave dies (pull range, take groups one at a time, or overheat).",
-    "note": "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully. Waves and NPCs from the EVE University wiki (CC BY-SA)."
+    "note": "Estimates assume all ships fire and hit fully. Spawn ranges use their midpoint. Source: EVE University (CC BY-SA)."
   },
   "tools": {
     "eve_briefing": {

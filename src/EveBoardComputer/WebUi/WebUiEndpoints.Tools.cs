@@ -26,7 +26,7 @@ internal static partial class WebUiEndpoints
         async Task<IResult> RunLimitedAsync(string name, JsonElement args, bool confirmed, CancellationToken ct)
         {
             if (!await gate.WaitAsync(TimeSpan.FromSeconds(30), ct))
-                return Results.Json(new { error = "Busy. Try again." }, statusCode: 429);
+                return Results.Json(new { error = "Other requests are still running. Try again." }, statusCode: 429);
             try
             {
                 return await RunWebToolAsync(tools, name, args, confirmed, ct);

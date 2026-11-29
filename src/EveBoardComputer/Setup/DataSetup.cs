@@ -134,6 +134,7 @@ public sealed class DataSetup
     internal TimeSpan BodyInactivityTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public bool SdeInstalled => _sde.HasArchive;
+    internal int? SdeBuild => _sde.LoadedBuild;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
     public bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));

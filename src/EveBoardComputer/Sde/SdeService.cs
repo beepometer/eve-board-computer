@@ -249,6 +249,8 @@ public sealed class SdeService
     /// <summary>The stamp of sde.zip (size and time), null when it is not there.</summary>
     public string? ZipStamp => FileStamp.Of(ZipPath);
 
+    internal int? LoadedBuild => _data?.Build;
+
     public Task<SdeLite> GetAsync(CancellationToken ct = default) => GetAsync(ct, checkSource: false);
 
     internal Task<SdeLite> GetCurrentAsync(CancellationToken ct) => GetAsync(ct, checkSource: true);

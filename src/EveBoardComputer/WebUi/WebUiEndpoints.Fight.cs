@@ -18,7 +18,7 @@ internal static partial class WebUiEndpoints
             if (!body.TryGetProperty("pct", out var p) || p.ValueKind != JsonValueKind.Number || layer is not ("shield" or "armor" or "hull"))
                 return Results.BadRequest(new { error = "layer (shield/armor/hull) and pct (0-100) are required" });
             var f = Math.Clamp(p.GetDouble(), 0, 100) / 100;
-            computer.FightAnchor(layer == "shield" ? f : null, layer == "armor" ? f : null, layer == "hull" ? f : null, $"pilot set {layer} {p.GetDouble():0} (phone)");
+            computer.FightAnchor(layer == "shield" ? f : null, layer == "armor" ? f : null, layer == "hull" ? f : null, $"{char.ToUpperInvariant(layer[0])}{layer[1..]} set to {p.GetDouble():0}%");
             return Results.Json(computer.FightSnapshot(), Json);
         });
         app.MapPost("/api/fight/repairer", (RepairerRequest request) =>

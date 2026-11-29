@@ -72,7 +72,7 @@ public sealed partial class FightState
     // HP bookkeeping since the last anchor (fight start = full, or a pilot/measured value)
     private DateTime? _anchorTime;
     private double _anchorShield, _anchorArmor, _anchorHull;
-    private string _anchorSource = "assumed full at fight start";
+    private string _anchorSource = "Assumed full at start";
     private long _damageSinceAnchor, _remoteRepsSinceAnchor;
     private DateTime? _repStateSince;
     private bool? _repRunning;
@@ -275,7 +275,7 @@ public sealed partial class FightState
         {
             var e = Estimate(time);
             _anchorShield = e.ShieldMid; _anchorArmor = e.ArmorMid; _anchorHull = e.HullMid;
-            ResetHpAnchor(time, running ? "repairer on (pilot)" : "repairer off (pilot)");
+            ResetHpAnchor(time, running ? "Repairer reported on" : "Repairer reported off");
         }
         else if (Started is { } start)
         {
@@ -325,7 +325,7 @@ public sealed partial class FightState
     {
         (_anchorShield, _anchorArmor, _anchorHull) = (profile.Shield, profile.Armor, profile.Hull);
         _anchorTime = time;
-        _anchorSource = "assumed full at fight start";
+        _anchorSource = "Assumed full at start";
     }
 
     private IEnumerable<Call> Saw(string who, string? ship, bool player, long amount, DateTime time, bool miss, bool counts = true)

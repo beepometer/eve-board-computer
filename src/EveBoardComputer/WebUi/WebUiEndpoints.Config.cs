@@ -41,7 +41,6 @@ internal static partial class WebUiEndpoints
         node["_web"] = new JsonObject
         {
             ["push"] = string.IsNullOrEmpty(computer.Config.PushUrl) ? "Off" : "On",
-            ["addresses"] = new JsonArray(WebUiServer.Addresses(computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
             ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
             ["events"] = new JsonArray(EventRule.Kinds.Select(k => (JsonNode)new JsonObject
             {

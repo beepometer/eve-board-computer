@@ -13,13 +13,13 @@ public sealed class EventRule
     /// <summary>Alert types the board computer raises, with a plain-language label.</summary>
     public static readonly (string Kind, string Label)[] Kinds =
     [
-        ("combat", "Combat warnings"),
+        ("combat", "Combat"),
         ("kill", "Nearby kills"),
         ("intel", "Intel reports"),
         ("system", "Jump reports"),
-        ("notification", "EVE notifications"),
+        ("notification", "Wars and notifications"),
         ("session", "Session reports"),
-        ("debrief", "Debriefs and autopsies"),
+        ("debrief", "Fight reviews"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),

@@ -38,9 +38,9 @@ public sealed class WebUiDemoTests
     }
 
     [Fact]
-    public void Shots_CoverThePagesTheReadmeShows()
+    public void Shots_CoverTheDefaultPagesAndSettings()
     {
-        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts"], WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-now", "web-fight", "web-alerts", "web-intel", "web-contracts", "web-settings"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.All(WebUiDemo.Shots, s => Assert.DoesNotContain(' ', s.Hash));
         Assert.True(WebUiDemo.Width < 500, "a phone-sized frame (headless Chrome's own windows are wider)");
     }

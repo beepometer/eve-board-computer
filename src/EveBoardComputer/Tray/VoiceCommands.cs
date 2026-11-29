@@ -80,7 +80,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             return;
         }
         if (!RegisterHotKey(Handle, HotkeyId, hk.Modifiers | 0x4000 /* MOD_NOREPEAT */, hk.Key))
-            _computer.Announce(1, "status", $"Hotkey {_hotkey} is in use. Change it in Audio.");
+            _computer.Announce(1, "status", $"{_hotkey} is in use. Choose another shortcut.");
     }
 
     protected override void WndProc(ref Message m)
@@ -99,7 +99,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or PlatformNotSupportedException)
         {
-            _computer.Announce(1, "status", "Voice commands need an English Windows speech recognizer (Settings → Time & language → Speech).");
+            _computer.Announce(1, "status", "Install English speech recognition in Windows Settings → Time & language → Speech.");
             return;
         }
         _listening = true;
@@ -153,7 +153,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                _computer.Announce(0, "status", "Voice command failed.");
+                _computer.Announce(0, "status", "Command failed.");
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         });
@@ -167,8 +167,8 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         if (command.Split(':') is [var layer and ("armor" or "shield"), var pct])
         {
             var f = double.Parse(pct, System.Globalization.CultureInfo.InvariantCulture) / 100;
-            if (layer == "armor") _computer.FightAnchor(null, f, null, "pilot said armor " + pct);
-            else _computer.FightAnchor(f, null, null, "pilot said shield " + pct);
+            if (layer == "armor") _computer.FightAnchor(null, f, null, $"Armor set to {pct}%");
+            else _computer.FightAnchor(f, null, null, $"Shield set to {pct}%");
             return "Copy.";
         }
         switch (command)

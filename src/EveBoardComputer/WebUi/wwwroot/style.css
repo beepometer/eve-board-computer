@@ -31,7 +31,7 @@ h1 { font-size: 1.35rem; } h2 { font-size: 1.05rem; color: var(--accent2); } h3 
 .dot.on { background: var(--good); box-shadow: 0 0 8px var(--good); } .dot.off { background: var(--bad); }
 
 /* ---- navigation: bottom bar on phones, side bar on wide screens ---- */
-.nav { position: fixed; z-index: 15; display: flex; background: rgba(10, 14, 19, .96); border-top: 1px solid var(--line); left: 0; right: 0; bottom: 0; padding-bottom: var(--safe-b); height: calc(var(--nav-h) + var(--safe-b)); }
+.nav { position: fixed; z-index: 15; display: flex; background: #0a0e13; border-top: 1px solid var(--line); left: 0; right: 0; bottom: 0; padding-bottom: var(--safe-b); height: calc(var(--nav-h) + var(--safe-b)); }
 .nav a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--dim); text-decoration: none; font-size: .7rem; letter-spacing: .03em; }
 .nav a .i { font-size: 1.25rem; line-height: 1; }
 .nav a.active { color: var(--accent); }
@@ -63,7 +63,7 @@ main { overflow-x: clip; padding: 14px 14px calc(var(--nav-h) + var(--safe-b) + 
 input, select, textarea {
   background: #0a0f15; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 11px; font: inherit; width: 100%;
 }
-textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .85rem; }
+textarea { min-height: 88px; resize: vertical; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .85rem; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 label.field { display: flex; flex-direction: column; gap: 4px; font-size: .82rem; color: var(--dim); }
 .btn { background: #17212c; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; font: inherit; cursor: pointer; white-space: nowrap; }
@@ -146,8 +146,6 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .verdict .vsub { margin-top: 4px; opacity: .85; }
 .tackle { justify-content: center; margin-top: 10px; }
 .fight-tank details { margin-top: 10px; }
-.fight-repair { margin-top: 8px; }
-.fight-repair .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent2); }
 .v-idle { background: #121a23; } .v-hold { background: #0f3b3a; } .v-thin { background: #5a3d08; color: #ffe2a8; }
 .v-leave { background: #6b1414; color: #ffd6d6; animation: pulse 1s ease-in-out infinite alternate; }
 .v-tackle { background: #6b1414; color: #ffd6d6; } .v-player { background: #3d1d5e; color: #e8d6ff; }

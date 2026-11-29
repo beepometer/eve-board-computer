@@ -233,7 +233,7 @@ public static partial class MissionTools
             most_likely_trouble = planPartial ? null : worst.verdict!.StartsWith("dangerous") || worst.verdict!.StartsWith("tight")
                 ? $"{worst.wave} ({worst.pocket}): {worst.verdict}."
                 : $"No wave looks dangerous on paper; the tightest is {worst.wave} (tank about {worst.tank_lasts_s} s against {worst.clear_s} s to clear it).",
-            note = "Paper numbers: every NPC in the wave shooting at once and hitting fully, your guns hitting fully; a count the wiki gives as a range (2–3) is taken as its middle. Waves and NPCs from the EVE University wiki (CC BY-SA)."
+            note = "Estimates assume all ships fire and hit fully. Spawn ranges use their midpoint. Source: EVE University (CC BY-SA)."
         };
     }
 }

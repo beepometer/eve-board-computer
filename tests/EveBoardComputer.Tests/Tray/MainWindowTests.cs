@@ -6,6 +6,21 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Theory]
+    [InlineData("Default", null, true, true)]
+    [InlineData("Urgent", 2, true, true)]
+    [InlineData("Notable", 1, true, true)]
+    [InlineData("No speech", 2, true, false)]
+    [InlineData("Off", null, false, true)]
+    public void DesktopAlertMode_RoundTripsAndPreservesUrgencyWhenSuppressingSpeech(string mode, int? priority, bool enabled, bool speak)
+    {
+        var rule = MainWindow.AlertRuleFor(mode, new EventRule { Priority = 2 });
+        Assert.Equal(mode, MainWindow.AlertModeFor(rule));
+        Assert.Equal(priority, rule?.Priority);
+        Assert.Equal(enabled, rule?.Enabled ?? true);
+        Assert.Equal(speak, rule?.Speak ?? true);
+    }
+
     [Fact]
     public void ContractLinksUseTheRuleAndTypedSubjectAndRange()
     {

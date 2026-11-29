@@ -28,7 +28,7 @@ function toast(text, bad) {
   $("#toasts").append(t);
   setTimeout(() => t.remove(), bad ? 6000 : 3500);
 }
-const loading = (text = "Working…") => h("div", { class: "loading" }, h("span", { class: "spin" }), text);
+const loading = (text = "Loading…") => h("div", { class: "loading" }, h("span", { class: "spin" }), text);
 /** Arguments after the page in the address, for links and bookmarks: #contracts?want=Confessor, #fight?mission=The%20Blockade&level=4. */
 const hashArgs = () => new URLSearchParams(location.hash.split("?")[1] || "");
 
@@ -71,7 +71,7 @@ function render(v, depth = 0) {
   const entries = Object.entries(v).filter(([, x]) => x != null);
   return h("div", { class: "kv" }, entries.map(([k, x]) => {
     const nested = x && typeof x === "object" && (Array.isArray(x) ? x.some(y => y && typeof y === "object") || x.length > 12 : Object.keys(x).length > 0);
-    if (nested && depth >= 1) return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, h("details", {}, h("summary", {}, Array.isArray(x) ? `${x.length} items` : "show"), render(x, depth + 1)))];
+    if (nested && depth >= 1) return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, h("details", {}, h("summary", {}, Array.isArray(x) ? `${x.length} items` : "Details"), render(x, depth + 1)))];
     return [h("div", { class: "k" }, human(k)), h("div", { class: "v" }, render(x, depth + 1))];
   }));
 }
@@ -132,7 +132,7 @@ function alertEl(a, fresh) {
     h("div", { class: "text" }, a.Text, " ",
       contracts ? h("a", { href: "#contracts" }, "Contracts") :
       orders ? h("a", { href: "#pilot?tab=orders" }, "Orders") :
-      a.Url ? h("a", { href: a.Url, target: "_blank", rel: "noopener" }, a.Kind === "kill" ? "Killmail" : "Details") : null));
+      a.Url ? h("a", { href: a.Url, target: "_blank", rel: "noopener" }, a.Kind === "kill" ? "Open kill" : "Details") : null));
 }
 function setStatus(s) {
   state.status = s;
@@ -195,17 +195,17 @@ function briefingView(d) {
   const unavailable = d.unavailable || [];
   const training = d.training;
   const link = (name, href) => h("a", { href }, name);
-  if (d.market?.undercut_or_outbid) items.push([`${d.market.undercut_or_outbid} undercut or outbid · `, link("Orders", "#pilot?tab=orders")]);
+  if (d.market?.undercut_or_outbid) items.push([`${d.market.undercut_or_outbid} ${d.market.undercut_or_outbid === 1 ? "order" : "orders"} undercut or outbid · `, link("Orders", "#pilot?tab=orders")]);
   if (training && !unavailable.some(s => s.startsWith("queue:"))) {
     if (!training.queue_length) items.push(["Skill queue empty · ", link("Skills", "#pilot?tab=skills")]);
-    else if (training.paused) items.push([`Skill queue paused${d.clone === "Alpha" ? " (Alpha)" : ""} · `, link("Skills", "#pilot?tab=skills")]);
+    else if (training.paused) items.push([`${d.clone === "Alpha" ? "Training stalled · Omega required" : "Training paused"} · `, link("Skills", "#pilot?tab=skills")]);
     else if (training.queue_ends && new Date(training.queue_ends) - Date.now() < 86400000)
-      items.push([`Skill queue ends ${new Date(training.queue_ends).toLocaleString()} · `, link("Skills", "#pilot?tab=skills")]);
+      items.push([`Queue ends ${new Date(training.queue_ends).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC · `, link("Skills", "#pilot?tab=skills")]);
   }
   if (training?.unallocated_sp) items.push([`${fmtNum(training.unallocated_sp)} unallocated SP · `, link("Skills", "#pilot?tab=skills")]);
   if (d.industry?.ready) items.push([`${d.industry.ready} jobs ready · `, link("Industry", "#pilot?tab=industry")]);
-  if (d.contracts?.assigned_to_you) items.push(`${d.contracts.assigned_to_you} assigned contracts waiting in EVE`);
-  if (d.important_notifications?.length) items.push([`Notifications · ${d.important_notifications.map(human).join(", ")} · `, link("Alerts", "#alerts?kind=notification")]);
+  if (d.contracts?.assigned_to_you) items.push(`${d.contracts.assigned_to_you} contracts waiting in EVE`);
+  if (d.important_notifications?.length) items.push([`${d.important_notifications.length} important notifications · `, link("Alerts", "#alerts?kind=notification")]);
   return h("div", {},
     items.length ? h("ul", { class: "briefing" }, items.map(item => h("li", {}, item)))
       : h("div", { class: "empty" }, unavailable.length ? "Briefing incomplete" : "Nothing pending"),
@@ -217,14 +217,14 @@ function liveAlerts(count, views) {
   const error = h("div", {});
   const cards = views.map(({ title, limit, filter, history, hideEmpty }) => {
     const list = h("div", { class: "alerts" }, loading());
-    const card = h("section", { class: "card", hidden: hideEmpty }, h("div", { class: "card-head" }, h("h2", {}, title),
-      history ? h("a", { href: "#alerts", class: "btn small" }, "History") : null), list);
+    const card = h("section", { class: "card", hidden: hideEmpty }, title ? h("div", { class: "card-head" }, h("h2", {}, title),
+      history ? h("a", { href: "#alerts", class: "btn small" }, "History") : null) : null, list);
     return {
       card,
       draw(fresh) {
         const shown = items.filter(filter).slice(-limit).reverse();
         list.replaceChildren(...(shown.length ? shown.map(a => alertEl(a, a === fresh))
-          : [loaded ? h("div", { class: "empty" }, "No alerts") : loading()]));
+          : [loaded ? h("div", { class: "empty" }, "No alerts yet") : loading()]));
         card.hidden = !!hideEmpty && !shown.length;
       }
     };
@@ -304,18 +304,17 @@ pages.fight = async main => {
     tankCard.hidden = !f.active;
     const hasBaseline = f.hp?.since_s != null;
     tank.replaceChildren(
-      h("div", { class: "card-head" }, h("h2", {}, "Tank estimate"),
+      h("div", { class: "card-head" }, h("h2", {}, "Estimated tank"),
         hasBaseline ? h("span", { class: "dim small" }, f.hp.source, ` · ${f.hp.since_s}s ago`) : null),
       ...(hasBaseline ? [band("Shield", f.hp.shield), band("Armor", f.hp.armor), band("Hull", f.hp.hull)]
-        : [h("p", { class: "dim" }, f.hp ? "Tank baseline unknown" : "Ship fit unavailable")]),
+        : [h("p", { class: "dim" }, "Waiting for current fit")]),
       h("div", { class: "chips" },
         h("span", { class: "chip bad" }, `In ${f.incoming_dps} DPS`),
         h("span", { class: "chip good" }, `Repairs ${f.repairs_per_s == null ? "—" : f.repairs_per_s + "/s"}`),
         h("span", { class: "chip" }, `Out ${f.outgoing_dps} DPS`),
         f.capacitor ? h("span", { class: "chip " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
-          `Cap ${f.capacitor.pct}%${f.capacitor.empty_in_s == null ? "" : ` · empty in ${f.capacitor.empty_in_s}s`}`) : null));
-    repOn.setAttribute("aria-pressed", f.repairer === "on");
-    repOff.setAttribute("aria-pressed", f.repairer === "off");
+          `${f.capacitor.empty_in_s == null ? `Capacitor ${f.capacitor.pct}%` : `Capacitor empty in ${f.capacitor.empty_in_s}s · ${f.capacitor.pct}%`}`) : null));
+    repairer.value = f.repairer === "on" || f.repairer === "off" ? f.repairer : "unknown";
 
     mission.hidden = !f.mission;
     mission.replaceChildren(f.mission ? h("h2", {}, "Tracked mission") : "",
@@ -329,15 +328,15 @@ pages.fight = async main => {
         a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
         a.Name === f.target ? h("span", { class: "chip good" }, "Target") : null,
         h("span", { class: "spacer" }),
-        h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "No attackers"),
+        h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "No attackers logged"),
       f.hit_quality ? h("p", { class: "dim" }, `Shots · ${f.hit_quality.weak_pct}% weak · ${f.hit_quality.miss_pct}% missed`) : null,
       f.kill_order?.length ? h("div", {}, h("div", { class: "section-title" }, "Kill order"),
         h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
-      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null
     ].filter(Boolean));
-    details.hidden = !f.active || (!f.why && f.log_delay_s == null);
+    details.hidden = !f.active || (!f.why && f.log_delay_s == null && !f.kills?.length);
     rationale.replaceChildren(...[
       f.why ? h("p", {}, f.why) : null,
+      f.kills?.length ? h("p", { class: "dim small" }, "Kills · " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null,
       f.log_delay_s != null ? h("p", { class: "dim small" }, `Estimated combat log delay · ${f.log_delay_s.toFixed(1)} s`) : null
     ].filter(Boolean));
   };
@@ -348,20 +347,24 @@ pages.fight = async main => {
   };
   const setTank = async (path, args) => {
     if (settingTank) return;
-    settingTank = true;
+    settingTank = repairer.disabled = true;
     errors.replaceChildren();
     try {
       const f = await api(path, args);
       ++snapshotRequest;
       update(f);
     } catch (e) { if (current === main) handle(e, errors); }
-    finally { settingTank = false; }
+    finally { settingTank = repairer.disabled = false; }
   };
   const pad = h("div", { class: "pad" }, [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p =>
     h("button", { class: "btn", "aria-label": `Set armor to ${p}%`, onclick: () => setTank("/api/fight/anchor", { layer: "armor", pct: p }) }, `${p}%`)));
-  const repOn = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: true }) }, "Repairer on");
-  const repOff = h("button", { class: "btn small", onclick: () => setTank("/api/fight/repairer", { on: false }) }, "Repairer off");
-  const controls = h("details", {}, h("summary", {}, "Set armor or repairer"), pad, h("div", { class: "row fight-repair" }, repOn, repOff), errors);
+  const repairer = h("select", { onchange: async () => {
+    await setTank("/api/fight/repairer", { on: repairer.value === "on" });
+    const reported = state.fight?.repairer;
+    repairer.value = reported === "on" || reported === "off" ? reported : "unknown";
+  } }, h("option", { value: "unknown", disabled: true }, "Unknown"), h("option", { value: "on" }, "On"), h("option", { value: "off" }, "Off"));
+  const controls = h("details", {}, h("summary", {}, "Set armor or repairer"),
+    h("div", { class: "section-title" }, "Set armor %"), pad, h("label", { class: "field" }, "Repairer", repairer), errors);
   const tankCard = h("section", { class: "card fight-tank", hidden: true }, tank, controls);
   const planner = missionCard(hashArgs(), refresh);
   main.append(h("h1", {}, "Fight"), h("div", { class: "grid" }, verdict, tankCard, mission, attackers, details, planner));
@@ -375,7 +378,7 @@ pages.fight = async main => {
 
 /** A mission link fills the form. Tracking changes only on submit or Clear. */
 function missionCard(args, refresh) {
-  const name = h("input", { placeholder: "Mission name", "aria-label": "Mission name", required: true });
+  const name = h("input", { placeholder: "Mission", "aria-label": "Mission name", required: true });
   const level = h("select", { "aria-label": "Mission level" }, [1, 2, 3, 4, 5].map(l => h("option", { value: l, selected: l === 4 }, `Level ${l}`)));
   const faction = h("input", { placeholder: "Faction (optional)", "aria-label": "Faction" });
   const out = h("div", {});
@@ -399,7 +402,7 @@ function missionCard(args, refresh) {
   const plan = async () => {
     const mission = name.value.trim();
     if (!mission) return handle(new Error("Enter a mission name."), errors);
-    out.replaceChildren(loading("Planning mission…"));
+    out.replaceChildren(loading("Simulating mission…"));
     await changeTracking(async () => show(await api("/api/mission", { name: mission, level: +level.value, faction: faction.value.trim() || null })));
   };
   const changeTracking = async action => {
@@ -430,16 +433,17 @@ pages.alerts = async main => {
   const kinds = ["all", "combat", "kill", "intel", "system", "market", "skills", "industry", "notification", "planets", "session", "briefing", "debrief", "status"];
   const requested = hashArgs().get("kind");
   let kind = kinds.includes(requested) ? requested : "all", minP = 0;
-  const box = liveAlerts(300, [{ title: "History", limit: 300,
+  const box = liveAlerts(300, [{ limit: 300,
     filter: a => (kind === "all" || a.Kind === kind) && a.Priority >= minP }]);
-  const tabs = h("div", { class: "tabs" }, kinds.map(k => h("button", { class: "btn small" + (k === kind ? " active" : ""), onclick: e => { kind = k; [...tabs.children].forEach(b => b.classList.toggle("active", b === e.target)); box.refreshFilter(); } }, human(k))));
+  const type = h("select", { "aria-label": "Alert type", onchange: () => { kind = type.value; box.refreshFilter(); } },
+    kinds.map(k => h("option", { value: k, selected: k === kind }, k === "all" ? "All alert types" : human(k))));
   const pr = h("select", { "aria-label": "Priority", onchange: () => { minP = +pr.value; box.refreshFilter(); } }, h("option", { value: 0 }, "All priorities"), h("option", { value: 1 }, "Notable and urgent"), h("option", { value: 2 }, "Urgent only"));
-  main.append(h("h1", {}, "Alerts"), tabs, h("div", { class: "row", style: "margin-bottom:10px" }, pr), ...box.cards);
+  main.append(h("h1", {}, "Alerts"), h("div", { class: "row", style: "margin-bottom:10px" }, type, pr), ...box.cards);
   main.dispose = box.dispose;
 };
 
 pages.intel = async main => {
-  const paste = h("textarea", { placeholder: "Paste Local pilot names or a d-scan", "aria-label": "Local or d-scan" });
+  const paste = h("textarea", { placeholder: "Local names, one per line, or d-scan", "aria-label": "Local or d-scan" });
   const out = h("div", {});
   const run = async () => {
     const text = paste.value.trim();
@@ -449,15 +453,15 @@ pages.intel = async main => {
     try { out.replaceChildren(render(dscan ? await tool("eve_dscan", { scan: text }) : await tool("eve_intel_pilots", { pilots: text }))); }
     catch (e) { handle(e, out); }
   };
-  const from = h("input", { placeholder: "Origin system", "aria-label": "Origin system", required: true }), to = h("input", { placeholder: "Destination system", "aria-label": "Destination system", required: true });
+  const from = h("input", { placeholder: "From system", "aria-label": "From system", required: true }), to = h("input", { placeholder: "To system", "aria-label": "To system", required: true });
   const route = h("div", {});
   // Live threats first: on a phone they are what matters at a glance; the paste and route tools below
   main.append(h("h1", {}, "Intel"),
     threatsCard(),
     h("div", { class: "grid two", style: "margin-top:12px" },
-      h("section", { class: "card" }, h("h2", {}, "Local or d-scan"), paste, h("div", { class: "row", style: "margin-top:8px" },
-        h("button", { class: "btn", onclick: async () => { try { paste.value = await navigator.clipboard.readText(); } catch { toast("Clipboard unavailable. Paste into the field.", true); } } }, "Paste"),
-        h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: run }, "Analyse")), out),
+      h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Local or d-scan"),
+        h("button", { class: "btn small", onclick: async () => { try { paste.value = await navigator.clipboard.readText(); } catch { toast("Paste into the field.", true); } } }, "Paste"),
+        h("button", { class: "btn small primary", onclick: run }, "Analyze")), paste, out),
       h("section", { class: "card" }, h("h2", {}, "Route check"),
         h("form", { class: "row", onsubmit: async e => {
           e.preventDefault(); route.replaceChildren(loading("Checking the route…"));
@@ -481,7 +485,7 @@ function threatsCard() {
         h("span", {}, `${g.pilots} pilots · ${g.ships.join(", ") || "ships unknown"}`), h("span", { class: "spacer" }),
         h("span", { class: "dim" }, `${g.jumps} jumps · ETA ${g.earliest_arrival_min < 1 ? "<1" : Math.ceil(g.earliest_arrival_min)} min`)),
       h("div", { class: "dim small" }, `Trail: ${g.trail.join(" → ")} · last kill ${g.minutes_ago} min ago`)));
-    body.replaceChildren(...(items.length ? items : [h("div", { class: "empty" }, "No nearby camps or gangs")]));
+    body.replaceChildren(...(items.length ? items : [h("div", { class: "empty" }, "No camps or gangs detected nearby")]));
   };
   const refresh = () => api("/api/threats").then(draw).catch(e => handle(e, body));
   refresh();
@@ -496,31 +500,35 @@ pages.contracts = async main => {
   const watchJumps = h("input", { type: "number", min: 0, max: 30, value: cfg.ContractJumps });
   const maxPrice = h("input", { type: "number", min: 0, value: cfg.ContractMaxPrice });
   const saveMsg = h("div", { "aria-live": "polite" });
-  const want = h("input", { placeholder: "Ship or item (optional)", "aria-label": "Ship or item" });
+  const schedule = h("div", { class: "dim small" });
+  const updateSchedule = jumps => { schedule.textContent = `Every 30 min · within ${jumps} jumps · Jita and Amarr`; };
+  updateSchedule(cfg.ContractJumps);
+  const want = h("input", { placeholder: "Item (optional)", "aria-label": "Ship or item" });
   const jumps = h("input", { type: "number", min: 0, max: 30, value: 10 });
   const out = h("div", { class: "items" });
   const search = async () => {
-    out.replaceChildren(loading("Searching contracts…"));
+    out.replaceChildren(loading("Scanning contracts…"));
     try { showDeals(out, await tool("eve_contract_deals", { want: want.value, jumps: jumps.value })); } catch (e) { handle(e, out); }
   };
   main.append(h("h1", {}, "Contracts"),
     h("div", { class: "grid two" },
-      h("section", { class: "card" }, h("h2", {}, "Search"),
+      h("section", { class: "card" },
         h("form", { class: "row", onsubmit: e => { e.preventDefault(); search(); } },
           want, h("label", { class: "field", style: "max-width:110px" }, "Jumps", jumps), h("button", { class: "btn primary" }, "Search"))),
-      h("section", { class: "card" }, h("h2", {}, "Contract watch"),
+      h("section", { class: "card" }, h("h2", {}, "Watch list"),
         h("form", { class: "row", onsubmit: async e => {
           e.preventDefault();
           try {
-            await saveConfig({ ContractWatch: watch.value.trim() || null, ContractMinDiscount: +disc.value,
+            const saved = await saveConfig({ ContractWatch: watch.value.trim() || null, ContractMinDiscount: +disc.value,
               ContractJumps: +watchJumps.value, ContractMaxPrice: maxPrice.value ? +maxPrice.value : null });
+            updateSchedule(saved.ContractJumps);
             saveMsg.replaceChildren(h("span", { class: "good" }, "Watch saved."));
           } catch (err) { handle(err, saveMsg); }
-        } }, h("label", { class: "field", style: "width:100%" }, "Ships or items", watch),
-          h("label", { class: "field" }, "% below parts", disc),
+        } }, h("label", { class: "field", style: "width:100%" }, "Ships and items (comma-separated)", watch),
+          h("label", { class: "field" }, "Minimum discount (%)", disc),
           h("label", { class: "field" }, "Jumps", watchJumps),
-          h("label", { class: "field" }, "Or price at most (ISK)", maxPrice),
-          h("button", { class: "btn" }, "Save watch")), saveMsg)),
+          h("label", { class: "field" }, "Or max price (ISK)", maxPrice),
+          h("button", { class: "btn" }, "Save watch")), schedule, saveMsg)),
     h("div", { style: "margin-top:12px" }, out));
   // #contracts?want=Confessor&jumps=5 searches at once (want= alone: the best deals)
   const args = hashArgs();
@@ -539,16 +547,19 @@ function showDeals(out, data) {
   if (!data.results.length) return out.replaceChildren(head, h("div", { class: "empty" }, "No matching contracts"));
   out.replaceChildren(head, ...data.results.map(d => {
     const good = d.discount_pct != null && d.discount_pct >= 0;
+    const value = d.discount_pct == null ? "Parts value unavailable"
+      : `${Math.abs(d.discount_pct).toFixed(0)}% ${good ? "below" : "above"} parts value`;
     const [open, result] = confirmButton("Open in EVE", () => api("/api/contracts/" + d.contract_id + "/open", { confirm: true }));
     return h("section", { class: "card deal" },
-      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "value " + (good ? "good" : "bad") }, d.verdict), h("span", { class: "spacer" }), open),
+      h("div", { class: "row" }, h("span", { class: "price" }, d.price), h("span", { class: "value " + (good ? "good" : "bad") }, value), h("span", { class: "spacer" }), open),
       result,
       h("div", { class: "dim" }, `${d.where}${d.jumps != null ? ` · ${d.jumps} jumps` : ""} · ${d.security} sec · parts ${d.parts_value}`),
       d.title ? h("div", {}, `“${d.title}”`) : null,
       h("ul", {}, d.contains.map(c => h("li", {}, c)), d.more_lines ? h("li", { class: "dim" }, `+${d.more_lines} more`) : null),
       d.instant_resale ? h("div", { class: "good" }, "Resale: " + d.instant_resale) : null,
       d.warnings ? h("ul", { class: "warns" }, d.warnings.map(w => h("li", {}, w))) : null,
-      h("div", { class: "dim", style: "font-size:.8rem" }, `Contract ${d.contract_id} · expires ${d.expires}`));
+      h("div", { class: "dim small" }, `Expires ${d.expires}`),
+      h("details", {}, h("summary", {}, "Details"), `Contract ${d.contract_id}`));
   }));
 }
 
@@ -573,7 +584,10 @@ pages.pilot = async main => {
 async function getConfig() { return state.config ??= await api("/api/config"); }
 async function saveConfig(patch) { state.config = await api("/api/config", patch); return state.config; }
 function sw(cfg, key, label) {
-  const input = h("input", { type: "checkbox", checked: cfg[key], onchange: async () => { try { await saveConfig({ [key]: input.checked }); toast(`${label}: ${input.checked ? "on" : "off"}`); } catch (e) { handle(e); } } });
+  const input = h("input", { type: "checkbox", checked: cfg[key], onchange: async () => {
+    try { input.checked = (await saveConfig({ [key]: input.checked }))[key]; }
+    catch (e) { input.checked = (state.config || cfg)[key]; handle(e); }
+  } });
   return h("label", { class: "switch" }, h("span", {}, label), h("span", { class: "toggle" }, input, h("span", {})));
 }
 function field(cfg, key, label, opts = {}) {
@@ -583,40 +597,40 @@ function field(cfg, key, label, opts = {}) {
     let v = input.value;
     if (opts.list) v = v.split(",").map(x => x.trim()).filter(Boolean);
     else if (opts.type === "number") v = v === "" ? null : +v;
-    try { await saveConfig({ [key]: v }); toast(`${label} saved.`); } catch (e) { handle(e); }
+    try {
+      const saved = (await saveConfig({ [key]: v }))[key];
+      input.value = Array.isArray(saved) ? saved.join(", ") : saved ?? "";
+    } catch (e) { handle(e); }
   });
   return h("label", { class: "field" }, label, input);
 }
 pages.settings = async main => {
   const c = await getConfig();
   const web = c._web || {};
-  const labels = { combat: "Combat", kill: "Nearby kills", intel: "Intel", system: "Jumps", notification: "Notifications",
-    session: "Sessions", debrief: "Debriefs", briefing: "Undock", skills: "Skills", industry: "Industry",
-    market: "Market", planets: "Planets", status: "Status" };
   const ev = h("div", { class: "settings-fields" }, (web.events || []).map(e => {
     const s = h("select", { onchange: async () => {
-      try { await saveConfig({ _events: { [e.kind]: s.value } }); toast("Alert saved."); }
-      catch (err) { handle(err); }
+      try {
+        const saved = await saveConfig({ _events: { [e.kind]: s.value } });
+        e.mode = s.value = saved._web.events.find(item => item.kind === e.kind).mode;
+      } catch (err) { s.value = e.mode; handle(err); }
     } },
     (web.modes || []).map(m => h("option", { value: m, selected: m === e.mode }, human(m))));
-    return h("label", { class: "field" }, labels[e.kind] || e.label, s);
+    return h("label", { class: "field" }, e.label, s);
   }));
   main.append(h("h1", {}, "Settings"),
     h("div", { class: "grid two" },
       h("section", { class: "card" }, h("h2", {}, "Monitoring"),
-        sw(c, "Enabled", "Enable alerts"), sw(c, "Killfeed", "Nearby kills"), sw(c, "ChatIntel", "Intel chat"),
-        sw(c, "CombatAlerts", "Combat alerts"), sw(c, "SystemReports", "Jump reports"),
-        sw(c, "Watchers", "Character activity"), sw(c, "DangerBaseline", "Historical danger"),
+        sw(c, "Enabled", "Enable monitoring"), sw(c, "Killfeed", "Nearby kills"), sw(c, "ChatIntel", "Intel channels"),
+        sw(c, "CombatAlerts", "Tackle and ewar"), sw(c, "SystemReports", "Jump reports"),
+        sw(c, "Watchers", "Character watch"), sw(c, "DangerBaseline", "Historical danger baseline"),
         h("div", { class: "grid two settings-fields" },
-          field(c, "Radius", "Watch radius (jumps)", { type: "number", min: 0, max: 30 }),
-          field(c, "IntelChannels", "Intel channels (comma-separated)", { list: true }))),
+          field(c, "Radius", "Kill and intel range (jumps)", { type: "number", min: 0, max: 30 }),
+          field(c, "IntelChannels", "Channel name contains (comma-separated)", { list: true }))),
       h("section", { class: "card" }, h("h2", {}, "Alert types"), ev),
       h("section", { class: "card" }, h("h2", {}, "Delivery"),
         sw(c, "Notifications", "Urgent Windows notifications"),
-        h("div", { class: "kv settings-fields" }, h("div", { class: "k" }, "Phone push"), h("div", { class: "v" }, web.push || "Off")),
-        field(c, "PushIdleMinutes", "Push after PC idle (min)", { type: "number", min: 0, max: 120 })),
-      h("section", { class: "card" }, h("h2", {}, "Phone"),
-        h("div", { class: "kv" }, (web.addresses || []).map(a => [h("div", { class: "k" }, human(a.kind)), h("div", { class: "v" }, a.url)])),
+        h("div", { class: "kv settings-fields" }, h("div", { class: "k" }, "Push alerts"), h("div", { class: "v" }, web.push || "Off")),
+        field(c, "PushIdleMinutes", "Idle minutes before push (0 = always)", { type: "number", min: 0, max: 120 }),
         web.problem ? h("p", { class: "bad" }, web.problem) : null)));
 };
 
@@ -633,7 +647,7 @@ function showPair() {
   main.replaceChildren($("#pair-tpl").content.cloneNode(true));
   const pairWith = async code => {
     try { await api("/api/pair", { code }); $("#nav").style.display = ""; start(); }
-    catch (e) { $("#pair-msg").textContent = e instanceof Unauthorized ? "Invalid or expired pairing code." : e.message; }
+    catch (e) { $("#pair-msg").textContent = e instanceof Unauthorized ? "Invalid or expired code. Get a new one on your PC." : e.message; }
   };
   $("#pair-form").addEventListener("submit", e => { e.preventDefault(); pairWith($("#pair-code").value); });
 }
