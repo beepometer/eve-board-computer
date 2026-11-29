@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Services;
@@ -131,22 +132,27 @@ public sealed class HistoryStore
     /// <summary>Append journal entries not seen before (by ID). Returns how many were new.</summary>
     public int MergeJournal(long characterId, IEnumerable<WalletJournalEntry> entries)
     {
-        lock (_lock)
+        return WithJournalLock(characterId, path =>
         {
             Directory.CreateDirectory(Dir);
-            var path = JournalPath(characterId);
             var known = KnownJournalIds(characterId, path);
             var batch = new HashSet<long>();
             var fresh = entries.Where(e => !known.Ids.Contains(e.Id) && batch.Add(e.Id)).OrderBy(e => e.Date).ToList();
             if (fresh.Count > 0)
             {
-                File.AppendAllLines(path, fresh.Select(e => JsonSerializer.Serialize(e)));
+                var serialized = fresh.Select(e => JsonSerializer.Serialize(e)).ToList();
+                using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write);
+                // A previous writer may have stopped in the middle of its last line.
+                file.SetLength(known.Offset);
+                file.Position = known.Offset;
+                using (var writer = new StreamWriter(file, leaveOpen: true))
+                    foreach (var line in serialized)
+                        writer.WriteLine(line);
                 known.Ids.UnionWith(batch);
-                // Move past our own lines (and anything another process appended meanwhile).
-                known.Offset = ReadLinesFrom(path, known.Offset, line => AddJournalId(known, line));
+                known.Offset = file.Position;
             }
             return fresh.Count;
-        }
+        });
     }
 
     /// <summary>The IDs in the journal file: read whole once, then only what was appended since.</summary>
@@ -166,13 +172,26 @@ public sealed class HistoryStore
     }
 
     public List<WalletJournalEntry> Journal(long characterId, DateTime? since = null)
+        => WithJournalLock<List<WalletJournalEntry>>(characterId, path => !File.Exists(path) ? [] :
+            ReadLines<WalletJournalEntry>(path)
+                .Where(j => since is null || j.Date >= since)
+                .DistinctBy(j => j.Id).ToList());
+
+    private T WithJournalLock<T>(long characterId, Func<string, T> action)
     {
+        var path = Path.GetFullPath(JournalPath(characterId));
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
         lock (_lock)
         {
-            var path = JournalPath(characterId);
-            if (!File.Exists(path)) return [];
-            return ReadLines<WalletJournalEntry>(path)
-                .Where(j => since is null || j.Date >= since).ToList();
+            using var mutex = new Mutex(false, $"EveBoardComputerJournal-{key}");
+            try
+            {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
+                    throw new IOException("Wallet journal is busy.");
+            }
+            catch (AbandonedMutexException) { }
+            try { return action(path); }
+            finally { mutex.ReleaseMutex(); }
         }
     }
 
