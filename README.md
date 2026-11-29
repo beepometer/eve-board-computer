@@ -76,7 +76,7 @@ For **Claude Desktop**, the easiest way is to download `eve-board-computer.mcpb`
 
 Then ask things like *"give me a sitrep"*, *"is this fit good for Abyssal T2?"*, *"plan my skills to fly a Paladin"*, *"who's in Local?"* (paste the list), or pick a prompt (`sitrep`, `undock_check`, `where_to_earn`, `post_fight`, `plan_for_ship`, `check_fit`, `pilot_check`, `money_plan`, `weekly_review`). See [docs/strategist-prompt.md](docs/strategist-prompt.md) for a system prompt that makes Claude use the tools well.
 
-The tray app and Claude share one board computer: whichever starts first speaks, the other stays quiet and takes over if the first one exits.
+The tray app runs the board computer; Claude talks to it over a private local channel (a named pipe only your Windows account can open), so Claude sees the tray's live alerts, session and fight, `say` speaks through the tray, and settings changed by Claude are applied by the tray. If the tray is not running, Claude starts a headless board computer (`--computer`) in the background; it steps aside when you start the tray.
 
 ## The window and the tray menu
 
@@ -117,7 +117,7 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 ```
 
 Tests that need EVE's static data use `EVEBC_SDE_ZIP` (path to the SDE zip) and skip without it.
-Modes: no arguments = tray, stdin pipe = MCP server (or `--mcp`), `--computer` = headless board computer.
+Modes: no arguments = tray, stdin pipe = MCP server (or `--mcp`), `--computer` = headless board computer. Only the tray or `--computer` hosts the engine and writes `computer.json`; the MCP process is a client of it.
 
 ## Credits
 

@@ -10,8 +10,8 @@ namespace EveBoardComputer.Tray;
 
 /// <summary>
 /// The board computer window: live status and recent alerts, and every setting
-/// on six pages. Changes apply immediately (and to Claude's instance too, via
-/// the shared settings file).
+/// on six pages. Changes apply immediately (Claude reads them from this engine
+/// over the engine channel).
 /// </summary>
 internal sealed class MainWindow : Form
 {
@@ -529,7 +529,7 @@ internal sealed class MainWindow : Form
         var page = Page();
         page.Controls.Add(H("Use EVE Board Computer with Claude"));
         page.Controls.Add(P("Claude can read your character, simulate fits, plan skills, check prices and routes, and act in game (set destination, save fits) — over a hundred tools. " +
-                            "Claude and this app share one board computer: whichever starts first speaks."));
+                            "Claude talks to this app's board computer (a private local channel); without the app running, Claude starts it in the background."));
         var cli = $"claude mcp add eve-board-computer -s user -- \"{ExePath}\"";
         page.Controls.Add(Theme.Label("Claude Code", Theme.Body, Theme.Text));
         page.Controls.Add(new TextBox { Text = cli, ReadOnly = true, Width = 570, Margin = new Padding(0, 4, 0, 4) });
