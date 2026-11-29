@@ -1,11 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace EveBoardComputer.Auth;
 
 /// <summary>A logged-in character. RefreshToken never leaves this process except to the SSO token endpoint.</summary>
-public sealed record StoredCharacter(long CharacterId, string Name, string RefreshToken, List<string> Scopes, DateTimeOffset LoggedInAt);
+public sealed record StoredCharacter(long CharacterId, string Name, string RefreshToken, List<string> Scopes, DateTimeOffset LoggedInAt)
+{
+    [JsonRequired]
+    public Guid GrantId { get; init; } = Guid.NewGuid();
+}
 
 /// <summary>
 /// Refresh tokens on disk, encrypted with Windows DPAPI for the current user
@@ -57,22 +62,40 @@ public sealed class TokenStore
         return JsonSerializer.Deserialize<List<StoredCharacter>>(json) ?? [];
     }
 
-    public void Upsert(StoredCharacter character) => Locked(() =>
+    public void Upsert(StoredCharacter character) => SaveLogin(character, () => { });
+
+    internal void SaveLogin(StoredCharacter character, Action cacheAccess) => Locked(() =>
     {
         Write(LoadUnlocked().Where(c => c.CharacterId != character.CharacterId).Append(character).ToList());
+        cacheAccess();
         return true;
     });
 
-    /// <summary>Forget a character; with <paramref name="onlyIfRefreshToken"/>, only if that is still its token
-    /// (another instance may have just rotated it).</summary>
-    public bool Remove(long characterId, string? onlyIfRefreshToken = null) => Locked(() =>
+    internal bool TrySaveRefresh(StoredCharacter original, StoredCharacter refreshed, Action cacheAccess) => Locked(() =>
     {
         var all = LoadUnlocked();
-        var removed = all.RemoveAll(c => c.CharacterId == characterId && (onlyIfRefreshToken is null || c.RefreshToken == onlyIfRefreshToken)) > 0;
-        if (removed)
-            Write(all);
+        var index = all.FindIndex(c => IsSameGrant(c, original));
+        if (index < 0) return false;
+        all[index] = refreshed;
+        Write(all);
+        cacheAccess();
+        return true;
+    });
+
+    public bool Remove(long characterId) => Remove(characterId, () => { });
+
+    internal bool Remove(long characterId, Action clearAccess, StoredCharacter? original = null) => Locked(() =>
+    {
+        var all = LoadUnlocked();
+        var removed = all.RemoveAll(c => c.CharacterId == characterId && (original is null || IsSameGrant(c, original))) > 0;
+        if (removed) Write(all);
+        if (removed || original is null) clearAccess();
         return removed;
     });
+
+    private static bool IsSameGrant(StoredCharacter current, StoredCharacter original)
+        => current.CharacterId == original.CharacterId && current.GrantId == original.GrantId
+            && current.RefreshToken == original.RefreshToken;
 
     private void Write(List<StoredCharacter> characters)
     {

@@ -1,9 +1,11 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Auth;
 
@@ -80,6 +82,69 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefreshCannotRestoreARevokedOrReplacedGrant(bool signInAgain)
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var first = new TokenStore(options);
+        var second = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        first.Upsert(original);
+
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestCount = 0;
+        var next = new TokenHandler(async (_, ct) =>
+        {
+            if (Interlocked.Increment(ref requestCount) != 1)
+                throw new HttpRequestException("Next refresh reached the endpoint.");
+            waiting.SetResult();
+            return await response.Task.WaitAsync(ct);
+        });
+        using var http = new HttpClient(next);
+        var sso = new EveSsoService(options, first, http, NullLogger<EveSsoService>.Instance);
+        var timeout = TimeSpan.FromSeconds(10);
+        using var stop = new CancellationTokenSource(timeout);
+        var pending = sso.GetAuthAsync(1, stop.Token);
+        await waiting.Task.WaitAsync(timeout);
+
+        var replacement = original with { GrantId = Guid.NewGuid() };
+        if (signInAgain) second.Upsert(replacement);
+        else Assert.True(second.Remove(1));
+        response.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = "CHARACTER:EVE:1", name = "Pilot", scp = "publicData" }),
+                refresh_token = "late-rotation",
+                expires_in = 1200
+            }))
+        });
+
+        await Assert.ThrowsAsync<SsoException>(() => pending);
+        if (signInAgain)
+        {
+            var current = Assert.Single(first.Load());
+            Assert.Equal(replacement.GrantId, current.GrantId);
+            Assert.Equal(replacement.RefreshToken, current.RefreshToken);
+            await Assert.ThrowsAsync<HttpRequestException>(() => sso.GetAuthAsync(1, stop.Token));
+        }
+        else
+        {
+            Assert.Empty(first.Load());
+            await Assert.ThrowsAsync<SsoException>(() => sso.GetAuthAsync(1, stop.Token));
+            Assert.Equal(1, requestCount);
+        }
+    }
+
+    private sealed class TokenHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => send(request, cancellationToken);
     }
 
     [Fact]

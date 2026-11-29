@@ -231,7 +231,7 @@ public sealed class EveSsoService
                         ["client_id"] = _options.ClientId!,
                         ["code_verifier"] = verifier
                     }, CancellationToken.None);
-                    var character = Save(tokens);
+                    var character = SaveLogin(tokens);
                     await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab.");
                     return new LoginResult(true, $"Logged in as {character.Name} ({character.Scopes.Count} scopes).", character);
                 }
@@ -295,11 +295,11 @@ public sealed class EveSsoService
                     return new EsiAuth(characterId, cached.Token);
             }
 
-            TokenResponse? tokens = null;
-            for (var attempt = 0; tokens is null; attempt++)
+            var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
+                         ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
+            for (var attempt = 0; ; attempt++)
             {
-                var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
-                             ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
+                TokenResponse tokens;
                 try
                 {
                     tokens = await RequestTokenAsync(new Dictionary<string, string>
@@ -311,22 +311,29 @@ public sealed class EveSsoService
                 }
                 catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
                 {
-                    // The other instance (tray or Claude) may be rotating this token right now:
-                    // give it a moment to save the new one, then retry with it
+                    // Another process may be rotating this grant. Retry once if it has saved a new token.
                     if (attempt == 0)
                     {
                         await Task.Delay(TimeSpan.FromSeconds(2), ct);
                         var now = _store.Load().FirstOrDefault(c => c.CharacterId == characterId);
-                        if (now is not null && now.RefreshToken != stored.RefreshToken)
+                        if (now is not null && now.GrantId == stored.GrantId && now.RefreshToken != stored.RefreshToken)
+                        {
+                            stored = now;
                             continue;
+                        }
                     }
-                    _store.Remove(characterId, onlyIfRefreshToken: stored.RefreshToken);
-                    throw new SsoException($"The login for {stored.Name} was revoked or expired. Run eve_auth_login again.");
+                    _store.Remove(characterId, () => ClearAccess(characterId), stored);
+                    throw new SsoException($"The login for {stored.Name} changed or expired. Check eve_auth_status.");
                 }
+
+                var claims = JwtClaims.Parse(tokens.AccessToken, _options.ClientId!);
+                if (claims.CharacterId != characterId)
+                    throw new SsoException("The refreshed token belongs to a different character. Sign in again.");
+                var refreshed = stored with { Name = claims.Name, RefreshToken = tokens.RefreshToken, Scopes = claims.Scopes };
+                if (!_store.TrySaveRefresh(stored, refreshed, () => CacheAccess(characterId, tokens)))
+                    throw new SsoException($"The login for {stored.Name} changed during refresh. Check eve_auth_status.");
+                return new EsiAuth(characterId, tokens.AccessToken);
             }
-            Save(tokens);
-            lock (_accessTokens)
-                return new EsiAuth(characterId, _accessTokens[characterId].Token);
         }
         finally
         {
@@ -341,21 +348,26 @@ public sealed class EveSsoService
             _accessTokens[characterId] = (token, DateTimeOffset.UtcNow + lifetime);
     }
 
-    public bool Logout(long characterId)
+    public bool Logout(long characterId) => _store.Remove(characterId, () => ClearAccess(characterId));
+
+    private void ClearAccess(long characterId)
     {
         lock (_accessTokens)
             _accessTokens.Remove(characterId);
-        return _store.Remove(characterId);
     }
 
-    private StoredCharacter Save(TokenResponse tokens)
+    private StoredCharacter SaveLogin(TokenResponse tokens)
     {
         var claims = JwtClaims.Parse(tokens.AccessToken, _options.ClientId!);
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
-        _store.Upsert(character);
-        lock (_accessTokens)
-            _accessTokens[claims.CharacterId] = (tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
+        _store.SaveLogin(character, () => CacheAccess(claims.CharacterId, tokens));
         return character;
+    }
+
+    private void CacheAccess(long characterId, TokenResponse tokens)
+    {
+        lock (_accessTokens)
+            _accessTokens[characterId] = (tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
     }
 
     private async Task<TokenResponse> RequestTokenAsync(Dictionary<string, string> form, CancellationToken ct)
