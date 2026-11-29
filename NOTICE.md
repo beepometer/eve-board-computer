@@ -11,6 +11,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 - **EVE Online static data export (SDE), ESI and SSO** — CCP hf. Used under CCP's developer terms; not redistributed with this software.
 - **Wormhole statics table** (`system_static.csv`) — from [Pathfinder](https://github.com/exodus4d/pathfinder), MIT, Copyright (c) 2017 Mark Friedrich. Its license is saved next to the file (`PATHFINDER-LICENSE.txt`).
+- **Wormhole systems, wormhole types, effects and signature sites** — from [WormholeSystems](https://github.com/wormholesystems/wormholesystems), MIT, Copyright (c) 2026 WormholeSystems. Its license is saved next to the files (`WORMHOLESYSTEMS-LICENSE.txt`).
 - **Killmails and pilot statistics** — [zKillboard](https://zkillboard.com).
 - **Thera / Turnur connections** — [EVE-Scout](https://www.eve-scout.com).
 - **Market aggregates** — [Fuzzwork](https://market.fuzzwork.co.uk).

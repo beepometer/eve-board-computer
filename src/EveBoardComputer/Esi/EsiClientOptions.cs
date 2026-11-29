@@ -27,7 +27,7 @@ public sealed class EsiClientOptions
     /// ESI compatibility date (ISO yyyy-MM-dd): "give me the API behavior as it
     /// was at this date". Bump it after reviewing ESI changelogs.
     /// </summary>
-    public string CompatibilityDate { get; set; } = "2026-08-15";
+    public string CompatibilityDate { get; set; } = "2026-11-19";
 
     /// <summary>Per-request HTTP timeout in seconds.</summary>
     public int TimeoutSeconds { get; set; } = 30;

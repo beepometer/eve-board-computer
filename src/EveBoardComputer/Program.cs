@@ -89,6 +89,7 @@ builder.Services.AddSingleton<CharacterDataService>();
 // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
 builder.Services.AddSingleton(builder.Configuration.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
 builder.Services.AddSingleton<SdeService>();
+builder.Services.AddSingleton<EveBoardComputer.Sde.SdeTables>();
 builder.Services.AddSingleton<EveBoardComputer.Dogma.DogmaService>();
 builder.Services.AddHttpClient(nameof(EveBoardComputer.Setup.DataSetup), http =>
 {

@@ -74,6 +74,25 @@ public static class NavTools
             if (hole is not null)
                 return new { wormhole = Hole(hole), note = q.Equals("K162", StringComparison.OrdinalIgnoreCase) ? "K162 is the exit side of a wormhole opened from elsewhere; its real class is unknown until scanned from the other side." : null };
 
+            // WormholeSystems' table (MIT): class, effect and statics of every J-space system
+            var wh = WormholeData.Load();
+            if (wh is not null && wh.Holes.TryGetValue(q, out var info) && hole is null)
+                return new { wormhole = WsHole(wh, info) };
+            if (wh is not null && wh.SystemsByName.TryGetValue(q, out var js))
+            {
+                return new
+                {
+                    system = js.Name,
+                    @class = wh.Area(js.Class),
+                    region = sde.Systems.TryGetValue(js.Id, out var ks) ? sde.RegionNames.GetValueOrDefault(ks.RegionId) : null,
+                    effect = js.Effect,
+                    effect_strength = wh.EffectFor(js.Effect, js.Class),
+                    shattered = js.Shattered ? "Shattered: no moons, no structures to anchor" + (js.Class == 13 ? "; frigate-size hulls only" : "") : null,
+                    statics = js.Statics.Select(code => wh.Holes.TryGetValue(code, out var h) ? WsHole(wh, h) : new { code }).ToList(),
+                    source = "WormholeSystems data (MIT); CCP static data"
+                };
+            }
+
             if (!sde.SystemByName.TryGetValue(q, out var systemId))
                 throw new ArgumentException($"'{query}' is neither a known system nor a wormhole code.");
             var sys = sde.Systems[systemId];
@@ -88,6 +107,56 @@ public static class NavTools
                 statics = statics.Select(t => sde.Wormholes.TryGetValue(t, out var w) ? Hole(w) : (object)new { type_id = t }).ToList(),
                 note = statics.Count == 0 ? "No statics listed (k-space, or not in the statics table)." : "Statics from Pathfinder's table (MIT); wormhole properties from CCP's SDE."
             };
+        });
+
+    private static object WsHole(WormholeData wh, WormholeData.Hole h) => new
+    {
+        code = h.Code,
+        leads_to = wh.Area(h.Destination),
+        appears_in = h.Sources.Select(wh.Area).Distinct().ToList(),
+        lifetime_hours = h.LifetimeHours,
+        total_mass = h.TotalMass > 0 ? Mass(h.TotalMass) : null,
+        max_ship_mass_per_jump = h.JumpMass > 0 ? Mass(h.JumpMass) : null,
+        fits = h.JumpMass >= 1_000_000_000 ? "capitals" : h.JumpMass >= 300_000_000 ? "battleships" : h.JumpMass >= 62_000_000 ? "battlecruisers and smaller" : h.JumpMass >= 5_000_000 ? "frigates and destroyers" : h.JumpMass > 0 ? "small ships only" : null,
+        regenerates = h.MassRegen > 0 ? true : (bool?)null,
+        signature_strength_pct = h.SignatureStrength,
+        @static = h.Static
+    };
+
+    [McpServerTool(Name = "eve_signature"), Description("What a cosmic signature or site is, from WormholeSystems' table of about a thousand site types (MIT): pass a site name or part of it as shown in the probe scanner (e.g. 'Forgotten Perimeter', 'Unsecured Frontier', 'Ordinary Perimeter Deposit', 'Sansha Hideaway'), or a pasted probe-scanner list. Returns the category (combat/data/relic/gas/ore/wormhole/FW/Homefront), where it spawns (security band or wormhole class), and wormhole destination for wormhole signatures.")]
+    public static Task<string> Signature(
+        [Description("Site name (or part), or a probe scanner paste")] string query,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(() =>
+        {
+            var wh = WormholeData.Load() ?? throw new InvalidOperationException("Signature data is not downloaded yet (Data → Update static data in the window).");
+            // A probe-scanner paste is tab-separated: ID, group, category, name, signal %, distance
+            var lines = query.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var names = lines.Length > 1 || query.Contains('\t')
+                ? lines.Select(l => l.Split('\t')).Select(c => (id: c.ElementAtOrDefault(0), name: c.Length > 3 ? c[3] : c.Last(), group: c.ElementAtOrDefault(2))).ToList()
+                : [(id: (string?)null, name: query.Trim(), group: (string?)null)];
+            var results = names.Select(n =>
+            {
+                if (string.IsNullOrWhiteSpace(n.name))
+                    return (object)new { signature = n.id, group = n.group, note = "Not scanned down yet: probe it to 25%+ to see the name." };
+                var hits = wh.Sites.Where(s => s.Name.Equals(n.name, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (hits.Count == 0)
+                    hits = wh.Sites.Where(s => s.Name.Contains(n.name, StringComparison.OrdinalIgnoreCase)).Take(8).ToList();
+                return new
+                {
+                    signature = n.id,
+                    query = n.name,
+                    matches = hits.Select(h => new
+                    {
+                        name = h.Name,
+                        category = h.Category,
+                        wormhole = h.WormholeCode,
+                        leads_to = h.TargetClass is { } tc ? wh.Area(tc) : null,
+                        spawns_in = h.SpawnAreas.Select(wh.Area).Distinct().ToList()
+                    }).ToList()
+                };
+            }).ToList();
+            return Task.FromResult<object?>(new { results, source = "WormholeSystems signature data (MIT)" });
         });
 
     // ---- multi-stop route ----

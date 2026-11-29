@@ -561,7 +561,7 @@ public static class AdvisorTools
             var latest = await setup.LatestSdeBuildAsync(ct);
             if (!force && local == latest)
                 return new { status = "up to date", build = local };
-            await setup.DownloadSdeAsync(ct);
+            await setup.UpdateAllAsync(ct);
             dogma.Invalidate();
             var fresh = await sdeService.GetAsync(ct);
             return new { status = "updated", from_build = local, to_build = fresh.Build };

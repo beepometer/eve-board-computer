@@ -122,10 +122,9 @@ public static partial class MarketAdvisorTools
             await gate.WaitAsync(ct);
             try
             {
-                // PLEX trades only in the global PLEX market (region 19000001), at hub stations
-                var region = id == 44992 ? 19000001 : hub.RegionId;
-                var book = (await market.GetAllOrdersForTypeAsync(region, id, 3, ct)).Orders
-                    .Where(o => o.LocationId == hub.StationId).ToList();
+                // PLEX lives in the global market: any station's orders count, not just this hub's
+                var book = (await market.GetAllOrdersForTypeAsync(hub.RegionId, id, 3, ct)).Orders
+                    .Where(o => MarketService.TradesGlobally(id) || o.LocationId == hub.StationId).ToList();
                 var sells = book.Where(o => !o.IsBuyOrder).ToList();
                 var buys = book.Where(o => o.IsBuyOrder).ToList();
                 return (id, new Quote(sells.Count > 0 ? sells.Min(o => o.Price) : null, buys.Count > 0 ? buys.Max(o => o.Price) : null,

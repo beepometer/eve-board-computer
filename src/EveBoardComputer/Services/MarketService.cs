@@ -17,6 +17,16 @@ public sealed class MarketService
     public Task<List<MarketPrice>?> GetPricesAsync(CancellationToken ct = default)
         => _client.GetAsync<List<MarketPrice>>("/markets/prices/", ct);
 
+    /// <summary>The global PLEX market: PLEX trades only here, whichever hub you are at (checked 2026-11-29).</summary>
+    public const long GlobalPlexRegion = 19000001;
+
+    private static readonly HashSet<long> GlobalMarketTypes = [44992]; // PLEX
+
+    /// <summary>The region whose order book actually holds this item.</summary>
+    public static long RegionFor(long typeId, long regionId) => GlobalMarketTypes.Contains(typeId) ? GlobalPlexRegion : regionId;
+
+    public static bool TradesGlobally(long typeId) => GlobalMarketTypes.Contains(typeId);
+
     public async Task<List<MarketOrder>?> GetOrdersAsync(long regionId, string orderType = "all", long? typeId = null, int page = 1, CancellationToken ct = default)
         => (await GetOrdersPageAsync(regionId, orderType, typeId, page, ct)).Data;
 
@@ -28,6 +38,8 @@ public sealed class MarketService
             throw new ArgumentException("orderType must be 'buy', 'sell' or 'all'.", nameof(orderType));
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
 
+        if (typeId is { } t)
+            regionId = RegionFor(t, regionId);
         var url = $"/markets/{regionId}/orders/?order_type={normalizedOrderType}&page={page}";
         if (typeId.HasValue)
             url += $"&type_id={typeId.Value}";
@@ -52,7 +64,7 @@ public sealed class MarketService
     }
 
     public Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
-        => _client.GetAsync<List<MarketHistory>>($"/markets/{regionId}/history/?type_id={typeId}", ct);
+        => _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);
 
     public Task<List<long>?> GetMarketGroupsAsync(CancellationToken ct = default)
         => _client.GetAsync<List<long>>("/markets/groups/", ct);

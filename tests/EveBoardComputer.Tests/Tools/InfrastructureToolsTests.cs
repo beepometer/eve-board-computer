@@ -4,8 +4,9 @@ using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Tools;
 
-public class InfrastructureToolsTests
+public sealed class InfrastructureToolsTests : IDisposable
 {
+    private readonly FakeSde _sde = new();
     private readonly InfrastructureService _svc;
     private readonly UniverseService _universe;
     private readonly SearchService _search;
@@ -16,7 +17,7 @@ public class InfrastructureToolsTests
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         _svc = new InfrastructureService(client);
-        _universe = new UniverseService(client);
+        _universe = new UniverseService(client, _sde.Tables, _sde.Service);
         _search = new SearchService(client);
     }
 
@@ -24,8 +25,6 @@ public class InfrastructureToolsTests
     public async Task GetRoute_ReturnsNamedHopsWithSecurityBands()
     {
         _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
-        _handler.QueueJsonResponse(new { system_id = 30000142, name = "Jita", security_status = 0.9459 });
-        _handler.QueueJsonResponse(new { system_id = 30002813, name = "Tama", security_status = 0.3 });
 
         var result = await InfrastructureTools.GetRoute(_svc, _universe, 30000142, 30002813, "secure", "30000144", CancellationToken.None);
 
@@ -170,4 +169,6 @@ public class InfrastructureToolsTests
 
         Assert.Contains("34", result);
     }
+
+    public void Dispose() => _sde.Dispose();
 }

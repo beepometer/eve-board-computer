@@ -1,10 +1,11 @@
-using EveBoardComputer.Models;
 using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Tests.Services;
 
-public class UniverseServiceTests
+/// <summary>Static universe data now comes from CCP's static data export, not ESI (routes removed at 2026-11-19).</summary>
+public sealed class UniverseServiceTests : IDisposable
 {
+    private readonly FakeSde _sde = new();
     private readonly UniverseService _svc;
     private readonly MockHttpMessageHandler _handler;
 
@@ -12,126 +13,103 @@ public class UniverseServiceTests
     {
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
-        _svc = new UniverseService(client);
+        _svc = new UniverseService(client, _sde.Tables, _sde.Service);
+    }
+
+    public void Dispose() => _sde.Dispose();
+
+    [Fact]
+    public async Task Regions_ComeFromStaticData_NotEsi()
+    {
+        var ids = await _svc.GetRegionsAsync();
+        var forge = await _svc.GetRegionAsync(10000002);
+
+        Assert.Equal([10000002L, 10000043L], ids);
+        Assert.Equal("The Forge", forge!.Name);
+        Assert.Equal([20000020L], forge.Constellations);
+        Assert.Empty(_handler.Requests);
     }
 
     [Fact]
-    public async Task GetRegionsAsync_ReturnsRegionIds()
+    public async Task System_HasSecurityGatesPlanetsAndStations()
     {
-        _handler.QueueJsonResponse(new[] { 10000001L, 10000002L, 10000003L });
+        var jita = await _svc.GetSystemAsync(30000142);
 
-        var result = await _svc.GetRegionsAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(3, result.Count);
+        Assert.NotNull(jita);
+        Assert.Equal("Jita", jita.Name);
+        Assert.Equal(0.945913, jita.SecurityStatus, 6);
+        Assert.Equal([50001248L], jita.Stargates);
+        Assert.Equal([60003760L], jita.Stations);
+        Assert.Equal([40009081L], jita.Planets![0].Moons);
     }
 
     [Fact]
-    public async Task GetRegionAsync_ReturnsRegionDetails()
+    public async Task System_WithoutDetails_SkipsPlanetsAndStations()
     {
-        var region = new { region_id = 10000002, name = "The Forge", constellation_ids = new[] { 20000004L } };
-        _handler.QueueJsonResponse(region);
+        var jita = await _svc.GetSystemAsync(30000142, details: false);
 
-        var result = await _svc.GetRegionAsync(10000002);
-
-        Assert.NotNull(result);
-        Assert.Equal("The Forge", result.Name);
+        Assert.Equal("Jita", jita!.Name);
+        Assert.Null(jita.Planets);
+        Assert.Null(jita.Stations);
     }
 
     [Fact]
-    public async Task GetSystemAsync_ReturnsSystemDetails()
+    public async Task Station_GetsTheGameStyleName()
     {
-        var system = new
-        {
-            system_id = 30000142,
-            name = "Jita",
-            security_status = 0.9459,
-            constellation_id = 20000020,
-            star_id = 40009081
-        };
-        _handler.QueueJsonResponse(system);
+        var station = await _svc.GetStationAsync(60003760);
 
-        var result = await _svc.GetSystemAsync(30000142);
-
-        Assert.NotNull(result);
-        Assert.Equal("Jita", result.Name);
-        Assert.True(result.SecurityStatus > 0.9);
+        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", station!.Name);
+        Assert.Equal(["Bounty Missions"], station.Services);
+        Assert.Equal(1000035, station.Owner);
     }
 
     [Fact]
-    public async Task GetTypeAsync_ReturnsTypeDetails()
+    public async Task Celestials_AreNamedLikeInGame()
     {
-        var type = new
-        {
-            type_id = 34,
-            name = "Tritanium",
-            description = "The main building block in space structures.",
-            volume = 0.01,
-            group_id = 18
-        };
-        _handler.QueueJsonResponse(type);
-
-        var result = await _svc.GetTypeAsync(34);
-
-        Assert.NotNull(result);
-        Assert.Equal("Tritanium", result.Name);
-        Assert.Equal(0.01, result.Volume);
+        Assert.Equal("Jita IV", (await _svc.GetPlanetAsync(40009077))!.Name);
+        Assert.Equal("Jita IV - Moon 4", (await _svc.GetMoonAsync(40009081))!.Name);
+        Assert.Equal("Stargate (Tama)", (await _svc.GetStargateAsync(50001248))!.Name);
+        Assert.Equal("Jita - Star", (await _svc.GetStarAsync(40009076))!.Name);
     }
 
     [Fact]
-    public async Task GetFactionsAsync_ReturnsFactions()
+    public async Task Type_IncludesDogma()
     {
-        var factions = new[]
-        {
-            new { faction_id = 500001, name = "Caldari State", description = "The Caldari State" },
-            new { faction_id = 500002, name = "Minmatar Republic", description = "The Minmatar Republic" }
-        };
-        _handler.QueueJsonResponse(factions);
+        var rifter = await _svc.GetTypeAsync(587);
 
-        var result = await _svc.GetFactionsAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
+        Assert.Equal("Rifter", rifter!.Name);
+        Assert.Equal(1067000.0, rifter.Mass);
+        Assert.Equal(350.0, rifter.DogmaAttributes!.Single(a => a.AttributeId == 9).Value);
+        Assert.Null(await _svc.GetTypeAsync(999999));
     }
 
     [Fact]
-    public async Task GetStationAsync_ReturnsStationDetails()
+    public async Task FactionsRacesBloodlinesAncestries()
     {
-        var station = new
-        {
-            station_id = 60003760,
-            name = "Jita IV - Moon 4 - Caldari Navy Assembly Plant",
-            system_id = 30000142,
-            type_id = 52678,
-            owner = 1000035
-        };
-        _handler.QueueJsonResponse(station);
-
-        var result = await _svc.GetStationAsync(60003760);
-
-        Assert.NotNull(result);
-        Assert.Contains("Jita", result.Name);
+        Assert.Equal(2, (await _svc.GetFactionsAsync())!.Count);
+        Assert.Equal("Amarr", (await _svc.GetRacesAsync())!.Single().Name);
+        Assert.Equal(10, (await _svc.GetBloodlinesAsync())!.Single().Willpower);
+        Assert.Equal(5, (await _svc.GetAncestriesAsync())!.Single().BloodlineId);
     }
 
     [Fact]
-    public async Task GetConstellationsAsync_ReturnsConstellationIds()
+    public async Task Categories_ListTheirGroups()
     {
-        _handler.QueueJsonResponse(new[] { 20000001L, 20000002L });
+        var ship = await _svc.GetCategoryAsync(6);
 
-        var result = await _svc.GetConstellationsAsync();
-
-        Assert.NotNull(result);
-        Assert.Equal(2, result.Count);
+        Assert.Equal("Ship", ship!.Name);
+        Assert.Equal([25L], ship.Groups);
+        Assert.Equal([4L, 6L], await _svc.GetCategoriesAsync());
     }
 
     [Fact]
-    public async Task GetCategoriesAsync_ReturnsCategoryIds()
+    public async Task LiveCounts_StillComeFromEsi()
     {
-        _handler.QueueJsonResponse(new[] { 1L, 2L, 3L, 4L });
+        _handler.QueueJsonResponse(new[] { new { system_id = 30000142, ship_kills = 3, npc_kills = 10, pod_kills = 1 } });
 
-        var result = await _svc.GetCategoriesAsync();
+        var kills = await _svc.GetSystemKillsAsync();
 
-        Assert.NotNull(result);
-        Assert.Equal(4, result.Count);
+        Assert.Single(kills!);
+        Assert.Contains("/universe/system_kills", _handler.LastRequest.RequestUri!.ToString());
     }
 }

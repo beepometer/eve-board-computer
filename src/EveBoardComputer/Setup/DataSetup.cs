@@ -17,6 +17,8 @@ public sealed class DataSetup
     private const string SdeZipUrl = "https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip";
     private const string StaticsUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/export/csv/system_static.csv";
     private const string StaticsLicenseUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/LICENSE";
+    // WormholeSystems (MIT): wormhole systems, types, effects and signature sites, maintained in 2026
+    private const string WormholeSystemsBase = "https://raw.githubusercontent.com/wormholesystems/wormholesystems/main/";
 
     private const string PiperZipUrl = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
     private const string PiperZipSha256 = "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea";
@@ -48,7 +50,8 @@ public sealed class DataSetup
     public string? Progress { get; private set; }
 
     public bool SdeInstalled => File.Exists(_sde.ZipPath);
-    public bool StaticsInstalled => File.Exists(Path.Combine(DataPaths.Wormholes, "system_static.csv"));
+    public bool StaticsInstalled => File.Exists(Path.Combine(DataPaths.Wormholes, "system_static.csv"))
+                                    && WormholeData.Files.All(f => File.Exists(Path.Combine(DataPaths.Wormholes, f)));
     public bool PiperInstalled => File.Exists(Path.Combine(DataPaths.Piper, "piper", "piper.exe"));
     public IEnumerable<string> InstalledVoices => Directory.Exists(Path.Combine(DataPaths.Piper, "voices"))
         ? Directory.GetFiles(Path.Combine(DataPaths.Piper, "voices"), "*.onnx").Select(Path.GetFileNameWithoutExtension).OfType<string>()
@@ -87,6 +90,13 @@ public sealed class DataSetup
 
     public Task DownloadStaticsAsync(CancellationToken ct) => LockedAsync(DownloadStaticsCoreAsync, ct);
 
+    /// <summary>Refresh everything: CCP static data and the wormhole/signature tables.</summary>
+    public Task UpdateAllAsync(CancellationToken ct) => LockedAsync(async c =>
+    {
+        await DownloadSdeCoreAsync(c);
+        await DownloadStaticsCoreAsync(c);
+    }, ct);
+
     /// <summary>One download at a time (first-run setup, tray, Claude's eve_sde_update).</summary>
     private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
     {
@@ -113,6 +123,9 @@ public sealed class DataSetup
         Directory.CreateDirectory(DataPaths.Wormholes);
         await DownloadAsync(StaticsUrl, Path.Combine(DataPaths.Wormholes, "system_static.csv"), "wormhole statics", null, ct);
         await DownloadAsync(StaticsLicenseUrl, Path.Combine(DataPaths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", null, ct);
+        foreach (var file in WormholeData.Files)
+            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(DataPaths.Wormholes, file), $"wormhole data ({file})", null, ct);
+        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(DataPaths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", null, ct);
     }
 
     /// <summary>Install the Piper engine and one voice (user-initiated; hashes verified).</summary>

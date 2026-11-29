@@ -12,7 +12,6 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType]
 public static class InfrastructureTools
 {
-    private const int MaxRouteLookups = 8;
 
     /// <summary>EVE's bands use the true value: high ≥ 0.45 (shown as 0.5), low &gt; 0.0, null ≤ 0.0.</summary>
     internal static string SecurityBand(double security)
@@ -34,14 +33,8 @@ public static class InfrastructureTools
             if (route is null)
                 return null;
 
-            // System details are cached by ESI for about a day, so repeated routes are cheap
-            using var gate = new SemaphoreSlim(MaxRouteLookups);
-            var systems = await Task.WhenAll(route.Select(async id =>
-            {
-                await gate.WaitAsync(ct);
-                try { return await universe.GetSystemAsync(id, ct); }
-                finally { gate.Release(); }
-            }));
+            // Names and security from the static data on disk (no ESI calls per hop)
+            var systems = await Task.WhenAll(route.Select(id => universe.GetSystemAsync(id, ct, details: false)));
 
             var hops = route.Zip(systems, (id, s) => new
             {

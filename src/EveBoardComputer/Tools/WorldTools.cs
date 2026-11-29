@@ -178,7 +178,7 @@ public static class WorldTools
 
             // Candidates: published market items whose CCP average price makes a haul worthwhile
             var avg = (await market.GetPricesAsync(ct) ?? []).Where(p => (p.AveragePrice ?? 0) >= 50_000).ToDictionary(p => p.TypeId, p => p.AveragePrice!.Value);
-            var candidates = avg.Keys.Where(t => sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
+            var candidates = avg.Keys.Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
 
             using var http = httpFactory.CreateClient(nameof(ZkillClient));
             async Task<Dictionary<long, Fuzz>> Aggregates(long station)

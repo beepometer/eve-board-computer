@@ -454,7 +454,7 @@ internal sealed class MainWindow : Form
         page.Controls.Add(H("Data"));
         page.Controls.Add(P($"EVE static data: {(_setup.SdeInstalled ? "installed" : "missing — downloads automatically")}. " +
                             $"Wormhole statics: {(_setup.StaticsInstalled ? "installed" : "missing")}."));
-        page.Controls.Add(Row(Action("Update static data", () => Download("EVE static data", ct => _setup.DownloadSdeAsync(ct))),
+        page.Controls.Add(Row(Action("Update static data", () => Download("EVE static data", ct => _setup.UpdateAllAsync(ct))),
             Action("Open data folder", () => Open(DataPaths.Root))));
         page.Controls.Add(P("After a big EVE patch, update the static data so new ships and changed modules are known.").Also(l => l.Margin = new Padding(0, 6, 0, 10)));
 
