@@ -18,7 +18,8 @@ public sealed partial class FightState
     /// <summary>The ship as the fitting engine sees it (raw HP per layer, repair rates, align).</summary>
     public sealed record ShipProfile(string Ship, double Shield, double Armor, double Hull,
         double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds,
-        double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null);
+        double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null,
+        TurretGeometry? Turret = null, double[][]? Resonance = null);
 
     /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
     public sealed record MissionWave(string Title, string? TriggerName, string Summary);
@@ -121,9 +122,12 @@ public sealed partial class FightState
         {
             var amount = long.Parse(h.Groups[1].Value, CultureInfo.InvariantCulture);
             var (who, ship, player) = Who(h.Groups[3].Value);
-            var quality = h.Groups[4].Success ? h.Groups[4].Value.Split(" - ").Last().Trim() : "";
+            var parts = h.Groups[4].Success ? h.Groups[4].Value.Split(" - ") : [];
+            var quality = parts.Length > 0 ? parts[^1].Trim() : "";
+            var weapon = parts.Length > 1 ? string.Join(" - ", parts[..^1]).Trim() : "";
             if (h.Groups[2].Value == "from")
             {
+                if (RecordIncoming(time, who, player, weapon, quality, amount, miss: false) is { } shieldGone) calls.Add(shieldGone);
                 _in.Add((time, amount, who));
                 _damageSinceAnchor += amount;
                 calls.AddRange(Saw(who, ship, player, amount, time, miss: false));
@@ -132,6 +136,7 @@ public sealed partial class FightState
             {
                 _out.Add((time, amount, who));
                 _shots.Add((time, WeakHits.Contains(quality), false));
+                RecordShot(time, who, weapon, quality);
                 // A kill: your damage on that name reached its hit points (log damage is after resists, like the HP)
                 _streak[who] = _streak.GetValueOrDefault(who) + amount;
                 if (!player && Npcs?.Invoke(who) is { } npc && npc.Hp.Sum() > 0 && _streak[who] >= 0.85 * npc.Hp.Sum())
@@ -145,10 +150,14 @@ public sealed partial class FightState
         else if (MissesYou().Match(text) is { Success: true } mi)
         {
             var (who, ship, player) = Who(mi.Groups[1].Value);
+            RecordIncoming(time, who, player, mi.Groups[2].Success ? mi.Groups[2].Value.Trim() : "", "", 0, miss: true);
             calls.AddRange(Saw(who, ship, player, 0, time, miss: true));
         }
-        else if (YouMiss().IsMatch(text))
+        else if (YouMiss().Match(text) is { Success: true } ym)
+        {
             _shots.Add((time, false, true));
+            RecordShot(time, Who(ym.Groups[2].Value).Name, ym.Groups[1].Value.Trim(), null);
+        }
         else if (TackleLine().Match(text) is { Success: true } t)
         {
             var kind = t.Groups[1].Value.ToLowerInvariant() switch
@@ -232,6 +241,7 @@ public sealed partial class FightState
         _anchorSource = source;
         _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
         if (_repRunning == true) _repOnSince = time;
+        if (_anchorShield > 0) ShieldBack();
     }
 
     /// <summary>"rep on" / "rep off": narrows the band.</summary>
@@ -257,6 +267,7 @@ public sealed partial class FightState
         _waveSince = null; _waves = 0; _neutedGj = 0; _saidGrazing = _saidMissing = false;
         _lastPrimary = null; _capSaid.Clear();
         _lastAdviceAt = null; _adviceOwed = false;
+        ResetEstimators();
         if (Ship is { } s)
         {
             _anchorShield = s.Shield; _anchorArmor = s.Armor; _anchorHull = s.Hull;
@@ -297,6 +308,7 @@ public sealed partial class FightState
         _in.RemoveAll(x => x.Time < cut);
         _out.RemoveAll(x => x.Time < cut);
         _shots.RemoveAll(x => x.Time < cut);
+        TrimEstimators(time);
     }
 
     // ---- phase C: what is on you, and what to do about it ----
@@ -346,11 +358,15 @@ public sealed partial class FightState
         foreach (var a in Attackers(now).Where(a => !a.Player))
         {
             var info = Npcs?.Invoke(a.Name);
-            var observed = _in.Where(e => e.Who == a.Name && now - e.Time < TimeSpan.FromSeconds(15)).Sum(e => e.Amount) / 15.0;
+            // One name can be several NPCs: Smith's rule ranks each one (its share of the damage, its own HP)
+            var count = CountOrOne(a.Name, now);
+            var observed = _in.Where(e => e.Who == a.Name && now - e.Time < TimeSpan.FromSeconds(15)).Sum(e => e.Amount) / 15.0 / count;
             var dps = observed > 0 ? observed : (info?.Dps ?? 0) * 0.5;
             var ehp = info?.Ehp(mix) ?? 1000;
             var score = dps / Math.Max(1, ehp) * 1000;
-            var reason = $"about {dps:0} damage per second on you, {ehp:0} effective HP";
+            var reason = count > 1
+                ? $"about {dps:0} damage per second on you from each of ~{count} (estimated from their fire cadence), {ehp:0} effective HP each"
+                : $"about {dps:0} damage per second on you, {ehp:0} effective HP";
             if (tackling.TryGetValue(a.Name, out var kind) && kind is "scram" or "point") { score += 1000; reason = $"it {(kind == "scram" ? "scrams" : "points")} you"; }
             else if (info is { Web: true } || tackling.GetValueOrDefault(a.Name) == "web") { score += 300; reason = "it webs"; }
             else if (info is { Neut: true }) { score += 200; reason = "it neuts"; }
@@ -420,11 +436,16 @@ public sealed partial class FightState
         // Hit quality: grazing means range, missing means tracking
         if (HitQuality() is { } q && _shots.TakeLast(20).Count() >= 10)
         {
-            if (!_saidGrazing && q.Weak >= 0.35)
+            // Also when the range estimate (hit words through the turret formula) is sure they sit in falloff
+            var falloff = RangeEstimate(now) is { Confident: true, Regime: "falloff", HitChance: < 0.75 };
+            if (!_saidGrazing && (q.Weak >= 0.35 || falloff))
             {
                 _saidGrazing = true;
-                calls.Add(new Call(1, $"{q.Weak:P0} of your hits are grazing: they are probably in falloff. Longer-range crystal or Sharpshooter mode.",
-                    "Hits are grazing. Check range.", "Weak hits (grazes, glances) mean the target sits beyond your optimal range."));
+                var (rangeText, rangeSpeech) = RangeWords(now);
+                var lead = q.Weak >= 0.35 ? $"{q.Weak:P0} of your hits are grazing: they are probably in falloff." : "Your hits and misses look like falloff.";
+                calls.Add(new Call(1, $"{lead}{rangeText} Longer-range crystal or Sharpshooter mode.",
+                    "Hits are grazing. Check range." + rangeSpeech, "Weak hits (grazes, glances) mean the target sits beyond your optimal range."
+                    + (rangeText.Length > 0 && RangeEstimate(now) is { } r ? " " + r.Why : "")));
             }
             if (!_saidMissing && q.Miss >= 0.3)
             {
@@ -433,6 +454,8 @@ public sealed partial class FightState
                     "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed."));
             }
         }
+        // Crystal: once per family, when the targets' resists make it matter
+        if (CrystalCall(now) is { } crystal) calls.Add(crystal);
         // Capacitor: once at 45 and at 20 seconds left
         if (Cap(now) is { SecondsLeft: { } secs } cap)
             foreach (var mark in new[] { 45, 20 })
@@ -594,8 +617,10 @@ public sealed partial class FightState
         var hedge = e.Source.StartsWith("assumed") ? "probably" : "likely";
         var armor = s is null ? "armor unknown" : e.ShieldMid > 1 ? $"shield {Pct(e.ShieldMid, s.Shield)}" : $"armor {Pct(e.ArmorMid, s.Armor)}, {hedge}";
         var verdict = _verdict switch { Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackled", _ => "Holding" };
-        var on = Attackers(now).Count;
-        return $"{verdict}. {armor}. {on} on you.";
+        // Names on you, each counted as its confident cadence count (one when unsure)
+        var counts = Attackers(now).Select(a => a.Player ? 1 : CountOrOne(a.Name, now)).ToList();
+        var on = counts.Sum();
+        return $"{verdict}. {armor}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
     }
 
     /// <summary>For the phone: everything the fight screen shows.</summary>
@@ -627,7 +652,20 @@ public sealed partial class FightState
             },
             repairer = _repRunning switch { true => "on", false => "off", _ => "unknown" },
             tackle = TacklesOn(now).Select(t => new { t.Kind, t.Source }).ToList(),
-            attackers = Attackers(now).Take(8).Select(a => new { a.Name, a.Ship, a.Player, a.Damage, a.Hits, a.Misses, Ewar = a.Player ? null : Npcs?.Invoke(a.Name)?.Ewar }).ToList(),
+            attackers = Attackers(now).Take(8).Select(a => (a, Count: a.Player ? null : EnemyCountOf(a.Name, now)))
+                .Select(x => new
+                {
+                    x.a.Name, x.a.Ship, x.a.Player, x.a.Damage, x.a.Hits, x.a.Misses, Ewar = x.a.Player ? null : Npcs?.Invoke(x.a.Name)?.Ewar,
+                    // "~3 Corpii Herald": a count from the fire cadence, shown only when confident
+                    Count = x.Count is { Confident: true } c ? c.Count : (int?)null,
+                    Label = x.Count?.Label ?? x.a.Name
+                }).ToList(),
+            enemy_counts = EnemyCounts(now).Select(c => new { name = c.Name, count = c.Count, confidence = c.Confidence, confident = c.Confident, label = c.Label }).ToList(),
+            range_estimate = RangeEstimate(now) is { } re
+                ? new { km = re.Km, low_km = re.LowKm, high_km = re.HighKm, regime = re.Regime, hit_chance = Math.Round(re.HitChance, 2), shots = re.Shots, confident = re.Confident, why = re.Why }
+                : null,
+            crystal = CrystalChoice(now) is { } cr ? new { family = cr.Family, gain = cr.Gain, text = cr.Text, why = cr.Why } : null,
+            shield_gone_at = ShieldGoneAt,
             hit_quality = HitQuality() is { } q ? new { weak_pct = Math.Round(q.Weak * 100), miss_pct = Math.Round(q.Miss * 100) } : null,
             kills = _kills.Count == 0 ? null : _kills.Select(k => new { name = k.Key, count = k.Value }).ToList(),
             kill_order = KillOrder(now).Take(4).Select(o => new { name = o.Name, reason = o.Reason }).ToList(),
@@ -658,11 +696,11 @@ public sealed partial class FightState
     private static partial Regex Hit();
 
     // "Pithum Nullifier misses you completely - Scourge Heavy Missile"
-    [GeneratedRegex(@"^(.+?)\s+misses you completely", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(.+?)\s+misses you completely(?:\s+-\s+(.+))?", RegexOptions.IgnoreCase)]
     private static partial Regex MissesYou();
 
     // "Your Small Focused Pulse Laser II misses Pithum Nullifier completely"
-    [GeneratedRegex(@"^Your .+? misses .+? completely", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^Your (.+?) misses (.+?) completely", RegexOptions.IgnoreCase)]
     private static partial Regex YouMiss();
 
     [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
