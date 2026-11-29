@@ -122,7 +122,7 @@ public sealed class ActionToolsTests : IDisposable
     public async Task KillmailValuation_IncludesDroppedAndDestroyedNestedCargo()
     {
         using var sde = new FakeSde();
-        _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = "hash" } });
+        _handler.QueueJsonResponse(new[] { new { killmail_id = 1, killmail_hash = new string('a', 40) } });
         _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 }, new { type_id = 34, average_price = 10 } });
         _handler.QueueJsonResponse(new
         {

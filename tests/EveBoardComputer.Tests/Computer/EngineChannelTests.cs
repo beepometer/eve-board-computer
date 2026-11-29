@@ -1,10 +1,22 @@
+using System.IO.Compression;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
+using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer;
 
+[CollectionDefinition("Engine channel", DisableParallelization = true)]
+public sealed class EngineChannelCollection { }
+
 /// <summary>The engine channel: Claude's process (client) against an engine host (server) over a real named pipe.</summary>
+[Collection("Engine channel")]
 public class EngineChannelTests
 {
     /// <summary>An engine host stand-in: records calls, keeps real settings (a store without a file).</summary>
@@ -12,11 +24,13 @@ public class EngineChannelTests
     {
         public readonly SettingsStore Settings = new(null);
         public readonly List<(string Text, int Priority, DateTime At)> Said = [];
+        public Func<JsonObject, ComputerConfig>? Configure { get; init; }
+        public Action<RouteRequest?, long?>? OnRoute { get; init; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
         public Task<List<Alert>> RecentAsync(int count, CancellationToken ct)
             => Task.FromResult(Enumerable.Range(0, count).Select(i => new Alert(new DateTime(2026, 11, 29, 12, 0, i, DateTimeKind.Utc), i % 3, "kill", $"alert {i}")).ToList());
-        public Task<PilotNow> PilotAsync(CancellationToken ct) => Task.FromResult(new PilotNow("Demo Pilot", "InSpace", "Hek", null, false, true,
+        public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null) => Task.FromResult(new PilotNow("Demo Pilot", "InSpace", "Hek", null, false, true,
             new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc),
             new PilotSession.Report(new DateTime(2026, 11, 29, 11, 0, 0, DateTimeKind.Utc), new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc), "Hek", 12_000_000, 4, 500, 900, "Guristas", 3, 0, 40)));
         public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct) => Task.FromResult(new List<string> { $"briefing for {characterId}" });
@@ -30,14 +44,15 @@ public class EngineChannelTests
         }
         public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(Settings.Current));
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
-            => Task.FromResult(SettingsStore.Redacted(Settings.Apply(patch, SettingsScope.Claude, strict: true)));
+            => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
         public Task FightRepairerAsync(bool running, CancellationToken ct) => Task.CompletedTask;
-        public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct) => Task.CompletedTask;
+        public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null) => Task.CompletedTask;
         public readonly List<RouteRequest?> Routes = [];
-        public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct)
+        public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null)
         {
             lock (Routes) Routes.Add(request);
+            OnRoute?.Invoke(request, characterId);
             return Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
         }
         public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
@@ -65,6 +80,278 @@ public class EngineChannelTests
     }
 
     private static string NewPipe() => $"EveBoardComputer-test-{Guid.NewGuid():N}";
+
+    [Fact]
+    public async Task LostRouteReplyIsUncertainAndDoesNotRepeatTheWaypointOrTheEngineCommand()
+    {
+        const long characterId = 90000001;
+        var folder = Directory.CreateTempSubdirectory("evebc-route-reply-");
+        var pipe = NewPipe();
+        using var stop = new CancellationTokenSource();
+        long? addressed = null;
+        var engine = new FakeEngine
+        {
+            OnRoute = (_, id) =>
+            {
+                addressed = id;
+                stop.Cancel(); // close the channel after dispatch, before it can reply
+            }
+        };
+        var server = EngineChannel.ServeAsync(pipe, engine, null, null, stop.Token);
+        var starts = 0;
+        var client = new RemoteBoardComputer(pipe, startEngine: () => { starts++; return false; });
+        try
+        {
+            var (esi, http) = TestEsiClientFactory.Create();
+            using var esiClient = esi;
+            http.QueueResponse(HttpStatusCode.NoContent);
+            var ssoOptions = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(folder.FullName, "tokens.bin") };
+            var tokens = new TokenStore(ssoOptions);
+            tokens.Upsert(new StoredCharacter(characterId, "Test Pilot", "refresh", ["esi-ui.write_waypoint.v1"], DateTimeOffset.UtcNow));
+            using var ssoHttp = new HttpClient();
+            var sso = new EveSsoService(ssoOptions, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
+            sso.SeedAccessToken(characterId, "test-token", TimeSpan.FromMinutes(20));
+            var search = new SearchService(esi);
+            var me = new CharacterDataService(esi, sso, new UniverseService(esi), search, new MarketService(esi));
+            var sde = new SdeService(new SdeOptions { Path = folder.FullName }, NullLogger<SdeService>.Instance);
+            var data = ReplayEngine.Sde();
+            data.Version = SdeLite.CurrentVersion;
+            void WriteCache<T>(string fileName, T value)
+            {
+                using var file = File.Create(Path.Combine(folder.FullName, fileName));
+                using var compressed = new GZipStream(file, CompressionMode.Compress);
+                JsonSerializer.Serialize(compressed, value);
+            }
+            WriteCache("sde-core.json.gz", data);
+            WriteCache("sde-tools.json.gz", data.Tools);
+
+            var result = await ActionTools.SetDestination(me, sso, search, sde, ReplayEngine.Tama.ToString(), computer: client);
+
+            using var json = JsonDocument.Parse(result);
+            Assert.Equal("destination set", json.RootElement.GetProperty("done").GetString());
+            Assert.Equal("uncertain", json.RootElement.GetProperty("route_watch").GetProperty("outcome").GetString());
+            Assert.Equal("/ui/autopilot/waypoint", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
+            Assert.Equal(ReplayEngine.Tama, Assert.Single(engine.Routes)!.DestinationSystemId);
+            Assert.Equal(characterId, addressed);
+            Assert.Equal(0, starts);
+        }
+        finally
+        {
+            stop.Cancel();
+            await server;
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task QualifiedCommandsAreCheckedByTheOwningEngine()
+    {
+        var now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+        using var replay = new ReplayEngine(now, new ComputerConfig { Voice = false });
+        var view = replay.Get<IBoardComputerView>();
+        var route = replay.Get<RouteFeature>();
+        var pilotA = new StoredCharacter(1, "Pilot A", "", [], now);
+        var pilotB = new StoredCharacter(2, "Pilot B", "", [], now);
+        replay.Pilot.SetWho(pilotA);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+
+        var pipe = NewPipe();
+        using var stop = new CancellationTokenSource();
+        var server = EngineChannel.ServeAsync(pipe, view, null, null, stop.Token);
+        var client = new RemoteBoardComputer(pipe, startEngine: null);
+        var request = new RouteRequest(ReplayEngine.Okkamon);
+        List<FightState.MissionWave> waves = [new("Wave one", null, "Frigate")];
+        try
+        {
+            Assert.Equal(1L, (await client.PilotAsync(default, 1)).CharacterId);
+            await Assert.ThrowsAsync<EngineCharacterMismatchException>(() => client.PilotAsync(default, 2));
+            await Assert.ThrowsAsync<EngineCharacterMismatchException>(() => client.RouteAsync(null, default, 2));
+            await Assert.ThrowsAsync<EngineCharacterMismatchException>(() => client.RouteAsync(request, default, 2));
+            await Assert.ThrowsAsync<EngineCharacterMismatchException>(() => client.FightMissionAsync("Wrong pilot", waves, default, 2));
+            Assert.Null(route.Watch.Current);
+            Assert.Null(replay.GameLog.Fight.MissionTitle);
+
+            await client.RouteAsync(request, default, 1);
+            await client.FightMissionAsync("Mission A", waves, default, 1);
+            Assert.Equal(ReplayEngine.Okkamon, Assert.Single(route.Watch.Current!.Destinations));
+            Assert.Equal("Mission A", replay.GameLog.Fight.MissionTitle);
+
+            replay.Pilot.SetWho(pilotB);
+            await Assert.ThrowsAsync<EngineCharacterMismatchException>(() => client.PilotAsync(default, 1));
+            Assert.Null((await client.PilotAsync(default, 2)).System);
+            Assert.Null(route.Watch.Current);
+            Assert.Null(replay.GameLog.Fight.MissionTitle);
+        }
+        finally
+        {
+            stop.Cancel();
+            await server;
+        }
+    }
+
+    [Fact]
+    public async Task TrayRetriesTakeoverWhenTheHeadlessPipeOpensLate()
+    {
+        var pipe = NewPipe();
+        var mutex = $@"Local\{pipe}";
+        var timeout = TimeSpan.FromSeconds(30);
+        var headlessReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var yieldRequests = 0;
+        using var headlessStop = new CancellationTokenSource();
+        using var trayStop = new CancellationTokenSource();
+        var headless = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, async ct =>
+        {
+            headlessReady.SetResult();
+            await openPipe.Task.WaitAsync(ct);
+            var server = EngineChannel.ServeAsync(pipe, new FakeEngine(),
+                method => method == "yield" ? new JsonObject { ["yielding"] = true } : null, null, ct,
+                method =>
+                {
+                    if (method != "yield") return;
+                    Interlocked.Increment(ref yieldRequests);
+                    _ = headlessStop.CancelAsync();
+                });
+            listening.SetResult();
+            await server;
+        }, headlessStop.Token);
+        Task<bool>? tray = null;
+        try
+        {
+            await headlessReady.Task.WaitAsync(timeout);
+            var becameActive = false;
+            tray = new EngineOwnership().RunAsync(mutex, Timeout.InfiniteTimeSpan, () => { }, _ =>
+            {
+                becameActive = true;
+                return Task.CompletedTask;
+            }, trayStop.Token, async ct =>
+            {
+                var attempt = Interlocked.Increment(ref attempts);
+                await EngineChannelServer.AskHeadlessEngineToYieldAsync(pipe, ct);
+                if (attempt == 1) openPipe.SetResult();
+            });
+            if (await Task.WhenAny(tray, Task.Delay(timeout)) != tray)
+                Assert.Fail($"Tray takeover timed out after {attempts} attempt(s). First attempt finished: {openPipe.Task.IsCompleted}. Pipe listening: {listening.Task.IsCompleted}. Yields received: {yieldRequests}. Headless task: {headless.Status}. Tray activated: {becameActive}.");
+            Assert.True(await tray);
+            Assert.True(becameActive);
+            Assert.True(attempts >= 2);
+            Assert.True(yieldRequests >= 1);
+            Assert.True(await headless.WaitAsync(timeout));
+        }
+        finally
+        {
+            openPipe.TrySetResult();
+            await trayStop.CancelAsync();
+            await headlessStop.CancelAsync();
+            await headless.WaitAsync(timeout);
+            if (tray is not null) await tray.WaitAsync(timeout);
+        }
+    }
+
+    [Fact]
+    public async Task TakeoverWaitsForAConfigureWriteAndTheOtherEngineWork()
+    {
+        var pipe = NewPipe();
+        var mutex = $@"Local\{pipe}";
+        var directory = Directory.CreateTempSubdirectory("evebc-handoff-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "computer.json");
+            using var oldSettings = new SettingsStore(path, watch: false, engineOwned: true);
+            using var newSettings = new SettingsStore(path, watch: false, engineOwned: true);
+            using var stop = new CancellationTokenSource();
+            using var finishWrite = new ManualResetEventSlim();
+            var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishFeature = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pipeDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var engine = new FakeEngine
+            {
+                Configure = _ => oldSettings.Update(c =>
+                {
+                    writing.TrySetResult();
+                    finishWrite.Wait();
+                    c.Radius = 9;
+                })
+            };
+            async Task Serve(CancellationToken ct)
+            {
+                await EngineChannel.ServeAsync(pipe, engine, null, null, ct);
+                pipeDrained.SetResult();
+            }
+            var owner = oldSettings.Ownership.RunAsync(mutex, Timeout.InfiniteTimeSpan, oldSettings.LoadForOwner, ct =>
+            {
+                Assert.True(oldSettings.TryStartEngineWork(_ => finishFeature.Task, NullLogger.Instance));
+                return Serve(ct);
+            }, stop.Token);
+            var limit = TimeSpan.FromSeconds(30);
+            var configure = EngineChannel.CallAsync(pipe, "configure", new JsonObject { ["patch"] = new JsonObject() }, limit, limit, default);
+            try
+            {
+                await writing.Task.WaitAsync(limit);
+                var stopping = stop.CancelAsync();
+                Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
+                    _ => Task.CompletedTask, default));
+
+                finishWrite.Set();
+                await stopping.WaitAsync(limit);
+                await pipeDrained.Task.WaitAsync(limit);
+                Assert.Equal(9, oldSettings.Current.Radius);
+                Assert.False(await new EngineOwnership().RunAsync(mutex, TimeSpan.FromMilliseconds(100), () => { },
+                    _ => Task.CompletedTask, default));
+                finishFeature.SetResult();
+                Assert.True(await owner.WaitAsync(limit));
+                Assert.True(await newSettings.Ownership.RunAsync(mutex, limit, newSettings.LoadForOwner, _ =>
+                {
+                    newSettings.Update(c => c.Killfeed = false);
+                    return Task.CompletedTask;
+                }, default));
+                using var saved = new SettingsStore(path, watch: false);
+                Assert.Equal(9, saved.Current.Radius);
+                Assert.False(saved.Current.Killfeed);
+            }
+            finally
+            {
+                finishWrite.Set();
+                finishFeature.TrySetResult();
+                await stop.CancelAsync();
+                await owner.WaitAsync(limit);
+                try { await configure; }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException) { }
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PassiveEngineCannotWriteItsStaleSettingsSnapshot()
+    {
+        var directory = Directory.CreateTempSubdirectory("evebc-passive-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "computer.json");
+            using var headless = new SettingsStore(path, watch: false, engineOwned: true);
+            using var tray = new SettingsStore(path, watch: false, engineOwned: true);
+            Assert.True(await headless.Ownership.RunAsync($@"Local\{NewPipe()}", Timeout.InfiniteTimeSpan, headless.LoadForOwner, _ =>
+            {
+                headless.Update(c => c.Radius = 10);
+                Assert.NotEqual(10, tray.Current.Radius);
+                bool entered = false;
+                Assert.Throws<EngineInactiveException>(() => tray.Update(c =>
+                {
+                    entered = true;
+                    c.Killfeed = !c.Killfeed;
+                }));
+                Assert.False(entered);
+                using var saved = new SettingsStore(path, watch: false);
+                Assert.Equal(10, saved.Current.Radius);
+                Assert.Equal(headless.Current.Killfeed, saved.Current.Killfeed);
+                return Task.CompletedTask;
+            }, default));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 
     private static async Task<(FakeEngine Engine, RemoteBoardComputer Client, CancellationTokenSource Stop, Task Server)> Start()
     {
@@ -198,11 +485,12 @@ public class EngineChannelTests
             return true;
         }, startWait: TimeSpan.FromSeconds(15));
 
-        var alerts = await client.RecentAsync(2, default);
+        var settings = await client.ConfigureAsync(new JsonObject { ["Radius"] = 8 }, default);
         await client.RecentAsync(1, default);
 
-        Assert.Equal(2, alerts.Count);
+        Assert.Equal(8, settings.Radius);
         Assert.Equal(1, starts);
+        stop.Cancel();
     }
 
     [Fact]

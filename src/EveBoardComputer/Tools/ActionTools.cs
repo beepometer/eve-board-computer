@@ -112,7 +112,8 @@ public static class ActionTools
         });
 
     /// <summary>Tell the board computer the route, so it checks the gates ahead (best effort: the destination is set either way).</summary>
-    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit, bool addWaypoint, bool first, long characterId, CancellationToken ct)
+    private static async Task<object?> WatchRoute(Computer.IBoardComputerView? computer, SdeLite? sde, (long Id, string Category) hit,
+        bool addWaypoint, bool first, long characterId, CancellationToken ct)
     {
         if (computer is null || sde is null) return null;
         long? system = sde.Systems.ContainsKey(hit.Id) ? hit.Id : sde.StationSystem.TryGetValue(hit.Id, out var s) ? s : null;
@@ -121,6 +122,10 @@ public static class ActionTools
         try
         {
             return await computer.RouteAsync(new Computer.RouteRequest(system.Value, addWaypoint, first), ct, characterId);
+        }
+        catch (Computer.EngineOutcomeUncertainException ex)
+        {
+            return new { outcome = "uncertain", note = ex.Message };
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TimeoutException or IOException)
         {

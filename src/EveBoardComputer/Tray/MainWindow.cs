@@ -136,10 +136,24 @@ internal sealed class MainWindow : Form
     }
 
     /// <summary>Change settings from this window without rebuilding it.</summary>
-    private void Set(Action<ComputerConfig> change)
+    private bool Set(Action<ComputerConfig> change)
     {
         _selfChange = true;
-        try { _computer.Configure(change); }
+        try
+        {
+            _computer.Configure(change);
+            return true;
+        }
+        catch (EngineInactiveException ex)
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                ShowPage(_page);
+                Toast(ex.Message);
+            });
+            return false;
+        }
         finally { _selfChange = false; }
     }
 
@@ -421,7 +435,7 @@ internal sealed class MainWindow : Form
                 try
                 {
                     var key = await _computer.Ambient.HuePairAsync(bridge.Text.Trim(), CancellationToken.None);
-                    Set(x => { x.HueBridge = bridge.Text.Trim(); x.HueKey = key; });
+                    if (!Set(x => { x.HueBridge = bridge.Text.Trim(); x.HueKey = key; })) return;
                     hueState.Text = "paired";
                     hueState.ForeColor = Theme.Good;
                 }
@@ -431,7 +445,7 @@ internal sealed class MainWindow : Form
                 }
             }),
             Action("Test", () => { if (c.HueBridge is { } hb && c.HueKey is { } hk) _ = _computer.Ambient.HueFlashAsync(hb, hk, c.HueGroup, CancellationToken.None); }),
-            Action("Unpair", () => { Set(x => { x.HueBridge = null; x.HueKey = null; }); hueState.Text = "not paired"; hueState.ForeColor = Theme.Dim; }),
+            Action("Unpair", () => { if (Set(x => { x.HueBridge = null; x.HueKey = null; })) { hueState.Text = "not paired"; hueState.ForeColor = Theme.Dim; } }),
             hueState));
         page.Controls.Add(P("Press the round link button on the bridge, then Pair within 30 seconds. The lights only flash for urgent alerts."));
         return page;
@@ -463,7 +477,7 @@ internal sealed class MainWindow : Form
         page.Controls.Add(H("Voice commands"));
         page.Controls.Add(Toggle("Listen for a command when I press the hotkey", c.VoiceCommands, v => Set(x => x.VoiceCommands = v)));
         var hotkey = new TextBox { Text = c.VoiceCommandHotkey, Width = 180, Margin = new Padding(0, 0, 8, 4) };
-        page.Controls.Add(Row(Field("Hotkey"), hotkey, Action("Save", () => { Set(x => x.VoiceCommandHotkey = hotkey.Text.Trim()); Toast("Saved."); })));
+        page.Controls.Add(Row(Field("Hotkey"), hotkey, Action("Save", () => { if (Set(x => x.VoiceCommandHotkey = hotkey.Text.Trim())) Toast("Saved."); })));
         page.Controls.Add(P("Say: \"status\", \"repeat\", \"mute\" (ten minutes), \"unmute\", \"session\", \"briefing\", \"danger\", \"what should I do\" or \"time\" — optionally after \"computer\". Recognition is offline (Windows); the hotkey goes to this app, never to EVE."));
 
         page.Controls.Add(H("Which voice"));
@@ -628,7 +642,7 @@ internal sealed class MainWindow : Form
             page.Controls.Add(Row(Theme.Label($"{f.Name}: {(running ? "running" : approved ? "approved (restart to load)" : "not approved")} · SHA-256 {f.Sha256[..12]}…", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
                 approved
                     ? Action("Revoke", () => { Set(x => x.ApprovedModules.Remove(f.Name)); ShowPage("Data"); })
-                    : Action("Approve", () => { Set(x => x.ApprovedModules[f.Name] = f.Sha256); Toast("Approved. Restart the app to load it."); ShowPage("Data"); })));
+                    : Action("Approve", () => { if (Set(x => x.ApprovedModules[f.Name] = f.Sha256)) Toast("Approved. Restart the app to load it."); ShowPage("Data"); })));
         }
         page.Controls.Add(P("Optional modules are not part of releases: built from source and copied to modules\\<Name>\\ in the data folder, then approved here. They run with your rights; grey-area modules are your own risk under CCP's rules.").Also(l => l.Margin = new Padding(0, 0, 0, 10)));
         page.Controls.Add(Toggle("Danger baseline from CCP's monthly economic report (about 70 MB once a month, about 2 MB kept)", _computer.Config.DangerBaseline, v => Set(x => x.DangerBaseline = v)));

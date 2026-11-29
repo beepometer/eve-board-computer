@@ -283,7 +283,7 @@ public sealed class EveSsoService
         lock (_accessTokens)
         {
             if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
-                return new EsiAuth(characterId, cached.Token);
+                return new EsiAuth(characterId, cached.Token, _options.ClientId);
         }
 
         await _refreshLock.WaitAsync(ct);
@@ -292,7 +292,7 @@ public sealed class EveSsoService
             lock (_accessTokens)
             {
                 if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
-                    return new EsiAuth(characterId, cached.Token);
+                    return new EsiAuth(characterId, cached.Token, _options.ClientId);
             }
 
             TokenResponse? tokens = null;
@@ -326,7 +326,7 @@ public sealed class EveSsoService
             }
             Save(tokens);
             lock (_accessTokens)
-                return new EsiAuth(characterId, _accessTokens[characterId].Token);
+                return new EsiAuth(characterId, _accessTokens[characterId].Token, _options.ClientId);
         }
         finally
         {

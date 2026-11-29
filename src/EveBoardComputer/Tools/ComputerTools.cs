@@ -155,7 +155,7 @@ public static class ComputerTools
             return new
             {
                 character = who.Name,
-                pilot = live?.LastLogLine is null ? null : new
+                pilot = live is { LastLogLine: not null } ? new
                 {
                     where = live.Where,
                     system = live.System,
@@ -163,7 +163,7 @@ public static class ComputerTools
                     autopilot = live.Autopilot,
                     in_combat = live.InCombat,
                     last_log_line = live.LastLogLine
-                },
+                } : null,
                 current_session = live?.Session is { } r ? Describe(r) : null,
                 usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId),
                 recent_sessions = past.Select(Describe).ToList(),

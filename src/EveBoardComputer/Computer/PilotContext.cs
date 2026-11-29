@@ -11,6 +11,7 @@ namespace EveBoardComputer.Computer;
 public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, IReadOnlyDictionary<long, int> Near, SdeLite? Sde)
 {
     public static readonly PilotFix Unknown = new(null, 0, false, new Dictionary<long, int>(), null);
+    public int Radius { get; init; } = ComputerConfig.DefaultRadius;
 
     /// <summary>The current system's name (null when unknown).</summary>
     public string? SystemName => Sde?.Systems.GetValueOrDefault(SystemId)?.Name;
@@ -33,6 +34,7 @@ public sealed class PilotTracker : IPilotContext
     public const int WideJumps = 12;
 
     private readonly object _write = new();
+    private readonly object _character = new();
     private volatile PilotFix _now = PilotFix.Unknown;
     // Distances up to 12 jumps from one system, worked out on first use after a jump (replaced whole, never changed)
     private volatile Wide? _wide;
@@ -51,19 +53,62 @@ public sealed class PilotTracker : IPilotContext
         return wide.Jumps.TryGetValue(systemId, out var j) ? j : null;
     }
 
-    public void SetSde(SdeLite sde) => Change(f => f with { Sde = sde });
+    public void SetSde(SdeLite sde) => Change(f => WithWatch(f with { Sde = sde }, f.SystemId, f.Radius));
 
-    public void SetWho(StoredCharacter? who) => Change(f => ReferenceEquals(f.Who, who) ? f : f with { Who = who });
+    internal event Action? CharacterChanged;
+
+    public void SetWho(StoredCharacter? who)
+    {
+        lock (_character)
+        {
+            bool changed;
+            lock (_write)
+            {
+                var fix = _now;
+                if (ReferenceEquals(fix.Who, who)) return;
+                changed = fix.Who?.CharacterId != who?.CharacterId;
+                if (changed && fix.Who is not null)
+                    fix = WithWatch(fix with { Online = false }, 0, fix.Radius);
+                _now = fix with { Who = who };
+            }
+            if (changed) CharacterChanged?.Invoke();
+        }
+    }
+
+    internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action)
+    {
+        lock (_character)
+        {
+            var fix = Now;
+            if (characterId is not null && fix.Who?.CharacterId != characterId)
+                throw new EngineCharacterMismatchException("The engine is following a different pilot. Follow this pilot first.");
+            return action(fix);
+        }
+    }
 
     public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online });
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
     public void MoveTo(long systemId, int radius)
-        => Change(f => f.Sde is { } sde ? f with { SystemId = systemId, Near = Galaxy.Distances(sde, systemId, Math.Clamp(radius, 0, 30), false) } : f with { SystemId = systemId });
+        => MoveTo(systemId, () => radius);
+
+    internal void MoveTo(long systemId, Func<int> latestRadius)
+        => Change(f => WithWatch(f, systemId, latestRadius()));
 
     /// <summary>The alert radius changed: the same system, a new set of near systems.</summary>
-    public void Resize(int radius)
-        => Change(f => f.Sde is { } sde && f.SystemId != 0 ? f with { Near = Galaxy.Distances(sde, f.SystemId, radius, false) } : f);
+    internal void Resize(Func<int> latestRadius)
+        => Change(f =>
+        {
+            var radius = latestRadius();
+            return f.Radius == radius ? f : WithWatch(f, f.SystemId, radius);
+        });
+
+    private static PilotFix WithWatch(PilotFix fix, long systemId, int radius)
+    {
+        radius = Math.Clamp(radius, 0, 30);
+        var near = fix.Sde is { } sde && systemId != 0 ? Galaxy.Distances(sde, systemId, radius, false) : PilotFix.Unknown.Near;
+        return fix with { SystemId = systemId, Radius = radius, Near = near };
+    }
 
     private void Change(Func<PilotFix, PilotFix> change)
     {

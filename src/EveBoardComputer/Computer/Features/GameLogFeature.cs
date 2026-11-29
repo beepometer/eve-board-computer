@@ -66,24 +66,29 @@ public sealed partial class GameLogFeature : IBoardFeature
     public string Name => "gamelog";
 
     /// <summary>The followed pilot's state from the game log, as of the last line (null before any log line). Safe from any thread.</summary>
-    public PilotSession.Snapshot? Session
+    public PilotSession.Snapshot? Session => SessionFor(_pilot.Now.Who?.CharacterId);
+
+    internal PilotSession.Snapshot? SessionFor(long? characterId)
     {
-        get
-        {
-            var who = _pilot.Now.Who;
-            lock (_sessions)
-                return who is { } w && _sessions.TryGetValue(w.CharacterId, out var s) ? s.Latest
-                    : _sessions.Values.Select(x => x.Latest).OrderByDescending(x => x.LastLine).FirstOrDefault();
-        }
+        lock (_sessions)
+            return characterId is { } id
+                ? _sessions.GetValueOrDefault(id)?.Latest
+                : _sessions.Values.Select(x => x.Latest).MaxBy(x => x.LastLine);
     }
 
     /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update; loaded on first combat).</summary>
     private void PrepareNpcs(CancellationToken stop)
     {
         if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
-        lock (_fight) _fight.Npcs = _npcs.Find;
+        lock (_fight) _fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
         // The catalog itself loads in the background on the first combat line (HandleCombat), so start-up does not pay for it
     }
+
+    private bool ScheduleCatalog(Action load) => _settings.TryStartEngineWork(_ =>
+    {
+        load();
+        return Task.CompletedTask;
+    }, _logger);
 
     public async Task RunAsync(CancellationToken stop)
     {
@@ -188,7 +193,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 if (e.Kind == "undocked")
                 {
                     _briefing.Undocked(characterId);
-                    _ = RefreshShipProfileAsync(stop, force: true); // the ship may have been refitted while docked
+                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true), _logger);
                 }
                 break;
             case "arrived" when followed:

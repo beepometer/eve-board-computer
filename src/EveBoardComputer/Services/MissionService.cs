@@ -17,7 +17,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     /// <param name="Analysis">The plan as eve_mission_plan reports it.</param>
     /// <param name="Armed">Whether the engine took the plan.</param>
     /// <param name="Problem">Why it did not (no engine reachable, ...).</param>
-    public sealed record Result(MissionTools.Plan Plan, object Analysis, bool Armed, string? Problem);
+    public sealed record Result(MissionTools.Plan Plan, object Analysis, bool? Armed, string? Problem);
 
     /// <summary>Plan the mission and arm the engine's fight with it (when an engine is reachable).</summary>
     public async Task<Result> ArmAsync(string name, int level, string? faction, string? character, CancellationToken ct)
@@ -30,7 +30,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     }
 
     /// <summary>Forget the armed mission.</summary>
-    public async Task<bool> ClearAsync(CancellationToken ct) => (await TryArmAsync("", null, ct)).Armed;
+    public async Task<bool> ClearAsync(CancellationToken ct) => (await TryArmAsync("", null, ct)).Armed == true;
 
     /// <summary>
     /// The engine's view of a plan: per wave its title, the trigger's names, what spawns, and the expected
@@ -46,7 +46,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
                 .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
         }).ToList();
 
-    internal async Task<(bool Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
+    internal async Task<(bool? Armed, string? Problem)> TryArmAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
     {
         if (services.GetService<IBoardComputerView>() is not { } view)
             return (false, "no board computer in this process");
@@ -54,6 +54,10 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         {
             await view.FightMissionAsync(title, waves, ct, characterId);
             return (true, null);
+        }
+        catch (EngineOutcomeUncertainException ex)
+        {
+            return (null, ex.Message);
         }
         catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or IOException or TimeoutException or ArgumentException)
         {

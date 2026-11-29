@@ -92,6 +92,9 @@ public static class Composition
 
         // Board computer settings and history: read by the engine and by Claude's history tools alike
         var computerOptions = config.GetSection("Computer").Get<ComputerOptions>() ?? new ComputerOptions();
+        computerOptions.DataPath = string.IsNullOrWhiteSpace(computerOptions.DataPath)
+            ? null
+            : Path.GetFullPath(computerOptions.DataPath, builder.Environment.ContentRootPath);
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
 
@@ -138,7 +141,7 @@ public static class Composition
         // The engine's parts: settings, alerts, speech, the pilot's position, then the features in the order they start
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
-            sp.GetRequiredService<ILogger<SettingsStore>>()));
+            sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
         services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));
         services.TryAddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
         services.AddSingleton<IAlertSink, AlertTextLog>();
@@ -227,7 +230,8 @@ public static class Composition
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)
     {
         builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
-            EngineChannel.PipeName, RemoteBoardComputer.StartEngineProcess,
+            EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(
+                sp.GetService<DataPathOptions>() ?? DataPaths.Current, sp.GetRequiredService<ComputerOptions>()),
             sp.GetRequiredService<ILoggerFactory>().CreateLogger<RemoteBoardComputer>()));
         return builder;
     }

@@ -315,24 +315,20 @@ public sealed class NpcCatalogStore : IStaticDataCache
     /// Never blocks (for lookups during a fight): the catalog when it is loaded and current; otherwise null
     /// while it loads in the background (after an update or on first use).
     /// </summary>
-    public NpcCatalog? Ready
+    internal NpcCatalog? Ready(Func<Action, bool> schedule)
     {
-        get
+        if (_cache.Peek() is { } c) return c;
+        if (Interlocked.Exchange(ref _warming, 1) == 0 && !schedule(Load))
+            Volatile.Write(ref _warming, 0);
+        return null;
+
+        void Load()
         {
-            if (_cache.Peek() is { } c) return c;
-            if (Interlocked.Exchange(ref _warming, 1) == 0)
-                _ = Task.Run(() =>
-                {
-                    try { _ = Catalog; }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or NullReferenceException or UnauthorizedAccessException) { }
-                    finally { Volatile.Write(ref _warming, 0); }
-                });
-            return null;
+            try { _ = Catalog; }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or NullReferenceException or UnauthorizedAccessException) { }
+            finally { Volatile.Write(ref _warming, 0); }
         }
     }
-
-    /// <summary>Look up one NPC by name without waiting (see <see cref="Ready"/>).</summary>
-    public NpcInfo? Find(string name) => Ready?.Find(name);
 
     public void Reset() => _cache.Reset();
 }

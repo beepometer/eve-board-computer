@@ -68,14 +68,10 @@ public sealed class AlertTextLog(ComputerOptions options) : IAlertSink
 
     public void Write(Alert alert)
     {
-        try
-        {
-            Directory.CreateDirectory(options.Folder);
-            // Control characters (from chat, names, modules) must not forge extra log lines
-            var line = Regex.Replace($"{alert.Kind}: {alert.Text}{(alert.Url is null ? "" : " " + alert.Url)}", @"\p{Cc}", " ");
-            File.AppendAllText(Path, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{AlertBus.PriorityName(alert.Priority)}] {line}{Environment.NewLine}");
-        }
-        catch (IOException) { /* log is best effort */ }
+        Directory.CreateDirectory(options.Folder);
+        // Control characters (from chat, names, modules) must not forge extra log lines
+        var line = Regex.Replace($"{alert.Kind}: {alert.Text}{(alert.Url is null ? "" : " " + alert.Url)}", @"\p{Cc}", " ");
+        File.AppendAllText(Path, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{AlertBus.PriorityName(alert.Priority)}] {line}{Environment.NewLine}");
     }
 }
 

@@ -43,15 +43,14 @@ public sealed class ModuleHostFeature : IBoardFeature
     /// <summary>The latest measured ship state from a module, if any (null when stale, over 5 s old).</summary>
     public ShipStateReading? ShipState => _shipState is { } s && Now - s.Time < TimeSpan.FromSeconds(5) ? s : null;
 
-    /// <summary>Loads and starts the modules once (they run on their own tasks; this returns at once).</summary>
-    public Task RunAsync(CancellationToken stop)
+    /// <summary>Loads the modules once and waits for them to stop.</summary>
+    public async Task RunAsync(CancellationToken stop)
     {
         if (_settings.Current.OptionalModules && Interlocked.Exchange(ref _started, 1) == 0)
-            StartModules(stop);
-        return Task.CompletedTask;
+            await RunModulesAsync(stop);
     }
 
-    private void StartModules(CancellationToken stop)
+    private async Task RunModulesAsync(CancellationToken stop)
     {
         var result = ModuleLoader.LoadAll(_logger, _settings.Current.ApprovedModules);
         _modules = result.Loaded;
@@ -79,11 +78,15 @@ public sealed class ModuleHostFeature : IBoardFeature
             }, CancellationToken.None)));
         }
         // Once every module of a DLL has stopped, let its load context go
-        foreach (var group in running.GroupBy(r => r.Context))
-            _ = Task.WhenAll(group.Select(g => g.Run)).ContinueWith(_ => group.Key.Unload(), TaskScheduler.Default);
+        var contexts = running.GroupBy(r => r.Context).Select(async group =>
+        {
+            try { await Task.WhenAll(group.Select(g => g.Run)); }
+            finally { group.Key.Unload(); }
+        }).ToArray();
         if (_modules.Count > 0)
             _alerts.Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.",
                 facts: new AlertFacts("module.loaded", Payload: new { modules = _modules.Select(x => x.Module.Name).ToList() }));
+        await Task.WhenAll(contexts);
     }
 
     /// <summary>The pilot as a module sees it.</summary>

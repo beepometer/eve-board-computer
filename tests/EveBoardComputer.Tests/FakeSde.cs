@@ -37,6 +37,12 @@ public sealed class FakeSde : IDisposable
 
     private static IEnumerable<(string, object[])> Data()
     {
+        yield return ("_sde", [new { buildNumber = 1 }]);
+        // The Lite loader opens these tables even when the fixture has no rows for them.
+        foreach (var table in new[] { "cloneGrades", "npcCorporationDivisions", "agentTypes", "typeLists",
+                     "dungeons", "missions", "typeMaterials", "blueprints", "certificates", "masteries", "npcCharacters" })
+            yield return (table, []);
+
         yield return ("mapRegions", [
             new Dictionary<string, object> { ["_key"] = 10000002, ["name"] = En("The Forge"), ["description"] = En("Caldari heartland"), ["constellationIDs"] = new[] { 20000020 } },
             new Dictionary<string, object> { ["_key"] = 10000043, ["name"] = En("Domain"), ["constellationIDs"] = new[] { 20000322 } }]);

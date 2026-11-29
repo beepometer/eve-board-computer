@@ -1,5 +1,6 @@
 using System.Net;
 using EveBoardComputer.Esi;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Esi;
 
@@ -124,6 +125,80 @@ public class EsiClientTests
 
         Assert.Equal(429, ex.StatusCode);
         Assert.Equal(3, handler.Requests.Count); // initial + 2 retries, no infinite loop
+    }
+
+    [Fact]
+    public async Task LongRetryAfterWithoutAGroupBlocksTheRouteUntilTheFullDeadline()
+    {
+        var time = new FakeTimeProvider();
+        var (client, handler) = TestEsiClientFactory.Create(time);
+        var deadline = time.GetUtcNow().AddSeconds(180);
+        handler.Queue429(TimeSpan.FromSeconds(180));
+        handler.QueueJsonResponse(new[] { 42L });
+
+        var first = await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<List<long>>("/characters/1/wallet/"));
+        Assert.Equal(429, first.StatusCode);
+        Assert.Equal(deadline, first.RetryAfter);
+        time.Advance(TimeSpan.FromSeconds(60));
+        var other = await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<List<long>>("/characters/2/wallet/"));
+        Assert.Equal(deadline, other.RetryAfter);
+
+        time.Advance(TimeSpan.FromSeconds(60));
+        var retry = client.GetAsync<List<long>>("/characters/1/wallet/");
+        var concurrent = client.GetAsync<List<long>>("/characters/2/wallet/");
+        handler.QueueJsonResponse(new[] { 42L });
+        time.Advance(TimeSpan.FromSeconds(59));
+        Assert.False(retry.IsCompleted);
+        Assert.False(concurrent.IsCompleted);
+        Assert.Single(handler.Requests);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(new[] { 42L }, await retry.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { 42L }, await concurrent.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task RateGroupBudgetBelongsToOneApplicationAndCharacter()
+    {
+        var time = new FakeTimeProvider();
+        var (client, handler) = TestEsiClientFactory.Create(time);
+        var first = new EsiAuth(1, "token1", "app1");
+        var otherCharacter = new EsiAuth(2, "token2", "app1");
+        var otherApp = new EsiAuth(1, "token3", "app2");
+        handler.QueueWithRateLimit(new[] { 1L }, "wallet", 0, "150/15m")
+            .QueueWithRateLimit(new[] { 2L }, "wallet", 100, "150/15m")
+            .QueueWithRateLimit(new[] { 3L }, "wallet", 100, "150/15m")
+            .QueueWithRateLimit(new[] { 4L }, "wallet", 100, "150/15m");
+
+        await client.GetAsync<List<long>>("/characters/1/wallet/", first);
+        Assert.Equal(new[] { 2L }, await client.GetAsync<List<long>>("/characters/2/wallet/", otherCharacter).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { 3L }, await client.GetAsync<List<long>>("/characters/1/wallet/", otherApp).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var held = client.GetAsync<List<long>>("/characters/1/wallet/", first);
+        Assert.False(held.IsCompleted);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Contains(client.Budgets, b => b.CharacterId == 1 && b.Remaining == 0);
+        time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(new[] { 4L }, await held.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task RateGroupMappingsDistinguishMethodsOnTheSameRoute()
+    {
+        var time = new FakeTimeProvider();
+        var (client, handler) = TestEsiClientFactory.Create(time);
+        handler.QueueWithRateLimit(new[] { 1L }, "read", 0, "150/15m")
+            .QueueWithRateLimit(new[] { 2L }, "write", 100, "150/15m")
+            .QueueJsonResponse(new[] { 3L });
+
+        await client.GetAsync<List<long>>("/test/");
+        Assert.Equal(new[] { 2L }, await client.PostAsync<List<long>>("/test/").WaitAsync(TimeSpan.FromSeconds(5)));
+        var held = client.GetAsync<List<long>>("/test/");
+        Assert.False(held.IsCompleted);
+        Assert.Equal(2, handler.Requests.Count);
+        time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(new[] { 3L }, await held.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

@@ -120,7 +120,8 @@ public sealed class ComputerConfig
     public int ContractJumps { get; set; } = 10;
 
     /// <summary>Jumps around the character that count as "near".</summary>
-    public int Radius { get; set; } = 5;
+    public const int DefaultRadius = 5;
+    public int Radius { get; set; } = DefaultRadius;
     /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>
     public List<string> IntelChannels { get; set; } = ["intel"];
     public bool Killfeed { get; set; } = true;
