@@ -207,15 +207,14 @@ public static class LogTools
                 }).ToList()
             };
 
+            var spread = sells.Count > 0 && buys.Count > 0 ? (1 - buys[0].Price / sells[0].Price) * 100 : double.NaN;
             return Task.FromResult<object?>(new
             {
                 file = info.File,
                 market = info.Channel,
                 exported = info.SessionStarted,
                 type_id = rows.FirstOrDefault()?.TypeId,
-                spread_pct = sells.Count > 0 && buys.Count > 0
-                    ? Math.Round((sells[0].Price - buys[0].Price) / sells[0].Price * 100, 2)
-                    : (double?)null,
+                spread_pct = double.IsFinite(spread) ? Math.Round(spread, 2) : (double?)null,
                 sell = Side(sells),
                 buy = Side(buys)
             });

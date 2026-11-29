@@ -167,6 +167,27 @@ public sealed class LogToolsTests : IDisposable
         Assert.Equal(25.0, root.GetProperty("spread_pct").GetDouble());
     }
 
+    [Fact]
+    public async Task MarketExport_SkipsMalformedRows()
+    {
+        const string csv = """
+            price,volRemaining,typeID,range,minVolume,bid,stationID,solarSystemID,jumps,
+            4,500.0,34,32767,1,False,60003760,30000142,0,
+            3,500.0,34,-1,1,True,60003760,30000142,0,
+            1,500.0,34,-1,1,False,60003760,
+            1,500.0,34,-1,1,Sell,60003760,30000142,0,
+            0,500.0,34,-1,1,False,60003760,30000142,0,
+            NaN,500.0,34,-1,1,False,60003760,30000142,0,
+            Infinity,500.0,34,-1,1,False,60003760,30000142,0,
+            """;
+        File.WriteAllText(Path.Combine(_root, "Marketlogs", "test.txt"), csv);
+
+        using var summary = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, "test.txt"));
+        Assert.Equal(1, summary.RootElement.GetProperty("sell").GetProperty("orders").GetInt32());
+        Assert.Equal(1, summary.RootElement.GetProperty("buy").GetProperty("orders").GetInt32());
+        Assert.Equal(25, summary.RootElement.GetProperty("spread_pct").GetDouble());
+    }
+
     [Theory]
     [InlineData("..\\secret.txt")]
     [InlineData("../secret.txt")]
