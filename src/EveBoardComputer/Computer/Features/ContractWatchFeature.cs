@@ -30,7 +30,7 @@ public sealed class ContractWatchFeature : IBoardFeature
 
     internal sealed record ContractMatch(long ContractId, long? PilotId, string Name, string Location, double Security, int? Jumps,
         double Price, bool Buyout, double? PartsValue, double? DiscountPct, DateTime Expires, DateTime Checked,
-        IReadOnlyList<ContractAppraiser.Line> Included)
+        IReadOnlyList<ContractAppraiser.Line> Included, long SystemId = 0)
     {
         public string PickupRisk => Security <= 0 ? "Null-sec pickup" : Security < 0.5 ? "Low-sec pickup" : "High-sec pickup";
     }
@@ -161,7 +161,7 @@ public sealed class ContractWatchFeature : IBoardFeature
     internal static ContractMatch Describe(ContractFinder.Deal deal, long? characterId, DateTime checkedAt)
         => new(deal.ContractId, characterId, MatchName(deal), deal.Location, Math.Round(deal.Security, 1), deal.Jumps,
             deal.Appraisal.Price, deal.Contract.Type == "auction", FullyPriced(deal) ? deal.Appraisal.Value : null,
-            FullyPriced(deal) ? deal.Appraisal.DiscountPct : null, deal.Contract.DateExpired, checkedAt, deal.Appraisal.Included);
+            FullyPriced(deal) ? deal.Appraisal.DiscountPct : null, deal.Contract.DateExpired, checkedAt, deal.Appraisal.Included, deal.SystemId);
 
     internal static void PublishMatches(AlertBus alerts, Sde.SdeLite sde, string watch,
         IEnumerable<ContractFinder.Deal> deals, HashSet<long> seen, bool firstCheck, long? characterId = null, DateTime? checkedAt = null)

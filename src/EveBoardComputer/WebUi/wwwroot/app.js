@@ -324,8 +324,7 @@ function drawInbox(data) {
       : group.State === "ready" ? muted("No exceptions") : null)));
   orders.id = "inbox-orders";
   const matches = section("Watch matches", data.Matches.map(group => {
-    const items = group.Items.map(m => detailLink(contractLink(group.PilotId, m.ContractId),
-      m.Name, price(m.Price), m.Location));
+    const items = group.Items.map(m => contractMatch(group.PilotId, m));
     return pilotGroup(group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial scan"),
       items.slice(0, 3), items.length > 3 ? details(`matches-${group.PilotId}`, "More matches", items.slice(3)) : null,
       !items.length && group.State === "ready" ? muted("No matches") : null);
@@ -357,22 +356,35 @@ function inboxTarget(event) {
   }
 }
 
-function orderException(pilotId, order) {
+function tradingOpen(path, name, unavailable) {
   const result = h("span", { class: "meta", role: "status" });
-  const action = h("button", { class: "order-open", type: "button", "aria-label": `Open ${order.Item} on PC` },
-    h("strong", {}, order.Item), h("span", { "aria-hidden": "true", class: "order-arrow" }, "↗"));
+  const action = h("button", { class: "order-open", type: "button", "aria-label": `Open ${name} on PC` },
+    h("strong", {}, name), h("span", { "aria-hidden": "true", class: "order-arrow" }, "↗"));
   action.addEventListener("click", async () => {
     action.disabled = true;
     try {
-      await api(`/api/inbox/orders/${pilotId}/${order.OrderId}/open`, {});
+      await api(path, {});
       result.textContent = "Sent to PC";
     } catch (error) {
       if (error instanceof Unauthorized) showPair();
-      else result.textContent = "Order unavailable";
+      else result.textContent = unavailable;
     } finally {
       action.disabled = false;
     }
   });
+  return [action, result];
+}
+
+function contractMatch(pilotId, match) {
+  const [action, result] = tradingOpen(`/api/inbox/contracts/${pilotId}/${match.ContractId}/open`, match.Name, "Contract unavailable");
+  return h("div", { class: "item contract-match" }, action,
+    row(match.Location, price(match.Price)),
+    h("div", { class: "row meta" }, h("a", { href: contractLink(pilotId, match.ContractId) }, "Details"),
+      match.DiscountPct == null ? null : match.DiscountPct < 0 ? `${-match.DiscountPct}% above` : `${match.DiscountPct}% off`, time(match.Expires, true)), result);
+}
+
+function orderException(pilotId, order) {
+  const [action, result] = tradingOpen(`/api/inbox/orders/${pilotId}/${order.OrderId}/open`, order.Item, "Order unavailable");
   const at = order.BookAt ?? order.EvidenceAt;
   const state = order.Coverage === "ready" ? badge(order.Status, "bad")
     : checkBadge(order.Coverage, at, "Partial book");
@@ -522,7 +534,7 @@ async function drawInboxDetail(detail, panel, eventId) {
   $("h1", $("#main")).textContent = detail.title;
   try {
     const data = await api(detail.path + (eventId && detail.contract ? `?eventId=${eventId}` : ""));
-    if (panel.isConnected) panel.replaceChildren(back, ...detail.draw(data));
+    if (panel.isConnected) panel.replaceChildren(back, ...detail.draw(data, eventId));
   } catch (error) {
     if (!panel.isConnected) return;
     if (error instanceof Unauthorized) showPair();
@@ -530,11 +542,14 @@ async function drawInboxDetail(detail, panel, eventId) {
   }
 }
 
-function drawContract(match) {
+function drawContract(match, eventId) {
   const expired = Date.parse(match.Expires) <= Date.now();
   const difference = match.DiscountPct;
   const comparison = difference > 0 ? `${difference}% below` : difference < 0 ?
     `${Math.abs(difference)}% above` : "At estimate";
+  const open = expired || match.PilotId == null ? [] : tradingOpen(
+    `/api/inbox/contracts/${match.PilotId}/${match.ContractId}/open${eventId ? `?eventId=${encodeURIComponent(eventId)}` : ""}`,
+    "Open on PC", "Contract unavailable");
   return [
     h("section", { class: "card detail-card" }, h("h2", {}, match.Name),
       h("p", { class: "meta" }, `#${match.ContractId}`),
@@ -546,7 +561,7 @@ function drawContract(match) {
       match.PartsValue == null ? badge("Valuation incomplete", "warn") :
         row("Jita parts est.", price(match.PartsValue), muted(comparison)),
       h("div", { class: "row meta" }, "Scanned", time(match.Checked, true)),
-      h("div", { class: expired ? "row warn" : "row meta" }, expired ? "Expired" : "Expires", time(match.Expires, true))),
+      h("div", { class: expired ? "row warn" : "row meta" }, expired ? "Expired" : "Expires", time(match.Expires, true)), open.length ? h("div", { class: "contract-open" }, ...open) : null),
     section("Included", match.Included.map(item => row(`${item.Quantity} × ${item.Name}`,
       item.UnitValue == null ? badge("Unpriced", "warn") : null)))
   ];

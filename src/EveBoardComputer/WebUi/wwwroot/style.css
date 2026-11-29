@@ -85,8 +85,13 @@ main {
 .order-open {
   display: block; border: 0; padding: 0; color: var(--text); background: none; text-align: left;
 }
-.order-open::after { content: ""; position: absolute; inset: 0; }
+.order-item .order-open::after { content: ""; position: absolute; inset: 0; }
 .order-arrow { position: absolute; right: 1px; top: 6px; color: var(--mint); }
+.contract-match .order-open, .contract-open .order-open {
+  position: relative; width: 100%; min-height: 28px; padding-inline-end: 24px;
+}
+.contract-match .order-arrow, .contract-open .order-arrow { top: 4px; }
+.contract-match [role="status"]:empty, .contract-open [role="status"]:empty { display: none; }
 .order-item [role="status"]:empty { display: none; }
 
 .pilot { padding-block: 17px; }

@@ -231,6 +231,44 @@ public sealed class WebUiServerTests : IDisposable
         Assert.Single(opened);
     }
 
+    [Fact]
+    public async Task ContractOpen_RequiresAPairedPhoneAndTheMatchingUnexpiredPilot()
+    {
+        using var services = CreateServices();
+        var computer = services.GetRequiredService<BoardComputer>();
+        var now = computer.UtcNow;
+        var eventId = Guid.NewGuid();
+        var match = new ContractWatchFeature.ContractMatch(77, 202, "Confessor", "Jita", 0.9, 2, 80_000_000,
+            false, null, null, now.AddHours(1), now, [], 30000142);
+        computer.Journal.Append(new Alert(now, 1, "market", "Contract match", RuleId: "contract.find", Id: eventId,
+            Payload: JsonSerializer.SerializeToElement(new { match }, AlertJournal.LineJson)) { CharacterId = 202 });
+
+        var expiredId = Guid.NewGuid();
+        var expired = match with { ContractId = 78, Expires = now.AddMinutes(-1) };
+        computer.Journal.Append(new Alert(now, 1, "market", "Expired contract match", RuleId: "contract.find", Id: expiredId,
+            Payload: JsonSerializer.SerializeToElement(new { match = expired }, AlertJournal.LineJson)) { CharacterId = 202 });
+
+        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        var opened = new List<ContractWatchFeature.ContractMatch>();
+        app.MapTradingContracts(computer, request => { opened.Add(request); return true; });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var url = $"/api/inbox/contracts/202/77/open?eventId={eventId}";
+        using var unpaired = await client.PostAsJsonAsync(url, new { }, stop.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone"));
+        using var wrongPilot = await client.PostAsJsonAsync($"/api/inbox/contracts/101/77/open?eventId={eventId}", new { }, stop.Token);
+        using var correct = await client.PostAsJsonAsync(url, new { }, stop.Token);
+        Assert.Equal(HttpStatusCode.NotFound, wrongPilot.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, correct.StatusCode);
+        using var gone = await client.PostAsJsonAsync($"/api/inbox/contracts/202/78/open?eventId={expiredId}", new { }, stop.Token);
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
+        var row = Assert.Single(opened);
+        Assert.Equal((match.PilotId, match.ContractId, match.SystemId), (row.PilotId, row.ContractId, row.SystemId));
+    }
+
     private ServiceProvider CreateServices(EsiClient? esi = null)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings

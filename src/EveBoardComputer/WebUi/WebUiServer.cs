@@ -176,6 +176,7 @@ public sealed class WebUiServer : BackgroundService
 
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
     internal event Action<long, long>? TradingOrderRequested;
+    internal event Action<ContractWatchFeature.ContractMatch>? TradingContractRequested;
 
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app, int port)
@@ -188,6 +189,13 @@ public sealed class WebUiServer : BackgroundService
         {
             if (TradingOrderRequested is not { } request) return false;
             request(pilotId, orderId);
+            return true;
+        });
+
+        app.MapTradingContracts(_computer, match =>
+        {
+            if (TradingContractRequested is not { } request) return false;
+            request(match);
             return true;
         });
 

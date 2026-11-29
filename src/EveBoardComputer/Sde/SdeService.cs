@@ -16,7 +16,7 @@ public sealed class SdeOptions
     public string Folder => string.IsNullOrWhiteSpace(Path) ? DataPaths.Sde : Path;
 }
 
-public sealed record SdeType(string Name, long GroupId, bool Published, double? Volume);
+public sealed record SdeType(string Name, long GroupId, bool Published, double? Volume, double? PackagedVolume = null);
 public sealed record SdeGroup(string Name, long CategoryId);
 public sealed record SdeReq(long SkillId, int Level);
 public sealed record SdeSkill(int Rank, int Primary, int Secondary);
@@ -68,7 +68,7 @@ public sealed class SdeToolsPart
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild. 9: split into core and tools files.</summary>
-    public const int CurrentVersion = 9;
+    public const int CurrentVersion = 10;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -500,7 +500,8 @@ public sealed class SdeService
         foreach (var r in Rows("types.jsonl"))
         {
             double? volume = r.TryGetProperty("volume", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
-            d.Types[Key(r)] = new SdeType(En(r, "name"), L(r, "groupID"), B(r, "published"), volume);
+            var packaged = SdeTables.Double(r, "packagedVolume");
+            d.Types[Key(r)] = new SdeType(En(r, "name"), L(r, "groupID"), B(r, "published"), volume, packaged);
             if (L(r, "portionSize") is > 1 and var portion)
                 d.PortionSizes[Key(r)] = (int)portion;
         }

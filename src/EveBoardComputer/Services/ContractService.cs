@@ -14,6 +14,7 @@ public sealed class PublicContract
     [JsonPropertyName("contract_id")] public long ContractId { get; set; }
     [JsonPropertyName("type")] public string Type { get; set; } = "";
     [JsonPropertyName("price")] public double Price { get; set; }
+    [JsonPropertyName("reward")] public double Reward { get; set; }
     [JsonPropertyName("buyout")] public double? Buyout { get; set; }
     [JsonPropertyName("title")] public string? Title { get; set; }
     [JsonPropertyName("start_location_id")] public long StartLocationId { get; set; }
@@ -25,6 +26,7 @@ public sealed class PublicContract
 
 public sealed class ContractItem
 {
+    [JsonPropertyName("record_id")] public long RecordId { get; set; }
     [JsonPropertyName("type_id")] public long TypeId { get; set; }
     [JsonPropertyName("quantity")] public long Quantity { get; set; }
     [JsonPropertyName("is_included")] public bool IsIncluded { get; set; }
@@ -56,7 +58,8 @@ public sealed class ContractService
         _cacheFile = Path.Combine(folder ?? DataPaths.Root, "contract-items.json.gz");
     }
 
-    public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool Complete);
+    public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool Complete,
+        DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil);
 
     /// <summary>
     /// Item-exchange contracts (and auctions with a buyout) in these regions, with contents for as
@@ -72,9 +75,19 @@ public sealed class ContractService
             Load();
             var listed = new List<PublicContract>();
             var listingsComplete = true;
+            DateTimeOffset? observed = null, expires = null;
+            void Observe(EsiPage<List<PublicContract>> page)
+            {
+                var at = page.ModifiedAt ?? page.ObservedAt;
+                var until = page.FreshUntil ?? page.ExpiresAt ?? page.ObservedAt?.AddMinutes(30);
+                if (observed is null || at < observed) observed = at;
+                if (expires is null || until < expires) expires = until;
+                listingsComplete &= at.HasValue && until > DateTimeOffset.UtcNow;
+            }
             foreach (var region in regionIds.Distinct())
             {
                 var first = await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page=1", ct);
+                Observe(first);
                 listed.AddRange(first.Data ?? []);
                 listingsComplete &= first.Data is not null && first.TotalPages <= 60;
                 for (var p = 2; p <= Math.Min(first.TotalPages, 60); p++)
@@ -86,6 +99,7 @@ public sealed class ContractService
                         listingsComplete = false;
                         break;
                     }
+                    Observe(next);
                     listed.AddRange(next.Data);
                 }
             }
@@ -110,13 +124,24 @@ public sealed class ContractService
                     List<ContractItem> items;
                     try
                     {
-                        items = await _esi.GetAsync<List<ContractItem>>($"/contracts/public/items/{c.ContractId}", ct) ?? [];
+                        var endpoint = $"/contracts/public/items/{c.ContractId}";
+                        var first = await _esi.GetPageAsync<List<ContractItem>>(endpoint, ct);
+                        items = first.Data?.ToList() ?? [];
+                        if (first.TotalPages > 20) return;
+                        for (var page = 2; page <= first.TotalPages; page++)
+                        {
+                            var next = await _esi.GetPageAsync<List<ContractItem>>($"{endpoint}?page={page}", ct);
+                            if (next.Data is null || next.TotalPages != first.TotalPages
+                                || first.ModifiedAt is { } at && next.ModifiedAt is { } other && at != other) return;
+                            items.AddRange(next.Data);
+                        }
+                        if (items.Where(i => i.RecordId > 0).GroupBy(i => i.RecordId).Any(g => g.Count() > 1)) return;
                     }
-                    catch (EsiApiException ex) when (ex.StatusCode is 0 or 420 or 429 || ex.StatusCode >= 500)
+                    catch (Exception ex) when (ex is JsonException || ex is EsiApiException api && api.StatusCode is not (403 or 404))
                     {
                         return; // ESI hiccup: try this contract again on the next scan, don't remember it as empty
                     }
-                    catch (Exception ex) when (ex is EsiApiException or JsonException)
+                    catch (EsiApiException)
                     {
                         items = []; // accepted or expired since the list was cached (ESI answers 204/404/403)
                     }
@@ -134,7 +159,7 @@ public sealed class ContractService
             var result = wanted.Where(c => _items.TryGetValue(c.ContractId, out var x) && x.Items.Count > 0)
                 .Select(c => (c, _items[c.ContractId].Items)).ToList();
             var known = wanted.Count(c => _items.ContainsKey(c.ContractId));
-            return new Scan(result, wanted.Count, known, listingsComplete && known == wanted.Count);
+            return new Scan(result, wanted.Count, known, listingsComplete && known == wanted.Count, observed, expires);
         }
         finally
         {
@@ -190,6 +215,11 @@ public static partial class ContractAppraiser
         double Price, double Value, double ResaleValue, double Profit, double DiscountPct,
         List<Line> Included, List<Line> Asked, List<string> Warnings, bool Unvalued);
 
+    internal static bool IsMutated(SdeLite sde, long typeId) =>
+        sde.Types.GetValueOrDefault(typeId)?.Name.StartsWith("Abyssal ", StringComparison.OrdinalIgnoreCase) == true
+        || sde.Types.TryGetValue(typeId, out var type)
+            && sde.Groups.GetValueOrDefault(type.GroupId)?.Name.Contains("Mutated", StringComparison.OrdinalIgnoreCase) == true;
+
     /// <param name="sell">Cost to buy each type now (hub sell price).</param>
     /// <param name="buy">What each type sells for instantly (hub buy price).</param>
     public static Appraisal Appraise(PublicContract c, List<ContractItem> items, SdeLite sde,
@@ -198,7 +228,6 @@ public static partial class ContractAppraiser
         var price = c.Type == "auction" ? c.Buyout ?? c.Price : c.Price;
         var warnings = new List<string>();
         string Name(long t) => sde.Types.GetValueOrDefault(t)?.Name ?? $"type {t}";
-        string? Group(long t) => sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId)?.Name : null;
 
         double unvaluedShare = 0;
         Line Value(ContractItem i, out double v, out double r)
@@ -206,7 +235,7 @@ public static partial class ContractAppraiser
             v = r = 0;
             if (i.IsBlueprintCopy == true)
                 return new Line(Name(i.TypeId) + " (copy)", i.Quantity, null, $"blueprint copy, {i.Runs} runs: no market price");
-            if (Name(i.TypeId).StartsWith("Abyssal ", StringComparison.Ordinal) || (Group(i.TypeId)?.Contains("Mutated") ?? false))
+            if (IsMutated(sde, i.TypeId))
                 return new Line(Name(i.TypeId), i.Quantity, null, "mutated (abyssal) module: its rolled stats decide the price");
             if (!sell.TryGetValue(i.TypeId, out var unit) || unit <= 0)
                 return new Line(Name(i.TypeId), i.Quantity, null, "no market price");

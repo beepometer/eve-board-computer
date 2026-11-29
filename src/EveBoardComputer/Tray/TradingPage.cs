@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
     private (long Pilot, long Order)? _tradingSelection;
     private bool _locatingTradingOrder;
     private readonly Dictionary<(long Pilot, long Order), decimal> _exitPrices = [];
-    private enum TradingView { Orders, Trades, Closed }
+    private enum TradingView { Orders, Opportunities, Trades, Closed }
     private TradingView _tradingView;
     private int _tradingDays = 7;
     private TradingReview? _tradingDemo;
@@ -88,12 +88,13 @@ internal sealed partial class MainWindow
         page.Controls.Add(strip, 0, 1);
 
         var ordersTab = TabButton("Orders", _tradingView == TradingView.Orders);
-        var performanceTab = TabButton("Performance", _tradingView != TradingView.Orders);
+        var opportunitiesTab = TabButton("Opportunities", _tradingView == TradingView.Opportunities);
+        var performanceTab = TabButton("Performance", _tradingView is TradingView.Trades or TradingView.Closed);
         var listState = Theme.Label("", Theme.Small, Theme.Warn);
         listState.Margin = new Padding(8, 6, 0, 0);
         var checkedAt = Theme.Label("", Theme.Small, Theme.Dim);
         checkedAt.Margin = listState.Margin;
-        var tabs = Row(ordersTab, performanceTab, listState, checkedAt);
+        var tabs = Row(ordersTab, opportunitiesTab, performanceTab, listState, checkedAt);
         var reviewFilter = TabButton("Needs review", !_allOrders);
         var allFilter = TabButton("All orders", _allOrders);
         var orderFilters = Row(reviewFilter, allFilter);
@@ -171,6 +172,12 @@ internal sealed partial class MainWindow
         long lastMinute = -1;
         var firstLoad = true;
 
+        var demoPilot = _computer.IsDemo
+            ? TradingDemoRoster().FirstOrDefault(c => c.CharacterId == (_tradingPilotId ?? TradingPilot()?.CharacterId)) : null;
+        var opportunities = CreateOpportunities(() => _allTraders ? null : target.FirstOrDefault() ?? demoPilot, ct,
+            out var openOpportunityMatch, out var tickOpportunities, out var invalidateOpportunityPilot);
+        opportunities.Visible = false;
+        list.Controls.Add(opportunities);
         BindAction(refresh, Load);
         BindAction(open, OpenMarket);
         BindAction(copy, () =>
@@ -194,10 +201,12 @@ internal sealed partial class MainWindow
             review = _tradingDemo;
             closed = _closedTradingDemo;
             RenderSummary();
+            invalidateOpportunityPilot();
             _ = Load();
         };
         BindAction(ordersTab, () => SetView(TradingView.Orders));
         BindAction(performanceTab, () => SetView(TradingView.Trades));
+        BindAction(opportunitiesTab, () => SetView(TradingView.Opportunities));
         BindAction(tradesFilter, () => SetView(TradingView.Trades));
         BindAction(closedFilter, () => SetView(TradingView.Closed));
         BindAction(sevenDays, () => SetDays(7));
@@ -246,6 +255,7 @@ internal sealed partial class MainWindow
 
         _refreshPage = () =>
         {
+            if (_tradingView == TradingView.Opportunities) tickOpportunities();
             if (firstLoad || !loading && !_computer.IsDemo && (followedId != TradingPilot()?.CharacterId
                 || review?.Summary?.Performance.Until < DateTime.UtcNow.Date))
             {
@@ -253,6 +263,7 @@ internal sealed partial class MainWindow
                 {
                     review = null;
                     closed = null;
+                    invalidateOpportunityPilot();
                     _tradingSelection = null;
                     _locatingTradingOrder = false;
                     RenderSummary();
@@ -344,6 +355,7 @@ internal sealed partial class MainWindow
             RenderView();
             try
             {
+                if (_tradingView == TradingView.Opportunities) await openOpportunityMatch();
                 if (!_computer.IsDemo)
                 {
                     var report = await Task.Run(() => service.ReviewAsync(target, ct, includeSummary: true, focusOrderId: focusOrder, days: _tradingDays), ct);
@@ -422,19 +434,26 @@ internal sealed partial class MainWindow
         void RenderView()
         {
             var orders = _tradingView == TradingView.Orders;
+            var trading = _tradingView == TradingView.Opportunities;
             var trades = _tradingView == TradingView.Trades;
+            var performance = _tradingView is TradingView.Trades or TradingView.Closed;
             Theme.Emphasize(ordersTab, orders);
-            Theme.Emphasize(performanceTab, !orders);
+            Theme.Emphasize(opportunitiesTab, trading);
+            Theme.Emphasize(performanceTab, performance);
             Theme.Emphasize(tradesFilter, trades);
-            Theme.Emphasize(closedFilter, !trades && !orders);
+            Theme.Emphasize(closedFilter, performance && !trades);
             Theme.Emphasize(sevenDays, _tradingDays == 7);
             Theme.Emphasize(thirtyDays, _tradingDays == 30);
             orderFilters.Visible = orders;
-            performanceFilters.Visible = !orders;
+            performanceFilters.Visible = performance;
             sevenDays.Visible = thirtyDays.Visible = trades;
-            ninetyDays.Visible = !orders && !trades;
+            ninetyDays.Visible = performance && !trades;
             tradesGrid.Visible = closedGrid.Visible = false;
             performanceFooter.Visible = trades;
+            opportunities.Visible = trading;
+            refresh.Visible = !trading;
+            footer.Visible = !trading;
+            page.RowStyles[4].Height = trading ? 0 : 44;
             if (orders)
             {
                 RenderOrders();
@@ -442,6 +461,12 @@ internal sealed partial class MainWindow
             }
             grid.Visible = actions.Visible = false;
             listState.Text = checkedAt.Text = "";
+            if (trading)
+            {
+                empty.Visible = false;
+                opportunities.BringToFront();
+                return;
+            }
             RenderPerformance(trades);
         }
 

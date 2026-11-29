@@ -24,6 +24,8 @@ public sealed class TradingFeeService(CharacterDataService me)
         private List<StrategyTools.Standing>? _standings;
         private bool _loadedNpcInputs;
 
+        public decimal SalesTax => SalesTaxRate(Level(skills, Accounting));
+
         public async Task<TradingFees?> AtAsync(long locationId, decimal? structureOwnerRate, CancellationToken ct)
         {
             if (locationId >= SearchService.FirstPlayerItemId)
