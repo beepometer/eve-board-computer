@@ -152,8 +152,7 @@ public static class DuelTools
     {
         var profile = enemy is null ? null : string.Join(",", enemy.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var json = await FitTools.FitStatsTool(dogma, sde, me, fit, skills, enemy: profile, character: character, ct: ct);
-        if (!json.StartsWith('{')) throw new ArgumentException(json);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolRunner.ParseOutput(json);
         return doc.RootElement.GetProperty("fit").GetProperty("stats").Clone();
     }
 

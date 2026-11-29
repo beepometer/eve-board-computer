@@ -26,12 +26,12 @@ public static class PriceTrendTools
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
-            var ids = names.Select(n => (Name: n, Id: sde.TypeByName.TryGetValue(n, out var id) ? id : (long?)null)).ToList();
+            var ids = names.Select(n => (Name: n, Id: sde.TryResolveType(n)?.Id)).ToList();
             var unknown = ids.Where(i => i.Id is null).Select(i => i.Name).ToList();
             var known = ids.Where(i => i.Id is not null).Select(i => i.Id!.Value).ToList();
             if (known.Count == 0) throw new ArgumentException("None of those names is a known item.");
 
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             var stats = new Dictionary<long, JsonElement>();
             foreach (var group in known.GroupBy(id => MarketService.RegionFor(id, h.RegionId)))
             {
@@ -58,7 +58,6 @@ public static class PriceTrendTools
                     bestBuy = Num(doc.RootElement, "maxBuy") is > 0 and var b ? b : null;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or JsonException) { }
-                await Task.Delay(100, ct); // gentle with free services
 
                 stats.TryGetValue(id, out var m);
                 var has = m.ValueKind == JsonValueKind.Object;

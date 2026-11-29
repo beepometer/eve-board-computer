@@ -35,10 +35,9 @@ public class FitEngineTests
         return dogma.TypeAttributes[sde.TypeByName[type]][attr];
     }
 
-    [Fact]
+    [SdeFact]
     public void SkillBonuses_MatchPublishedValues()
     {
-        if (Data.Value is null) return;
         var none = Engine("[Rifter, x]", allFive: false);
         var five = Engine("[Rifter, x]", allFive: true);
 
@@ -50,10 +49,9 @@ public class FitEngineTests
         Assert.Equal(BaseOf("Rifter", 37) * 1.25, five.Get(five.Ship, 37), 3);         // Navigation V
     }
 
-    [Fact]
+    [SdeFact]
     public void StackingPenalty_AppliesToRepeatedDamageMods()
     {
-        if (Data.Value is null) return;
         const string fit = """
             [Rifter, gyros]
             Gyrostabilizer II
@@ -76,10 +74,9 @@ public class FitEngineTests
         Assert.Equal(expected, e.Get(gun, 64), 4);
     }
 
-    [Fact]
+    [SdeFact]
     public void TacticalMode_SharpshooterMultipliesDamageByFourThirds()
     {
-        if (Data.Value is null) return;
         var (sde, dogma) = Data.Value!.Value;
         const string fit = """
             [Confessor, modes]
@@ -103,10 +100,9 @@ public class FitEngineTests
         Assert.Equal(Dps("Defense") / 0.75, Dps("Sharpshooter"), 0);
     }
 
-    [Fact]
+    [SdeFact]
     public void Stats_ProduceSaneNumbersForARealFit()
     {
-        if (Data.Value is null) return;
         const string fit = """
             [Gnosis, test]
             Damage Control II

@@ -67,7 +67,7 @@ public class ComputerTests
     [InlineData("-", null)]
     public void DScanDistance_Parses(string text, double? km)
     {
-        var v = IntelTools.ParseDistance(text);
+        var v = DScanParser.ParseDistance(text);
         if (km is null) Assert.Null(v);
         else Assert.Equal(km.Value, v!.Value, 1);
     }

@@ -41,6 +41,7 @@ if (!computerOnly)
     builder.Services
         .AddMcpServer()
         .WithStdioServerTransport()
+        .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
         .WithToolsFromAssembly()
         .WithPromptsFromAssembly()
         .WithResourcesFromAssembly();
@@ -112,6 +113,11 @@ builder.Services.AddHttpClient(nameof(ZkillClient), http =>
     AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
 });
 builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
+
+// Other community/third-party services (Fuzzwork, wiki, EVE-Scout, ...): own timeout, per-host pacing
+builder.Services.AddHttpClient(ThirdPartyHttp.Name, http => ThirdPartyHttp.Configure(http, esiOptions.UserAgent))
+    .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler)
+    .AddHttpMessageHandler(() => new ThirdPartyPacing());
 
 // Board computer: background intel engine with voice. Only the tray or --computer hosts it (one active
 // per Windows session, named mutex); Claude's MCP process reaches it over the per-user engine channel.

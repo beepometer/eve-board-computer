@@ -87,11 +87,10 @@ public class RealSdeTests
         return d;
     });
 
-    [Fact]
+    [SdeFact]
     public void RealSde_KnownFacts()
     {
-        var sde = Data.Value;
-        if (sde is null) return; // SDE not installed on this machine
+        var sde = Data.Value!;
 
         var planner = new SkillPlanner(sde);
         Assert.Equal("Connections", sde.Types[3359].Name);

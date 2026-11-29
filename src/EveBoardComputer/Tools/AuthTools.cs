@@ -64,7 +64,7 @@ public static class AuthTools
         {
             var c = sso.Characters.FirstOrDefault(x => x.Name.Equals(character.Trim(), StringComparison.OrdinalIgnoreCase)
                                                        || x.CharacterId.ToString() == character.Trim())
-                    ?? throw new ArgumentException($"'{character}' is not logged in.");
+                    ?? throw new NotLoggedInException($"'{character}' is not logged in.");
             sso.Logout(c.CharacterId);
             return Task.FromResult<object?>(new { logged_out = c.Name });
         });

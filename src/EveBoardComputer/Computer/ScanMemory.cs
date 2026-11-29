@@ -10,10 +10,10 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public sealed class ScanMemory
 {
-    public const double KmPerAu = 149_597_870.7;
+    public const double KmPerAu = DScanParser.KmPerAu;
 
     private (HashSet<string> Names, long System, DateTime Time)? _local;
-    private (List<(string Name, string Type, double? Km)> Entries, DateTime Time)? _scan;
+    private (List<DScanParser.Entry> Entries, DateTime Time)? _scan;
 
     public sealed record LocalDiff(List<string> Arrived, List<string> Left, TimeSpan Since);
 
@@ -35,14 +35,7 @@ public sealed class ScanMemory
     /// <summary>Remember a d-scan paste; what is new and what is closing compared with the previous one (within 3 minutes).</summary>
     public ScanDiff Scan(string text, DateTime now)
     {
-        var entries = new List<(string Name, string Type, double? Km)>();
-        foreach (var line in text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var cols = line.Split('\t');
-            var off = cols.Length >= 4 && long.TryParse(cols[0], out _) ? 1 : 0;
-            if (cols.Length < off + 2) continue;
-            entries.Add((cols[off].Trim(), cols[off + 1].Trim(), cols.Length > off + 2 ? IntelTools.ParseDistance(cols[off + 2]) : null));
-        }
+        var entries = DScanParser.Parse(text);
         var probes = entries.Any(e => e.Type.Contains("Combat Scanner Probe", StringComparison.OrdinalIgnoreCase));
         var diff = new ScanDiff([], [], probes, TimeSpan.Zero);
         if (_scan is { } prev && now - prev.Time < TimeSpan.FromMinutes(3))

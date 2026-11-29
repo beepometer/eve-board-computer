@@ -63,13 +63,13 @@ public static class ContractTools
                     jumps = d.Jumps,
                     security = Math.Round(d.Security, 1),
                     title = string.IsNullOrWhiteSpace(d.Contract.Title) ? null : d.Contract.Title,
-                    price = ContractAppraiser.Isk(d.Appraisal.Price),
-                    parts_value = d.Appraisal.Unvalued ? "unknown" : ContractAppraiser.Isk(d.Appraisal.Value),
+                    price = Format.Isk(d.Appraisal.Price),
+                    parts_value = d.Appraisal.Unvalued ? "unknown" : Format.Isk(d.Appraisal.Value),
                     discount_pct = d.Appraisal.Unvalued ? (double?)null : d.Appraisal.DiscountPct,
                     verdict = d.Appraisal.Unvalued ? "cannot value (mostly blueprint copies or mutated modules)"
                         : d.Appraisal.DiscountPct >= 0 ? $"{d.Appraisal.DiscountPct:0}% under the parts" : $"{-d.Appraisal.DiscountPct:0}% over the parts: buying the parts is cheaper",
-                    saving = d.Appraisal.Unvalued ? null : ContractAppraiser.Isk(d.Appraisal.Profit),
-                    instant_resale = d.Appraisal.ResaleValue > d.Appraisal.Price ? $"{ContractAppraiser.Isk(d.Appraisal.ResaleValue)} into buy orders (profit before tax {ContractAppraiser.Isk(d.Appraisal.ResaleValue - d.Appraisal.Price)})" : null,
+                    saving = d.Appraisal.Unvalued ? null : Format.Isk(d.Appraisal.Profit),
+                    instant_resale = d.Appraisal.ResaleValue > d.Appraisal.Price ? $"{Format.Isk(d.Appraisal.ResaleValue)} into buy orders (profit before tax {Format.Isk(d.Appraisal.ResaleValue - d.Appraisal.Price)})" : null,
                     contains = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).Take(8)
                         .Select(l => $"{(l.Quantity > 1 ? l.Quantity + "× " : "")}{l.Name}{(l.Note is null ? "" : $" ({l.Note})")}").ToList(),
                     more_lines = Math.Max(0, d.Appraisal.Included.Count - 8),
@@ -97,7 +97,7 @@ public static class ContractTools
             who = me.ResolveCharacter(character);
             origin = (await me.GetAsync<CharLocation>(who, "location", ct))?.SolarSystemId ?? 0;
         }
-        catch (ArgumentException) { /* hubs only */ }
+        catch (NotLoggedInException) { /* hubs only */ }
 
         var near = origin != 0 && o.Jumps > 0 ? Galaxy.Distances(sde, origin, o.Jumps, false) : origin != 0 ? new() { [origin] = 0 } : new Dictionary<long, int>();
         var hubKeys = o.Hubs.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) ? [] :
@@ -120,7 +120,7 @@ public static class ContractTools
         var scan = await contracts.ScanAsync(regions, Keep, o.Budget, ct, Priority);
 
         var wantedTypes = (o.Want ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(n => sde.TypeByName.TryGetValue(n, out var id) ? id : throw new ArgumentException($"Unknown item '{n}'.")).ToHashSet();
+            .Select(n => sde.ResolveType(n).Id).ToHashSet();
         var candidates = wantedTypes.Count > 0
             ? scan.Contracts.Where(x => x.Items.Any(i => i.IsIncluded && i.IsBlueprintCopy != true && wantedTypes.Contains(i.TypeId))).ToList()
             : scan.Contracts;
@@ -180,30 +180,13 @@ public static class ContractTools
         return result;
     }
 
-    /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk.</summary>
+    /// <summary>Hub sell (5th percentile) and buy (95th percentile) prices from Fuzzwork, in bulk; types without a price are left out.</summary>
     internal static async Task<(Dictionary<long, double> Sell, Dictionary<long, double> Buy)> PricesAsync(
         IHttpClientFactory httpFactory, long station, List<long> types, CancellationToken ct)
     {
-        var sell = new Dictionary<long, double>();
-        var buy = new Dictionary<long, double>();
-        using var http = httpFactory.CreateClient(nameof(ZkillClient));
-        foreach (var chunk in types.Chunk(200))
-        {
-            var url = $"https://market.fuzzwork.co.uk/aggregates/?station={station}&types={string.Join(',', chunk)}";
-            using var doc = JsonDocument.Parse(await http.GetStringAsync(url, ct));
-            foreach (var p in doc.RootElement.EnumerateObject())
-            {
-                var id = long.Parse(p.Name);
-                if (P(p.Value, "sell") is > 0 and var s) sell[id] = s;
-                if (P(p.Value, "buy") is > 0 and var b) buy[id] = b;
-            }
-            await Task.Delay(150, ct); // a free community service
-        }
-        return (sell, buy);
-
-        static double P(JsonElement e, string side)
-            => e.TryGetProperty(side, out var x) && x.TryGetProperty("percentile", out var v)
-                ? v.ValueKind == JsonValueKind.Number ? v.GetDouble() : double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0
-                : 0;
+        using var http = ThirdPartyHttp.Create(httpFactory);
+        var quotes = await FuzzworkClient.AggregatesAsync(http, station, types, ct);
+        return (quotes.Where(q => q.Value.SellPrice > 0).ToDictionary(q => q.Key, q => q.Value.SellPrice),
+                quotes.Where(q => q.Value.BuyPrice > 0).ToDictionary(q => q.Key, q => q.Value.BuyPrice));
     }
 }

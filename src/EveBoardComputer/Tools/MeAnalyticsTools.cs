@@ -24,7 +24,7 @@ public static class MeAnalyticsTools
             var who = me.ResolveCharacter(character);
             var sde = await sdeService.GetAsync(ct);
             var bps = await me.GetAllPagesAsync<OwnedBp>(who, "blueprints", 10, ct);
-            var prices = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AveragePrice ?? p.AdjustedPrice ?? 0);
+            var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             // Blueprint → product (the SDE indexes product → blueprint)
             var productOf = sde.ManufacturedBy.ToDictionary(kv => kv.Value.BlueprintId, kv => (Product: kv.Key, kv.Value.ProductQuantity));
             var locations = await me.GetLocationNamesAsync(who, bps.Select(b => b.LocationId).Distinct(), ct);
@@ -35,7 +35,7 @@ public static class MeAnalyticsTools
                 var runValue = product.Product != 0 ? prices.GetValueOrDefault(product.Product) * product.ProductQuantity : 0;
                 return new
                 {
-                    blueprint = sde.Types.GetValueOrDefault(b.TypeId)?.Name ?? b.TypeId.ToString(),
+                    blueprint = sde.TypeName(b.TypeId),
                     kind = b.Quantity == -2 ? "copy" : "original",
                     me = b.MaterialEfficiency,
                     te = b.TimeEfficiency,
@@ -74,7 +74,7 @@ public static class MeAnalyticsTools
             static double Filled(HistOrder o) => o.VolumeTotal == 0 ? 0 : (double)(o.VolumeTotal - o.VolumeRemain) / o.VolumeTotal;
             var byItem = orders.GroupBy(o => (o.TypeId, o.IsBuyOrder)).Select(g => new
             {
-                item = sde.Types.GetValueOrDefault(g.Key.TypeId)?.Name ?? g.Key.TypeId.ToString(),
+                item = sde.TypeName(g.Key.TypeId),
                 side = g.Key.IsBuyOrder ? "buy" : "sell",
                 orders = g.Count(),
                 fill_rate_pct = Math.Round(100.0 * g.Sum(o => o.VolumeTotal - o.VolumeRemain) / Math.Max(1, g.Sum(o => o.VolumeTotal)), 1),

@@ -17,19 +17,19 @@ public sealed class UniverseSdeIntegrationTests
         return new UniverseService(client, new SdeTables(sde), sde);
     }
 
-    [Fact]
+    [SdeFact]
     public async Task JitaTradeHub_HasItsInGameName()
     {
-        if (Create() is not { } svc) return;
+        var svc = Create() ?? throw TestData.NoData();
 
         Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", (await svc.GetStationAsync(60003760))!.Name);
         Assert.Equal("Amarr VIII (Oris) - Emperor Family Academy", (await svc.GetStationAsync(60008494))!.Name);
     }
 
-    [Fact]
+    [SdeFact]
     public async Task LargeTables_AnswerQuickly()
     {
-        if (Create() is not { } svc) return;
+        var svc = Create() ?? throw TestData.NoData();
 
         var sw = Stopwatch.StartNew();
         var confessor = await svc.GetTypeAsync(34317);

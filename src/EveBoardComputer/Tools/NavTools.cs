@@ -179,7 +179,7 @@ public static class NavTools
                 hour_utc = hour,
                 systems = names.Select(n =>
                 {
-                    if (!sde.SystemByName.TryGetValue(n, out var id))
+                    if (sde.TryResolveSystem(n) is not { } id)
                         return (object)new { system = n, error = "unknown system" };
                     var sys = sde.Systems[id];
                     var kills = live.TryGetValue(id, out var k) ? k.ShipKills : 0;
@@ -216,7 +216,7 @@ public static class NavTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            long Sys(string n) => sde.SystemByName.TryGetValue(n.Trim(), out var id) ? id : throw new ArgumentException($"Unknown system '{n}'.");
+            long Sys(string n) => sde.ResolveSystem(n);
             long origin;
             if (start is not null) origin = Sys(start);
             else origin = (await me.GetAsync<CharLocation>(me.ResolveCharacter(character), "location", ct))?.SolarSystemId
@@ -345,7 +345,7 @@ public static class NavTools
             var sde = await sdeService.GetAsync(ct);
             long centre;
             if (near is not null)
-                centre = sde.SystemByName.TryGetValue(near.Trim(), out var id) ? id : throw new ArgumentException($"Unknown system '{near}'.");
+                centre = sde.ResolveSystem(near);
             else
                 centre = (await me.GetAsync<CharLocation>(me.ResolveCharacter(character), "location", ct))?.SolarSystemId
                          ?? throw new ArgumentException("Give a centre system.");

@@ -21,7 +21,7 @@ public static class EconomyTools
     private static async Task<SkillLevels?> SkillsOrNull(CharacterDataService me, string? character, CancellationToken ct)
     {
         try { return (await StrategyTools.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels; }
-        catch (ArgumentException) { return null; }
+        catch (NotLoggedInException) { return null; }
     }
 
     // ---- reprocess ----
@@ -67,7 +67,7 @@ public static class EconomyTools
                     better = mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
                     leftover = m.Qty % portion > 0 ? m.Qty % portion : (long?)null,
-                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{x.Qty:N0}").ToList()
+                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Qty)}").ToList()
                 };
             }).ToList();
             return new
@@ -96,7 +96,7 @@ public static class EconomyTools
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var ids = names.Select(n => sde.TypeByName.TryGetValue(n, out var id) ? id : 0).Where(i => i > 0).ToList();
+            var ids = names.Select(n => sde.TryResolveType(n)?.Id ?? 0).Where(i => i > 0).ToList();
             var skills = await SkillsOrNull(me, character, ct);
             var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(Reprocessing) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
             var quotes = await MarketAdvisorTools.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
@@ -131,9 +131,9 @@ public static class EconomyTools
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
             var planner = new SkillPlanner(sde);
-            var product = planner.FindType(item) ?? throw new ArgumentException($"Unknown item '{item}'.");
+            var product = sde.ResolveType(item, fuzzy: true);
             var bp = sde.ManufacturedBy.GetValueOrDefault(product.Id) ?? throw new ArgumentException($"{product.Name} is not manufactured from a blueprint.");
-            var systemId = sde.SystemByName.TryGetValue(system.Trim(), out var sid) ? sid : throw new ArgumentException($"Unknown system '{system}'.");
+            var systemId = sde.ResolveSystem(system);
             runs = Math.Clamp(runs, 1, 10000);
 
             // The character's own blueprint, if any
@@ -148,13 +148,13 @@ public static class EconomyTools
                 ownMe = best?.MaterialEfficiency;
                 ownTe = best?.TimeEfficiency;
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
             var meLevel = Math.Clamp(me_level ?? ownMe ?? 0, 0, 10);
             var teLevel = Math.Clamp(te_level ?? ownTe ?? 0, 0, 20);
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
             var quotes = await MarketAdvisorTools.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
-            var adjusted = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AdjustedPrice ?? 0);
+            var adjusted = await market.ReferencePricesAsync(PriceBasis.Adjusted, ct);
             var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
                 .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
 
@@ -168,7 +168,7 @@ public static class EconomyTools
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
 
-            var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {StrategyTools.Roman(x.Need)}").ToList();
+            var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
             return new
             {
                 product = product.Name,
@@ -188,7 +188,7 @@ public static class EconomyTools
                 profit_sell_order = Math.Round(sellOrder - total),
                 profit_instant = Math.Round(instant - total),
                 margin_pct = total > 0 ? Math.Round((sellOrder - total) / total * 100, 1) : (double?)null,
-                build_time = StrategyTools.Duration(seconds / 60),
+                build_time = Format.Duration(seconds / 60),
                 isk_per_hour_sell_order = seconds > 0 ? Math.Round((sellOrder - total) / (seconds / 3600)) : (double?)null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
                 materials = mats.Select(m => new
@@ -306,7 +306,7 @@ public static class EconomyTools
                 var avgSell = Avg(sells);
                 return new
                 {
-                    item = sde.Types.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(),
+                    item = sde.TypeName(g.Key),
                     bought = buys.Sum(t => t.Quantity),
                     sold = sells.Sum(t => t.Quantity),
                     avg_buy = buys.Count > 0 ? Math.Round(avgBuy, 2) : (double?)null,
@@ -351,7 +351,7 @@ public static class EconomyTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            long Sys(string n) => sde.SystemByName.TryGetValue(n.Trim(), out var id) ? id : throw new ArgumentException($"Unknown system '{n}'.");
+            long Sys(string n) => sde.ResolveSystem(n);
             long from;
             if (origin is not null) from = Sys(origin);
             else
@@ -361,7 +361,7 @@ public static class EconomyTools
             }
             var to = Sys(destination);
 
-            using var http = httpFactory.CreateClient(nameof(ZkillClient));
+            using var http = ThirdPartyHttp.Create(httpFactory);
             var sigs = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(
                 await http.GetStreamAsync("https://api.eve-scout.com/v2/public/signatures", ct), cancellationToken: ct) ?? [];
 

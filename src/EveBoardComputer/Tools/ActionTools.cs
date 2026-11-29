@@ -25,7 +25,7 @@ public static class ActionTools
         string path, object? body, string scope, CancellationToken ct)
     {
         if (!who.Scopes.Contains(scope))
-            throw new ArgumentException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
+            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
@@ -74,7 +74,7 @@ public static class ActionTools
             foreach (var n in list.Where(n => !result.ContainsKey(n)))
             {
                 if (sde.SystemByName.TryGetValue(n, out var sid)) result[n] = (sid, "solar_system");
-                else if (new SkillPlanner(sde).FindType(n) is { } t) result[n] = (t.Id, "inventory_type");
+                else if (sde.TryResolveType(n, fuzzy: true) is { } t) result[n] = (t.Id, "inventory_type");
             }
         return result;
     }
@@ -132,7 +132,7 @@ public static class ActionTools
                     : hits.Values.FirstOrDefault(v => v.Category is "character" or "corporation" or "alliance" or "id");
                 if (hit.Id == 0 && w == "info" && hits.Count > 0)
                     throw new ArgumentException($"'{target}' is a {hits.Values.First().Category}: the game's API only opens info windows for characters, corporations and alliances.");
-                if (hit.Id == 0 && w == "market" && sde is not null && new SkillPlanner(sde).FindType(target) is { } t)
+                if (hit.Id == 0 && w == "market" && sde is not null && sde.TryResolveType(target, fuzzy: true) is { } t)
                     hit = (t.Id, "inventory_type");
                 id = hit.Id != 0 ? hit.Id : throw new ArgumentException($"Unknown '{target}'.", nameof(target));
             }
@@ -171,7 +171,7 @@ public static class ActionTools
                 items = items.Select(i => new { type_id = i.TypeId, flag = i.Flag, quantity = i.Quantity }).ToList()
             };
             if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
-                throw new ArgumentException("Login lacks esi-fittings.write_fittings.v1. Run eve_auth_login again.");
+                throw new NotLoggedInException("Login lacks esi-fittings.write_fittings.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             var response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
             return new { saved = body.name, ship = sde.Types.GetValueOrDefault(shipId)?.Name, items = items.Count, response = response.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(response) : (object?)null };
@@ -182,15 +182,14 @@ public static class ActionTools
     /// <summary>EFT → ESI fitting items with slot flags, by EFT section order.</summary>
     internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde)
     {
-        var planner = new SkillPlanner(sde);
-        long? Find(string n) => sde.TypeByName.TryGetValue(n.Trim(), out var id) ? id : planner.FindType(n.Trim())?.Id;
+        long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
         bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
 
         var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
         var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
                      ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
         var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
-        var shipId = Find(parts[0]) ?? throw new ArgumentException($"Unknown ship '{parts[0]}'.");
+        var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
         string[] sectionFlags = ["LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot"];
 
         var items = new List<FitSlot>();
@@ -261,7 +260,7 @@ public static class ActionTools
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
             if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
-                throw new ArgumentException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
+                throw new NotLoggedInException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
             return new { sent = true, mail_id = mailId, to = names };

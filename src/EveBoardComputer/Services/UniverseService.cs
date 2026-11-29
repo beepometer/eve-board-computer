@@ -334,15 +334,7 @@ public sealed class UniverseService
         return $"{where} - " + string.Join(" ", new[] { corp, op }.Where(x => !string.IsNullOrEmpty(x)));
     }
 
-    internal static string Roman(long n)
-    {
-        if (n <= 0) return "";
-        var map = new (int Value, string Numeral)[] { (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I") };
-        var sb = new System.Text.StringBuilder();
-        foreach (var (value, numeral) in map)
-            while (n >= value) { sb.Append(numeral); n -= value; }
-        return sb.ToString();
-    }
+    internal static string Roman(long n) => n <= 0 ? "" : Tools.Format.Roman(n);
 
     private static Position? Pos(JsonElement e)
         => e.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.Object

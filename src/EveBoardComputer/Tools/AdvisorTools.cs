@@ -64,7 +64,7 @@ public static class AdvisorTools
             if (queue.Count == 0) attention.Add("Skill queue is empty: you are not training.");
             else if (paused) attention.Add(alpha ? "Skill queue is stalled: Alpha clone (Omega needed)." : "Skill queue is paused.");
             else if (queueEnd < DateTime.UtcNow.AddHours(24)) attention.Add($"Skill queue runs out {queueEnd:yyyy-MM-dd HH:mm} UTC: add skills.");
-            if (skills?.UnallocatedSp > 0) attention.Add($"{skills.UnallocatedSp:N0} unallocated SP waiting to be applied.");
+            if (skills?.UnallocatedSp > 0) attention.Add($"{Format.Number(skills.UnallocatedSp ?? 0)} unallocated SP waiting to be applied.");
 
             // Industry
             var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow).ToList();
@@ -120,7 +120,7 @@ public static class AdvisorTools
                 },
                 training = new
                 {
-                    now = training is null ? null : $"{Name(training.SkillId)} {StrategyTools.Roman(training.FinishedLevel)}",
+                    now = training is null ? null : $"{Name(training.SkillId)} {Format.Roman(training.FinishedLevel)}",
                     finishes = training?.FinishDate,
                     queue_length = queue.Count,
                     queue_ends = queueEnd,
@@ -180,7 +180,7 @@ public static class AdvisorTools
                 foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var (text, level) = StrategyTools.SplitLevel(raw);
-                    if (planner.FindType(text) is not { } hit)
+                    if (sde.TryResolveType(text, fuzzy: true) is not { } hit)
                         continue;
                     foreach (var (s, l) in planner.RequiredSkills(hit.Id, sde.Skills.ContainsKey(hit.Id) ? level ?? 5 : null))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
@@ -232,10 +232,10 @@ public static class AdvisorTools
                 plan = source,
                 sp = work.Sum(w => w.Sp),
                 current_attributes = Show(baseAttrs),
-                current_time = StrategyTools.Duration(now),
+                current_time = Format.Duration(now),
                 best_remap = best is null ? null : Show(best),
-                best_time = StrategyTools.Duration(bestTime),
-                saves = StrategyTools.Duration(now - bestTime),
+                best_time = Format.Duration(bestTime),
+                saves = Format.Duration(now - bestTime),
                 saves_pct = now > 0 ? Math.Round((now - bestTime) / now * 100, 1) : 0,
                 implant_bonus = bonus.Any(x => x != 0) ? names.Select((n, idx) => (n, v: bonus[idx])).Where(x => x.v != 0).ToDictionary(x => x.n, x => x.v) : null,
                 remaps = new
@@ -261,7 +261,7 @@ public static class AdvisorTools
         {
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
-            var hit = planner.FindType(ship) ?? throw new ArgumentException($"Unknown ship '{ship}'.", nameof(ship));
+            var hit = sde.ResolveType(ship, fuzzy: true, kind: "ship");
             if (!sde.Masteries.TryGetValue(hit.Id, out var masteryLevels))
                 throw new ArgumentException($"{hit.Name} has no mastery data.");
             var who = me.ResolveCharacter(character);
@@ -292,20 +292,20 @@ public static class AdvisorTools
                 var steps = planner.Plan(needed, levels, attrs);
                 rows.Add(new
                 {
-                    mastery = StrategyTools.Roman(level + 1),
+                    mastery = Format.Roman(level + 1),
                     trained = missingTrained == 0,
                     usable_now = missingActive == 0,
-                    to_train = steps.Count == 0 ? null : StrategyTools.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    to_train = steps.Count == 0 ? null : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
                     certificates = masteryLevels[level].Select(c => sde.Certificates.GetValueOrDefault(c)?.Name).OfType<string>().ToList(),
                     next_steps = steps.Count == 0 || level > reached ? null
-                        : steps.Take(12).Select(s => $"{s.Skill} {StrategyTools.Roman(s.Level)} ({StrategyTools.Duration(s.OmegaMinutes)})").ToList()
+                        : steps.Take(12).Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList()
                 });
             }
             return new
             {
                 character = who.Name,
                 ship = hit.Name,
-                mastery_reached = reached == 0 ? "none" : StrategyTools.Roman(reached),
+                mastery_reached = reached == 0 ? "none" : Format.Roman(reached),
                 levels = rows,
                 note = "'trained' counts trained levels (what Omega gives you); 'usable_now' uses active levels (Alpha caps apply)."
             };
@@ -416,9 +416,9 @@ public static class AdvisorTools
                         quantity = mission.CourierQuantity,
                         volume_m3 = cargo.Volume is { } v ? Math.Round(v * (mission.CourierQuantity ?? 1), 1) : (double?)null
                     },
-                    reward = mission.RewardTypeId is { } rt ? $"{sde.Types.GetValueOrDefault(rt)?.Name ?? rt.ToString()} x{mission.RewardQuantity}" : null,
+                    reward = mission.RewardTypeId is { } rt ? $"{sde.TypeName(rt)} x{mission.RewardQuantity}" : null,
                     time_bonus = mission.BonusTypeId is { } bt
-                        ? $"{sde.Types.GetValueOrDefault(bt)?.Name ?? bt.ToString()} x{mission.BonusQuantity:N0} within {mission.BonusSeconds / 60} min" : null
+                        ? $"{sde.TypeName(bt)} x{(mission.BonusQuantity is { } bq ? Format.Number(bq) : "")} within {mission.BonusSeconds / 60} min" : null
                 };
             }).ToList();
 
@@ -471,7 +471,7 @@ public static class AdvisorTools
             {
                 k.Victim?.CharacterId, k.Victim?.CorporationId, k.Attackers?.FirstOrDefault(a => a.FinalBlow)?.CharacterId
             }).OfType<long>(), ct);
-            string T(long? id) => id is { } v ? sde.Types.GetValueOrDefault(v)?.Name ?? v.ToString() : "?";
+            string T(long? id) => id is { } v ? sde.TypeName(v) : "?";
 
             var rows = mails.Select(k =>
             {

@@ -39,7 +39,6 @@ public static partial class MarketAdvisorTools
     /// </summary>
     internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde)
     {
-        var planner = new SkillPlanner(sde);
         var lines = new List<Line>();
         var unknown = new List<string>();
         string? ship = null;
@@ -52,7 +51,7 @@ public static partial class MarketAdvisorTools
 
         void Add(string name, long qty, bool charge)
         {
-            var hit = sde.TypeByName.TryGetValue(name, out var id) ? (id, sde.Types[id].Name) : planner.FindType(name);
+            var hit = sde.TryResolveType(name, fuzzy: true);
             if (hit is null) { unknown.Add(name); return; }
             lines.Add(new Line(hit.Value.Item1, hit.Value.Item2, Math.Max(1, qty), charge));
         }
@@ -269,14 +268,14 @@ public static partial class MarketAdvisorTools
                     blocked_items = blocked.Select(b => new
                     {
                         item = b.Name,
-                        needs = b.Missing.Select(x => $"{x.Skill} {StrategyTools.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
+                        needs = b.Missing.Select(x => $"{x.Skill} {Format.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
                     }).ToList(),
-                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : StrategyTools.Duration(steps.Sum(s => s.OmegaMinutes)),
-                    training_steps = steps.Select(s => $"{s.Skill} {StrategyTools.Roman(s.Level)} ({StrategyTools.Duration(s.OmegaMinutes)})").ToList(),
+                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    training_steps = steps.Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList(),
                     capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
                 };
             }
-            catch (ArgumentException)
+            catch (NotLoggedInException)
             {
                 skills = "log in a character (eve_auth_login) for the skill check";
             }
@@ -319,7 +318,7 @@ public static partial class MarketAdvisorTools
                 return new { corporation = sde.CorpNames.GetValueOrDefault(corpId), offers = 0, note = "This corporation has no LP store." };
 
             // First pass on CCP average prices to pick candidates, then live hub prices for those
-            var avg = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AveragePrice ?? p.AdjustedPrice ?? 0);
+            var avg = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             double Est(Models.LoyaltyStoreOffer o) => o.LpCost <= 0 ? 0
                 : (avg.GetValueOrDefault(o.TypeId) * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => avg.GetValueOrDefault(r.TypeId) * r.Quantity)) / o.LpCost;
             long? balance = null;
@@ -329,7 +328,7 @@ public static partial class MarketAdvisorTools
                 var lp = await me.GetAsync<List<LpBalance>>(who, "loyalty/points", ct) ?? [];
                 balance = lp.FirstOrDefault(l => l.CorporationId == corpId)?.LoyaltyPoints ?? 0;
             }
-            catch (ArgumentException) { /* not logged in */ }
+            catch (NotLoggedInException) { /* not logged in */ }
 
             var ranked = offers.Where(o => o.LpCost > 0).OrderByDescending(Est).ToList();
             var candidates = ranked.Take(Math.Clamp(top, 1, 40) + 10)
@@ -358,12 +357,12 @@ public static partial class MarketAdvisorTools
                 var daily = volumes.GetValueOrDefault(o.TypeId);
                 return new
                 {
-                    item = sde.Types.GetValueOrDefault(o.TypeId)?.Name ?? o.TypeId.ToString(),
+                    item = sde.TypeName(o.TypeId),
                     quantity = o.Quantity,
                     lp = o.LpCost,
                     isk = o.IskCost,
                     required_items = o.RequiredItems.Count == 0 ? null
-                        : o.RequiredItems.Select(r => $"{sde.Types.GetValueOrDefault(r.TypeId)?.Name ?? r.TypeId.ToString()} x{r.Quantity}").ToList(),
+                        : o.RequiredItems.Select(r => $"{sde.TypeName(r.TypeId)} x{r.Quantity}").ToList(),
                     isk_per_lp_instant_sell = PerLp(q?.BestBuy),
                     isk_per_lp_sell_order = PerLp(q?.BestSell),
                     daily_volume_30d = Math.Round(daily, 1),

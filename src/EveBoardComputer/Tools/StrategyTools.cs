@@ -63,7 +63,7 @@ public static class StrategyTools
             foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var (text, level) = SplitLevel(raw);
-                var hit = planner.FindType(text);
+                var hit = sde.TryResolveType(text, fuzzy: true);
                 if (hit is null)
                 {
                     unknown.Add(raw);
@@ -79,12 +79,12 @@ public static class StrategyTools
                 var alphaPossible = req.All(kv => planner.AlphaCap(kv.Key) >= kv.Value);
                 resolved.Add(new
                 {
-                    target = isSkill ? $"{hit.Value.Name} {Roman(level ?? 5)}" : hit.Value.Name,
+                    target = isSkill ? $"{hit.Value.Name} {Format.Roman(level ?? 5)}" : hit.Value.Name,
                     can_use_now = missing.Count == 0,
                     usable_as_alpha = alphaPossible,
                     blocked_only_by_alpha_cap = missing.Count > 0 && cappedOnly ? true : (bool?)null,
                     missing = missing.Count == 0 ? null : missing.Select(kv =>
-                        $"{planner.Name(kv.Key)} {Roman(kv.Value)} (trained {levels.Trained.GetValueOrDefault(kv.Key)}, active {levels.Active.GetValueOrDefault(kv.Key)}, Alpha max {planner.AlphaCap(kv.Key)})").ToList()
+                        $"{planner.Name(kv.Key)} {Format.Roman(kv.Value)} (trained {levels.Trained.GetValueOrDefault(kv.Key)}, active {levels.Active.GetValueOrDefault(kv.Key)}, Alpha max {planner.AlphaCap(kv.Key)})").ToList()
                 });
             }
 
@@ -104,19 +104,19 @@ public static class StrategyTools
                 {
                     steps = steps.Count,
                     sp = steps.Sum(s => s.Sp),
-                    omega_time = Duration(omega),
-                    alpha_time_for_alpha_trainable_steps = alphaSteps.Count > 0 ? Duration(alphaSteps.Sum(s => s.AlphaMinutes ?? 0)) : null,
+                    omega_time = Format.Duration(omega),
+                    alpha_time_for_alpha_trainable_steps = alphaSteps.Count > 0 ? Format.Duration(alphaSteps.Sum(s => s.AlphaMinutes ?? 0)) : null,
                     alpha_training = alphaCanTrain
                         ? "free Alpha training available (below 5M total SP)"
-                        : $"none: {levels.TotalSp:N0} SP is past the 5,000,000 SP Alpha training limit — only Omega or skill injectors add skills",
+                        : $"none: {Format.Number(levels.TotalSp)} SP is past the 5,000,000 SP Alpha training limit — only Omega or skill injectors add skills",
                     omega_only_steps = steps.Count(s => s.OmegaOnly)
                 },
                 steps = steps.Select(s => new
                 {
-                    skill = $"{s.Skill} {Roman(s.Level)}",
+                    skill = $"{s.Skill} {Format.Roman(s.Level)}",
                     sp = s.Sp,
-                    omega = Duration(s.OmegaMinutes),
-                    alpha = !alphaCanTrain ? "no Alpha training (over 5M SP)" : s.AlphaMinutes is { } m ? Duration(m) : "Omega only",
+                    omega = Format.Duration(s.OmegaMinutes),
+                    alpha = !alphaCanTrain ? "no Alpha training (over 5M SP)" : s.AlphaMinutes is { } m ? Format.Duration(m) : "Omega only",
                     attributes = s.Attributes
                 }).ToList(),
                 note = "Times use the attributes ESI reports; +attribute implants and boosters in the game may shorten them."
@@ -145,7 +145,7 @@ public static class StrategyTools
 
             object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
             {
-                skill = $"{x.Skill} {Roman(x.Need)}",
+                skill = $"{x.Skill} {Format.Roman(x.Need)}",
                 trained = x.Trained,
                 active = x.Active,
                 fix = x.Trained >= x.Need ? "Omega (already trained)" : x.Need <= x.AlphaCap ? "train (Alpha can)" : "train as Omega"
@@ -283,15 +283,8 @@ public static class StrategyTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            long System(string text, string param)
-            {
-                var t = text.Trim();
-                if (long.TryParse(t, out var id) && sde.Systems.ContainsKey(id)) return id;
-                if (sde.SystemByName.TryGetValue(t, out id)) return id;
-                throw new ArgumentException($"Unknown solar system '{text}'.", param);
-            }
-            var from = System(origin, nameof(origin));
-            var to = System(destination, nameof(destination));
+            var from = sde.ResolveSystem(origin);
+            var to = sde.ResolveSystem(destination);
             var route = await infra.GetRouteAsync(from, to, flag, null, ct)
                         ?? throw new ArgumentException("No route between those systems.");
             var window = Math.Clamp(hours, 1, 24);
@@ -344,7 +337,7 @@ public static class StrategyTools
                         .Select(g => names.GetValueOrDefault(g.Key, g.Key.ToString())).ToList(),
                     attacker_ships = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers).Select(a => a.ShipTypeId ?? 0)
                         .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).Take(4)
-                        .Select(g => sde.Types.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString()).ToList()
+                        .Select(g => sde.TypeName(g.Key)).ToList()
                 };
             }).ToList();
 
@@ -375,16 +368,6 @@ public static class StrategyTools
                 return (string.Join(' ', parts[..^1]), lvl);
         }
         return (raw.Trim(), null);
-    }
-
-    internal static string Roman(int level) => level switch { 1 => "I", 2 => "II", 3 => "III", 4 => "IV", 5 => "V", _ => level.ToString(CultureInfo.InvariantCulture) };
-
-    internal static string Duration(double minutes)
-    {
-        if (minutes <= 0)
-            return "0m";
-        var t = TimeSpan.FromMinutes(minutes);
-        return t.TotalDays >= 1 ? $"{(int)t.TotalDays}d {t.Hours}h" : t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m" : $"{Math.Max(1, (int)Math.Ceiling(t.TotalMinutes))}m";
     }
 
     public sealed class Standing
@@ -569,8 +552,8 @@ public sealed class ZkillClient
 }
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
-public sealed class ZkillBusyException(int status, TimeSpan? retryAfter) : Exception($"zKillboard answered {status}")
+public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)
+    : UpstreamUnavailableException("zKillboard", $"zKillboard is busy right now ({status}); try again in a minute.", status, retryAfter)
 {
-    public int Status { get; } = status;
-    public TimeSpan? RetryAfter { get; } = retryAfter;
+    public new int Status => status;
 }

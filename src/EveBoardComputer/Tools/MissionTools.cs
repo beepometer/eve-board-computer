@@ -117,7 +117,7 @@ public static partial class MissionTools
 
     internal static async Task<Plan> FetchAsync(IHttpClientFactory httpFactory, string name, int level, string? faction, CancellationToken ct)
     {
-        using var http = httpFactory.CreateClient(nameof(ZkillClient));
+        using var http = ThirdPartyHttp.Create(httpFactory);
         const string api = "https://wiki.eveuniversity.org/api.php";
         var query = name.Trim() + (faction is { Length: > 0 } f ? $" ({f.Trim()})" : "") + (level > 0 ? $" (Level {level})" : "");
         var titles = new List<string>();
@@ -147,8 +147,7 @@ public static partial class MissionTools
         var total = mix.Sum();
         var weights = total > 0 ? mix.Select(m => Math.Round(m / total, 3)).ToArray() : [0.25, 0.25, 0.25, 0.25];
         var json = await FitTools.FitStatsTool(dogma, sdeService, me, "current", "mine", enemy: string.Join(",", weights.Select(w => w.ToString(System.Globalization.CultureInfo.InvariantCulture))), character: who.Name, ct: ct);
-        if (!json.StartsWith('{')) throw new ArgumentException(json);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolRunner.ParseOutput(json);
         var stats = doc.RootElement.GetProperty("fit").GetProperty("stats");
         var ehp = stats.GetProperty("tank").GetProperty("ehp").GetDouble();
         var reps = stats.GetProperty("tank").TryGetProperty("active_rep_ehp_per_s", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetDouble() : 0;

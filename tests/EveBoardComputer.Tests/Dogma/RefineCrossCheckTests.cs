@@ -48,25 +48,25 @@ public sealed class RefineCrossCheckTests
     private static double ArmorResist(JsonElement s, string type)
         => s.GetProperty("tank").GetProperty("layers")[1].GetProperty("resists_pct").GetProperty(type).GetDouble();
 
-    [Fact]
+    [SdeFact]
     public void Overheat_AddsTheHeatBonuses()
     {
-        if (Stats(Confessor, mode: "Defense", overheat: true) is not { } s) return;
+        var s = Stats(Confessor, mode: "Defense", overheat: true) ?? throw TestData.NoData();
         Near(549.5, s.GetProperty("damage").GetProperty("dps").GetDouble());
         Near(828.4, s.GetProperty("navigation").GetProperty("velocity_with_prop").GetDouble());
     }
 
-    [Fact]
+    [SdeFact]
     public void WolfRayet_DoublesSmallWeaponsAndCapsResistsAtZero()
     {
-        if (Stats(Confessor, mode: "Defense", environment: "Wolf-Rayet C4") is not { } s) return;
+        var s = Stats(Confessor, mode: "Defense", environment: "Wolf-Rayet C4") ?? throw TestData.NoData();
         Near(1084.2, s.GetProperty("damage").GetProperty("dps").GetDouble());
         Near(1720, s.GetProperty("tank").GetProperty("layers")[1].GetProperty("hp").GetDouble());
         // -36% shield resists on a hull with 0% EM: the game stops at 0%, never negative
         Assert.Equal(0, s.GetProperty("tank").GetProperty("layers")[0].GetProperty("resists_pct").GetProperty("em").GetDouble());
     }
 
-    [Fact]
+    [SdeFact]
     public void Pulsar_And_Magnetar()
     {
         if (Stats(Rifter, environment: "Pulsar C2") is { } p)
@@ -78,15 +78,15 @@ public sealed class RefineCrossCheckTests
             Near(571.6, m.GetProperty("damage").GetProperty("dps").GetDouble());
     }
 
-    [Fact]
+    [SdeFact]
     public void Boosters_ApplyMainEffectOnly()
     {
-        if (Stats(Rifter, boosters: ["Synth Drop Booster", "Standard Exile Booster"]) is not { } s) return;
+        var s = Stats(Rifter, boosters: ["Synth Drop Booster", "Standard Exile Booster"]) ?? throw TestData.NoData();
         Near(3001, s.GetProperty("tank").GetProperty("ehp").GetDouble());
         Near(562, s.GetProperty("tank").GetProperty("layers")[1].GetProperty("hp").GetDouble()); // no armor HP penalty
     }
 
-    [Fact]
+    [SdeFact]
     public void ReactiveHardener_AdaptsToTheEnemy()
     {
         if (Stats(OmenRah, profile: [0, 0.4, 0.6, 0]) is { } g)
@@ -113,10 +113,10 @@ public sealed class RefineCrossCheckTests
         Assert.Equal([1.0, 0.7, 0.7, 1.0], next.Select(v => Math.Round(v, 4)));
     }
 
-    [Fact]
+    [SdeFact]
     public void Environment_AcceptsTheUsualWaysOfSayingIt()
     {
-        if (Data.Value is not { } d) return;
+        var d = Data.Value ?? throw TestData.NoData();
         var c4 = d.Sde.TypeByName["Class 4 Wolf Rayet Effects"];
         Assert.Equal(c4, FitTools.ResolveEnvironment("Wolf-Rayet C4", d.Sde));
         Assert.Equal(c4, FitTools.ResolveEnvironment("c4 wolf rayet", d.Sde));

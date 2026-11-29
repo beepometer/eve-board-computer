@@ -36,18 +36,18 @@ public sealed class CharacterDataService
     public StoredCharacter ResolveCharacter(string? character)
     {
         if (!_sso.Configured)
-            throw new ArgumentException("SSO is not configured: set EveSso__ClientId for the MCP server.");
+            throw new Tools.NotLoggedInException("SSO is not configured: set EveSso__ClientId for the MCP server.");
         var all = _sso.Characters;
         if (all.Count == 0)
-            throw new ArgumentException("No character is logged in. Run eve_auth_login first.");
+            throw new Tools.NotLoggedInException("No character is logged in. Run eve_auth_login first.");
         if (string.IsNullOrWhiteSpace(character))
             return all.Count == 1
                 ? all[0]
-                : throw new ArgumentException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
+                : throw new Tools.NotLoggedInException($"Several characters are logged in ({string.Join(", ", all.Select(c => c.Name))}); pass `character`.");
         var c = character.Trim();
         return all.FirstOrDefault(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)
                                        || x.CharacterId.ToString() == c)
-               ?? throw new ArgumentException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
+               ?? throw new Tools.NotLoggedInException($"'{character}' is not logged in. Logged in: {string.Join(", ", all.Select(x => x.Name))}.");
     }
 
     /// <summary>GET /characters/{id}/{suffix} with the character's token.</summary>
@@ -155,11 +155,8 @@ public sealed class CharacterDataService
     }
 
     /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
-    public async Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
-    {
-        var prices = await _market.GetPricesAsync(ct) ?? [];
-        return prices.ToDictionary(p => p.TypeId, p => p.AveragePrice is > 0 ? p.AveragePrice.Value : p.AdjustedPrice ?? 0);
-    }
+    public Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
+        => _market.ReferencePricesAsync(PriceBasis.Estimate, ct);
 }
 
 // ---- character endpoint models (only the fields the tools use) ----
