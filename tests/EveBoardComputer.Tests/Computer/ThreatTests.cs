@@ -129,27 +129,33 @@ public sealed class ThreatTests
     }
 
     [Fact]
-    public void Local_RepeatPaste_ReportsWhoArrived()
+    public void Local_OnlyComparesCopiesFromTheSamePilotAndSystem()
     {
-        var m = new ScanMemory();
-        Assert.Null(m.Local(["Alpha", "Bravo"], 30002187, T0));
-        var d = m.Local(["Alpha", "Charlie", "Delta"], 30002187, T0.AddMinutes(2))!;
+        var memory = new ScanMemory();
+        var alice = new ScanMemory.Scope(1, 30002187);
+        var bob = alice with { PilotId = 2 };
+        var elsewhere = alice with { SystemId = 30000142 };
+        Assert.Null(memory.Local(alice, ["Alpha", "Bravo"], T0));
+        Assert.Null(memory.Local(bob, ["Bravo"], T0.AddSeconds(10)));
+        Assert.Null(memory.Local(elsewhere, ["Alpha"], T0.AddSeconds(15)));
+        var d = memory.Local(alice, ["Alpha", "Charlie", "Delta"], T0.AddMinutes(2))!;
         Assert.Equal(["Charlie", "Delta"], d.Arrived);
         Assert.Equal(["Bravo"], d.Left);
-        Assert.Null(m.Local(["Alpha"], 30000142, T0.AddMinutes(3))); // new system: new baseline
+        Assert.Equal(["Bravo"], memory.RecentLocal(bob, T0.AddMinutes(2)));
     }
 
     [Fact]
-    public void DScan_TwoPastes_ShowWhatIsClosingInWarp()
+    public void ScanResults_KeepTheNewestCopyForEachPilotAndSystem()
     {
-        var m = new ScanMemory();
-        var first = m.Scan("Hunter's Ship\tHecate\t14.2 AU\nSome Wreck\tThrasher Wreck\t2.1 AU", T0);
-        Assert.Empty(first.Closing);
-        var second = m.Scan("Hunter's Ship\tHecate\t0.5 AU\nSome Wreck\tThrasher Wreck\t2.1 AU\nNew Guy\tSabre\t5 AU\nProbe\tCombat Scanner Probe\t3 AU", T0.AddSeconds(5));
-        var c = Assert.Single(second.Closing);
-        Assert.Equal(("Hecate", 14.2, 0.5), (c.Type, c.FromAu, c.ToAu));
-        Assert.True(c.AuPerSecond > 2);
-        Assert.Contains("Sabre", second.NewTypes);
-        Assert.True(second.CombatProbes);
+        var memory = new ScanMemory();
+        var scope = new ScanMemory.Scope(1, 30002187);
+        ScanMemory.ScanResult older = new("Probe", T0, "A", "1 copied", false, []);
+        var latest = older with { At = T0.AddMinutes(1), Summary = "3 copied" };
+        memory.RecordResult(scope, latest);
+        memory.RecordResult(scope, older);
+        Assert.Equal(latest, Assert.Single(memory.Results(scope)));
+        Assert.Empty(memory.Results(scope with { PilotId = 2 }));
+        Assert.Empty(memory.Results(scope with { SystemId = 30000142 }));
+        Assert.Empty(memory.Results(null));
     }
 }

@@ -24,7 +24,7 @@ public sealed partial class ClipCache
     [
         "Warp out now.", "Scrambled.", "Pointed.", "Propulsion still works.", "Player.",
         "Tank fading.", "Losing.", "Plan exit.", "Combat probes on scan.", "Someone is probing.",
-        "Pulse the rep.", "Neut on you.", "Contact.", "New wave.", "Trigger down.", "Alert.",
+        "Pulse the rep.", "Neut on you.", "Contact.", "New wave.", "Alert.",
         "Hits are grazing.", "Check range.", "Missing a lot.", "Tracking.",
     ];
 

@@ -5,15 +5,12 @@ namespace EveBoardComputer.Tests.Tray;
 public sealed class ClipboardIntelTests
 {
     [Theory]
-    [InlineData(100u, 100u, true, true)]
-    [InlineData(100u, 200u, true, false)]
-    [InlineData(100u, 0u, true, false)]
-    [InlineData(100u, 100u, false, false)]
-    public void AutomaticAnalysis_RequiresTheForegroundEveProcessToOwnTheClipboard(
-        uint foreground, uint owner, bool isEve, bool automaticallyAnalyze)
-    {
-        Assert.Equal(automaticallyAnalyze, ClipboardIntel.CanReadAutomatically(foreground, owner, pid => pid == 100 && isEve));
-    }
+    [InlineData("EVE - Demo Pilot", "Demo Pilot", true)]
+    [InlineData("EVE - Other Pilot", "Demo Pilot", false)]
+    [InlineData("EVE", "Demo Pilot", false)]
+    [InlineData("EVE - Demo Pilot", null, false)]
+    public void AutomaticAnalysis_RequiresTheFollowedPilotWindowTitle(string title, string? pilot, bool matches)
+        => Assert.Equal(matches, ClipboardIntel.IsPilotWindow(title, pilot));
 
     [Fact]
     public void LocalMemberList_IsRecognised()
@@ -34,11 +31,14 @@ public sealed class ClipboardIntelTests
     }
 
     [Fact]
-    public void EftFit_IsRecognisedButNotAnnounced()
-        => Assert.Equal(ClipboardIntel.Kind.Fit, ClipboardIntel.Classify("[Confessor, Abyssal T2 Pulse]\nSmall Focused Pulse Laser II"));
+    public void EftFit_IsIgnored()
+        => Assert.Equal(ClipboardIntel.Kind.None, ClipboardIntel.Classify("[Confessor, Abyssal T2 Pulse]\nSmall Focused Pulse Laser II"));
 
     [Theory]
     [InlineData("just one name")]
+    [InlineData("100\tStiletto\tStiletto\t... AU")]
+    [InlineData("100\tStiletto\tStiletto\t1.2 AU\nAn unrelated line")]
+    [InlineData("Not a probe\tCosmic Signature\tWormhole\tWormhole\t100%\t4 AU")]
     [InlineData("Some sentence with punctuation, like this! And more?\nAnother line here, also long enough to be prose.")]
     [InlineData("https://zkillboard.com/kill/1/\nhttps://zkillboard.com/kill/2/")]
     [InlineData("")]

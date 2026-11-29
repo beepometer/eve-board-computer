@@ -85,7 +85,7 @@ public sealed partial class GameLogFeature
             others = Math.Max(0, _fight.PlayersOnYou(now) - 1);
             fire = _fight.FireOf(pilot);
         }
-        var local = _scans?.RecentLocal(_pilot.Now.SystemId, now);
+        var local = _scans?.RecentLocal(ScanMemory.Scope.For(_pilot.Now), now);
         return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
     }
 

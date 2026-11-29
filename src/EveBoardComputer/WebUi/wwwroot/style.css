@@ -146,6 +146,7 @@ summary small { display: block; font-weight: 400; }
 .evidence p + p, .evidence p + time { margin-top: 3px; }
 .evidence time { display: inline-block; }
 .scan + .scan { border-top: 1px solid var(--border); margin-top: 6px; }
+.scan.warn strong { color: var(--amber); }
 .scan ul { margin: 2px 0 0; padding-left: 18px; font-size: .82rem; }
 .history details { border: 0; }
 .history { padding-block: 2px; }

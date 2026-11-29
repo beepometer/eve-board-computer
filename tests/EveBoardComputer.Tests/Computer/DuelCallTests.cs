@@ -13,6 +13,7 @@ public sealed class DuelCallTests
     public void Context_TakesOtherPlayers_Local_AndTheirWeaponAndBiggestHit()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
         replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
         string L(int s, string text) => $"[ {T0.AddSeconds(s):yyyy.MM.dd HH:mm:ss} ] (combat) {text}";
         replay.Time.SetUtcNow(T0.AddSeconds(6));
@@ -21,7 +22,7 @@ public sealed class DuelCallTests
         replay.GameLog.HandleCombat(L(3, "211 from Hostile Pilot[RDLN](Sabre) - 200mm AutoCannon II - Wrecks"));
         replay.GameLog.HandleCombat(L(4, "64 from Hostile Pilot[RDLN](Sabre) - Warrior II - Hits"));
         replay.GameLog.HandleCombat(L(5, "95 from Wingman Two[RDLN](Hound) - Bane Torpedo - Hits"));
-        replay.Get<ScanMemory>().Local(["Hostile Pilot", "Wingman Two", "Demo Pilot"], ReplayEngine.Nourvukaiken, T0);
+        replay.Get<ScanMemory>().Local(new(1, ReplayEngine.Nourvukaiken), ["Hostile Pilot", "Wingman Two", "Demo Pilot"], T0);
 
         var context = replay.GameLog.DuelContext("Hostile Pilot");
 

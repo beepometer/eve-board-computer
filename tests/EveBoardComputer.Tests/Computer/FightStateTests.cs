@@ -74,7 +74,9 @@ public sealed class FightStateTests
         var f = New();
         f.SetMission("The Blockade", [new("Wave 1", "Pith Destructor", "")]);
         Feed(f, 0, "Warp disruption attempt from Hostile Pilot[ABC](Comet) to you!");
-        Assert.Equal(new FightState.MissionTrigger("The Blockade", "Pith Destructor"), f.LiveMission());
+        var tracked = Assert.IsType<FightState.MissionProgress>(f.TrackedMission());
+        Assert.Equal("The Blockade", tracked.Title);
+        Assert.Equal(new FightState.MissionTrigger("Pith Destructor", null, null, "Wave 1"), tracked.Next);
     }
 
     [Fact]

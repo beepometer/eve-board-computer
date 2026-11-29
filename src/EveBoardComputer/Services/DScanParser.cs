@@ -34,7 +34,9 @@ public static partial class DScanParser
         if (t is "" or "-") return null;
         var m = Distance().Match(t);
         if (!m.Success) return null;
-        var number = double.Parse(m.Groups[1].Value.Replace(",", "").Replace(" ", ""), CultureInfo.InvariantCulture);
+        if (!double.TryParse(m.Groups[1].Value.Replace(",", "").Replace(" ", ""), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number))
+            return null;
         return m.Groups[2].Value.ToUpperInvariant() switch
         {
             "AU" => number * KmPerAu,

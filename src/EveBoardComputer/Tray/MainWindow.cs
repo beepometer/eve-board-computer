@@ -170,6 +170,8 @@ internal sealed partial class MainWindow : Form
                 "Trading" => TradingPage(),
                 "Settings" => SettingsPage(),
                 "Route" => RoutePage(),
+                "Scans" => ScansPage(),
+                "Mission" => MissionPage(),
                 "Inbox" => InboxPage(),
                 "Contract" => ContractPage(),
                 "Review" => ReviewPage(),

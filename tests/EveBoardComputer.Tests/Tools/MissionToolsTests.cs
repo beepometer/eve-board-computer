@@ -41,7 +41,7 @@ public sealed class MissionToolsTests
         Assert.Equal("Mission objective", plan.Waves[1].Rows[1].Note);
         Assert.Equal("Destroy Stasis Tower, every trigger, then final cruiser.", plan.Blitz);
         Assert.StartsWith("Corpii Collector", plan.Ewar);
-        Assert.Equal("https://wiki.eveuniversity.org/The_Blockade_(Blood_Raiders)_(Level_2)", plan.Url);
+        Assert.Equal("https://wiki.eveuniversity.org/The_Blockade_%28Blood_Raiders%29_%28Level_2%29", plan.Url);
     }
 
     [Theory]
@@ -120,7 +120,7 @@ public sealed class MissionToolsTests
         => Assert.Equal(expected, string.Join("|", MissionTools.Variants(row)));
 
     [Fact]
-    public void KillingTheTrigger_AnnouncesTheNextWave()
+    public void MissionTrigger_AdvancesOnlyWhenConfirmed()
     {
         var flat = new[] { new[] { 1.0, 1, 1, 1 }, new[] { 1.0, 1, 1, 1 }, new[] { 1.0, 1, 1, 1 } };
         var visionary = new NpcInfo(1, "Corpior Visionary", "Destroyer", [5, 5, 0, 0], 10_000, 3000, 300, 60, [200, 200, 200], flat, false, false, false, false, 0);
@@ -129,12 +129,23 @@ public sealed class MissionToolsTests
             Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 30, 0, 5),
             Npcs = n => n == visionary.Name ? visionary : null
         };
-        f.SetMission("The Blockade", [new("Initial Group", "Corpior Visionary", "4 Corpii Diviner, 1 Corpior Visionary"), new("Reinforcement 1", null, "2 Corpii Collector, 1 Corpum Shadow Sage")]);
+        f.SetMission("The Blockade", [new("Initial Group", "Corpior Visionary", "4 Corpii Diviner, 1 Corpior Visionary"), new("Reinforcement 1", "Corpum Shadow Sage", "2 Corpii Collector, 1 Corpum Shadow Sage")]);
         var t0 = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
         List<FightState.Call> calls = [];
         for (var i = 0; i < 6; i++)
             calls.AddRange(f.Feed($"[ {t0.AddSeconds(i):yyyy.MM.dd HH:mm:ss} ] (combat) 120 to Corpior Visionary - Small Focused Pulse Laser II - Hits", t0.AddSeconds(i)));
-        var call = Assert.Single(calls, c => c.Speech.StartsWith("Trigger down"));
-        Assert.Contains("2 Corpii Collector", call.Speech);
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.trigger");
+        var first = f.TrackedMission()!;
+        Assert.Equal(visionary.Name, first.Next?.Trigger);
+        Assert.True(f.AdvanceMission(first.Revision));
+        var next = f.TrackedMission()!;
+        Assert.Equal("Corpum Shadow Sage", next.Next?.Trigger);
+        Assert.False(f.AdvanceMission(first.Revision));
+        Assert.False(f.StopMission(first.Revision));
+        Assert.True(f.AdvanceMission(next.Revision));
+        var complete = f.TrackedMission()!;
+        Assert.Null(complete.Next);
+        Assert.True(f.StopMission(complete.Revision));
+        Assert.Null(f.TrackedMission());
     }
 }

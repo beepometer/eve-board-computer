@@ -118,7 +118,9 @@ internal sealed partial class MainWindow
             warning.Controls.AddRange([cue, evidence, warningAction]);
             page.Controls.Add(warning);
             route = Action("Check route", () => ShowPage("Route"), primary: true);
-            page.Controls.Add(Row(route, Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
+            page.Controls.Add(FlightMissionCard(pilot.CharacterId));
+            page.Controls.Add(Row(route, Action("Scans", () => ShowPage("Scans")), Action("Mission", () => ShowPage("Mission")),
+                Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
 
             _refreshPage += () =>
             {
@@ -618,21 +620,6 @@ internal sealed partial class MainWindow
                 Theme.Apply(events);
             }
             events.ResumeLayout();
-        }
-    }
-
-    internal async Task AnalyzeClipboardAsync()
-    {
-        if (_clipboard is null) return;
-        var result = _clipboard.AnalyzeClipboardAsync();
-        ShowInbox(history: true);
-        Feedback("Analyzing clipboard…");
-        var error = await result;
-        if (IsDisposed) return;
-        if (_page == "Inbox" && _inboxEvent is null && _history)
-        {
-            _refreshPage?.Invoke();
-            Feedback(error, Theme.Warn);
         }
     }
 

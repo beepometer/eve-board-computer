@@ -39,6 +39,7 @@ internal static class WebUiDemo
     internal static readonly Shot[] Shots =
     [
         new("web-now", "now", Scenario: "tackle"),
+        new("web-now-mission", "now", Scenario: "mission"),
         new("web-intel", "intel"),
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
@@ -84,6 +85,7 @@ internal static class WebUiDemo
         app.MapGet("/api/status", (string? scenario) => pairing ? Results.Unauthorized() : Demo("status", snapshot =>
         {
             if (scenario is "tackle" or "gate") snapshot["Cue"] = demo[scenario]!.DeepClone();
+            if (scenario == "mission") snapshot["Mission"] = demo["mission"]!.DeepClone();
             if (scenario == "muted") snapshot["MutedUntil"] = "@1500";
         }));
         app.MapGet("/api/intel", () => Demo("intel"));
