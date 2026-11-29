@@ -342,26 +342,17 @@ public static partial class IntelTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            var entries = new List<(string Name, string Type, long? TypeId, string Group, long Category, double? DistanceKm)>();
-            foreach (var line in scan.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            var entries = DScanParser.Parse(scan).Select(e =>
             {
-                var cols = line.Split('\t');
-                // Formats: "ID<TAB>Name<TAB>Type<TAB>Distance" or "Name<TAB>Type<TAB>Distance"
-                var off = cols.Length >= 4 && long.TryParse(cols[0], out _) ? 1 : 0;
-                if (cols.Length < off + 2) continue;
-                var name = cols[off].Trim();
-                var type = cols[off + 1].Trim();
-                var dist = cols.Length > off + 2 ? ParseDistance(cols[off + 2]) : null;
-                long? typeId = sde.TypeByName.TryGetValue(type, out var tid) ? tid : null;
-                var group = typeId is { } t && sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId)?.Name ?? "" : "";
-                var cat = typeId is { } t2 && sde.Types.TryGetValue(t2, out var ty2) ? sde.Groups.GetValueOrDefault(ty2.GroupId)?.CategoryId ?? 0 : 0;
-                entries.Add((name, type, typeId, group, cat, dist));
-            }
+                long? typeId = sde.TypeByName.TryGetValue(e.Type, out var tid) ? tid : null;
+                var group = typeId is { } t && sde.Types.TryGetValue(t, out var ty) ? sde.Groups.GetValueOrDefault(ty.GroupId) : null;
+                return (e.Name, e.Type, TypeId: typeId, Group: group?.Name ?? "", Category: group?.CategoryId ?? 0, DistanceKm: e.Km);
+            }).ToList();
             if (entries.Count == 0)
                 throw new ArgumentException("Could not read any d-scan lines (expected tab-separated columns).");
 
             var ships = entries.Where(e => e.Category == 6).ToList();
-            const double au = 149_597_870.7;
+            const double au = DScanParser.KmPerAu;
             var onGrid = ships.Where(e => e.DistanceKm is < 1_000_000).ToList(); // ~ within 0.007 AU
             var threats = entries.Where(e => ThreatGroups.ContainsKey(e.Group))
                 .GroupBy(e => ThreatGroups[e.Group]).Select(g => new { threat = g.Key, count = g.Count(), types = g.Select(x => x.Type).Distinct().Take(5).ToList() })
@@ -388,23 +379,4 @@ public static partial class IntelTools
                 unknown_types = entries.Where(e => e.TypeId is null).Select(e => e.Type).Distinct().Take(10).ToList() is { Count: > 0 } u ? u : null
             };
         });
-
-    internal static double? ParseDistance(string text)
-    {
-        var t = text.Trim().Replace(" ", " ");
-        if (t is "" or "-") return null;
-        var m = Distance().Match(t);
-        if (!m.Success) return null;
-        var number = double.Parse(m.Groups[1].Value.Replace(",", "").Replace(" ", ""), CultureInfo.InvariantCulture);
-        return m.Groups[2].Value.ToUpperInvariant() switch
-        {
-            "AU" => number * 149_597_870.7,
-            "KM" => number,
-            "M" => number / 1000,
-            _ => null
-        };
-    }
-
-    [GeneratedRegex(@"^([\d,\. ]+)\s*(AU|km|m)$", RegexOptions.IgnoreCase)]
-    private static partial Regex Distance();
 }
