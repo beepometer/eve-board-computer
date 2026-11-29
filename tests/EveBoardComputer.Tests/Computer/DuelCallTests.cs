@@ -37,4 +37,22 @@ public sealed class DuelCallTests
         Assert.Null(quiet.Seen);
         Assert.Null(quiet.Local);
     }
+
+    [Fact]
+    public void Message_SaysTheWinChanceAndRange_NotPaperNumbers()
+    {
+        var me = new DuelService.Side(180, 6000, 0, 2400, [0.25, 0.25, 0.25, 0.25]);
+        var them = new DuelService.Side(220, 5200, 0, 2900, [0, 0.4, 0.6, 0]);
+        var plan = new DuelModel.RangePlan(false, 9, 0.55, 0.9, 1.5, 9, 99, 198, ["he holds you at about 9 km, where his autocannons apply 90%", "you cannot apply at 9 km"]);
+        var fit = new DuelService.Candidate("their own loss", T0, "[Sabre, x]", them, me, 27, 33, false, true, false, false, "you lose", 0.31, plan);
+        var result = new DuelService.Result("Hostile Pilot", "Sabre", [fit],
+            "You lose against every fit seen. Win chance 31% (22-40%). Likely fit: he holds you at about 9 km, where his autocannons apply 90%; you cannot apply at 9 km.",
+            "You likely lose. He out-ranges you. He can hold you.", 0.31, 0.22, 0.40, 0.31);
+
+        var (text, spoken) = GameLogFeature.DuelMessage("Hostile Pilot", "Sabre", result);
+
+        Assert.Equal("Duel vs Hostile Pilot (Sabre): You lose against every fit seen. Win chance 31% (22-40%). Likely fit: he holds you at about 9 km, where his autocannons apply 90%; you cannot apply at 9 km.", text);
+        Assert.Equal("Sabre: about 31 percent. You likely lose. He out-ranges you. He can hold you.", spoken);
+        Assert.DoesNotContain("paper numbers", text);
+    }
 }

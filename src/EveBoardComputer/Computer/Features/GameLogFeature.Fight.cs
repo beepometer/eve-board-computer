@@ -37,8 +37,8 @@ public sealed partial class GameLogFeature
                     var context = DuelContext(pilot);
                     var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token, context);
                     if (r.Fits.Count == 0) return;
-                    d = (Now, $"{ship}: {r.Spoken}",
-                        $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).", r);
+                    var (text, spoken) = DuelMessage(pilot, ship, r);
+                    d = (Now, spoken, text, r);
                     _duels[(pilot, ship)] = d;
                 }
                 if (_fight.Active(Now))
@@ -78,6 +78,14 @@ public sealed partial class GameLogFeature
         }
         var local = _scans?.RecentLocal(_pilot.Now.SystemId, now);
         return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
+    }
+
+    /// <summary>The duel alert: the verdict with its win chance and range story (text), and the spoken line.</summary>
+    internal static (string Text, string Spoken) DuelMessage(string pilot, string ship, DuelService.Result r)
+    {
+        var pct = (int)Math.Round(r.PWin * 100);
+        return ($"Duel vs {pilot} ({r.Ship}): {r.Verdict}",
+            $"{ship}: about {pct} percent. {r.Spoken}");
     }
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>
