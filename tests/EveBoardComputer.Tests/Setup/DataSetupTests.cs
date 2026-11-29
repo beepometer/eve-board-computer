@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
 using System.Security.Cryptography;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -81,6 +82,25 @@ public sealed class DataSetupTests : IDisposable
         Assert.Equal(1, calls);
         Assert.True(setup.SdeInstalled);
         Assert.Equal(42, (await sde.GetAsync()).Build);
+    }
+
+    [Fact]
+    public async Task DogmaDataIsUsableWhenACacheReaderPreventsReplacement()
+    {
+        var sde = NewSde();
+        var archive = SdeZip(42, dogma: """{"_key":587,"dogmaAttributes":[{"attributeID":9,"value":350}]}""");
+        var setup = NewSetup(sde, (_, _) => Task.FromResult(Response(archive)));
+        await setup.DownloadSdeAsync(default);
+        var cache = Path.Combine(_paths.Sde, "sde-dogma.json.gz");
+        File.WriteAllText(cache, "invalid cache");
+
+        using (File.Open(cache, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+            Assert.Equal(350d, (await dogma.GetAsync(default)).TypeAttributes[587][9]);
+            Assert.Equal("invalid cache", File.ReadAllText(cache));
+        }
+        Assert.Empty(Directory.GetFiles(_paths.Sde, "sde-dogma*.tmp"));
     }
 
     [Fact]
