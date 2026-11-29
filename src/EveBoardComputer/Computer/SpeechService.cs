@@ -150,7 +150,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         try
         {
             using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-            return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+            return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).OfType<string>().ToList();
         }
         catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
         {
@@ -164,7 +164,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         if (OperatingSystem.IsWindows())
         {
             using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
-            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+            windows = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).OfType<string>().ToList();
         }
         var config = _settings.Current;
         return new

@@ -199,7 +199,7 @@ public sealed class VoiceOutput : IDisposable
             // Resolve the voice once per setting, not per line
             if (config.VoiceName != _synthSetting && Synth() is { } synth)
             {
-                var names = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+                var names = synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).OfType<string>().ToList();
                 var voice = config.VoiceName is { } wanted && names.Contains(wanted) ? wanted : PreferredVoice(names);
                 if (voice is not null && voice != _synthVoice)
                 {
