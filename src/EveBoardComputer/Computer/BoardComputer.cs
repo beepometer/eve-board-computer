@@ -50,7 +50,8 @@ public sealed class ComputerConfig
     public List<string> RedList { get; set; } = [];
 }
 
-public sealed record Alert(DateTime Time, int Priority, string Kind, string Text);
+/// <param name="Url">A link we built ourselves (zKillboard kill), never taken from chat or game text.</param>
+public sealed record Alert(DateTime Time, int Priority, string Kind, string Text, string? Url = null);
 
 public sealed class ComputerOptions
 {
@@ -92,7 +93,8 @@ public sealed partial class BoardComputer : BackgroundService
     private StoredCharacter? _who;
     private long _systemId;
     private bool _online;
-    private Dictionary<long, int> _near = new();
+    // Replaced wholesale on jumps (never mutated): read it once into a local
+    private volatile Dictionary<long, int> _near = new();
     private long _killSequence;
     private int _killsSeen;
     private DateTime _started = DateTime.UtcNow;
@@ -232,14 +234,17 @@ public sealed partial class BoardComputer : BackgroundService
         Directory.CreateDirectory(_options.Folder);
         var json = JsonSerializer.Serialize(c, new JsonSerializerOptions { WriteIndented = true });
         _lastWrittenConfig = json;
-        File.WriteAllText(ConfigPath, json);
+        // Write-then-rename so the other instance never reads half a file
+        var tmp = $"{ConfigPath}.{Environment.ProcessId}.tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, ConfigPath, overwrite: true);
         ConfigChanged?.Invoke();
     }
 
     // ---- alerts ----
 
     /// <summary>Record an alert; speak it if loud enough and not a repeat of the same key within the cooldown.</summary>
-    private void Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null)
+    private void Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null)
     {
         if (key is not null)
         {
@@ -250,7 +255,7 @@ public sealed partial class BoardComputer : BackgroundService
                 _cooldowns[key] = DateTime.UtcNow + (cooldown ?? TimeSpan.FromMinutes(2));
             }
         }
-        var alert = new Alert(DateTime.UtcNow, priority, kind, text);
+        var alert = new Alert(DateTime.UtcNow, priority, kind, text, url);
         lock (_lock)
         {
             _alerts.AddLast(alert);
@@ -260,7 +265,7 @@ public sealed partial class BoardComputer : BackgroundService
         try
         {
             Directory.CreateDirectory(_options.Folder);
-            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {kind}: {text}{Environment.NewLine}");
+            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {kind}: {text}{(url is null ? "" : " " + url)}{Environment.NewLine}");
         }
         catch (IOException) { /* log is best effort */ }
         if (_config.Voice && priority >= _config.SpeakPriority)
@@ -411,6 +416,21 @@ public sealed partial class BoardComputer : BackgroundService
         "industry" => "industry jobs ready",
         _ => "alerts"
     };
+
+    /// <summary>Enabled Windows (SAPI) voices installed on this PC.</summary>
+    public static List<string> WindowsVoiceNames()
+    {
+        if (!OperatingSystem.IsWindows()) return [];
+        try
+        {
+            using var synth = new System.Speech.Synthesis.SpeechSynthesizer();
+            return synth.GetInstalledVoices().Where(v => v.Enabled).Select(v => v.VoiceInfo.Name).ToList();
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
 
     public object Voices()
     {
@@ -585,12 +605,13 @@ public sealed partial class BoardComputer : BackgroundService
         var value = kill.Zkb?.TotalValue ?? 0;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
         var text = $"Kill {where} in {system}: {victim} ({value / 1e6:0.#}M ISK) by {attackers} {(attackers == 1 ? "pilot" : "pilots")}"
-                   + (mainShip is null ? "" : $" in {mainShip}") + (onGate ? ", on a stargate" : "") + $". https://zkillboard.com/kill/{kill.KillmailId}/";
+                   + (mainShip is null ? "" : $" in {mainShip}") + (onGate ? ", on a stargate" : "") + ".";
         var priority = mine ? 2 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
         var speech = mine ? $"Ship lost. Your {victim} was destroyed in {system}."
             : $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
         // One spoken alert per system per 3 minutes; the rest are logged
-        Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3));
+        Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
+            url: $"https://zkillboard.com/kill/{kill.KillmailId}/");
     }
 
     // ---- chat intel ----
@@ -602,7 +623,8 @@ public sealed partial class BoardComputer : BackgroundService
         public string? Listener;
     }
 
-    private readonly Dictionary<string, Tail> _tails = new(StringComparer.OrdinalIgnoreCase);
+    // Chat and combat loops run concurrently
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Tail> _tails = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task ChatLoop(CancellationToken stop)
     {
@@ -663,11 +685,12 @@ public sealed partial class BoardComputer : BackgroundService
         var message = EveLogService.StripTags(m.Groups[2].Value);
         if (speaker == "EVE System")
             return;
-        var systems = FindSystems(message).Where(s => _near.ContainsKey(s)).Distinct().ToList();
+        var near = _near;
+        var systems = FindSystems(message).Where(near.ContainsKey).Distinct().ToList();
         if (systems.Count == 0)
             return;
-        var nearest = systems.OrderBy(s => _near[s]).First();
-        var jumps = _near[nearest];
+        var nearest = systems.OrderBy(s => near[s]).First();
+        var jumps = near[nearest];
         var name = _sde.Systems[nearest].Name;
         var clear = ClearWords().IsMatch(message);
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";

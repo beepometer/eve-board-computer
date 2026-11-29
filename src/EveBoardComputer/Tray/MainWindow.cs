@@ -1,0 +1,514 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Setup;
+
+namespace EveBoardComputer.Tray;
+
+/// <summary>
+/// The board computer window: live status and recent alerts, and every setting
+/// on six pages. Changes apply immediately (and to Claude's instance too, via
+/// the shared settings file).
+/// </summary>
+internal sealed class MainWindow : Form
+{
+    private readonly BoardComputer _computer;
+    private readonly EveSsoService _sso;
+    private readonly DataSetup _setup;
+    private readonly Panel _content = new() { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 18) };
+    private readonly FlowLayoutPanel _nav = new() { Dock = DockStyle.Left, Width = 170, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
+    private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 2000 };
+    private readonly Dictionary<string, Func<Control>> _pages = new();
+    private string _page = "Status";
+    private bool _building;
+
+    // Status page widgets refreshed by the timer
+    private Label? _statusLine, _statusDetail;
+    private ListView? _alertList;
+
+    public static readonly string[] PageNames = ["Status", "Alerts", "Voice", "Characters", "Claude", "Data"];
+
+    public MainWindow(BoardComputer computer, EveSsoService sso, DataSetup setup, string? startPage = null)
+    {
+        _computer = computer;
+        _sso = sso;
+        _setup = setup;
+        Text = "EVE Board Computer";
+        // Sizes below are 96-DPI pixels, scaled by hand (fonts scale by themselves)
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = Px(new Size(820, 580));
+        MinimumSize = Px(new Size(760, 540));
+        StartPosition = FormStartPosition.CenterScreen;
+        try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch (ArgumentException) { }
+
+        _pages["Status"] = StatusPage;
+        _pages["Alerts"] = AlertsPage;
+        _pages["Voice"] = VoicePage;
+        _pages["Characters"] = CharactersPage;
+        _pages["Claude"] = ClaudePage;
+        _pages["Data"] = DataPage;
+
+        var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Panel };
+        var logo = new PictureBox { Image = Icon?.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(40, 40), Location = new Point(16, 12) };
+        var title = Theme.Label("EVE Board Computer", Theme.Title, Theme.Text);
+        title.Location = new Point(64, 8);
+        var subtitle = Theme.Label("Spoken intel, alerts and analytics for EVE Online", Theme.Small, Theme.Dim);
+        subtitle.Location = new Point(66, 38);
+        header.Controls.AddRange([logo, title, subtitle]);
+
+        Controls.Add(_content);
+        Controls.Add(_nav);
+        Controls.Add(header);
+        foreach (var name in _pages.Keys)
+            _nav.Controls.Add(NavButton(name));
+        header.Scale(new SizeF(S, S));
+        _nav.Scale(new SizeF(S, S));
+        _content.Padding = Px(_content.Padding);
+
+        Theme.Apply(this);
+        _nav.BackColor = Theme.Back;
+        ShowPage(startPage ?? (_sso.Characters.Count == 0 ? "Characters" : "Status"));
+
+        _refresh.Tick += (_, _) => RefreshStatus();
+        _refresh.Start();
+        _computer.ConfigChanged += OnConfigChanged;
+    }
+
+    private void OnConfigChanged()
+    {
+        if (IsDisposed || _building) return;
+        BeginInvoke(() => { if (_page != "Status") ShowPage(_page); });
+    }
+
+    private Button NavButton(string name) => new Button
+    {
+        Text = "  " + name, Name = name, Width = 160, Height = 38, TextAlign = ContentAlignment.MiddleLeft,
+        FlatStyle = FlatStyle.Flat, Margin = new Padding(6, 2, 4, 2), Font = Theme.Body,
+    }.Also(b =>
+    {
+        b.FlatAppearance.BorderSize = 0;
+        b.Click += (_, _) => ShowPage(name);
+    });
+
+    /// <summary>Scale factor from 96-DPI design pixels to this monitor.</summary>
+    private float S => DeviceDpi / 96f;
+    private int Px(int value) => (int)Math.Round(value * S);
+    private Size Px(Size size) => new(Px(size.Width), Px(size.Height));
+    private Padding Px(Padding p) => new(Px(p.Left), Px(p.Top), Px(p.Right), Px(p.Bottom));
+
+    public void ShowPage(string page)
+    {
+        _page = page;
+        _building = true;
+        try
+        {
+            _content.SuspendLayout();
+            foreach (Control old in _content.Controls.Cast<Control>().ToList())
+                old.Dispose();
+            _statusLine = _statusDetail = null;
+            _alertList = null;
+            var control = _pages[page]();
+            control.Scale(new SizeF(S, S));
+            control.Dock = DockStyle.Fill;
+            _content.Controls.Add(control);
+            Theme.Apply(_content);
+            foreach (Button b in _nav.Controls)
+            {
+                var active = b.Name == page;
+                b.BackColor = active ? Theme.Panel : Theme.Back;
+                b.ForeColor = active ? Theme.Gold : Theme.Text;
+            }
+            _content.ResumeLayout();
+            RefreshStatus();
+        }
+        finally
+        {
+            _building = false;
+        }
+    }
+
+    // ---- page building blocks ----
+
+    private static FlowLayoutPanel Page() => new()
+    {
+        FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(0)
+    };
+
+    private static Label H(string text) => Theme.Label(text, Theme.Heading, Theme.Gold).Also(l => l.Margin = new Padding(0, 4, 0, 6));
+
+    private static Label P(string text, int width = 560) => new Label
+    {
+        Text = text, AutoSize = true, MaximumSize = new Size(width, 0), ForeColor = Theme.Dim, Font = Theme.Body, Margin = new Padding(0, 0, 0, 10)
+    };
+
+    private CheckBox Toggle(string text, bool value, Action<bool> set, string? hint = null)
+    {
+        var box = new CheckBox { Text = text, Checked = value, AutoSize = true, Margin = new Padding(0, 4, 0, hint is null ? 4 : 0), Cursor = Cursors.Hand };
+        box.CheckedChanged += (_, _) => { if (!_building) set(box.Checked); };
+        return box;
+    }
+
+    private static Button Action(string text, Action onClick, int width = 0)
+    {
+        var b = new Button { Text = text, AutoSize = false, Width = Math.Max(width, Theme.TextWidth(text, Theme.Body) + 28), Height = 32, Margin = new Padding(0, 4, 8, 4) };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private static FlowLayoutPanel Row(params Control[] controls)
+    {
+        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 2) };
+        row.Controls.AddRange(controls);
+        return row;
+    }
+
+    private static Label Field(string text) => Theme.Label(text).Also(l => { l.Margin = new Padding(0, 9, 8, 0); l.Width = 150; l.AutoSize = false; });
+
+    // ---- pages ----
+
+    private Control StatusPage()
+    {
+        var page = Page();
+        _statusLine = Theme.Label("", Theme.Heading, Theme.Text).Also(l => l.Margin = new Padding(0, 0, 0, 2));
+        _statusDetail = P("");
+        page.Controls.Add(_statusLine);
+        page.Controls.Add(_statusDetail);
+        page.Controls.Add(Row(
+            Action("Test voice", () => _computer.Say("Board computer online. All systems nominal.", 2)),
+            Action(_computer.Config.Voice ? "Mute" : "Unmute", () => { _computer.Configure(c => c.Voice = !c.Voice); ShowPage("Status"); }),
+            Action("Open alert log", () => Open(_computer.AlertLogPath))));
+        page.Controls.Add(H("Recent alerts"));
+        _alertList = new ListView
+        {
+            View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, Width = 560, Height = 250,
+            Font = Theme.Small, Margin = new Padding(0, 0, 0, 0)
+        };
+        _alertList.Columns.Add("Time", Px(60));
+        _alertList.Columns.Add("Type", Px(80));
+        _alertList.Columns.Add("Alert", Px(400));
+        _alertList.DoubleClick += (_, _) =>
+        {
+            if (_alertList.SelectedItems.Count > 0 && _alertList.SelectedItems[0].Tag is string url) Open(url);
+        };
+        page.Controls.Add(_alertList);
+        page.Controls.Add(P("Double-click a kill to open it on zKillboard.", 560).Also(l => l.Margin = new Padding(0, 6, 0, 0)));
+        return page;
+    }
+
+    private void RefreshStatus()
+    {
+        if (_statusLine is null || _statusDetail is null || _alertList is null) return;
+        var s = _computer.Summary;
+        var c = _computer.Config;
+        (string text, Color color) line = s.Setup is not null ? (s.Setup, Theme.Warn)
+            : !s.Active ? ("Standing by — another instance is active", Theme.Dim)
+            : s.Character is null ? ("Online — log in a character to start", Theme.Warn)
+            : s.Online ? ($"Active · {s.Character} · {s.System ?? "in space"}", Theme.Good)
+            : ($"Active · {s.Character} is offline", Theme.Dim);
+        _statusLine.Text = line.text;
+        _statusLine.ForeColor = line.color;
+        var features = new List<string>();
+        if (c.Killfeed) features.Add($"kills within {c.Radius} jumps");
+        if (c.ChatIntel) features.Add($"intel channels ({string.Join(", ", c.IntelChannels)})");
+        if (c.CombatAlerts) features.Add("tackle warnings");
+        if (c.SystemReports) features.Add("jump reports");
+        if (c.Watchers) features.Add("watchers");
+        _statusDetail.Text = (c.Voice ? "Voice on. " : "Voice muted. ") + "Watching: " + (features.Count > 0 ? string.Join(", ", features) : "nothing") +
+                             (s.Active ? $". {s.KillsSeen:N0} kills checked since start." : ".");
+
+        var alerts = _computer.Recent(60);
+        if (alerts.Count == 0 && _alertList.Items.Count == 1 && _alertList.Items[0].Tag2() is null) return;
+        if (_alertList.Items.Count == alerts.Count && _alertList.Items.Count > 0 &&
+            (DateTime?)_alertList.Items[0].Tag2() == alerts[^1].Time) return;
+        _alertList.BeginUpdate();
+        _alertList.Items.Clear();
+        foreach (var a in Enumerable.Reverse(alerts))
+        {
+            var item = new ListViewItem([a.Time.ToLocalTime().ToString("HH:mm"), a.Kind, a.Text])
+            {
+                Tag = a.Url,
+                ForeColor = a.Priority >= 2 ? Theme.Bad : a.Priority == 1 ? Theme.Warn : Theme.Dim,
+                ToolTipText = a.Text
+            };
+            item.SubItems[0].Tag = a.Time;
+            _alertList.Items.Add(item);
+        }
+        if (alerts.Count == 0)
+            _alertList.Items.Add(new ListViewItem(["", "", s.Active ? "No alerts yet. They appear here as they happen." : "Alerts appear in the active instance."]) { ForeColor = Theme.Dim });
+        _alertList.EndUpdate();
+    }
+
+    private Control AlertsPage()
+    {
+        var c = _computer.Config;
+        var page = Page();
+        page.Controls.Add(H("What to watch"));
+        page.Controls.Add(Toggle("Kills near me (live killfeed from zKillboard)", c.Killfeed, v => _computer.Configure(x => x.Killfeed = v)));
+        page.Controls.Add(Toggle("Intel channels (system names in chat)", c.ChatIntel, v => _computer.Configure(x => x.ChatIntel = v)));
+        var channels = new TextBox { Text = string.Join(", ", c.IntelChannels), Width = 300, Margin = new Padding(24, 0, 8, 4) };
+        page.Controls.Add(Row(channels, Action("Save channels", () =>
+            _computer.Configure(x => x.IntelChannels = channels.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()))));
+        page.Controls.Add(P("A chat channel is watched when its name contains any of these words (e.g. \"intel\" matches \"Delve.Intel\").").Also(l => l.Margin = new Padding(24, 0, 0, 8)));
+        page.Controls.Add(Toggle("Tackle warnings (warp scramble, disruption, web, neut on you)", c.CombatAlerts, v => _computer.Configure(x => x.CombatAlerts = v)));
+        page.Controls.Add(Toggle("Jump reports (security and recent player kills of each new system)", c.SystemReports, v => _computer.Configure(x => x.SystemReports = v)));
+        page.Controls.Add(Toggle("Watchers: skill queue, industry, wars and attacks, undercut orders, PI", c.Watchers, v => _computer.Configure(x => x.Watchers = v)));
+        page.Controls.Add(Toggle("Windows notifications for urgent alerts", c.Notifications, v => _computer.Configure(x => x.Notifications = v)));
+
+        page.Controls.Add(H("Range"));
+        var radius = new NumericUpDown { Minimum = 0, Maximum = 30, Value = c.Radius, Width = 70 };
+        radius.ValueChanged += (_, _) => { if (!_building) _computer.Configure(x => x.Radius = (int)radius.Value); };
+        page.Controls.Add(Row(Field("Jumps around me"), radius));
+        page.Controls.Add(P("Kills and intel within this many jumps are reported. Kills within 2 jumps (or in your system) are spoken; farther ones are only logged."));
+
+        page.Controls.Add(H("Your red list"));
+        var red = new TextBox { Text = string.Join(", ", c.RedList), Width = 420, Margin = new Padding(0, 0, 8, 4) };
+        page.Controls.Add(Row(red, Action("Save", () =>
+            _computer.Configure(x => x.RedList = red.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()))));
+        page.Controls.Add(P("Pilots, corporations or alliances you consider hostile. Pilot checks flag them as RED LIST."));
+        return page;
+    }
+
+    private Control VoicePage()
+    {
+        var c = _computer.Config;
+        var page = Page();
+        page.Controls.Add(H("Voice"));
+        page.Controls.Add(Toggle("Speak alerts", c.Voice, v => _computer.Configure(x => x.Voice = v)));
+        page.Controls.Add(Toggle("Soft chime before each alert (two notes = notable, three = urgent)", c.Chimes, v => _computer.Configure(x => x.Chimes = v)));
+
+        var speak = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        speak.Items.AddRange(["Urgent only", "Notable and urgent", "Everything"]);
+        speak.SelectedIndex = Math.Clamp(2 - c.SpeakPriority, 0, 2);
+        speak.SelectedIndexChanged += (_, _) => { if (!_building) _computer.Configure(x => x.SpeakPriority = 2 - speak.SelectedIndex); };
+        page.Controls.Add(Row(Field("Speak"), speak));
+
+        var volume = new TrackBar { Minimum = 5, Maximum = 100, TickFrequency = 10, Value = (int)Math.Round(c.Volume * 100), Width = 240, AutoSize = false, Height = 30 };
+        volume.MouseUp += (_, _) => _computer.Configure(x => x.Volume = volume.Value / 100.0);
+        page.Controls.Add(Row(Field("Volume"), volume));
+
+        var rate = new TrackBar { Minimum = -5, Maximum = 5, TickFrequency = 1, Value = Math.Clamp(c.VoiceRate, -5, 5), Width = 240, AutoSize = false, Height = 30 };
+        rate.MouseUp += (_, _) => _computer.Configure(x => x.VoiceRate = rate.Value);
+        page.Controls.Add(Row(Field("Speed"), rate));
+        page.Controls.Add(Row(Action("Test voice", () => _computer.Say("Intel. Tama, two jumps out.", 2))));
+
+        page.Controls.Add(H("Which voice"));
+        var engines = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
+        var options = new List<(string Label, Action Select)>();
+        foreach (var w in BoardComputer.WindowsVoiceNames())
+            options.Add(($"Windows: {w}", () => _computer.Configure(x => { x.VoiceEngine = "windows"; x.VoiceName = w; })));
+        var installed = _setup.InstalledVoices.ToHashSet();
+        foreach (var v in DataSetup.Voices.Keys)
+        {
+            var name = v;
+            options.Add(($"Natural: {Pretty(v)}{(installed.Contains(v) && _setup.PiperInstalled ? "" : "  (download ~63 MB)")}", () =>
+            {
+                if (installed.Contains(name) && _setup.PiperInstalled)
+                    _computer.Configure(x => { x.VoiceEngine = "piper"; x.PiperVoice = name; });
+                else
+                    Download($"Natural voice {Pretty(name)}", async ct =>
+                    {
+                        await _setup.InstallPiperAsync(name, ct);
+                        _computer.Configure(x => { x.VoiceEngine = "piper"; x.PiperVoice = name; });
+                    });
+            }));
+        }
+        foreach (var o in options) engines.Items.Add(o.Label);
+        var current = c.VoiceEngine == "piper"
+            ? options.FindIndex(o => o.Label.StartsWith($"Natural: {Pretty(c.PiperVoice)}"))
+            : options.FindIndex(o => o.Label == $"Windows: {c.VoiceName}");
+        engines.SelectedIndex = current >= 0 ? current : 0;
+        engines.SelectedIndexChanged += (_, _) => { if (!_building && engines.SelectedIndex >= 0) options[engines.SelectedIndex].Select(); };
+        page.Controls.Add(engines);
+        page.Controls.Add(P("Natural voices run fully offline (Piper, MIT license) and sound much less robotic. Downloads are verified before use.").Also(l => l.Margin = new Padding(0, 6, 0, 0)));
+        return page;
+    }
+
+    private Control CharactersPage()
+    {
+        var page = Page();
+        page.Controls.Add(H("Characters"));
+        var chars = _sso.Characters;
+        if (chars.Count == 0)
+            page.Controls.Add(P("No character yet. Log in with your EVE account: your browser opens CCP's login page, you pick a character and approve. " +
+                                "Your login stays on this PC, encrypted for your Windows account."));
+        foreach (var ch in chars)
+        {
+            var follow = _computer.Config.Character is null && chars.Count == 1 || string.Equals(_computer.Config.Character, ch.Name, StringComparison.OrdinalIgnoreCase);
+            page.Controls.Add(Row(
+                Theme.Label($"{ch.Name}{(follow ? "  · followed" : "")}", Theme.Body, follow ? Theme.Gold : Theme.Text).Also(l => { l.AutoSize = false; l.Width = 260; l.Margin = new Padding(0, 9, 8, 0); }),
+                Theme.Label($"{ch.Scopes.Count} permissions", Theme.Small, Theme.Dim).Also(l => { l.AutoSize = false; l.Width = 110; l.Margin = new Padding(0, 10, 8, 0); }),
+                Action(follow ? "Following" : "Follow", () => _computer.Configure(x => x.Character = ch.Name)).Also(b => b.Enabled = !follow),
+                Action("Log out", () =>
+                {
+                    if (MessageBox.Show(this, $"Forget {ch.Name}'s login on this PC?", "Log out", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    {
+                        _sso.Logout(ch.CharacterId);
+                        ShowPage("Characters");
+                    }
+                })));
+        }
+        page.Controls.Add(Row(Action("Log in a character…", Login, 200)));
+        page.Controls.Add(P("To revoke access completely, also remove the app on CCP's third-party applications page.").Also(l => l.Margin = new Padding(0, 14, 0, 0)));
+        return page;
+    }
+
+    private Control ClaudePage()
+    {
+        var page = Page();
+        page.Controls.Add(H("Use EVE Board Computer with Claude"));
+        page.Controls.Add(P("Claude can read your character, simulate fits, plan skills, check prices and routes, and act in game (set destination, save fits) — 108 tools. " +
+                            "Claude and this app share one board computer: whichever starts first speaks."));
+        var cli = $"claude mcp add eve-board-computer -s user -- \"{Environment.ProcessPath}\"";
+        page.Controls.Add(Theme.Label("Claude Code", Theme.Body, Theme.Text));
+        page.Controls.Add(new TextBox { Text = cli, ReadOnly = true, Width = 570, Margin = new Padding(0, 4, 0, 4) });
+        page.Controls.Add(Row(Action("Copy command", () => { Clipboard.SetText(cli); Toast("Copied. Paste it into a terminal."); })));
+        var json = "{\n  \"mcpServers\": {\n    \"eve-board-computer\": { \"command\": \"" + Environment.ProcessPath?.Replace("\\", "\\\\") + "\" }\n  }\n}";
+        page.Controls.Add(Theme.Label("Claude Desktop (claude_desktop_config.json)", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 12, 0, 0)));
+        page.Controls.Add(new TextBox { Text = json.Replace("\n", Environment.NewLine), ReadOnly = true, Multiline = true, Width = 570, Height = 96, Margin = new Padding(0, 4, 0, 4), Font = new Font("Consolas", 9f) });
+        page.Controls.Add(Row(Action("Copy config", () => { Clipboard.SetText(json); Toast("Copied."); }),
+            Action("Strategist prompt", () => Open(TrayApp.RepoUrl + "/blob/main/docs/strategist-prompt.md"))));
+        page.Controls.Add(P("Try: \"give me a sitrep\", \"is this fit good for Abyssal T2?\", \"plan my skills for a Paladin\", or paste your Local list and ask who is dangerous.").Also(l => l.Margin = new Padding(0, 10, 0, 0)));
+        return page;
+    }
+
+    private Control DataPage()
+    {
+        var page = Page();
+        page.Controls.Add(H("Data"));
+        page.Controls.Add(P($"EVE static data: {(_setup.SdeInstalled ? "installed" : "missing — downloads automatically")}. " +
+                            $"Wormhole statics: {(_setup.StaticsInstalled ? "installed" : "missing")}."));
+        page.Controls.Add(Row(Action("Update static data", () => Download("EVE static data", ct => _setup.DownloadSdeAsync(ct))),
+            Action("Open data folder", () => Open(DataPaths.Root))));
+        page.Controls.Add(P("After a big EVE patch, update the static data so new ships and changed modules are known.").Also(l => l.Margin = new Padding(0, 6, 0, 10)));
+
+        page.Controls.Add(H("Windows"));
+        page.Controls.Add(Toggle("Start with Windows", Autostart.Enabled, v => Autostart.Enabled = v));
+
+        page.Controls.Add(H("About"));
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+        page.Controls.Add(P($"EVE Board Computer {version} · MIT license · fan-made, not affiliated with CCP Games."));
+        page.Controls.Add(Row(Action("Project page", () => Open(TrayApp.RepoUrl)), Action("Report a problem", () => Open(TrayApp.RepoUrl + "/issues"))));
+        return page;
+    }
+
+    // ---- actions ----
+
+    private void Login()
+    {
+        if (!_sso.Configured)
+        {
+            MessageBox.Show(this, "No EVE application Client ID is configured (EveSso:ClientId in appsettings.json).", "EVE Board Computer");
+            return;
+        }
+        try
+        {
+            var (_, completion, _) = _sso.BeginLogin();
+            Toast("Finish the login in your browser.");
+            completion.ContinueWith(t => BeginInvoke(() =>
+            {
+                var r = t.IsCompletedSuccessfully ? t.Result : null;
+                Toast(r?.Message ?? "Login failed.");
+                if (!IsDisposed) ShowPage("Characters");
+            }));
+        }
+        catch (InvalidOperationException ex)
+        {
+            MessageBox.Show(this, ex.Message, "EVE Board Computer");
+        }
+    }
+
+    private void Download(string label, Func<CancellationToken, Task> work)
+    {
+        using var dialog = new ProgressDialog(label, work, () => _setup.Progress);
+        dialog.ShowDialog(this);
+        ShowPage(_page);
+    }
+
+    private void Toast(string text)
+    {
+        var tip = new ToolTip { IsBalloon = false, BackColor = Theme.Panel, ForeColor = Theme.Text };
+        tip.Show(text, this, ClientSize.Width / 2 - 120, ClientSize.Height - 60, 2500);
+    }
+
+    private static string Pretty(string voice) => voice switch
+    {
+        "en_GB-jenny_dioco-medium" => "Jenny (British)",
+        "en_GB-alan-medium" => "Alan (British)",
+        "en_US-amy-medium" => "Amy (American)",
+        "en_US-lessac-medium" => "Lessac (American)",
+        _ => voice
+    };
+
+    internal static void Open(string target)
+    {
+        // Only web links and local files we own: never anything taken verbatim from game data
+        if (!(target.StartsWith("https://", StringComparison.Ordinal) || Path.IsPathRooted(target))) return;
+        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _refresh.Dispose();
+            _computer.ConfigChanged -= OnConfigChanged;
+        }
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>Modal download progress with cancel.</summary>
+internal sealed class ProgressDialog : Form
+{
+    public ProgressDialog(string label, Func<CancellationToken, Task> work, Func<string?> progress)
+    {
+        Text = label;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(440, 130);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimizeBox = MaximizeBox = false;
+        var status = new Label { Text = "Starting…", Location = new Point(16, 16), Size = new Size(408, 40) };
+        var bar = new ProgressBar { Style = ProgressBarStyle.Marquee, Location = new Point(16, 58), Size = new Size(408, 14) };
+        var cts = new CancellationTokenSource();
+        var cancel = new Button { Text = "Cancel", Location = new Point(344, 86), Size = new Size(80, 30) };
+        cancel.Click += (_, _) => { cts.Cancel(); status.Text = "Cancelling…"; };
+        Controls.AddRange([status, bar, cancel]);
+        Theme.Apply(this);
+        var timer = new System.Windows.Forms.Timer { Interval = 300 };
+        timer.Tick += (_, _) => status.Text = progress() ?? status.Text;
+        Shown += async (_, _) =>
+        {
+            timer.Start();
+            try
+            {
+                await Task.Run(() => work(cts.Token));
+                status.Text = "Done.";
+                await Task.Delay(600);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                timer.Stop();
+                MessageBox.Show(this, $"{label} failed: {ex.Message}", "EVE Board Computer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            timer.Dispose();
+            Close();
+        };
+    }
+}
+
+internal static class ControlExtensions
+{
+    /// <summary>Configure inline: new Label().Also(l => …).</summary>
+    public static T Also<T>(this T value, Action<T> configure)
+    {
+        configure(value);
+        return value;
+    }
+
+    public static DateTime? Tag2(this ListViewItem item) => item.SubItems[0].Tag as DateTime?;
+}

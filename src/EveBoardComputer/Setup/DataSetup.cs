@@ -63,9 +63,9 @@ public sealed class DataSetup
         try
         {
             if (!SdeInstalled)
-                await DownloadSdeAsync(ct);
+                await DownloadSdeCoreAsync(ct);
             if (!StaticsInstalled)
-                await DownloadStaticsAsync(ct);
+                await DownloadStaticsCoreAsync(ct);
         }
         finally
         {
@@ -83,7 +83,23 @@ public sealed class DataSetup
     }
 
     /// <summary>Download the SDE zip (~100 MB) and rebuild the caches.</summary>
-    public async Task DownloadSdeAsync(CancellationToken ct)
+    public Task DownloadSdeAsync(CancellationToken ct) => LockedAsync(DownloadSdeCoreAsync, ct);
+
+    public Task DownloadStaticsAsync(CancellationToken ct) => LockedAsync(DownloadStaticsCoreAsync, ct);
+
+    /// <summary>One download at a time (first-run setup, tray, Claude's eve_sde_update).</summary>
+    private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
+    {
+        await _lock.WaitAsync(ct);
+        try { await work(ct); }
+        finally
+        {
+            Progress = null;
+            _lock.Release();
+        }
+    }
+
+    private async Task DownloadSdeCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
         await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct);
@@ -92,7 +108,7 @@ public sealed class DataSetup
         await _sde.GetAsync(ct);
     }
 
-    public async Task DownloadStaticsAsync(CancellationToken ct)
+    private async Task DownloadStaticsCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(DataPaths.Wormholes);
         await DownloadAsync(StaticsUrl, Path.Combine(DataPaths.Wormholes, "system_static.csv"), "wormhole statics", null, ct);
@@ -132,7 +148,10 @@ public sealed class DataSetup
     /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
     private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct)
     {
-        var tmp = target + ".download";
+        // Unique per process: the tray and Claude's instance may both be downloading
+        var tmp = $"{target}.{Environment.ProcessId}.download";
+        try
+        {
         using (var response = await Client().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
         {
             response.EnsureSuccessStatusCode();
@@ -155,11 +174,26 @@ public sealed class DataSetup
             var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
             if (hash != sha256)
             {
-                File.Delete(tmp);
                 throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
             }
         }
-        File.Move(tmp, target, overwrite: true);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(tmp, target, overwrite: true);
+                break;
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                await Task.Delay(500 * attempt, ct); // target briefly open by a reader
+            }
+        }
         _logger.LogInformation("Downloaded {Label} to {Target}", label, target);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }

@@ -20,22 +20,25 @@ public static class TrayApp
 
     public static int Run(IHost host)
     {
+        var args = Environment.GetCommandLineArgs();
+        var render = Array.IndexOf(args, "--render-ui");
+        if (render >= 0)
+            return RenderUi(host, render + 1 < args.Length ? args[render + 1] : Environment.CurrentDirectory);
+
         using var single = new Mutex(true, @"Local\EveBoardComputerTray", out var first);
+        using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\EveBoardComputerShow");
         if (!first)
         {
-            MessageBox.Show("EVE Board Computer is already running (see the notification area).", "EVE Board Computer",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // Already running: bring its window up instead of a second icon
+            showSignal.Set();
             return 0;
         }
 
         host.StartAsync().GetAwaiter().GetResult();
-        var exit = 0;
         var ui = new Thread(() =>
         {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using var context = new TrayContext(host.Services);
+            InitWinForms();
+            using var context = new TrayContext(host.Services, showSignal);
             Application.Run(context);
         });
         ui.SetApartmentState(ApartmentState.STA);
@@ -43,7 +46,47 @@ public static class TrayApp
         ui.Join();
         host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         host.Dispose();
-        return exit;
+        return 0;
+    }
+
+    private static void InitWinForms()
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+    }
+
+    /// <summary>
+    /// Docs/testing: render every page of the window to PNGs without starting
+    /// the board computer (no network, no sound).
+    /// </summary>
+    private static int RenderUi(IHost host, string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var ui = new Thread(() =>
+        {
+            InitWinForms();
+            var s = host.Services;
+            using var window = new MainWindow(s.GetRequiredService<BoardComputer>(), s.GetRequiredService<EveSsoService>(), s.GetRequiredService<DataSetup>())
+            {
+                StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false
+            };
+            window.Show();
+            foreach (var page in MainWindow.PageNames)
+            {
+                window.ShowPage(page);
+                Application.DoEvents();
+                using var bmp = new Bitmap(window.Width, window.Height);
+                window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
+                bmp.Save(Path.Combine(dir, $"window-{page.ToLowerInvariant()}.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            window.Close();
+        });
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        ui.Join();
+        host.Dispose();
+        return 0;
     }
 
     private sealed class TrayContext : ApplicationContext
@@ -56,7 +99,7 @@ public static class TrayApp
         private readonly ContextMenuStrip _menu = new();
         private readonly SynchronizationContext _ui;
 
-        public TrayContext(IServiceProvider services)
+        public TrayContext(IServiceProvider services, EventWaitHandle showSignal)
         {
             _computer = services.GetRequiredService<BoardComputer>();
             _sso = services.GetRequiredService<EveSsoService>();
@@ -72,16 +115,34 @@ public static class TrayApp
                 ContextMenuStrip = _menu,
                 Visible = true
             };
-            _icon.MouseClick += (_, e) =>
-            {
-                if (e.Button == MouseButtons.Left)
-                    typeof(NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(_icon, null);
-            };
+            _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
+            _icon.BalloonTipClicked += (_, _) => ShowWindow();
+            _showWait = ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => _ui.Post(_ => ShowWindow(), null), null, Timeout.Infinite, executeOnlyOnce: false);
             _computer.AlertRaised += OnAlert;
             Build();
 
+            // First run (no character yet): open the window on the login page
             if (_sso.Characters.Count == 0)
-                Balloon("EVE Board Computer is running", "Right-click the tray icon → Characters → Log in a character to get started.", ToolTipIcon.Info);
+                ShowWindow("Characters");
+        }
+
+        private MainWindow? _window;
+        private readonly RegisteredWaitHandle _showWait;
+
+        private void ShowWindow(string? page = null)
+        {
+            if (_window is null || _window.IsDisposed)
+            {
+                _window = new MainWindow(_computer, _sso, _setup, page);
+                _window.FormClosed += (_, _) => _window = null;
+                _window.Show();
+            }
+            else
+            {
+                if (page is not null) _window.ShowPage(page);
+                if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
+                _window.Activate();
+            }
         }
 
         private static Icon LoadIcon()
@@ -93,10 +154,7 @@ public static class TrayApp
         private void OnAlert(Alert alert)
         {
             if (alert.Priority < 2 || !_computer.Config.Notifications) return;
-            var text = alert.Text;
-            var link = text.IndexOf(" https://", StringComparison.Ordinal);
-            if (link > 0) text = text[..link];
-            _ui.Post(_ => Balloon($"EVE: {alert.Kind}", text, ToolTipIcon.Warning), null);
+            _ui.Post(_ => Balloon($"EVE: {alert.Kind}", alert.Text, ToolTipIcon.Warning), null);
         }
 
         private void Balloon(string title, string text, ToolTipIcon icon)
@@ -110,7 +168,9 @@ public static class TrayApp
             var s = _computer.Summary;
             _menu.Items.Clear();
 
-            _menu.Items.Add(new ToolStripMenuItem("EVE Board Computer") { Enabled = false, Font = new Font(_menu.Font, FontStyle.Bold) });
+            var open = new ToolStripMenuItem("Open EVE Board Computer") { Font = new Font(_menu.Font, FontStyle.Bold) };
+            open.Click += (_, _) => ShowWindow();
+            _menu.Items.Add(open);
             var state = s.Setup ?? (!s.Active ? "Passive: another instance is the active one"
                 : s.Character is null ? "Active · no character logged in"
                 : $"Active · {s.Character} · {(s.Online ? s.System ?? "online" : "offline")}");
@@ -156,9 +216,7 @@ public static class TrayApp
             foreach (var a in Enumerable.Reverse(last))
             {
                 var text = a.Text;
-                var link = text.IndexOf(" https://", StringComparison.Ordinal);
-                var url = link > 0 ? text[(link + 1)..].Trim() : null;
-                if (link > 0) text = text[..link];
+                var url = a.Url;
                 var item = new ToolStripMenuItem($"{a.Time.ToLocalTime():HH:mm}  {(text.Length > 90 ? text[..90] + "…" : text)}");
                 if (url is not null) item.Click += (_, _) => Open(url);
                 else item.Enabled = false;
@@ -295,11 +353,7 @@ public static class TrayApp
                 "Connect to Claude", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
-        private static void Open(string target)
-        {
-            try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-        }
+        private static void Open(string target) => MainWindow.Open(target);
 
         // ---- small helpers ----
 
@@ -346,6 +400,8 @@ public static class TrayApp
             if (disposing)
             {
                 _computer.AlertRaised -= OnAlert;
+                _showWait.Unregister(null);
+                _window?.Dispose();
                 _icon.Dispose();
                 _menu.Dispose();
             }

@@ -111,6 +111,11 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData("../../corporations/1/wallets")]
     [InlineData("https://evil.example/steal")]
     [InlineData("contracts#x")]
+    [InlineData("%2e%2e/%2e%2e/corporations/1/wallets")]
+    [InlineData("corp:../../alliances")]
+    [InlineData("corp:")]
+    [InlineData(@"..\..\corporations")]
+    [InlineData(@"assets\..\..\x")]
     [InlineData("")]
     public async Task RawEsi_RejectsRoutesThatCouldEscape(string route)
     {
@@ -129,6 +134,17 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("/characters/90000001/contracts", _handler.LastRequest.RequestUri!.ToString());
         Assert.Equal("access-token", _handler.LastRequest.Headers.Authorization!.Parameter);
+    }
+
+    [Fact]
+    public async Task RawEsi_CorpRoutesStayUnderTheCorporation()
+    {
+        _handler.QueueJsonResponse(new { corporation_id = 98000001 });
+        _handler.QueueJsonResponse(new[] { new { project_id = 1 } });
+
+        await MeTools.RawEsi(_me, "corp:projects", ct: CancellationToken.None);
+
+        Assert.Contains("/corporations/98000001/projects", _handler.LastRequest.RequestUri!.ToString());
     }
 
     /// <summary>A second pilot that granted only read scopes.</summary>

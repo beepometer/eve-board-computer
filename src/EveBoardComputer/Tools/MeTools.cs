@@ -590,7 +590,9 @@ public static class MeTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var r = route.Trim().TrimStart('/');
-            if (r.Length == 0 || r.Contains("..") || r.Contains("://") || r.Contains('#'))
+            // No traversal in any spelling (".." or %2e%2e), no other hosts, no fragments
+            var body = r.StartsWith("corp:", StringComparison.OrdinalIgnoreCase) ? r[5..] : r;
+            if (body.Trim('/').Length == 0 || body.Contains("..") || body.IndexOfAny([':', '%', '\\', '#', '@']) >= 0)
                 throw new ArgumentException("route must be a plain ESI route suffix like 'contracts' or 'corp:projects'.", nameof(route));
             var who = me.ResolveCharacter(character);
             string path;

@@ -79,6 +79,9 @@ public sealed class VoiceOutput
     {
         var folder = config.PiperPath ?? DataPaths.Piper;
         var exe = Path.Combine(folder, "piper", "piper.exe");
+        // Only the known voices: the name ends up in a file path
+        if (!Setup.DataSetup.Voices.ContainsKey(config.PiperVoice))
+            return null;
         var model = Path.Combine(folder, "voices", config.PiperVoice + ".onnx");
         if (!File.Exists(exe) || !File.Exists(model))
         {
@@ -103,8 +106,18 @@ public sealed class VoiceOutput
             using var p = Process.Start(psi)!;
             p.StandardInput.WriteLine(text);
             p.StandardInput.Close();
-            p.StandardError.ReadToEnd();
-            if (!p.WaitForExit(20_000) || p.ExitCode != 0 || !File.Exists(output))
+            // Drain both pipes asynchronously so a chatty or hung Piper can't block us past the timeout
+            p.ErrorDataReceived += (_, _) => { };
+            p.OutputDataReceived += (_, _) => { };
+            p.BeginErrorReadLine();
+            p.BeginOutputReadLine();
+            if (!p.WaitForExit(20_000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                _logger.LogWarning("Piper timed out; using the Windows voice");
+                return null;
+            }
+            if (p.ExitCode != 0 || !File.Exists(output))
                 return null;
             return ReadWavMono16(File.ReadAllBytes(output));
         }

@@ -232,13 +232,13 @@ public sealed class EveSsoService
                         ["code_verifier"] = verifier
                     }, CancellationToken.None);
                     var character = Save(tokens);
-                    await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab and go back to Claude.");
+                    await Respond(ctx, 200, $"Logged in as {WebUtility.HtmlEncode(character.Name)}. You can close this tab.");
                     return new LoginResult(true, $"Logged in as {character.Name} ({character.Scopes.Count} scopes).", character);
                 }
                 catch (Exception ex) when (ex is HttpRequestException or SsoException or JsonException)
                 {
                     _logger.LogError(ex, "SSO token exchange failed");
-                    await Respond(ctx, 500, "Token exchange failed. See Claude for details.");
+                    await Respond(ctx, 500, "Token exchange failed. Try logging in again.");
                     return new LoginResult(false, $"Token exchange failed: {ex.Message}", null);
                 }
             }
@@ -295,22 +295,29 @@ public sealed class EveSsoService
                     return new EsiAuth(characterId, cached.Token);
             }
 
-            var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
-                         ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
-            TokenResponse tokens;
-            try
+            TokenResponse? tokens = null;
+            for (var attempt = 0; tokens is null; attempt++)
             {
-                tokens = await RequestTokenAsync(new Dictionary<string, string>
+                var stored = _store.Load().FirstOrDefault(c => c.CharacterId == characterId)
+                             ?? throw new SsoException("This character is not logged in. Run eve_auth_login.");
+                try
                 {
-                    ["grant_type"] = "refresh_token",
-                    ["refresh_token"] = stored.RefreshToken,
-                    ["client_id"] = _options.ClientId ?? throw new SsoException("EveSso__ClientId is not set.")
-                }, ct);
-            }
-            catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
-            {
-                _store.Remove(characterId);
-                throw new SsoException($"The login for {stored.Name} was revoked or expired. Run eve_auth_login again.");
+                    tokens = await RequestTokenAsync(new Dictionary<string, string>
+                    {
+                        ["grant_type"] = "refresh_token",
+                        ["refresh_token"] = stored.RefreshToken,
+                        ["client_id"] = _options.ClientId ?? throw new SsoException("EveSso__ClientId is not set.")
+                    }, ct);
+                }
+                catch (SsoException ex) when (ex.Message.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The other instance (tray or Claude) may have rotated the token a moment ago: retry with the new one
+                    var now = _store.Load().FirstOrDefault(c => c.CharacterId == characterId);
+                    if (attempt == 0 && now is not null && now.RefreshToken != stored.RefreshToken)
+                        continue;
+                    _store.Remove(characterId, onlyIfRefreshToken: stored.RefreshToken);
+                    throw new SsoException($"The login for {stored.Name} was revoked or expired. Run eve_auth_login again.");
+                }
             }
             Save(tokens);
             lock (_accessTokens)
@@ -389,14 +396,13 @@ internal sealed record JwtClaims(long CharacterId, string Name, List<string> Sco
         var iss = root.TryGetProperty("iss", out var i) ? i.GetString() : null;
         if (iss is not ("login.eveonline.com" or "https://login.eveonline.com"))
             throw new SsoException($"Unexpected token issuer '{iss}'.");
-        if (root.TryGetProperty("aud", out var aud))
-        {
-            var audiences = aud.ValueKind == JsonValueKind.Array
-                ? aud.EnumerateArray().Select(a => a.GetString()).ToList()
-                : [aud.GetString()];
-            if (!audiences.Contains(clientId))
-                throw new SsoException("Token was issued for a different application.");
-        }
+        if (!root.TryGetProperty("aud", out var aud))
+            throw new SsoException("Token has no audience.");
+        var audiences = aud.ValueKind == JsonValueKind.Array
+            ? aud.EnumerateArray().Select(a => a.GetString()).ToList()
+            : [aud.GetString()];
+        if (!audiences.Contains(clientId))
+            throw new SsoException("Token was issued for a different application.");
 
         // sub: "CHARACTER:EVE:<id>"
         var sub = root.GetProperty("sub").GetString() ?? "";

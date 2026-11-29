@@ -282,10 +282,13 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var hits = await ResolveAsync(search, null, list, ct);
+            var found = await ResolveAsync(search, null, list, ct);
+            // Contacts are characters, corporations, alliances (and factions); anything else would fail the whole batch
+            var hits = found.Where(kv => kv.Value.Category is "character" or "corporation" or "alliance" or "faction")
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
             var ids = list.Where(n => hits.ContainsKey(n)).Select(n => hits[n].Id).Distinct().ToList();
             if (ids.Count == 0)
-                throw new ArgumentException("None of those names were found.");
+                throw new ArgumentException("None of those names is a character, corporation, alliance or faction.");
             if (remove)
                 await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct);
             else
@@ -296,7 +299,7 @@ public static class ActionTools
                 {
                     await Write(me, sso, who, HttpMethod.Post, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
                 }
-                catch (EsiApiException)
+                catch (EsiApiException ex) when (ex.StatusCode is 400 or 409 or 422)
                 {
                     await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
                 }
@@ -319,7 +322,8 @@ public static class ActionTools
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            switch (action.Trim().ToLowerInvariant())
+            var op = action.Trim().ToLowerInvariant();
+            switch (op)
             {
                 case "info":
                 {
@@ -347,13 +351,13 @@ public static class ActionTools
                     var done = new List<string>();
                     foreach (var n in list.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
                     {
-                        if (action.Equals("invite", StringComparison.OrdinalIgnoreCase))
+                        if (op == "invite")
                             await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, "esi-fleets.write_fleet.v1", ct);
                         else
                             await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, "esi-fleets.write_fleet.v1", ct);
                         done.Add(n);
                     }
-                    return new { action, done, not_found = list.Except(done).ToList() };
+                    return new { action = op, done, not_found = list.Except(done).ToList() };
                 }
                 case "motd":
                     await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd = value ?? "" }, "esi-fleets.write_fleet.v1", ct);
