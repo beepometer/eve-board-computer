@@ -1,0 +1,122 @@
+using System.Net;
+using System.Text.Json;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace EveBoardComputer.Tests.Tools;
+
+public sealed class MeOverviewTests : IDisposable
+{
+    private const long PilotId = 90000001;
+    private const long CorporationId = 98678692;
+    private const long SystemId = 30000142;
+    private const long StationId = 60003760;
+    private const long StructureId = 1_000_000_000_001;
+    private const string StationName = "Jita IV - Moon 4 - Caldari Navy Assembly Plant";
+
+    private readonly FakeSde _sde = new();
+    private readonly MockHttpMessageHandler _esi;
+    private readonly CharacterService _characters;
+    private readonly CharacterDataService _me;
+    private readonly StoredCharacter _pilot = new(PilotId, "Test Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+
+    public MeOverviewTests()
+    {
+        var (client, handler) = TestEsiClientFactory.Create();
+        _esi = handler;
+        _characters = new CharacterService(client);
+        var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_sde.Folder, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(_pilot);
+        var sso = new EveSsoService(options, store, new HttpClient(), NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(PilotId, "pilot-token", TimeSpan.FromMinutes(20));
+        _me = new CharacterDataService(client, sso, new UniverseService(client, _sde.Tables, _sde.Service),
+            new SearchService(client), new MarketService(client));
+    }
+
+    [Fact]
+    public async Task Overview_ResolvesStaticNamesAndRecoversCorporationFromRejectedPublicBatch()
+    {
+        _esi.QueueJsonResponse(new { corporation_id = CorporationId, alliance_id = 1 })
+            .QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
+            .QueueJsonResponse(new { ship_type_id = 587, ship_name = "Test Rifter" })
+            .QueueJsonResponse(new { online = true })
+            .QueueJsonResponse(1000)
+            .QueueJsonResponse(new { total_sp = 100_000 })
+            .QueueJsonResponse(new[]
+            {
+                new { skill_id = 2, queue_position = 1, finished_level = 1, finish_date = DateTime.UtcNow.AddDays(2) },
+                new { skill_id = 3393, queue_position = 0, finished_level = 5, finish_date = DateTime.UtcNow.AddDays(1) }
+            })
+            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } })
+            .QueueJsonResponse(new[] { 13283 })
+            .Queue404()
+            .QueueJsonResponse(new[] { new { id = CorporationId, name = "Test Corporation" } })
+            .Queue404();
+
+        using var json = JsonDocument.Parse(await MeTools.Overview(_me, _characters, _sde.Service));
+        var overview = json.RootElement;
+        Assert.Equal("Test Corporation", overview.GetProperty("corporation").GetString());
+        Assert.Equal("Jita", overview.GetProperty("location").GetProperty("system").GetString());
+        Assert.Equal(0.9, overview.GetProperty("location").GetProperty("security").GetDouble());
+        Assert.Equal(StationName, overview.GetProperty("location").GetProperty("docked_at").GetString());
+        Assert.Equal("Rifter", overview.GetProperty("ship").GetProperty("type").GetString());
+        Assert.Equal("Repair Systems V", overview.GetProperty("skill_queue").GetProperty("training_now").GetString());
+        Assert.Equal("Limited Ocular Filter", overview.GetProperty("implants")[0].GetString());
+        Assert.Equal(StationName, overview.GetProperty("clones").GetProperty("home").GetString());
+        Assert.Equal("Unknown (ID 1)", overview.GetProperty("alliance").GetString());
+        Assert.Contains("returned no name for ID(s) 1", overview.GetProperty("unavailable")[0].GetString());
+        Assert.Equal(new[] { $"[{CorporationId},1]", $"[{CorporationId}]", "[1]" }, _esi.RequestBodies.OfType<string>());
+        Assert.All(_esi.Requests.Where(r => r.Method == HttpMethod.Post), r => Assert.Null(r.Headers.Authorization));
+    }
+
+    [Fact]
+    public async Task LookupNamesAsync_UsesCharacterAuthorizationForStructureOnly()
+    {
+        _esi.QueueJsonResponse(new { name = "Test Citadel" });
+
+        var lookup = await _me.LookupNamesAsync(_pilot, [SystemId, StructureId], default);
+
+        Assert.Equal("Jita", lookup.Name(SystemId));
+        Assert.Equal("Test Citadel", lookup.Name(StructureId));
+        Assert.Null(lookup.Unavailable);
+        var request = Assert.Single(_esi.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal($"/universe/structures/{StructureId}/", request.RequestUri!.AbsolutePath);
+        Assert.Equal("Bearer pilot-token", request.Headers.Authorization?.ToString());
+    }
+
+    [Fact]
+    public async Task LookupNamesAsync_UsesEsiWhenTheSdeIsMissing()
+    {
+        File.Delete(_sde.Service.ZipPath);
+        _esi.QueueJsonResponse(new[] { new { id = SystemId, name = "Jita" } });
+
+        var lookup = await _me.LookupNamesAsync(_pilot, [SystemId], default);
+
+        Assert.Equal("Jita", lookup.Name(SystemId));
+        Assert.Null(lookup.Unavailable);
+        Assert.Equal(HttpMethod.Post, Assert.Single(_esi.Requests).Method);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "403")]
+    [InlineData(HttpStatusCode.InternalServerError, "500")]
+    [InlineData(HttpStatusCode.NotFound, "returned no name")]
+    public async Task LookupNamesAsync_ReportsStructureFailuresAndKeepsStaticNames(HttpStatusCode status, string expected)
+    {
+        _esi.QueueResponse(status);
+
+        var lookup = await _me.LookupNamesAsync(_pilot, [StationId, StructureId], default);
+
+        Assert.Equal(StationName, lookup.Name(StationId));
+        Assert.Equal($"Unknown (ID {StructureId})", lookup.DisplayName(StructureId));
+        var problem = Assert.Single(lookup.Unavailable!);
+        Assert.Contains(expected, problem);
+        Assert.Contains(StructureId.ToString(), problem);
+    }
+
+    public void Dispose() => _sde.Dispose();
+}

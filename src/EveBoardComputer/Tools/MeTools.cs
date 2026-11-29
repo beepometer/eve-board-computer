@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
@@ -23,7 +24,7 @@ public static class MeTools
     public static Task<string> Overview(
         CharacterDataService me,
         CharacterService chars,
-        EveBoardComputer.Sde.SdeService sdeService,
+        SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -47,36 +48,36 @@ public static class MeTools
             var clones = await Try("clones", () => me.GetAsync<CharClones>(who, "clones", ct));
             var implants = await Try("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
 
-            var ids = new List<long>();
-            if (publicInfo is not null) { ids.Add(publicInfo.CorporationId); if (publicInfo.AllianceId is { } a) ids.Add(a); }
-            if (location is not null) { ids.Add(location.SolarSystemId); ids.AddRange(new[] { location.StationId, location.StructureId }.OfType<long>()); }
-            if (ship is not null) ids.Add(ship.ShipTypeId);
-            if (queue is not null) ids.AddRange(queue.Select(q => q.SkillId));
-            if (implants is not null) ids.AddRange(implants);
-            if (clones?.HomeLocation is { } home) ids.Add(home.LocationId);
-            var names = await me.GetLocationNamesAsync(who, ids, ct);
-            string? N(long? id) => id is { } v ? names.GetValueOrDefault(v, v.ToString()) : null;
-
-            Models.SolarSystem? system = null;
-            if (location is not null)
-                system = await Try("system", () => me.Universe.GetSystemAsync(location.SolarSystemId, ct));
-
             var limited = skills?.Skills.Where(s => s.ActiveLevel < s.TrainedLevel).ToList() ?? [];
             var ordered = queue?.OrderBy(q => q.QueuePosition).ToList() ?? [];
             var training = ordered.FirstOrDefault();
             var paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null);
 
-            // With the SDE: how much of the queue an Alpha clone cannot train
-            int? beyondAlpha = null;
-            if (limited.Count > 0 && ordered.Count > 0)
+            var ids = new List<long>();
+            if (publicInfo is not null) { ids.Add(publicInfo.CorporationId); if (publicInfo.AllianceId is { } a) ids.Add(a); }
+            if (location is not null) { ids.Add(location.SolarSystemId); ids.AddRange(new[] { location.StationId, location.StructureId }.OfType<long>()); }
+            if (ship is not null) ids.Add(ship.ShipTypeId);
+            if (training is not null) ids.Add(training.SkillId);
+            if (implants is not null) ids.AddRange(implants);
+            if (clones?.HomeLocation is { } home) ids.Add(home.LocationId);
+            var names = await me.LookupNamesAsync(who, ids, ct);
+            problems.AddRange(names.Unavailable ?? []);
+            string? N(long? id) => id is { } v ? names.DisplayName(v) : null;
+
+            SdeLite? sde = null;
+            var checkAlphaQueue = limited.Count > 0 && ordered.Count > 0;
+            if (location is not null || checkAlphaQueue)
             {
-                try
+                try { sde = await sdeService.GetAsync(ct); }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException || SdeService.IsInvalidArchive(ex))
                 {
-                    var sde = await sdeService.GetAsync(ct);
-                    beyondAlpha = ordered.Count(q => q.FinishedLevel > sde.AlphaCaps.GetValueOrDefault(q.SkillId));
+                    problems.Add($"Static data for system security or Alpha queue limits is unavailable ({ex.Message})");
                 }
-                catch (ArgumentException) { /* SDE not installed */ }
             }
+            var system = location is null ? null : sde?.Systems.GetValueOrDefault(location.SolarSystemId);
+            int? beyondAlpha = checkAlphaQueue && sde is not null
+                ? ordered.Count(q => q.FinishedLevel > sde.AlphaCaps.GetValueOrDefault(q.SkillId))
+                : null;
 
             return new
             {
@@ -90,7 +91,7 @@ public static class MeTools
                 location = location is null ? null : new
                 {
                     system = N(location.SolarSystemId),
-                    security = system is null ? (double?)null : Math.Round(system.SecurityStatus, 1, MidpointRounding.AwayFromZero),
+                    security = system is null ? (double?)null : Math.Round(system.Security, 1, MidpointRounding.AwayFromZero),
                     docked_at = N(location.StationId ?? location.StructureId)
                 },
                 ship = ship is null ? null : new { type = N(ship.ShipTypeId), name = ship.ShipName },
@@ -213,24 +214,24 @@ public static class MeTools
             var groups = assets.GroupBy(RootOf).ToList();
             if (locationId is null)
             {
-                var names = await me.GetLocationNamesAsync(who, groups.Select(g => g.Key), ct);
+                var listedGroups = groups.OrderByDescending(g => Math.Round(g.Sum(Value))).Take(50).ToList();
+                var names = await me.LookupNamesAsync(who, listedGroups.Select(g => g.Key), ct);
                 return new
                 {
                     character = who.Name,
                     total_items = assets.Count,
                     estimated_total_isk = Math.Round(assets.Sum(Value)),
-                    locations = groups
+                    locations = listedGroups
                         .Select(g => new
                         {
                             location_id = g.Key,
-                            location = names.GetValueOrDefault(g.Key, g.Key.ToString()),
+                            location = names.DisplayName(g.Key),
                             items = g.Count(),
                             ships = g.Count(IsShip),
                             estimated_isk = Math.Round(g.Sum(Value))
                         })
-                        .OrderByDescending(l => l.estimated_isk)
-                        .Take(50)
                         .ToList(),
+                    unavailable = names.Unavailable,
                     note = "Values use CCP average prices; blueprint copies and some items have no price."
                 };
             }
@@ -262,14 +263,15 @@ public static class MeTools
                 })
                 .OrderByDescending(r => r.estimated_isk)
                 .ToList();
-            var locName = (await me.GetLocationNamesAsync(who, [locationId.Value], ct)).GetValueOrDefault(locationId.Value);
+            var locationNames = await me.LookupNamesAsync(who, [locationId.Value], ct);
             return new
             {
-                location = locName,
+                location = locationNames.DisplayName(locationId.Value),
                 items = rows.Count,
                 returned = Math.Min(take, rows.Count),
                 estimated_isk = Math.Round(here.Sum(Value)),
-                list = rows.Take(take).ToList()
+                list = rows.Take(take).ToList(),
+                unavailable = locationNames.Unavailable
             };
         });
 
@@ -292,7 +294,7 @@ public static class MeTools
             var fitted = assets.Where(a => ships.Any(s => s.ItemId == a.LocationId) && Eft.IsFitFlag(a.LocationFlag)).ToList();
             var meta = await me.GetTypeMetaAsync(ships.Select(s => s.TypeId).Concat(fitted.Select(f => f.TypeId)), ct);
             var prices = await me.GetReferencePricesAsync(ct);
-            var locations = await me.GetLocationNamesAsync(who, ships.Select(s => s.LocationId), ct);
+            var locations = await me.LookupNamesAsync(who, ships.Select(s => s.LocationId), ct);
 
             return new
             {
@@ -310,13 +312,14 @@ public static class MeTools
                         packaged = !s.IsSingleton ? true : (bool?)null,
                         name = isActive ? active!.ShipName : null,
                         active = isActive ? true : (bool?)null,
-                        location = locations.GetValueOrDefault(s.LocationId, s.LocationId.ToString()),
+                        location = locations.DisplayName(s.LocationId),
                         estimated_isk = Math.Round(prices.GetValueOrDefault(s.TypeId)
                             + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * Math.Max(1, i.Quantity))),
                         eft = items.Count == 0 ? null : Eft.Format(typeName, isActive ? active!.ShipName : typeName,
                             items.Select(i => new Eft.FitItem(i.TypeId, i.LocationFlag, i.Quantity)), meta)
                     };
-                }).OrderByDescending(s => s.active == true).ThenByDescending(s => s.estimated_isk).ToList()
+                }).OrderByDescending(s => s.active == true).ThenByDescending(s => s.estimated_isk).ToList(),
+                unavailable = locations.Unavailable
             };
         });
 
@@ -418,7 +421,7 @@ public static class MeTools
                 }
                 catch (EsiApiException) { books[key] = ([], "unavailable"); }
             }
-            var names = await me.GetLocationNamesAsync(who, orders.Select(o => o.TypeId).Concat(orders.Select(o => o.LocationId)), ct);
+            var names = await me.LookupNamesAsync(who, orders.Select(o => o.TypeId).Concat(orders.Select(o => o.LocationId)), ct);
 
             return new
             {
@@ -441,18 +444,19 @@ public static class MeTools
                     var beaten = best is { } b && (isBuy ? b > o.Price : b < o.Price);
                     return new
                     {
-                        item = names.GetValueOrDefault(o.TypeId, o.TypeId.ToString()),
+                        item = names.DisplayName(o.TypeId),
                         side = isBuy ? "buy" : "sell",
                         price = o.Price,
                         remaining = $"{o.VolumeRemain}/{o.VolumeTotal}",
-                        location = names.GetValueOrDefault(o.LocationId, o.LocationId.ToString()),
+                        location = names.DisplayName(o.LocationId),
                         coverage,
                         status = beaten ? (isBuy ? "outbid" : "undercut")
                             : coverage != "complete" ? "unknown" : best is null ? "only order here" : "best price",
                         best_rival_price = best,
                         expires = o.Issued.AddDays(o.Duration)
                     };
-                }).ToList()
+                }).ToList(),
+                unavailable = names.Unavailable
             };
         });
 
@@ -480,8 +484,9 @@ public static class MeTools
                 var p = await me.GetAsync<JsonElement>(who, "planets", ct);
                 return p.ValueKind == JsonValueKind.Undefined ? null : (object)p;
             });
-            var names = await me.GetLocationNamesAsync(who,
+            var names = await me.LookupNamesAsync(who,
                 jobs.SelectMany(j => new[] { j.BlueprintTypeId, j.ProductTypeId ?? 0 }).Concat(mining.Select(m => m.TypeId)).Where(i => i > 0), ct);
+            problems.AddRange(names.Unavailable ?? []);
 
             return new
             {
@@ -489,15 +494,15 @@ public static class MeTools
                 jobs = jobs.Select(j => new
                 {
                     activity = j.ActivityId switch { 1 => "manufacturing", 3 => "TE research", 4 => "ME research", 5 => "copying", 8 => "invention", 9 or 11 => "reaction", _ => $"activity {j.ActivityId}" },
-                    blueprint = names.GetValueOrDefault(j.BlueprintTypeId),
-                    product = j.ProductTypeId is { } p ? names.GetValueOrDefault(p) : null,
+                    blueprint = names.DisplayName(j.BlueprintTypeId),
+                    product = j.ProductTypeId is > 0 and var p ? names.DisplayName(p) : null,
                     runs = j.Runs,
                     status = j.Status,
                     ends = j.EndDate,
                     ready = j.EndDate <= DateTime.UtcNow ? true : (bool?)null
                 }).ToList(),
                 mined_last_30_days = mining.GroupBy(m => m.TypeId)
-                    .Select(g => new { ore = names.GetValueOrDefault(g.Key, g.Key.ToString()), units = g.Sum(m => m.Quantity) })
+                    .Select(g => new { ore = names.DisplayName(g.Key), units = g.Sum(m => m.Quantity) })
                     .OrderByDescending(m => m.units).ToList(),
                 planets,
                 unavailable = problems.Count > 0 ? problems : null
@@ -546,13 +551,13 @@ public static class MeTools
 
             var topStandings = standings?.OrderBy(s => s.FromType).ThenByDescending(s => s.Value).Take(cap).ToList() ?? [];
             var topLoyalty = loyalty?.OrderByDescending(l => l.LoyaltyPoints).Take(cap).ToList() ?? [];
-            var names = await me.Search.TryGetNamesAsync(topStandings.Select(s => s.FromId).Concat(topLoyalty.Select(l => l.CorporationId)), ct);
+            var names = await me.LookupNamesAsync(who, topStandings.Select(s => s.FromId).Concat(topLoyalty.Select(l => l.CorporationId)), ct);
 
             if (standings is not null)
             {
                 var rows = topStandings.Select(s => new
                 {
-                    from = names.GetValueOrDefault(s.FromId, s.FromId.ToString()),
+                    from = names.DisplayName(s.FromId),
                     type = s.FromType,
                     standing = Math.Round(s.Value, 2)
                 }).ToList();
@@ -562,12 +567,14 @@ public static class MeTools
             {
                 var rows = topLoyalty.Select(l => new
                 {
-                    corporation = names.GetValueOrDefault(l.CorporationId),
+                    corporation = names.DisplayName(l.CorporationId),
                     corporation_id = l.CorporationId,
                     lp = l.LoyaltyPoints
                 }).ToList();
                 result["loyalty_points"] = loyalty.Count > cap ? (object)new { count = loyalty.Count, first = rows } : rows;
             }
+            if (names.Unavailable is { } unavailable)
+                result["unavailable"] = unavailable;
             result["character"] = who.Name;
             return result;
         });
@@ -593,11 +600,13 @@ public static class MeTools
             var who = me.ResolveCharacter(character);
             var found = await me.GetAsync<Dictionary<string, List<long>>>(who,
                 $"search?categories={string.Join(',', cats)}&search={Uri.EscapeDataString(text.Trim())}&strict=false", ct) ?? [];
-            var ids = found.Values.SelectMany(v => v.Take(25)).ToList();
-            var names = await me.GetLocationNamesAsync(who, ids, ct);
-            return found.ToDictionary(kv => kv.Key, kv => kv.Value.Take(25)
-                .Select(id => new { id, name = names.GetValueOrDefault(id) })
+            var names = await me.LookupNamesAsync(who, found.Values.SelectMany(v => v.Take(25)), ct);
+            var results = found.ToDictionary(kv => kv.Key, kv => (object)kv.Value.Take(25)
+                .Select(id => new { id, name = names.Name(id) })
                 .OrderBy(x => x.name?.Length ?? int.MaxValue).ToList());
+            if (names.Unavailable is { } unavailable)
+                results["unavailable"] = unavailable;
+            return results;
         });
 
     [McpServerTool(Name = "eve_me_esi"), Description("Escape hatch: GET any authenticated ESI route for the character or their corporation and return its JSON (capped at ~15 KB). Use a suffix like 'contracts', 'killmails/recent', 'notifications', 'mail', 'blueprints', 'contacts', 'fw/stats', or 'corp:projects', 'corp:freelance-jobs', 'corp:wallets'. Read-only; only GET.")]

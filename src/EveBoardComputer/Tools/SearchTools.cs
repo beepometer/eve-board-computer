@@ -13,9 +13,6 @@ public static class SearchTools
     /// <summary>ESI caps /universe/ids/ at 500 names per request.</summary>
     private const int MaxNames = 500;
 
-    /// <summary>ESI caps /universe/names/ at 1000 IDs per request.</summary>
-    private const int MaxIds = 1000;
-
     [McpServerTool(Name = "eve_resolve_names_to_ids"), Description("Resolve EVE Online names to their IDs. Provide one or more names (characters, corporations, alliances, types, systems, regions, etc.) and get back the matching IDs grouped by category. Only exact matches are returned.")]
     public static Task<string> ResolveNamesToIds(
         SearchService svc,
@@ -36,7 +33,13 @@ public static class SearchTools
         SearchService svc,
         [Description("Comma-separated IDs to resolve (e.g., '30000142,34,98000001')")] string ids,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.ResolveIdsToNamesAsync(ParseIdBatch(ids, nameof(ids), MaxIds, "ID value", "IDs"), ct));
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var requested = ParseIdBatch(ids, nameof(ids), SearchService.MaxIdsPerRequest, "ID value", "IDs").Distinct().ToArray();
+            var lookup = await svc.LookupPublicNamesAsync(requested, ct);
+            var names = requested.Where(lookup.Entries.ContainsKey).Select(id => lookup.Entries[id]).ToList();
+            return lookup.Unavailable is { } unavailable ? new { names, unavailable } : names;
+        });
 
     internal static List<long> ParseIdBatch(string csv, string parameter, int max, string singular, string plural)
     {

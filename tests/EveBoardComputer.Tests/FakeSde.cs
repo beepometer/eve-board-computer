@@ -69,7 +69,9 @@ public sealed class FakeSde : IDisposable
             new Dictionary<string, object> { ["_key"] = 1, ["serviceName"] = En("Bounty Missions") }]);
         yield return ("types", [
             new Dictionary<string, object> { ["_key"] = 34, ["name"] = En("Tritanium"), ["description"] = En("The main building block in space structures."), ["groupID"] = 18, ["published"] = true, ["volume"] = 0.01, ["portionSize"] = 1 },
-            new Dictionary<string, object> { ["_key"] = 587, ["name"] = En("Rifter"), ["groupID"] = 25, ["published"] = true, ["mass"] = 1067000.0, ["volume"] = 27289.0 }]);
+            new Dictionary<string, object> { ["_key"] = 587, ["name"] = En("Rifter"), ["groupID"] = 25, ["published"] = true, ["mass"] = 1067000.0, ["volume"] = 27289.0 },
+            new Dictionary<string, object> { ["_key"] = 3393, ["name"] = En("Repair Systems"), ["groupID"] = 269, ["published"] = true },
+            new Dictionary<string, object> { ["_key"] = 13283, ["name"] = En("Limited Ocular Filter"), ["groupID"] = 175, ["published"] = true }]);
         yield return ("typeDogma", [
             new Dictionary<string, object> { ["_key"] = 587, ["dogmaAttributes"] = new[] { new { attributeID = 9, value = 350.0 } }, ["dogmaEffects"] = new[] { new { effectID = 5779, isDefault = false } } }]);
         yield return ("groups", [
