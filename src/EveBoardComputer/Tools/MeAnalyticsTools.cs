@@ -24,7 +24,7 @@ public static class MeAnalyticsTools
             var who = me.ResolveCharacter(character);
             var sde = await sdeService.GetAsync(ct);
             var bps = await me.GetAllPagesAsync<OwnedBp>(who, "blueprints", 10, ct);
-            var prices = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AveragePrice ?? p.AdjustedPrice ?? 0);
+            var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             // Blueprint → product (the SDE indexes product → blueprint)
             var productOf = sde.ManufacturedBy.ToDictionary(kv => kv.Value.BlueprintId, kv => (Product: kv.Key, kv.Value.ProductQuantity));
             var locations = await me.GetLocationNamesAsync(who, bps.Select(b => b.LocationId).Distinct(), ct);

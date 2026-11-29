@@ -176,9 +176,9 @@ public static class WorldTools
             catch (NotLoggedInException) { /* default tax */ }
             var tax = 0.075 * (1 - 0.11 * accounting);
 
-            // Candidates: published market items whose CCP average price makes a haul worthwhile
-            var avg = (await market.GetPricesAsync(ct) ?? []).Where(p => (p.AveragePrice ?? 0) >= 50_000).ToDictionary(p => p.TypeId, p => p.AveragePrice!.Value);
-            var candidates = avg.Keys.Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
+            // Candidates: published market items whose CCP reference price makes a haul worthwhile
+            var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
+            var candidates = reference.Where(kv => kv.Value >= 50_000).Select(kv => kv.Key).Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var ty) && ty.Published && (ty.Volume ?? 0) > 0 && ty.Volume <= cargo).ToList();
 
             using var http = httpFactory.CreateClient(nameof(ZkillClient));
             async Task<Dictionary<long, Fuzz>> Aggregates(long station)

@@ -154,7 +154,7 @@ public static class EconomyTools
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
             var quotes = await MarketAdvisorTools.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
-            var adjusted = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AdjustedPrice ?? 0);
+            var adjusted = await market.ReferencePricesAsync(PriceBasis.Adjusted, ct);
             var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
                 .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
 

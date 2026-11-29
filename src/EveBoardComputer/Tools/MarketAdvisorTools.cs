@@ -318,7 +318,7 @@ public static partial class MarketAdvisorTools
                 return new { corporation = sde.CorpNames.GetValueOrDefault(corpId), offers = 0, note = "This corporation has no LP store." };
 
             // First pass on CCP average prices to pick candidates, then live hub prices for those
-            var avg = (await market.GetPricesAsync(ct) ?? []).ToDictionary(p => p.TypeId, p => p.AveragePrice ?? p.AdjustedPrice ?? 0);
+            var avg = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
             double Est(Models.LoyaltyStoreOffer o) => o.LpCost <= 0 ? 0
                 : (avg.GetValueOrDefault(o.TypeId) * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => avg.GetValueOrDefault(r.TypeId) * r.Quantity)) / o.LpCost;
             long? balance = null;

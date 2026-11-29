@@ -155,11 +155,8 @@ public sealed class CharacterDataService
     }
 
     /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
-    public async Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
-    {
-        var prices = await _market.GetPricesAsync(ct) ?? [];
-        return prices.ToDictionary(p => p.TypeId, p => p.AveragePrice is > 0 ? p.AveragePrice.Value : p.AdjustedPrice ?? 0);
-    }
+    public Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
+        => _market.ReferencePricesAsync(PriceBasis.Estimate, ct);
 }
 
 // ---- character endpoint models (only the fields the tools use) ----
