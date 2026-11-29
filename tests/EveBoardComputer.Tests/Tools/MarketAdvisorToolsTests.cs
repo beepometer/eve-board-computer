@@ -9,6 +9,36 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class MarketAdvisorToolsTests
 {
+    [Fact]
+    public async Task BuildCost_DistinguishesFailedAndEmptyMaterialBooks()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[35] = new("Pyerite", 18, true, 1);
+        sde.ManufacturedBy[587] = new SdeBlueprint(90, [new(34, 1), new(35, 1)], 1, 60);
+        sde.Index();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.Queue500().QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(new[] { Order(1, 100, 10) })
+            .QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(Array.Empty<object>());
+
+        using var build = JsonDocument.Parse(await EconomyTools.BuildCost(data.Service, market, new InfrastructureService(esi), me, "Rifter", system: "Jita"));
+        var result = build.RootElement;
+        Assert.False(result.TryGetProperty("total_cost", out _));
+        Assert.False(result.TryGetProperty("profit_sell_order", out _));
+        var materials = result.GetProperty("materials").EnumerateArray().ToDictionary(r => r.GetProperty("item").GetString()!);
+        Assert.Equal("unavailable", materials["Tritanium"].GetProperty("status").GetString());
+        Assert.Equal("empty", materials["Pyerite"].GetProperty("status").GetString());
+
+        handler.Queue500().QueueJsonResponse(Array.Empty<object>());
+        using var prices = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, market, "Tritanium, Pyerite"));
+        Assert.Equal("Pyerite", Assert.Single(prices.RootElement.GetProperty("no_sell_orders").EnumerateArray()).GetString());
+    }
+
     [Theory]
     [InlineData(1, 100, 19900, 7030)]
     [InlineData(4, 50, 9900, 3530)]

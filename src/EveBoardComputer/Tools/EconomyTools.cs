@@ -159,15 +159,34 @@ public static class EconomyTools
             var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
                 .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
 
-            var materialCost = mats.Sum(m => (quotes.GetValueOrDefault(m.TypeId)?.BestSell ?? 0) * m.Qty);
+            var materials = mats.Select(m =>
+            {
+                var quote = quotes[m.TypeId];
+                var fill = quote.BuyNow(m.Qty);
+                return new
+                {
+                    item = sde.TypeName(m.TypeId),
+                    qty = m.Qty,
+                    fillable = fill.Quantity,
+                    status = quote.SellStatus(m.Qty, fill),
+                    cost = fill.QuotedTotal
+                };
+            }).OrderByDescending(m => m.cost).ToList();
+            var missingMaterials = materials.Where(m => m.status != "available").Select(m => m.item).ToList();
+            double? materialCost = missingMaterials.Count == 0 ? materials.Sum(m => m.cost) : null;
             var eiv = bp.Materials.Sum(m => adjusted.GetValueOrDefault(m.TypeId) * m.Quantity) * runs;
             var jobCost = eiv * (index + 0.04 + facilityTax / 100);
             var units = bp.ProductQuantity * runs;
-            var sellOrder = (quotes.GetValueOrDefault(product.Id)?.BestSell ?? 0) * units;
-            var instant = (quotes.GetValueOrDefault(product.Id)?.BestBuy ?? 0) * units;
+            var productQuote = quotes[product.Id];
+            var sellOrder = productQuote.Coverage == "complete" ? productQuote.BestSell * units : null;
+            var sale = productQuote.InstantSell(units);
+            var instant = productQuote.Coverage == "complete" && sale.Quantity == units ? sale.QuotedTotal : null;
             var seconds = bp.Seconds * runs * (1 - teLevel / 100.0) * (1 - 0.04 * (skills?.Active.GetValueOrDefault(Industry) ?? 0))
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
+            var sellOrderProfit = sellOrder - total;
+            var instantProfit = instant - total;
+            double? Round(double? amount, int digits = 0) => amount is { } value ? Math.Round(value, digits) : null;
 
             var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
             return new
@@ -180,24 +199,20 @@ public static class EconomyTools
                 te = teLevel,
                 build_system = sde.Systems[systemId].Name,
                 cost_index = Math.Round(index, 4),
-                material_cost = Math.Round(materialCost),
+                material_cost = Round(materialCost),
                 job_cost = Math.Round(jobCost),
-                total_cost = Math.Round(total),
-                cost_per_unit = Math.Round(total / units, 2),
-                sell_order_value = Math.Round(sellOrder),
-                instant_sell_value = Math.Round(instant),
-                profit_sell_order = Math.Round(sellOrder - total),
-                profit_instant = Math.Round(instant - total),
-                margin_pct = total > 0 ? Math.Round((sellOrder - total) / total * 100, 1) : (double?)null,
+                total_cost = Round(total),
+                cost_per_unit = Round(total / units, 2),
+                sell_order_value = Round(sellOrder),
+                instant_sell_value = instant,
+                profit_sell_order = Round(sellOrderProfit),
+                profit_instant = Round(instantProfit),
+                margin_pct = total is > 0 ? Round(sellOrderProfit / total * 100, 1) : null,
                 build_time = Format.Duration(seconds / 60),
-                isk_per_hour_sell_order = seconds > 0 ? Math.Round((sellOrder - total) / (seconds / 3600)) : (double?)null,
+                isk_per_hour_sell_order = seconds > 0 ? Round(sellOrderProfit / (seconds / 3600)) : null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
-                materials = mats.Select(m => new
-                {
-                    item = sde.Types.GetValueOrDefault(m.TypeId)?.Name,
-                    qty = m.Qty,
-                    cost = Math.Round((quotes.GetValueOrDefault(m.TypeId)?.BestSell ?? 0) * m.Qty)
-                }).OrderByDescending(m => m.cost).ToList(),
+                unavailable_materials = missingMaterials.Count > 0 ? missingMaterials : null,
+                materials,
                 note = "Materials bought at hub sell orders; job cost = EIV × (cost index + 4% SCC + facility tax). Profit excludes broker fees/sales tax and blueprint cost."
             };
         });
