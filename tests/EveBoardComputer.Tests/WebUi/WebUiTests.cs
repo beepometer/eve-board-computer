@@ -41,7 +41,7 @@ public sealed class WebUiTests
     public void Settings_OnlyTheAllowlistIsChangedFromThePage()
     {
         var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine" };
-        WebUiServer.ApplyTo(c, JsonNode.Parse("""
+        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
             {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "silent"},
              "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
              "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "something", "Nope": 1}
@@ -55,7 +55,7 @@ public sealed class WebUiTests
         Assert.Null(c.HueBridge);
         Assert.Equal("secret", c.HueKey);
         Assert.Equal("windows", c.VoiceEngine);
-        WebUiServer.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
+        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }
 
@@ -75,23 +75,23 @@ public sealed class WebUiTests
     public void Requests_FromElsewhere_AreRejected()
     {
         string[] hosts = ["localhost", "127.0.0.1", "192.168.31.48"];
-        Assert.Null(WebUiServer.Reject(Request("GET", "192.168.31.48:8790"), hosts));
-        Assert.Equal("unknown host", WebUiServer.Reject(Request("GET", "attacker.example:8790"), hosts));     // DNS rebinding
-        Assert.Null(WebUiServer.Reject(Request("POST", "localhost:8790", "http://localhost:8790", "application/json", "same-origin"), hosts));
-        Assert.Equal("foreign origin", WebUiServer.Reject(Request("POST", "localhost:8790", "http://localhost:3000", "application/json"), hosts));
-        Assert.Equal("cross-site request", WebUiServer.Reject(Request("POST", "localhost:8790", contentType: "application/json", site: "same-site"), hosts));
-        Assert.Equal("JSON required", WebUiServer.Reject(Request("POST", "localhost:8790", contentType: "text/plain"), hosts)); // no-cors fetch
+        Assert.Null(WebUiEndpoints.Reject(Request("GET", "192.168.31.48:8790"), hosts));
+        Assert.Equal("unknown host", WebUiEndpoints.Reject(Request("GET", "attacker.example:8790"), hosts));     // DNS rebinding
+        Assert.Null(WebUiEndpoints.Reject(Request("POST", "localhost:8790", "http://localhost:8790", "application/json", "same-origin"), hosts));
+        Assert.Equal("foreign origin", WebUiEndpoints.Reject(Request("POST", "localhost:8790", "http://localhost:3000", "application/json"), hosts));
+        Assert.Equal("cross-site request", WebUiEndpoints.Reject(Request("POST", "localhost:8790", contentType: "application/json", site: "same-site"), hosts));
+        Assert.Equal("JSON required", WebUiEndpoints.Reject(Request("POST", "localhost:8790", contentType: "text/plain"), hosts)); // no-cors fetch
     }
 
     [Fact]
     public void Api_NeedsALiveSession()
     {
         var http = new DefaultHttpContext();
-        Assert.False(WebUiServer.Authorized(http, s => s == "good"));
+        Assert.False(WebUiEndpoints.Authorized(http, s => s == "good"));
         http.Request.Headers.Authorization = "Bearer wrong";
-        Assert.False(WebUiServer.Authorized(http, s => s == "good"));
+        Assert.False(WebUiEndpoints.Authorized(http, s => s == "good"));
         http.Request.Headers.Authorization = "Bearer good";
-        Assert.True(WebUiServer.Authorized(http, s => s == "good"));
+        Assert.True(WebUiEndpoints.Authorized(http, s => s == "good"));
     }
 
     [Fact]
