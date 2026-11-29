@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Web;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Tools;
@@ -105,7 +106,7 @@ public sealed class FuzzworkClientTests : IDisposable
         var factory = new Factory(_http);
         _handler.QueueJsonResponse(Answer([34, 35], t => t == 34 ? ("4.5", "5.25") : ("0", "9")));
 
-        var (sell, buy) = await ContractTools.PricesAsync(factory, Station(), [34, 35], CancellationToken.None);
+        var (sell, buy) = await ContractFinder.PricesAsync(factory, Station(), [34, 35], CancellationToken.None);
 
         Assert.Equal(ThirdPartyHttp.Name, factory.Name);
         Assert.Equal(5.25, sell[34]);

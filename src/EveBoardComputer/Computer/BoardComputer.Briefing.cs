@@ -1,7 +1,6 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -14,7 +13,7 @@ namespace EveBoardComputer.Computer;
 public sealed partial class BoardComputer
 {
     private DateTime _lastBriefing = DateTime.MinValue;
-    private (DateTime At, OpportunityTools.Opportunity? Best) _bestOpportunity = (DateTime.MinValue, null);
+    private (DateTime At, OpportunityService.Opportunity? Best) _bestOpportunity = (DateTime.MinValue, null);
 
     private async Task UndockBriefing(long characterId, CancellationToken stop)
     {
@@ -65,7 +64,7 @@ public sealed partial class BoardComputer
         if (_tables is not null)
         {
             if (DateTime.UtcNow - _bestOpportunity.At > TimeSpan.FromMinutes(30))
-                _bestOpportunity = (DateTime.UtcNow, await OpportunityTools.BestForSoloAsync(_me.Client, _me, _tables, characterId, stop));
+                _bestOpportunity = (DateTime.UtcNow, await OpportunityService.BestForSoloAsync(_me.Client, _me, _tables, characterId, stop));
             if (_bestOpportunity.Best is { } best && best.MaxIsk >= 1_000_000)
                 lines.Add($"Best paying solo work: {best.Summary}.");
         }

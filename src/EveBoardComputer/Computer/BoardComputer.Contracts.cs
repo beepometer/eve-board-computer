@@ -1,6 +1,5 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -19,9 +18,9 @@ public sealed partial class BoardComputer
         if (_contracts is null || _httpFactory is null || _sde is null || string.IsNullOrWhiteSpace(_config.ContractWatch)) return;
         try
         {
-            var o = new ContractTools.Options(_config.ContractWatch, Math.Clamp(_config.ContractJumps, 0, 30), "jita,amarr", 0, 0,
+            var o = new ContractFinder.Options(_config.ContractWatch, Math.Clamp(_config.ContractJumps, 0, 30), "jita,amarr", 0, 0,
                 _config.ContractMaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
-            var r = await ContractTools.FindAsync(_contracts, _sde, _universe, _me, _httpFactory, o, who.Name, stop);
+            var r = await ContractFinder.FindAsync(_contracts, _sde, _universe, _me, _httpFactory, o, who.Name, stop);
             var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
                     && (d.Appraisal.DiscountPct >= _config.ContractMinDiscount || (_config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
                 .ToList();
