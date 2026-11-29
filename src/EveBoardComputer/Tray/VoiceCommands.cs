@@ -205,7 +205,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
                 if (on.Count == 0) return "Nobody is shooting you.";
                 var tackle = fight.Tackles.Select(t => t.Kind).Distinct().ToList();
                 var top = on[0];
-                return $"{on.Count}. Most damage from {top.Ship ?? top.Name}." + (tackle.Count > 0 ? $" Tackle: {string.Join(", ", tackle)}." : "");
+                return $"{(fight.OnYou > on.Count ? "About " : "")}{fight.OnYou}. Most damage from {top.Ship ?? fight.Label(top)}." + (tackle.Count > 0 ? $" Tackle: {string.Join(", ", tackle)}." : "");
             }
             case "status" when fight.Active:
                 return fight.Spoken;

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace EveBoardComputer.Sde;
 
@@ -7,10 +8,38 @@ namespace EveBoardComputer.Sde;
 /// <param name="Damage">Damage per second by type: EM, thermal, kinetic, explosive (turrets + missiles).</param>
 /// <param name="Hp">Raw hit points: shield, armor, hull.</param>
 /// <param name="Resonance">Per layer (shield, armor, hull) and type (EM, thermal, kinetic, explosive): 1 − resist.</param>
+/// <param name="TurretCycle">Seconds between turret shots (0: no turrets).</param>
+/// <param name="MissileCycle">Seconds between missile launches (0: no missiles).</param>
+/// <param name="MissileName">The missile it launches, as the combat log names it.</param>
+/// <param name="CruiseSpeed">Speed while orbiting (m/s; 0: unknown, use <paramref name="Speed"/>).</param>
+/// <param name="MissileDamage">The missile part of <paramref name="Damage"/> (per second by type); null: none.</param>
 public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Damage, double Range, double Orbit, double Speed,
-    double Signature, double[] Hp, double[][] Resonance, bool Scram, bool Web, bool Neut, bool Jam, double Bounty)
+    double Signature, double[] Hp, double[][] Resonance, bool Scram, bool Web, bool Neut, bool Jam, double Bounty,
+    double TurretCycle = 0, double MissileCycle = 0, string? MissileName = null, double CruiseSpeed = 0, double[]? MissileDamage = null)
 {
     public double Dps => Damage.Sum();
+
+    /// <summary>Damage per second by type of one weapon stream: the missiles, or the turrets (the rest).</summary>
+    public double[] StreamDamage(bool missile)
+        => missile ? MissileDamage ?? [0, 0, 0, 0] : Damage.Select((d, i) => Math.Max(0, d - (MissileDamage?[i] ?? 0))).ToArray();
+
+    /// <summary>
+    /// Seconds between shots of the weapon a log line names: the missile cycle when it is a missile (or
+    /// the NPC has no turrets), else the turret cycle. Null when its weapons are unknown.
+    /// </summary>
+    public double? CycleFor(string? weapon)
+    {
+        var missile = IsMissile(weapon);
+        var cycle = missile ? MissileCycle : TurretCycle;
+        if (cycle <= 0) cycle = missile ? TurretCycle : MissileCycle;
+        return cycle > 0 ? cycle : null;
+    }
+
+    /// <summary>Whether a log line's weapon is this NPC's missile (NPC turret lines name no weapon, or a turret).</summary>
+    public bool IsMissile(string? weapon)
+        => MissileCycle > 0 && (TurretCycle <= 0 || weapon is { Length: > 0 } w && (string.Equals(w, MissileName, StringComparison.OrdinalIgnoreCase)
+               || w.Contains("Missile", StringComparison.OrdinalIgnoreCase) || w.Contains("Rocket", StringComparison.OrdinalIgnoreCase)
+               || w.Contains("Torpedo", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>Effective HP against a damage mix (fractions summing to 1).</summary>
     public double Ehp(double[] mix)
@@ -33,18 +62,71 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
 /// needs, built once per static-data version (a few seconds of reading) and kept as a small
 /// file next to the SDE so lookups by name are instant during a fight.
 /// </summary>
-public sealed class NpcCatalog
+public sealed partial class NpcCatalog
 {
-    public const int Version = 1;
+    /// <summary>Bumped whenever <see cref="NpcInfo"/> gains data: older cached catalogs are rebuilt.</summary>
+    public const int Version = 2;
     public int CatalogVersion { get; set; }
     public DateTime Built { get; set; }
     public Dictionary<string, NpcInfo> ByName { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public NpcInfo? Find(string name) => ByName.GetValueOrDefault(name.Trim());
 
+    /// <summary>Factions as mission titles name them → the type-name prefix and the "Tower Sentry X" token.</summary>
+    private static readonly (string Keyword, string Prefix, string SentryToken)[] Factions =
+    [
+        ("Angel", "Angel", "Angel"), ("Serpentis", "Serpentis", "Serpentis"), ("Sansha", "Sansha", "Sansha"),
+        ("Blood", "Blood", "Bloodraider"), ("Guristas", "Guristas", "Guristas"), ("Ammatar", "Ammatar", "Ammatar"),
+        ("Amarr", "Amarr", "Amarr"), ("Caldari", "Caldari", "Caldari"), ("Gallente", "Gallente", "Gallente"),
+        ("Minmatar", "Minmatar", "Minmatar"), ("Drone", "Drone", "Drone"),
+    ];
+
+    /// <summary>The factions a mission title names ("The Blockade (Sansha's Nation) (Level 3)" → Sansha).</summary>
+    public static List<string> FactionsIn(string? text)
+        => text is null ? [] : Factions.Where(f => text.Contains(f.Keyword, StringComparison.OrdinalIgnoreCase)).Select(f => f.Prefix).ToList();
+
+    /// <summary>
+    /// A name as mission write-ups give it, to the catalog's NPCs: the exact name, else the wiki's short
+    /// names for structures and sentries ("Stasis Tower", "Starbase Stasis Tower", "Light Missile Battery",
+    /// "Heavy Missile Launcher Battery", "Light Sentry"), which carry the faction in the static data
+    /// ("Sansha Stasis Tower", "Tower Sentry Sansha I"). With <paramref name="factions"/> (from the mission
+    /// title) only those factions; otherwise every faction that has one (their stats are mostly the same).
+    /// </summary>
+    public List<NpcInfo> Resolve(string name, IReadOnlyCollection<string>? factions = null)
+    {
+        if (Find(name) is { } exact) return [exact];
+        var n = WhiteSpace().Replace(name.Trim(), " ");
+        n = ShortPrefix().Replace(n, "");
+        n = LauncherBattery().Replace(n, "Battery");
+        var tier = SentryTier().Match(n) is { Success: true } t
+            ? t.Groups[1].Value.ToLowerInvariant() switch { "light" => "I", "medium" => "II", _ => "III" }
+            : null;
+        var pick = factions is { Count: > 0 } ? Factions.Where(f => factions.Contains(f.Prefix, StringComparer.OrdinalIgnoreCase)) : Factions;
+        var found = new List<NpcInfo>();
+        if (Find(n) is { } stripped) found.Add(stripped);
+        foreach (var f in pick)
+        {
+            var candidate = tier is not null ? $"Tower Sentry {f.SentryToken} {tier}" : $"{f.Prefix} {n}";
+            if (Find(candidate) is { } hit && !found.Contains(hit)) found.Add(hit);
+        }
+        return found;
+    }
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhiteSpace();
+
+    [GeneratedRegex(@"^(Starbase|Mission|Deadspace)\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex ShortPrefix();
+
+    [GeneratedRegex(@"\bLauncher\s+Battery$", RegexOptions.IgnoreCase)]
+    private static partial Regex LauncherBattery();
+
+    [GeneratedRegex(@"^(Light|Medium|Heavy)\s+Sentry$", RegexOptions.IgnoreCase)]
+    private static partial Regex SentryTier();
+
     private const int Hp = 9, SpeedFactor = 20, MaxVelocity = 37, RateOfFire = 51, MaxRange = 54, DamageMultiplier = 64,
         WarpScrambleStrength = 105, MissileDamageMultiplier = 212, EntityAttackRange = 247, ShieldCapacity = 263, ArmorHp = 265,
-        EntityFlyRange = 416, Bounty = 481, MissileLaunchDuration = 506, MissileType = 507, WebRange = 514, Signature = 552, TargetJam = 928;
+        EntityFlyRange = 416, Bounty = 481, MissileLaunchDuration = 506, MissileType = 507, CruiseSpeed = 508, WebRange = 514, Signature = 552, TargetJam = 928;
     private static readonly int[] DamageAttrs = [114, 118, 117, 116];             // EM, thermal, kinetic, explosive
     private static readonly int[][] ResonanceAttrs = [[271, 274, 273, 272], [267, 270, 269, 268], [113, 110, 109, 111]];
 
@@ -91,14 +173,16 @@ public sealed class NpcCatalog
 
         var groups = Rows("groups.jsonl").ToDictionary(r => r.GetProperty("_key").GetInt64(),
             r => (Name: r.GetProperty("name").GetProperty("en").GetString() ?? "", Category: r.TryGetProperty("categoryID", out var c) ? c.GetInt64() : 0));
+        // Category 11 (Entity) holds the NPC ships and also the mission structures and sentries (Destructible
+        // Sentry Gun, Large Collidable Structure, Deadspace Overseer's ...): the ones that shoot carry the same attributes
         var npcs = new Dictionary<long, (string Name, string Group)>();
-        var allTypes = new HashSet<long>();
+        var names = new Dictionary<long, string>();
         foreach (var t in Rows("types.jsonl"))
         {
             var id = t.GetProperty("_key").GetInt64();
-            allTypes.Add(id);
-            if (!t.TryGetProperty("groupID", out var g) || !groups.TryGetValue(g.GetInt64(), out var grp) || grp.Category != 11) continue;
-            if (t.TryGetProperty("name", out var n) && n.TryGetProperty("en", out var en) && en.GetString() is { Length: > 0 } name)
+            if (!(t.TryGetProperty("name", out var n) && n.TryGetProperty("en", out var en) && en.GetString() is { Length: > 0 } name)) continue;
+            names[id] = name;
+            if (t.TryGetProperty("groupID", out var g) && groups.TryGetValue(g.GetInt64(), out var grp) && grp.Category == 11)
                 npcs[id] = (name, grp.Name);
         }
         var effects = Rows("dogmaEffects.jsonl").ToDictionary(r => r.GetProperty("_key").GetInt32(), r => r.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "");
@@ -130,15 +214,28 @@ public sealed class NpcCatalog
             double A(int k) => a.GetValueOrDefault(k);
             var fx = npcEffects.GetValueOrDefault(id) ?? [];
             var damage = new double[4];
+            double turretCycle = 0, missileCycle = 0;
+            double[]? missileDamage = null;
             // Turrets: damage × multiplier per cycle
             if (fx.Contains("targetAttack") && A(RateOfFire) > 0)
+            {
+                turretCycle = A(RateOfFire) / 1000;
                 for (var i = 0; i < 4; i++)
-                    damage[i] += A(DamageAttrs[i]) * Math.Max(1, A(DamageMultiplier)) / (A(RateOfFire) / 1000);
+                    damage[i] += A(DamageAttrs[i]) * Math.Max(1, A(DamageMultiplier)) / turretCycle;
+            }
             // Missiles: the launched missile's damage × the NPC's missile multiplier per launch
             if (fx.Contains("missileLaunchingForEntity") && A(MissileType) > 0 && A(MissileLaunchDuration) > 0
                 && attrs.TryGetValue((long)A(MissileType), out var missile))
+            {
+                missileCycle = A(MissileLaunchDuration) / 1000;
+                missileDamage = new double[4];
                 for (var i = 0; i < 4; i++)
-                    damage[i] += missile.GetValueOrDefault(DamageAttrs[i]) * Math.Max(1, A(MissileDamageMultiplier)) / (A(MissileLaunchDuration) / 1000);
+                {
+                    var d = missile.GetValueOrDefault(DamageAttrs[i]) * Math.Max(1, A(MissileDamageMultiplier)) / missileCycle;
+                    damage[i] += d;
+                    missileDamage[i] = Math.Round(d, 2);
+                }
+            }
             var reso = ResonanceAttrs.Select(layer => layer.Select(k => a.TryGetValue(k, out var v) ? v : 1.0).ToArray()).ToArray();
             catalog.ByName.TryAdd(name, new NpcInfo(id, name, group, damage.Select(d => Math.Round(d, 2)).ToArray(),
                 Math.Max(A(MaxRange), A(EntityAttackRange)), A(EntityFlyRange), A(MaxVelocity), A(Signature),
@@ -147,7 +244,8 @@ public sealed class NpcCatalog
                 Web: A(WebRange) > 0 && A(SpeedFactor) < 0 || fx.Any(e => e.Contains("Webifier", StringComparison.OrdinalIgnoreCase) || e == "modifyTargetSpeed2"),
                 Neut: fx.Any(e => e.Contains("EnergyNeutralizer", StringComparison.OrdinalIgnoreCase)),
                 Jam: A(TargetJam) > 0 || fx.Any(e => e.Contains("ECM", StringComparison.Ordinal)),
-                A(Bounty)));
+                A(Bounty), Math.Round(turretCycle, 3), Math.Round(missileCycle, 3),
+                missileCycle > 0 ? names.GetValueOrDefault((long)A(MissileType)) : null, A(CruiseSpeed), missileDamage));
         }
         return catalog;
     }

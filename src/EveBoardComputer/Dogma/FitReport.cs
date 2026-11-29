@@ -96,7 +96,19 @@ public sealed record WeaponReport(
     [property: JsonPropertyName("charge")] string Charge,
     [property: JsonPropertyName("dps")] double Dps,
     [property: JsonPropertyName("volley")] double Volley,
-    [property: JsonPropertyName("range")] string Range);
+    [property: JsonPropertyName("range")] string Range)
+{
+    /// <summary>How the weapon applies damage (for the duel's range model); not part of eve_fit_stats' output.</summary>
+    [JsonIgnore] public WeaponApplication? Application { get; init; }
+}
+
+/// <summary>
+/// A weapon's application numbers: turrets by optimal, falloff and tracking (rad/s, rated at the
+/// turret's optimal signature radius, 40 km for every turret today), missiles by flight range, explosion radius and velocity and the
+/// damage reduction factor.
+/// </summary>
+public sealed record WeaponApplication(bool Missile, double OptimalM, double FalloffM, double Tracking, double OptimalSigRadiusM,
+    double FlightRangeM, double ExplosionRadiusM, double ExplosionVelocity, double Drf);
 
 public sealed record NavigationReport(
     [property: JsonPropertyName("max_velocity")] double MaxVelocity,

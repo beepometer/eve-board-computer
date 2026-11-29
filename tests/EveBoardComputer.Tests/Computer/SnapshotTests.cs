@@ -99,6 +99,8 @@ public sealed class SnapshotTests
         Assert.True(view.Active);
         Assert.Equal(f.Spoken(T0.AddSeconds(26)), view.Spoken);
         Assert.Equal(40, view.Attackers.Count);
+        Assert.NotNull(view.EnemyCounts); // the estimators' results travel with the view
+        Assert.Equal(40, view.OnYou);      // players count one each
         Assert.StartsWith("Pilot", view.Target);
         Assert.Equal(view.Hp.ShieldMid / 450, FightState.View.Part(view.Hp.ShieldMid, 450));
     }
