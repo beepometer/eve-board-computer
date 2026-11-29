@@ -174,13 +174,13 @@ public sealed class ThreatField
 
     /// <summary>
     /// What a gang means for the pilot: jumps away, whether it is closing in (its trail gets
-    /// nearer), and the earliest it could arrive (jumps × seconds per jump − time since last seen).
+    /// nearer on its latest usable leg), and the earliest it could arrive (jumps × seconds per jump − time since last seen).
     /// </summary>
     public static (int Jumps, bool Closing, TimeSpan Earliest)? Approach(Gang gang, Func<long, int?> jumpsTo, DateTime now)
     {
         if (jumpsTo(gang.LastSystem) is not { } jumps) return null;
         var distances = gang.Trail.Select(t => jumpsTo(t.System)).Where(d => d is not null).Select(d => d!.Value).ToList();
-        var closing = distances.Count >= 2 && distances[^1] < distances[0];
+        var closing = distances.Count >= 2 && distances[^1] < distances[^2];
         var earliest = TimeSpan.FromSeconds(Math.Max(0, jumps * gang.SecondsPerJump - (now - gang.LastSeen).TotalSeconds));
         return (jumps, closing, earliest);
     }

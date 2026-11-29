@@ -1,5 +1,6 @@
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
 
 namespace EveBoardComputer.Tests.Computer;
@@ -48,6 +49,16 @@ public sealed class ThreatTests
         Assert.Contains("smartbombs", f.Camps(T0.AddMinutes(6))[0].Reasons);
     }
 
+    private static LiveKill Sighting(ReplayEngine replay, long id, long system, params long[] attackers) => new()
+    {
+        KillmailId = id,
+        Esi = new()
+        {
+            KillmailTime = replay.Time.GetUtcNow().UtcDateTime, SolarSystemId = system,
+            Attackers = attackers.Select(pilot => new ZkillAttacker { CharacterId = pilot, AllianceId = 99, ShipTypeId = 608 }).ToList()
+        }
+    };
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -57,19 +68,9 @@ public sealed class ThreatTests
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
         replay.Pilot.SetOnline(true);
 
-        LiveKill Kill(long id, long system, params long[] attackers) => new()
-        {
-            KillmailId = id,
-            Esi = new()
-            {
-                KillmailTime = replay.Time.GetUtcNow().UtcDateTime, SolarSystemId = system,
-                Attackers = attackers.Select(pilot => new ZkillAttacker { CharacterId = pilot, AllianceId = 99, ShipTypeId = 608 }).ToList()
-            }
-        };
-
-        replay.Killfeed.ProcessKill(Kill(1, ReplayEngine.Sujarento, 1, 2));
+        replay.Killfeed.ProcessKill(Sighting(replay, 1, ReplayEngine.Sujarento, 1, 2));
         replay.Time.Advance(TimeSpan.FromMinutes(1));
-        replay.Killfeed.ProcessKill(Kill(2, ReplayEngine.Okkamon, overlaps ? 2 : 3, 4));
+        replay.Killfeed.ProcessKill(Sighting(replay, 2, ReplayEngine.Okkamon, overlaps ? 2 : 3, 4));
 
         var tracks = replay.Killfeed.Threats.Gangs(replay.Time.GetUtcNow().UtcDateTime);
         Assert.Equal(overlaps ? 1 : 2, tracks.Count);
@@ -95,6 +96,36 @@ public sealed class ThreatTests
         var ap = ThreatField.Approach(g, JumpsTo, T0.AddMinutes(5))!.Value;
         Assert.Equal((1, true), (ap.Jumps, ap.Closing));
         Assert.Equal(TimeSpan.FromSeconds(45), ap.Earliest);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(5, true)]
+    public void LatestLegDeterminesWhetherTheGangIsApproaching(int middleDistance, bool closing)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var map = new SdeLite();
+        for (long system = 1; system <= 7; system++)
+        {
+            map.Systems[system] = new($"System {system}", 0.3, 1, 1);
+            map.Gates[system] = [system + 1];
+        }
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(1, 7);
+        replay.Pilot.SetOnline(true);
+        const long lastSystem = 5; // four jumps; only a closing gang warrants a warning at this distance
+
+        replay.Killfeed.ProcessKill(Sighting(replay, 1, 7, 1, 2));
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Killfeed.ProcessKill(Sighting(replay, 2, 1 + middleDistance, 1, 2));
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Killfeed.ProcessKill(Sighting(replay, 3, lastSystem, 1, 2));
+
+        var now = replay.Time.GetUtcNow().UtcDateTime;
+        var gang = Assert.Single(replay.Killfeed.Threats.Gangs(now));
+        var approach = ThreatField.Approach(gang, replay.Pilot.JumpsTo, now)!.Value;
+        Assert.Equal((4, closing), (approach.Jumps, approach.Closing));
+        Assert.Equal(closing, replay.Alerts.All.Any(a => a is { RuleId: "threat.gang", SystemId: lastSystem }));
     }
 
     [Fact]
