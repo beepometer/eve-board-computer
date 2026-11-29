@@ -78,11 +78,18 @@ public sealed partial class BoardComputer
                 await Task.Delay(backoff, stop);
                 _killSequence = 0; // rejoin at the head: kills from the pause are old news
             }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !stop.IsCancellationRequested)
+            catch (JsonException ex)
             {
-                _logger.LogWarning("Killfeed: {Error} at sequence {Sequence}; skipping it", ex.Message, _killSequence);
-                _killSequence++; // never get stuck on one bad entry
-                await Task.Delay(TimeSpan.FromSeconds(3), stop);
+                _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
+                _killSequence++; // a broken entry: never get stuck on it
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
+            {
+                // The network or the service is down: wait (1 min doubling to 15), never skip ahead
+                backoff = backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
+                _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, backoff.TotalMinutes);
+                await Task.Delay(backoff, stop);
+                _killSequence = 0; // rejoin at the live head
             }
         }
     }
@@ -198,13 +205,16 @@ public sealed partial class BoardComputer
         }
     }
 
+    private static bool Fresh(LiveKillEsi esi) => DateTime.UtcNow - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
+
     private void ProcessKill(LiveKill kill)
     {
         if (_sde is null || kill.Esi is not { } wideEsi) return;
         if (JumpsTo(wideEsi.SolarSystemId) is { } far && far <= 10)
-            TrackThreats(kill, wideEsi, far, speak: _online);
-        // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on
-        if (!_online || kill.Esi is not { } esi || !_near.TryGetValue(esi.SolarSystemId, out var jumps))
+            TrackThreats(kill, wideEsi, far, speak: _online && Fresh(wideEsi));
+        // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on;
+        // nor about old kills (zKillboard sometimes receives killmails hours late)
+        if (!_online || kill.Esi is not { } esi || !Fresh(esi) || !_near.TryGetValue(esi.SolarSystemId, out var jumps))
             return;
         if (kill.Zkb?.Npc == true)
             return;

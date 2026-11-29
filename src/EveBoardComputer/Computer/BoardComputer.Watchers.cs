@@ -33,12 +33,15 @@ public sealed partial class BoardComputer
         {
             if (_config.Enabled && _config.Watchers && PickCharacter() is { } who)
             {
-                try { await Watch(who, first, round, stop); }
-                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException)
+                try
+                {
+                    await Watch(who, first, round, stop);
+                    first = false; // only now is everything already there known as "seen"
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Watchers failed");
                 }
-                first = false;
                 round++;
             }
             if (_config.Enabled)

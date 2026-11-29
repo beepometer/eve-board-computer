@@ -41,8 +41,7 @@ public sealed class HistoryStore
         {
             var path = SessionPath(characterId);
             if (!File.Exists(path)) return [];
-            return File.ReadLines(path).Where(l => l.Length > 0)
-                .Select(l => JsonSerializer.Deserialize<PilotSession.Report>(l)).OfType<PilotSession.Report>()
+            return ReadLines<PilotSession.Report>(path)
                 .Where(r => since is null || r.Start >= since).ToList();
         }
     }
@@ -52,6 +51,19 @@ public sealed class HistoryStore
     {
         var rates = Sessions(characterId, DateTime.UtcNow.AddDays(-60)).Select(r => r.IskPerHour).OfType<double>().Order().ToList();
         return rates.Count < 3 ? null : rates[rates.Count / 2];
+    }
+
+    /// <summary>One record per line; a damaged line (power loss mid-write) is skipped, not fatal.</summary>
+    private static IEnumerable<T> ReadLines<T>(string path) where T : class
+    {
+        foreach (var line in File.ReadLines(path))
+        {
+            if (line.Length == 0 || line[0] != '{') continue;
+            T? item = null;
+            try { item = JsonSerializer.Deserialize<T>(line); }
+            catch (JsonException) { }
+            if (item is not null) yield return item;
+        }
     }
 
     public void Add(Snapshot s)
@@ -69,8 +81,7 @@ public sealed class HistoryStore
         {
             var path = SnapshotPath(characterId);
             if (!File.Exists(path)) return [];
-            return File.ReadLines(path).Where(l => l.Length > 0)
-                .Select(l => JsonSerializer.Deserialize<Snapshot>(l)).OfType<Snapshot>()
+            return ReadLines<Snapshot>(path)
                 .Where(s => since is null || s.Time >= since).ToList();
         }
     }
@@ -95,8 +106,7 @@ public sealed class HistoryStore
     {
         var path = JournalPath(characterId);
         if (!File.Exists(path)) return [];
-        return File.ReadLines(path).Where(l => l.Length > 0)
-            .Select(l => JsonSerializer.Deserialize<WalletJournalEntry>(l)).OfType<WalletJournalEntry>()
+        return ReadLines<WalletJournalEntry>(path)
             .Where(j => since is null || j.Date >= since).ToList();
     }
 

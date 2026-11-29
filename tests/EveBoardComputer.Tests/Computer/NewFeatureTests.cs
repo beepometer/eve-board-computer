@@ -14,6 +14,19 @@ public sealed class NewFeatureTests : IDisposable
     }
 
     [Fact]
+    public void HistoryStore_SkipsADamagedLine_InsteadOfFailing()
+    {
+        var store = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        store.Add(new Snapshot(DateTime.UtcNow.AddHours(-1), 7, 100, 1000, 0, 50, 30002187, 587));
+        // A power cut mid-write leaves half a line (or NUL bytes) at the end of the file
+        var file = Directory.GetFiles(_dir, "7-snapshots.jsonl", SearchOption.AllDirectories).Single();
+        File.AppendAllText(file, "{\"Time\":\"2026-11-29T1\0\0\0\n");
+        store.Add(new Snapshot(DateTime.UtcNow, 7, 150, 1100, 0, 60, 30002187, 587));
+        Assert.Equal(2, store.Snapshots(7).Count);
+        Assert.NotNull(store.LastSnapshot(7));
+    }
+
+    [Fact]
     public void HistoryStore_RoundTripsSnapshotsAndDeduplicatesJournal()
     {
         var store = new HistoryStore(new ComputerOptions { DataPath = _dir });

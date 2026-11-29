@@ -113,7 +113,10 @@ public static class WebUiAccess
     {
         _sessions = list;
         Directory.CreateDirectory(DataPaths.Root);
-        File.WriteAllText(SessionsPath, JsonSerializer.Serialize(list));
+        // Write-then-rename: a crash mid-write must not sign every device out
+        var tmp = $"{SessionsPath}.{Environment.ProcessId}.tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(list));
+        File.Move(tmp, SessionsPath, overwrite: true);
     }
 
     /// <summary>A short device label from the browser's user agent ("Android phone", "iPhone", "Windows PC").</summary>

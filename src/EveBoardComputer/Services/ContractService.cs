@@ -101,9 +101,13 @@ public sealed class ContractService
                     {
                         items = await _esi.GetAsync<List<ContractItem>>($"/contracts/public/items/{c.ContractId}", ct) ?? [];
                     }
+                    catch (EsiApiException ex) when (ex.StatusCode is 0 or 420 or 429 || ex.StatusCode >= 500)
+                    {
+                        return; // ESI hiccup: try this contract again on the next scan, don't remember it as empty
+                    }
                     catch (Exception ex) when (ex is EsiApiException or JsonException)
                     {
-                        items = []; // accepted or expired since the list was cached (ESI answers 204/404)
+                        items = []; // accepted or expired since the list was cached (ESI answers 204/404/403)
                     }
                     _items[c.ContractId] = new Cached(c.DateExpired, items);
                     Interlocked.Increment(ref fetched);
@@ -153,7 +157,7 @@ public sealed class ContractService
             foreach (var old in _items.Where(kv => kv.Value.Expires < DateTime.UtcNow).Select(kv => kv.Key).ToList())
                 _items.TryRemove(old, out _);
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
-            var tmp = _cacheFile + ".tmp";
+            var tmp = $"{_cacheFile}.{Environment.ProcessId}.tmp";
             using (var file = File.Create(tmp))
             using (var gz = new GZipStream(file, CompressionLevel.Fastest))
                 JsonSerializer.Serialize(gz, _items.ToDictionary(kv => kv.Key, kv => kv.Value));

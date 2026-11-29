@@ -123,6 +123,9 @@ if (computerOnly)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.WebUi.WebUiServer>());
 }
 
+// A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)
+builder.Services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
+
 var host = builder.Build();
 if (trayMode)
     return EveBoardComputer.Tray.TrayApp.Run(host);

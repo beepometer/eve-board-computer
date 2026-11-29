@@ -114,7 +114,7 @@ public sealed class SdeTables
                 if (KeyOf(line) is { } k)
                     map[k] = line;
             return map;
-        })).Value;
+        }, LazyThreadSafetyMode.PublicationOnly)).Value; // a failed read is retried, not cached
 
     private string? Scan(string table, long key)
     {

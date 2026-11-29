@@ -237,8 +237,25 @@ public sealed partial class BoardComputer : BackgroundService
         _lastWrittenConfig = json;
         // Write-then-rename so the other instance never reads half a file
         var tmp = $"{ConfigPath}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tmp, json);
-        File.Move(tmp, ConfigPath, overwrite: true);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, ConfigPath, overwrite: true);
+                break;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= 3)
+                {
+                    // Keep the setting in memory; the next change saves again
+                    _logger.LogWarning(ex, "Settings not saved");
+                    break;
+                }
+                Thread.Sleep(100 * attempt);
+            }
+        }
         ConfigChanged?.Invoke();
     }
 
@@ -341,15 +358,16 @@ public sealed partial class BoardComputer : BackgroundService
                 Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
                     "First start. Downloading EVE static data.");
             try { await _setup.EnsureRequiredAsync(stop); }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
                 Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.");
             }
         }
 
         try { _sde = await _sdeService.GetAsync(stop); }
-        catch (Exception ex) when (ex is ArgumentException or IOException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
+            // Retried every minute by the position loop (e.g. after "Update static data" in the tray)
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
 
@@ -421,7 +439,7 @@ public sealed partial class BoardComputer : BackgroundService
 
     private readonly SpeechArbiter _arbiter = new();
     private Ambient? _ambient;
-    internal Ambient Ambient => _ambient ??= new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } });
+    internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }));
     private readonly Dictionary<string, DateTime> _ambientSent = [];
     private volatile int _playingPriority = -1;
     private readonly SemaphoreSlim _speechSignal = new(0);
@@ -437,7 +455,9 @@ public sealed partial class BoardComputer : BackgroundService
     {
         if (!OperatingSystem.IsWindows())
             return;
-        await Task.WhenAll(IntakeLoop(stop), SpeakLoop(stop));
+        // If either half fails, fail both so the guard restarts the pair (WhenAll would hang on the other)
+        var first = await Task.WhenAny(IntakeLoop(stop), SpeakLoop(stop));
+        await first;
     }
 
     private async Task IntakeLoop(CancellationToken stop)
@@ -531,9 +551,19 @@ public sealed partial class BoardComputer : BackgroundService
     private async Task PositionLoop(CancellationToken stop)
     {
         var lastOnlineCheck = DateTime.MinValue;
+        _sdeTried = DateTime.UtcNow;
         var failures = 0;
         while (!stop.IsCancellationRequested)
         {
+            if (_sde is null && DateTime.UtcNow - _sdeTried > TimeSpan.FromMinutes(1))
+            {
+                _sdeTried = DateTime.UtcNow;
+                try { _sde = await _sdeService.GetAsync(stop); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+                {
+                    _logger.LogDebug(ex, "Static data still not loadable");
+                }
+            }
             if (_config.Enabled && _sde is not null && PickCharacter() is { } who)
             {
                 _who = who;
@@ -551,7 +581,9 @@ public sealed partial class BoardComputer : BackgroundService
                     if (_online)
                     {
                         var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
-                        if (loc is not null && loc.SolarSystemId != _systemId)
+                        // ESI caches the location for a few seconds: right after the game log saw a jump,
+                        // a different (older) answer is ignored
+                        if (loc is not null && loc.SolarSystemId != _systemId && DateTime.UtcNow - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
                             var first = _systemId == 0;
                             _systemId = loc.SolarSystemId;
@@ -586,10 +618,17 @@ public sealed partial class BoardComputer : BackgroundService
         }
     }
 
+    private DateTime _systemFromLogAt;
+    private DateTime _sdeTried;
+    private (long System, DateTime At) _lastReport;
+
     private async Task ReportSystem(CancellationToken stop)
     {
         if (!_config.SystemReports || _sde is null || !_sde.Systems.TryGetValue(_systemId, out var sys))
             return;
+        if (_lastReport.System == _systemId && DateTime.UtcNow - _lastReport.At < TimeSpan.FromMinutes(1))
+            return; // the log and the ESI poll can both see the same jump
+        _lastReport = (_systemId, DateTime.UtcNow);
         var sec = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero);
         var band = sys.Security >= 0.45 ? "high-sec" : sys.Security > 0 ? "low-sec" : "null-sec";
         var esi = (await _universe.GetSystemKillsAsync(stop) ?? []).FirstOrDefault(k => k.SystemId == _systemId);

@@ -161,7 +161,7 @@ public sealed class SdeService
 
     private async Task SaveLiteAsync(SdeLite data, CancellationToken ct)
     {
-        var tmp = LitePath + ".tmp";
+        var tmp = $"{LitePath}.{Environment.ProcessId}.tmp"; // the tray and Claude's process may build it at once
         await using (var file = File.Create(tmp))
         await using (var gz = new GZipStream(file, CompressionLevel.Optimal))
             await JsonSerializer.SerializeAsync(gz, data, cancellationToken: ct);

@@ -165,13 +165,18 @@ public sealed partial class BoardComputer
                 }
                 var characterId = CharacterOf(file.Name);
                 var followed = _who is null || characterId is null || characterId == _who.CharacterId;
+                // Combat lines first, for the whole batch: a jump or undock in the same batch must
+                // never delay a scram warning behind network calls
+                var events = new List<PilotSession.Event>();
                 foreach (var raw in ReadNew(file, tail, Encoding.UTF8))
                 {
                     if (_config.CombatAlerts && followed)
                         HandleCombat(EveLogService.StripTags(raw));
-                    if (characterId is { } id)
-                        await HandleSessionEvents(id, SessionOf(id).Feed(raw), stop);
+                    if (characterId is not null)
+                        events.AddRange(SessionOf(characterId.Value).Feed(raw));
                 }
+                if (characterId is { } id && events.Count > 0)
+                    await HandleSessionEvents(id, events, stop);
             }
             List<(long, List<PilotSession.Event>)> idle;
             lock (_sessions)
@@ -205,6 +210,16 @@ public sealed partial class BoardComputer
     {
         var followed = _who is null || _who.CharacterId == characterId;
         foreach (var e in events)
+            try { await HandleSessionEvent(characterId, e, followed, stop); }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+            {
+                // ESI or zKillboard having a bad moment must not stop the log loop (it would drop lines)
+                _logger.LogWarning(ex, "Session event {Kind} failed", e.Kind);
+            }
+    }
+
+    private async Task HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
+    {
         {
             switch (e.Kind)
             {
@@ -214,6 +229,7 @@ public sealed partial class BoardComputer
                     {
                         var first = _systemId == 0;
                         _systemId = systemId;
+                        _systemFromLogAt = DateTime.UtcNow;
                         _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
                         if (!first || e.Kind == "undocked")
                             await ReportSystem(stop);
@@ -250,7 +266,9 @@ public sealed partial class BoardComputer
     // ---- the fight (flight assistant phase A) ----
 
     private readonly FightState _fight = new();
-    private readonly Dictionary<(string, string), (DateTime At, string Spoken, string Text)> _duels = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string), (DateTime At, string Spoken, string Text)> _duels = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string), byte> _duelsRunning = new();
+    private readonly SemaphoreSlim _duelGate = new(2);
     private bool _duelHooked;
 
     /// <summary>
@@ -259,15 +277,18 @@ public sealed partial class BoardComputer
     /// </summary>
     private void OnPlayerSeen(string pilot, string? ship)
     {
-        if (ship is null || _dogma is null || _who is null) return;
+        if (ship is null || _dogma is null || _who is not { } who) return;
+        if (!_duelsRunning.TryAdd((pilot, ship), 0)) return; // already being worked out
         _ = Task.Run(async () =>
         {
+            await _duelGate.WaitAsync();
             try
             {
                 if (!_duels.TryGetValue((pilot, ship), out var d) || DateTime.UtcNow - d.At > TimeSpan.FromMinutes(30))
                 {
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-                    var r = await Tools.DuelTools.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, _who.Name, cts.Token);
+                    var r = await Tools.DuelTools.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token);
+                    if (r.Fits.Count == 0) return;
                     var f = r.Fits[0];
                     d = (DateTime.UtcNow, $"{ship}: {r.Spoken}",
                         $"Duel vs {pilot} ({r.Ship}): {r.Verdict} Best case for them: they kill you in {(double.IsInfinity(r.Fits.Min(x => x.TheyKillMeS)) ? "never" : $"{r.Fits.Min(x => x.TheyKillMeS):0} s")}, you kill them in {(double.IsInfinity(r.Fits.Max(x => x.IKillThemS)) ? "never" : $"{r.Fits.Max(x => x.IKillThemS):0} s")} (paper numbers, their skills all V).");
@@ -276,9 +297,14 @@ public sealed partial class BoardComputer
                 if (_fight.Active(DateTime.UtcNow))
                     Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5));
             }
-            catch (Exception ex) when (ex is ArgumentException or HttpRequestException or Esi.EsiApiException or OperationCanceledException or System.Text.Json.JsonException or Auth.SsoException)
+            catch (Exception ex)
             {
                 _logger.LogDebug(ex, "Duel verdict for {Pilot} failed", pilot);
+            }
+            finally
+            {
+                _duelGate.Release();
+                _duelsRunning.TryRemove((pilot, ship), out _);
             }
         });
     }

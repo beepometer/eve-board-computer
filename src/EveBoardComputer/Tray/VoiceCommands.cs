@@ -222,7 +222,11 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "mute":
                 _computer.Configure(c => c.Voice = false);
                 _unmute?.Dispose();
-                _unmute = new System.Threading.Timer(_ => _computer.Configure(c => c.Voice = true), null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
+                _unmute = new System.Threading.Timer(_ =>
+                {
+                    try { _computer.Configure(c => c.Voice = true); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                }, null, TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
                 System.Media.SystemSounds.Hand.Play();
                 return null; // muted: nothing to say
             case "unmute":

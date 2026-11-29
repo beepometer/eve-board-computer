@@ -85,8 +85,9 @@ public sealed class WebUiServer : BackgroundService
                 if (want != _running)
                 {
                     await StopAppAsync();
-                    if (want.Item1) await StartAppAsync(want.Item2, stop);
-                    _running = want;
+                    // Only remember the state once it worked: a failed bind is retried next round
+                    if (!want.Item1 || await StartAppAsync(want.Item2, stop))
+                        _running = want;
                 }
                 await Task.Delay(TimeSpan.FromSeconds(3), stop);
             }
@@ -106,7 +107,23 @@ public sealed class WebUiServer : BackgroundService
         _app = null;
     }
 
-    private async Task StartAppAsync(int port, CancellationToken stop)
+    /// <summary>Can this address and port be bound right now? (An address can be listed before it is usable.)</summary>
+    private static bool Bindable(IPAddress address, int port)
+    {
+        try
+        {
+            var probe = new TcpListener(address, port);
+            probe.Start();
+            probe.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> StartAppAsync(int port, CancellationToken stop)
     {
         try
         {
@@ -118,7 +135,8 @@ public sealed class WebUiServer : BackgroundService
                 // Only this PC and the home-network / Tailscale addresses: never every interface
                 k.Listen(IPAddress.Loopback, port);
                 foreach (var (url, _) in Addresses(port))
-                    k.Listen(IPAddress.Parse(new Uri(url).Host), port);
+                    if (IPAddress.Parse(new Uri(url).Host) is var ip && Bindable(ip, port))
+                        k.Listen(ip, port);
                 k.Limits.MaxRequestBodySize = 64 * 1024;
                 k.Limits.MaxConcurrentConnections = 64;
             });
@@ -128,11 +146,13 @@ public sealed class WebUiServer : BackgroundService
             _app = app;
             Problem = null;
             _logger.LogInformation("Web control center on port {Port}", port);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException)
         {
             Problem = $"Could not open port {port}: {ex.Message}";
             _logger.LogWarning(ex, "Web UI failed to start");
+            return false;
         }
     }
 
