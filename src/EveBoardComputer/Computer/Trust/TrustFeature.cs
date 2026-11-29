@@ -60,6 +60,7 @@ public sealed partial class TrustFeature : IBoardFeature
     internal async Task StepAsync(CancellationToken stop)
     {
         var now = Now;
+        ApplySettings();
         WatchPilot(now);
         WatchFight(now);
         await PollKillmailsAsync(now, stop);
@@ -68,6 +69,7 @@ public sealed partial class TrustFeature : IBoardFeature
     }
 
     partial void AfterStep(DateTime now);
+    partial void ApplySettings();
 
     // ---- alerts in: predictions opened ----
 

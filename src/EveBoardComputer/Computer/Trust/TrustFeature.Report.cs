@@ -79,6 +79,7 @@ public sealed partial class TrustFeature
             {
                 at = o.Prediction.At, rule = o.Prediction.RuleId, band = o.Prediction.Band, said = o.Prediction.Text, outcome = o.Outcome, evidence = o.Evidence
             }).ToList(),
+            reaction = ReactionSnapshot(),
             proposals = Proposals().Select(p => new { id = p.Id, title = p.Title, why = p.Why, setting = p.Setting, from = p.From, to = p.To }).ToList(),
             instructor = InstructorSnapshot()
         };

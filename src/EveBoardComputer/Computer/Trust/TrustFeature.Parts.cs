@@ -4,11 +4,5 @@ namespace EveBoardComputer.Computer;
 public sealed partial class TrustFeature
 {
     private partial object? InstructorSnapshot() => null;
-    public partial List<Proposal> Proposals() => [];
 
-    /// <summary>Apply a proposal through the settings store (<paramref name="scope"/>: who accepted it).</summary>
-    public void Accept(string id, SettingsStore settings, SettingsScope scope) => throw new ArgumentException($"No proposal '{id}'.");
-
-    /// <summary>Not now: the proposal is not offered again until the evidence moves on.</summary>
-    public void Dismiss(string id) { }
 }

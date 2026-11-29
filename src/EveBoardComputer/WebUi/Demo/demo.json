@@ -329,6 +329,7 @@
           "evidence": "another kill on the Nourvukaiken gate at 21:01:40"
         }
       ],
+      "reaction": {"setting_s": 3, "learned_s": 5, "samples": 7, "needed": 5, "recent": [{"at": "2026-11-28T21:12:51Z", "after": "fight.losing", "seconds": 5.5, "how": "warped out"}, {"at": "2026-11-27T20:02:10Z", "after": "fight.leave", "seconds": 4.5, "how": "jumped out"}]},
       "proposals": [
         {
           "id": "reaction:5",

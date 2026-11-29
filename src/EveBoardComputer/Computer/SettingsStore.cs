@@ -117,7 +117,7 @@ public sealed class SettingsStore : IDisposable
         "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
         "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
         "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
-        "_events"
+        "ReactionSeconds", "_events"
     ];
 
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
@@ -125,7 +125,7 @@ public sealed class SettingsStore : IDisposable
     [
         "Radius", "IntelChannels", "SpeakPriority", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
         "SystemReports", "Watchers", "Character", "VoiceEngine", "PiperVoice", "Chimes", "Volume", "Voice",
-        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList",
+        "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
 
@@ -203,6 +203,7 @@ public sealed class SettingsStore : IDisposable
         c.ContractMinDiscount = double.IsFinite(c.ContractMinDiscount) ? Math.Clamp(c.ContractMinDiscount, 0, 95) : 15;
         if (c.ContractMaxPrice is { } mp && !(mp > 0 && double.IsFinite(mp))) c.ContractMaxPrice = null;
         c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);
+        if (c.ReactionSeconds is { } rs) c.ReactionSeconds = double.IsFinite(rs) ? Math.Clamp(rs, 0.5, 20) : null;
         c.WebUiPort = Math.Clamp(c.WebUiPort, 1024, 65535);
         c.VoiceEngine = c.VoiceEngine?.Trim().ToLowerInvariant() is "piper" ? "piper" : "windows";
         c.PiperVoice = string.IsNullOrWhiteSpace(c.PiperVoice) ? new ComputerConfig().PiperVoice : c.PiperVoice.Trim();

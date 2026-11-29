@@ -406,6 +406,11 @@ pages.trust = async main => {
         h("div", { class: "row", style: "margin-top:6px" },
           h("button", { class: "btn small primary", onclick: async () => { try { draw(await api("/api/trust/proposal", { id: p.id, accept: true })); toast("Accepted."); } catch (e) { handle(e); } } }, "Accept"),
           h("button", { class: "btn small", onclick: async () => { try { draw(await api("/api/trust/proposal", { id: p.id, accept: false })); toast("Kept as it is."); } catch (e) { handle(e); } } }, "Not now")))))));
+    const rt = t.reaction;
+    if (rt) cards.push(h("section", { class: "card" }, h("h2", {}, "Reaction time"),
+      h("p", {}, `The leave call allows ${rt.setting_s} s for you to react. ` +
+        (rt.learned_s != null ? `You take about ${rt.learned_s} s (last ${Math.min(rt.samples, 15)} exits).` : `Learning: ${rt.samples} of ${rt.needed} exits measured.`)),
+      (rt.recent || []).length ? h("div", { class: "dim small" }, rt.recent.map(r => `${r.seconds} s (${r.how})`).join(" · ")) : null));
     if ((d.autopsies || []).length) cards.push(h("section", { class: "card" }, h("h2", {}, "Loss autopsy"),
       d.autopsies.map(a => h("div", { class: "item" },
         h("div", { class: "row" }, h("strong", { class: "bad" }, `${a.ship || "Ship"} lost`), h("span", {}, a.system || ""), h("span", { class: "spacer" }), h("span", { class: "dim" }, ago(a.at))),
