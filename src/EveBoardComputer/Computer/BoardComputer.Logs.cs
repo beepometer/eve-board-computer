@@ -398,6 +398,28 @@ public sealed partial class BoardComputer
         lock (_fight) return _fight.Snapshot(DateTime.UtcNow);
     }
 
+    private static readonly JsonSerializerOptions SnapshotJson = new() { PropertyNamingPolicy = null };
+    private readonly object _sharedFightLock = new();
+    private (DateTime At, string? Json) _sharedFight;
+
+    /// <summary>
+    /// The fight snapshot as JSON, built at most about once a second and shared by every live web
+    /// stream (each phone or browser tab used to build and serialize its own).
+    /// </summary>
+    public string SharedFightJson()
+    {
+        var now = DateTime.UtcNow;
+        lock (_sharedFightLock)
+        {
+            if (_sharedFight.Json is null || FightSnapshotStale(_sharedFight.At, now))
+                _sharedFight = (now, JsonSerializer.Serialize(FightSnapshot(), SnapshotJson));
+            return _sharedFight.Json;
+        }
+    }
+
+    /// <summary>Streams tick once a second each, out of step: a snapshot younger than 0.9 s is still current.</summary>
+    internal static bool FightSnapshotStale(DateTime builtAt, DateTime now) => now - builtAt >= TimeSpan.FromMilliseconds(900) || now < builtAt;
+
     private DateTime _profileAt = DateTime.MinValue;
 
     /// <summary>The flown ship through the fitting engine (raw HP per layer, repairs, align), refreshed every 15 minutes.</summary>
