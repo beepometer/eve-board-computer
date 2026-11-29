@@ -124,7 +124,7 @@ public static class WorldTools
 
     // ---- hauling ----
 
-    [McpServerTool(Name = "eve_haul_planner"), Description("Hauling/trade planner between two trade hubs: scans thousands of market items (Fuzzwork bulk prices) for goods to buy at the origin hub and sell instantly into buy orders at the destination, after sales tax (from the character's Accounting skill). Fits results to cargo m³ and budget; reports profit, ISK/m³, units and depth. Also shows the route danger hint.")]
+    [McpServerTool(Name = "eve_haul_planner"), Description("Hauling/trade planner between two trade hubs: scans thousands of market items (Fuzzwork bulk prices) for goods to buy at the origin hub and sell instantly into buy orders at the destination, after sales tax (from the character's Accounting skill). Fits results to cargo m³ and budget; reports profit, ISK/m³, units and depth. Check route risk separately with eve_route_danger.")]
     public static Task<string> HaulPlanner(
         SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory,
         [Description("Origin hub: jita, amarr, dodixie, rens, hek")] string from = "jita",
@@ -156,33 +156,40 @@ public static class WorldTools
             var origin = await FuzzworkClient.AggregatesAsync(http, a.StationId, candidates, ct);
             var dest = await FuzzworkClient.AggregatesAsync(http, b.StationId, candidates, ct);
 
-            var deals = candidates.Select(t =>
+            var limit = Math.Clamp(top, 1, 50);
+            var shortlist = candidates.Where(t => origin.TryGetValue(t, out var o) && o.SellPrice > 0
+                && dest.TryGetValue(t, out var d) && d.BuyPrice > 0)
+                .Select(t =>
+                {
+                    var o = origin[t];
+                    var d = dest[t];
+                    var volume = sde.Types[t].Volume!.Value;
+                    var units = Math.Min(Math.Min(o.SellVolume, d.BuyVolume), Math.Min(cargo / volume, budget / o.SellPrice));
+                    return (TypeId: t, EstimatedProfit: units * (d.BuyPrice * (1 - tax) - o.SellPrice));
+                })
+                .OrderByDescending(t => t.EstimatedProfit).Take(Math.Min(50, limit * 2)).ToList();
+            var ids = shortlist.Select(t => t.TypeId).ToList();
+            var asks = await MarketAdvisorTools.QuoteAsync(market, a, ids, ct);
+            var bids = await MarketAdvisorTools.QuoteAsync(market, b, ids, ct);
+            var deals = ids.Select(id =>
             {
-                if (!origin.TryGetValue(t, out var o) || !dest.TryGetValue(t, out var d) || o.SellPrice <= 0 || d.BuyPrice <= 0)
-                    return null;
-                var net = d.BuyPrice * (1 - tax);
-                var unitProfit = net - o.SellPrice;
-                var margin = unitProfit / o.SellPrice * 100;
-                if (margin < minMargin) return null;
-                var volume = sde.Types[t].Volume ?? 1;
-                var units = (long)Math.Floor(new[] { o.SellVolume, d.BuyVolume, cargo / volume, budget / o.SellPrice }.Min());
-                if (units < 1 || units * unitProfit < minProfit) return null;
+                var volume = sde.Types[id].Volume!.Value;
+                var fill = VerifyHaul(asks[id], bids[id], (long)Math.Floor(cargo / volume), budget, tax, minMargin, minProfit);
+                if (fill is null) return null;
                 return new
                 {
-                    item = sde.Types[t].Name,
-                    buy_at = Math.Round(o.SellPrice, 2),
-                    sell_to_buy_orders_at = Math.Round(d.BuyPrice, 2),
-                    margin_pct = Math.Round(margin, 1),
-                    units,
-                    m3 = Math.Round(units * volume, 1),
-                    cost = Math.Round(units * o.SellPrice),
-                    profit = Math.Round(units * unitProfit),
-                    isk_per_m3 = Math.Round(unitProfit / volume),
-                    depth_at_destination = (long)d.BuyVolume
+                    item = sde.TypeName(id),
+                    units = fill.Units,
+                    m3 = Math.Round(fill.Units * volume, 1),
+                    cost = Math.Round(fill.Cost),
+                    gross_proceeds = Math.Round(fill.Proceeds),
+                    profit = Math.Round(fill.Profit),
+                    margin_pct = Math.Round(fill.Margin, 1),
+                    isk_per_m3 = Math.Round(fill.Profit / (fill.Units * volume)),
+                    origin_coverage = asks[id].Coverage,
+                    destination_coverage = bids[id].Coverage
                 };
-            }).OfType<object>().Select(x => (dynamic)x)
-              .OrderByDescending(x => (double)x.profit).Take(Math.Clamp(top, 1, 50)).Cast<object>().ToList();
-
+            }).Where(row => row is not null).OrderByDescending(row => row!.profit).Take(limit).ToList();
             return new
             {
                 from = a.Name,
@@ -190,8 +197,47 @@ public static class WorldTools
                 sales_tax_pct = Math.Round(tax * 100, 2),
                 items_scanned = candidates.Count,
                 deals,
-                note = "Buy price = 5th percentile of origin sell orders, sell = 95th percentile of destination buy orders (Fuzzwork). Each deal is sized independently; check eve_route_danger before hauling, and that prices still hold (they move)."
+                books_checked = ids.Count,
+                route_risk = "Look up separately with eve_route_danger."
             };
         });
 
+
+    internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin);
+
+    internal static HaulFill? VerifyHaul(MarketAdvisorTools.Quote origin, MarketAdvisorTools.Quote destination,
+        long capacity, double budget, double tax, double minMargin, double minProfit)
+    {
+        var max = origin.BuyNow(capacity, budget).Quantity;
+        var quantities = new HashSet<long> { max };
+        // Try depth tiers as smaller alternatives when a full hold would erode the margin.
+        foreach (var orders in new[] { origin.Asks, destination.Bids })
+        {
+            long depth = 0;
+            foreach (var order in orders)
+            {
+                depth += Math.Min(order.VolumeRemain, max - depth);
+                quantities.Add(depth);
+                if (depth == max) break;
+            }
+        }
+
+        HaulFill? best = null;
+        foreach (var quantity in quantities.Where(q => q > 0))
+        {
+            var buy = origin.BuyNow(quantity, budget);
+            var sell = destination.InstantSell(buy.Quantity);
+            if (sell.Quantity == 0) continue;
+            if (sell.Quantity != buy.Quantity)
+            {
+                buy = origin.BuyNow(sell.Quantity, budget);
+                if (buy.Quantity != sell.Quantity) continue;
+            }
+            var profit = sell.Total * (1 - tax) - buy.Total;
+            var margin = profit / buy.Total * 100;
+            if (margin >= minMargin && profit >= minProfit && (best is null || profit > best.Profit))
+                best = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin);
+        }
+        return best;
+    }
 }

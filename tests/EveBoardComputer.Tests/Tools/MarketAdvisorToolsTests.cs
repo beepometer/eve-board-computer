@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -82,6 +83,18 @@ public sealed class MarketAdvisorToolsTests
         Assert.False(items[0].TryGetProperty("hubs", out _));
         Assert.False(items[0].TryGetProperty("instant_haul_margin_pct", out _));
         Assert.Equal(5, items[1].GetProperty("hubs").EnumerateObject().Count());
+    }
+
+    [Fact]
+    public void HaulDepth_ReducesSizeWhenMostBidsWouldLoseMoney()
+    {
+        var origin = new MarketAdvisorTools.Quote([new MarketOrder { Price = 100, VolumeRemain = 100 }], [], "complete");
+        var destination = new MarketAdvisorTools.Quote([], [new MarketOrder { Price = 150, VolumeRemain = 1 },
+            new MarketOrder { Price = 60, VolumeRemain = 99 }], "complete");
+
+        var fill = Assert.IsType<WorldTools.HaulFill>(WorldTools.VerifyHaul(origin, destination, 100, 10_000, 0, 8, 1));
+        Assert.Equal(1, fill.Units);
+        Assert.Equal(50, fill.Profit);
     }
 
     [Theory]
