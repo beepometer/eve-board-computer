@@ -29,13 +29,13 @@
 - 💡 **Beyond the speakers**: EVE's sound dips while the computer speaks; urgent alerts to your phone when you're away; Hue lights flash
 - 📈 **History**: hourly snapshots of wallet, assets and skill points, kept beyond the 30 days EVE's API remembers
 
-**With Claude** (Claude Code or Claude Desktop, via MCP) you get 116 tools, 9 ready-made prompts and live resources, including:
+**With Claude** (Claude Code or Claude Desktop, via MCP) you get 117 tools, 9 ready-made prompts and live resources, including:
 
 - **Fitting simulator** built on CCP's own dogma data: DPS, volley, ranges, EHP and resists, capacitor stability, speed, align time, tactical modes, overheating, boosters, wormhole effects, Reactive Armor Hardener adaptation — checked against the game client, Pyfa and refine
 - **Skill planning**: skill plans and training time, Alpha clone caps, ship masteries, best attribute remap for your queue
 - **Your character**: overview, ships and fits (EFT), assets with values, wallet and trading P&L, orders (undercut check), industry, PI, killmails, notifications
 - **Intel**: threat score for a pasted Local list (zKillboard history, alts, red list), d-scan analysis, route danger, hottest systems, faction warfare status
-- **Money**: price checks and appraisals by name, price trends (is now a good time to buy or sell?), hub comparison, hauling planner, LP store ISK/LP, ore and reprocessing values, build cost and profit, blueprint library, order fill rates
+- **Money**: price checks and appraisals by name, price trends (is now a good time to buy or sell?), hub comparison, hauling planner, contract deals (fitted ships and items under their parts' value, with the usual catches flagged, plus a spoken wish list), LP store ISK/LP, ore and reprocessing values, build cost and profit, blueprint library, order fill rates
 - **Travel**: multi-stop routes, danger now vs normal and quiet hours per system, Thera/Turnur shortcuts (EVE-Scout), wormhole classes, effects and statics, cosmic signature lookup
 - **Where the money is**: CCP's Military Campaign objectives and the Freelance Jobs board, ranked for what your ship can do (your own empire first)
 - **Fight review**: who hit you, which damage types that means, how your shots landed, and what to change

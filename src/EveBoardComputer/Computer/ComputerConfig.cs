@@ -97,6 +97,14 @@ public sealed class ComputerConfig
     public double Volume { get; set; } = 0.8;
     /// <summary>Alerts at or above this priority are spoken (0 info, 1 notable, 2 urgent).</summary>
     public int SpeakPriority { get; set; } = 1;
+    /// <summary>Ships/items to watch public contracts for, comma-separated (e.g. "Confessor, Imperial Navy Heat Sink").</summary>
+    public string? ContractWatch { get; set; }
+    /// <summary>Announce a watched contract at this discount against its parts, % (or any price under ContractMaxPrice).</summary>
+    public double ContractMinDiscount { get; set; } = 15;
+    public double? ContractMaxPrice { get; set; }
+    /// <summary>Watched contracts within this many jumps (plus Jita and Amarr).</summary>
+    public int ContractJumps { get; set; } = 10;
+
     /// <summary>Jumps around the character that count as "near".</summary>
     public int Radius { get; set; } = 5;
     /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>

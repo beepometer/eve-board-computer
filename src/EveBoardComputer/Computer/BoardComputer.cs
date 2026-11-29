@@ -33,6 +33,8 @@ public sealed partial class BoardComputer : BackgroundService
     private readonly ComputerOptions _options;
     private readonly HistoryStore _history;
     private readonly Setup.DataSetup _setup;
+    private readonly ContractService? _contracts;
+    private readonly IHttpClientFactory? _httpFactory;
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
@@ -54,9 +56,11 @@ public sealed partial class BoardComputer : BackgroundService
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
-        SdeTables? tables = null)
+        SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null)
     {
         _tables = tables;
+        _contracts = contracts;
+        _httpFactory = httpFactory;
         _setup = setup;
         _history = history;
         _sso = sso;

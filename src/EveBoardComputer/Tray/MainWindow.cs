@@ -394,6 +394,15 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Field("Only after idle (min)"), idle));
         page.Controls.Add(P("ntfy: install the ntfy app, subscribe to a hard-to-guess topic, paste https://ntfy.sh/<topic>. Anyone who knows the topic can read it, so make it long. 0 minutes = always push."));
 
+        page.Controls.Add(H("Contract watch"));
+        page.Controls.Add(Theme.Label("Ships and items to watch public contracts for (comma-separated)").Also(l => l.Margin = new Padding(0, 6, 0, 2)));
+        var watch = new TextBox { Text = c.ContractWatch ?? "", Width = 380, Margin = new Padding(0, 0, 8, 4), PlaceholderText = "Confessor, Imperial Navy Heat Sink" };
+        page.Controls.Add(Row(watch, Action("Save", () => { Set(x => x.ContractWatch = string.IsNullOrWhiteSpace(watch.Text) ? null : watch.Text.Trim()); Toast("Saved."); })));
+        var disc = new NumericUpDown { Minimum = 0, Maximum = 90, Value = (decimal)Math.Clamp(c.ContractMinDiscount, 0, 90), Width = 70 };
+        disc.ValueChanged += (_, _) => { if (!_building) Set(x => x.ContractMinDiscount = (double)disc.Value); };
+        page.Controls.Add(Row(Field("Announce at % under parts"), disc));
+        page.Controls.Add(P($"Checked every 30 minutes within {c.ContractJumps} jumps and at Jita and Amarr. Contracts asking for items back or whose title names something not inside are never announced."));
+
         page.Controls.Add(Theme.Label("Philips Hue: flash the lights on urgent alerts").Also(l => l.Margin = new Padding(0, 6, 0, 2)));
         var bridge = new TextBox { Text = c.HueBridge ?? "", Width = 160, Margin = new Padding(0, 0, 8, 4) };
         var hueState = Theme.Label(string.IsNullOrEmpty(c.HueKey) ? "not paired" : "paired", Theme.Small, string.IsNullOrEmpty(c.HueKey) ? Theme.Dim : Theme.Good).Also(l => l.Margin = new Padding(0, 10, 0, 0));

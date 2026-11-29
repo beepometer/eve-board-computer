@@ -67,6 +67,7 @@ builder.Services.AddSingleton<SearchService>();
 builder.Services.AddSingleton<CharacterService>();
 builder.Services.AddSingleton<GameplayService>();
 builder.Services.AddSingleton<InfrastructureService>();
+builder.Services.AddSingleton<ContractService>();
 
 // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
 builder.Services.AddSingleton(builder.Configuration.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions());

@@ -167,6 +167,10 @@ public sealed partial class BoardComputer
                             key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3));
             }
         }
+
+        // Contract wishlist (every 6th round ≈ 30 minutes, when ESI refreshes public contracts; first 5 minutes after start)
+        if (round % 6 == 1)
+            await WatchContractsAsync(who, stop);
     }
 
     private static string Humanize(string type) => Regex.Replace(type, "(?<=[a-z])(?=[A-Z])", " ");

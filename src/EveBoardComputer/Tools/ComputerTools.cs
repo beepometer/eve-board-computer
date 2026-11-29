@@ -30,7 +30,10 @@ public static class ComputerTools
         [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
         [Description("configure: chime before alerts on/off")] bool? chimes = null,
         [Description("configure: volume 0.05-1.0")] double? volume = null,
-        [Description("configure: per alert type, e.g. 'market=silent, kill=urgent, planets=off'. Types: combat, kill, intel, system, notification, skills, industry, market, planets, status. Modes: normal, urgent (interrupts), notable, briefing (never spoken, kept for briefings), silent (logged only), off")] string? events = null)
+        [Description("configure: per alert type, e.g. 'market=silent, kill=urgent, planets=off'. Types: combat, kill, intel, system, notification, skills, industry, market, planets, status. Modes: normal, urgent (interrupts), notable, briefing (never spoken, kept for briefings), silent (logged only), off")] string? events = null,
+        [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
+        [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
+        [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null)
         => ToolRunner.RunAsync<object>(() =>
         {
             object? result = action.Trim().ToLowerInvariant() switch
@@ -60,6 +63,9 @@ public static class ComputerTools
                     if (piperVoice is not null) c.PiperVoice = piperVoice.Trim();
                     if (chimes is { } ch) c.Chimes = ch;
                     if (volume is { } vol) c.Volume = Math.Clamp(vol, 0.05, 1.0);
+                    if (contractWatch is { } cw) c.ContractWatch = cw.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) || cw.Trim().Length == 0 ? null : cw.Trim();
+                    if (contractMinDiscount is { } md) c.ContractMinDiscount = Math.Clamp(md, 0, 95);
+                    if (contractMaxPrice is { } mp) c.ContractMaxPrice = mp > 0 ? mp : null;
                     if (events is not null)
                         foreach (var pair in events.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         {
