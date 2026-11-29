@@ -113,6 +113,67 @@ public sealed class RouteFeature : IBoardFeature
         };
     }
 
+    internal string? PhoneNextGate()
+    {
+        var fix = _pilot.Now;
+        var config = _settings.Current;
+        return config.Enabled && config.Killfeed && Watch.Current is { Following: true, JumpsLeft: > 0 } route && route.Here == fix.SystemId
+            ? fix.Sde?.Systems.GetValueOrDefault(route.Systems[route.Index + 1])?.Name : null;
+    }
+
+    internal object? PhoneRoute()
+    {
+        var fix = _pilot.Now;
+        var now = Now;
+        var config = _settings.Current;
+        if (Watch.Current is not { } route) return null;
+        var legs = RouteWatch.Ahead(route, 3);
+        var sde = fix.Sde;
+        string SystemName(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
+        var state = !config.Enabled || !config.Killfeed ? "paused"
+            : route.Systems.Count == 0 || fix.SystemId == 0 || sde is null ? "pending"
+            : route.Following && route.Here == fix.SystemId ? "watching" : "off_route";
+        var reports = state == "watching" && sde is not null ? PhoneGateReports(legs, sde, now) : [];
+        return new
+        {
+            Destination = SystemName(route.Destinations[^1]), State = state,
+            JumpsLeft = route.Systems.Count == 0 ? (int?)null : route.JumpsLeft,
+            Ahead = legs.Select(l => SystemName(l.System)).ToList(), Reports = reports
+        };
+    }
+
+    private sealed record GateReport(string System, string Gate, int Jumps, string Side, string Kind,
+        DateTime At, int Kills, int Pods, int Pilots, string? Evidence);
+
+    private List<GateReport> PhoneGateReports(List<RouteWatch.Leg> legs, SdeLite sde, DateTime now)
+    {
+        var camps = _killfeed.Threats.Camps(now);
+        var kills = _killfeed.Threats.Recent(now - TimeSpan.FromMinutes(20));
+        var reports = new List<GateReport>();
+        foreach (var leg in legs)
+        {
+            var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
+            var onRoute = camps.Where(c => c.SystemId == leg.System && c.Probability >= 0.5 && GateSide(sde, leg, c.GateId) is not null)
+                .ToDictionary(c => c.GateId);
+            foreach (var camp in onRoute.Values)
+                reports.Add(new(system, _killfeed.GateName(camp.GateId), leg.Jumps, GateSide(sde, leg, camp.GateId)!,
+                    camp.Probability >= 0.7 ? "likely_camp" : "possible_camp", camp.LastKill, camp.Kills, camp.Pods, camp.Pilots, camp.Reasons));
+            foreach (var group in kills.Where(k => k.SystemId == leg.System && k.GateId is { } gate
+                && !onRoute.ContainsKey(gate) && GateSide(sde, leg, gate) is not null).GroupBy(k => k.GateId!.Value))
+            {
+                if (group.All(k => k.Pod)) continue;
+                reports.Add(new(system, _killfeed.GateName(group.Key), leg.Jumps, GateSide(sde, leg, group.Key)!, "gate_kill",
+                    group.Last().Time, group.Count(k => !k.Pod), group.Count(k => k.Pod),
+                    group.SelectMany(k => k.Attackers).Select(a => a.CharacterId).OfType<long>().Distinct().Count(), null));
+            }
+        }
+        return reports;
+    }
+
+    private static string? GateSide(SdeLite sde, RouteWatch.Leg leg, long gate)
+        => !sde.GateDestinations.TryGetValue(gate, out var to) ? null
+            : to == leg.Prev ? "arrival" : to == leg.Next ? "exit" : null;
+
     public async Task RunAsync(CancellationToken stop)
     {
         while (!stop.IsCancellationRequested)
@@ -140,8 +201,7 @@ public sealed class RouteFeature : IBoardFeature
         var kills = threats.Recent(now - TimeSpan.FromMinutes(20));
         foreach (var leg in legs)
         {
-            bool OnPath(long gate) => sde.GateDestinations.TryGetValue(gate, out var to) && (to == leg.Prev || to == leg.Next);
-            string Side(long gate) => sde.GateDestinations.GetValueOrDefault(gate) == leg.Prev ? "arrival" : "exit";
+            bool OnPath(long gate) => GateSide(sde, leg, gate) is not null;
             var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
             var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
             // Warned once when first seen ahead, and again just before the jump into it
@@ -158,14 +218,15 @@ public sealed class RouteFeature : IBoardFeature
                 if (legCamps.Any(c => c.GateId == onGate.Key)) continue;
                 var last = onGate.Last();
                 var gate = _killfeed.GateName(last.GateId!.Value);
+                var side = GateSide(sde, leg, onGate.Key);
                 var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
                 var p = camps.FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
                 _alerts.Raise(1, "intel",
-                    $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {Side(last.GateId.Value)} gate).",
+                    $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {side} gate).",
                     $"Gate kill on {gate} in {system}, {ahead} ahead.",
                     key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
                     facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
-                        new { gate_id = last.GateId, jumps = leg.Jumps, side = Side(last.GateId.Value), kills = onGate.Count(), minutes_ago = minutes, route = Watch.Current?.Source }));
+                        new { gate_id = last.GateId, jumps = leg.Jumps, side, kills = onGate.Count(), minutes_ago = minutes, route = Watch.Current?.Source }));
             }
         }
     }
@@ -199,7 +260,7 @@ public sealed class RouteFeature : IBoardFeature
     {
         var gate = _killfeed.GateName(camp.GateId);
         var system = sde.Systems.GetValueOrDefault(leg.System)?.Name ?? leg.System.ToString();
-        var side = sde.GateDestinations.GetValueOrDefault(camp.GateId) == leg.Prev ? "arrival" : "exit";
+        var side = GateSide(sde, leg, camp.GateId);
         var ahead = leg.Jumps switch { 1 => "one jump", 2 => "two jumps", _ => "three jumps" };
         var stage = leg.Jumps == 1 ? "next" : "ahead";
         return _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",

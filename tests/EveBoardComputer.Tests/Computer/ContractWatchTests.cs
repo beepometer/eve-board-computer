@@ -19,7 +19,7 @@ public sealed class ContractWatchTests
 
         ContractWatchFeature.PublishMatches(bus, sde, "Rifter", [prime], seen, firstCheck: true);
         var summary = Assert.Single(bus.Recent(10));
-        Assert.Equal("contracts", summary.Payload!.Value.GetProperty("page").GetString());
+        Assert.Equal(1, summary.Payload!.Value.GetProperty("count").GetInt32());
         ContractWatchFeature.PublishMatches(bus, sde, "Rifter", later, seen, firstCheck: false);
         Assert.Equal(4, bus.Recent(10).Count);
         Assert.DoesNotContain(5, seen);

@@ -102,7 +102,7 @@ public static class ComputerTools
         return p;
     }
 
-    /// <summary>Apply one of the trust feature's proposals (the pilot asked for it): the same settings change the phone's Accept makes.</summary>
+    /// <summary>Apply one of the trust feature's proposals (the pilot asked for it).</summary>
     private static async Task<object> Accept(IBoardComputerView computer, string? id, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(id))

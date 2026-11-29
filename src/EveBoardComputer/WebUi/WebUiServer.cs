@@ -7,7 +7,6 @@ using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -21,20 +20,16 @@ namespace EveBoardComputer.WebUi;
 public sealed class WebUiServer : BackgroundService
 {
     private readonly BoardComputer _computer;
-    private readonly IServiceProvider _services;
     private readonly ILogger<WebUiServer> _logger;
     private WebApplication? _app;
     private (int Port, string Addresses)? _running;
-    private ToolInvoker? _tools;
 
-    public WebUiServer(BoardComputer computer, IServiceProvider services, ILogger<WebUiServer> logger)
+    public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger)
     {
         _computer = computer;
-        _services = services;
         _logger = logger;
     }
 
-    private readonly SemaphoreSlim _toolGate = new(3);
     private int _streams;
 
     private static (int Port, List<(string, string)> List)? _addresses;
@@ -141,7 +136,6 @@ public sealed class WebUiServer : BackgroundService
         try
         {
             var bindable = Addresses(port).Where(a => Bindable(IPAddress.Parse(new Uri(a.Url).Host), port)).ToArray();
-            _tools ??= new ToolInvoker(_services);
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(k =>
@@ -185,10 +179,7 @@ public sealed class WebUiServer : BackgroundService
         // Security headers and device session checks
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
-        app.MapConfigEndpoints(_computer, () => Problem);
-        app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
-        app.MapFightEndpoints(_computer);
-        app.MapToolEndpoints(_tools!, _toolGate);
+        app.MapPhoneEndpoints(_computer);
 
         MapEvents(app);
         MapPage(app);
@@ -216,9 +207,7 @@ public sealed class WebUiServer : BackgroundService
             http.Response.Headers.CacheControl = "no-cache";
             var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropOldest });
             void OnAlert(Alert a) => queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
-            void OnConfig() => queue.Writer.TryWrite("event: config\ndata: {}\n\n");
             _computer.AlertRaised += OnAlert;
-            _computer.ConfigChanged += OnConfig;
             var ticking = TickAsync();
             try
             {
@@ -235,7 +224,6 @@ public sealed class WebUiServer : BackgroundService
             finally
             {
                 _computer.AlertRaised -= OnAlert;
-                _computer.ConfigChanged -= OnConfig;
                 Interlocked.Decrement(ref _streams);
                 await lifetime.CancelAsync();
                 await ticking;
@@ -246,21 +234,10 @@ public sealed class WebUiServer : BackgroundService
                 try
                 {
                     using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
-                    var n = 0;
-                    var wasFighting = SendFight(includeIdle: true);
-                    while (await tick.WaitForNextTickAsync(ct))
+                    do
                     {
-                        wasFighting = SendFight(includeIdle: wasFighting);
-                        if (n++ % 10 == 0)
-                            queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");
-                    }
-
-                    bool SendFight(bool includeIdle)
-                    {
-                        var (active, snapshot) = _computer.SharedFightSnapshot(includeIdle);
-                        if (snapshot is not null) queue.Writer.TryWrite("event: fight\ndata: " + snapshot + "\n\n");
-                        return active;
-                    }
+                        queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");
+                    } while (await tick.WaitForNextTickAsync(ct));
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                 finally { queue.Writer.TryComplete(); }
@@ -275,7 +252,7 @@ public sealed class WebUiServer : BackgroundService
         {
             if (path is "api" || path?.StartsWith("api/", StringComparison.OrdinalIgnoreCase) == true)
                 return Results.NotFound();
-            var file = string.IsNullOrEmpty(path) || !path.Contains('.') ? "index.html" : path;
+            var file = string.IsNullOrEmpty(path) ? "index.html" : path;
             var stream = typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file)
                          ?? typeof(WebUiServer).Assembly.GetManifestResourceStream("webui/" + file.Replace('/', '\\'));
             if (stream is null) return Results.NotFound();

@@ -17,6 +17,28 @@ public sealed class ScanMemory
 
     private sealed record LocalPaste(HashSet<string> Names, long System, DateTime Time);
     private (List<DScanParser.Entry> Entries, DateTime Time)? _scan;
+    private readonly object _resultsGate = new();
+    private readonly Dictionary<(long? PilotId, string Kind), ScanResult> _results = [];
+
+    internal sealed record ScanResult(string Kind, DateTime At, string? System, int Count,
+        int? Arrived, int? Left, bool Warning, IReadOnlyList<string> Findings);
+
+    internal void RecordResult(long? pilotId, ScanResult result)
+    {
+        lock (_resultsGate)
+        {
+            var key = (pilotId, result.Kind);
+            if (!_results.TryGetValue(key, out var previous) || result.At >= previous.At)
+                _results[key] = result;
+        }
+    }
+
+    internal List<ScanResult> Results(long? pilotId)
+    {
+        lock (_resultsGate)
+            return _results.Where(entry => entry.Key.PilotId == pilotId).Select(entry => entry.Value)
+                .OrderByDescending(result => result.At).ToList();
+    }
 
     public sealed record LocalDiff(List<string> Arrived, List<string> Left, TimeSpan Since);
 

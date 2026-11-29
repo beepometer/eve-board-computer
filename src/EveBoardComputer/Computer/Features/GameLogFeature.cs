@@ -176,6 +176,7 @@ public sealed partial class GameLogFeature : IBoardFeature
         switch (e.Kind)
         {
             case "jumped" or "undocked" when followed && e.Move is { } move && _pilot.Now.Sde is { } sde:
+                _fight.ClearLiveCue(move.At);
                 if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {
                     var from = move.From is { } name && sde.SystemByName.TryGetValue(name, out var source) ? source : (long?)null;

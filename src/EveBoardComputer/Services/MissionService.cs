@@ -8,9 +8,7 @@ namespace EveBoardComputer.Services;
 
 /// <summary>
 /// Plans a mission (waves from the EVE University wiki, NPC stats from the static data, the pilot's
-/// fit) and arms the flight assistant with it, so the engine calls each wave as it comes. One path
-/// for the phone page (<c>/api/mission</c>) and Claude's <c>eve_mission_plan</c>: in the engine host
-/// the engine is local; in Claude's process it is reached over the engine channel.
+/// fit) and arms the flight assistant with it. Claude reaches the engine over the engine channel.
 /// </summary>
 public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService dogma, SdeService sde, CharacterDataService me, IServiceProvider services)
 {
@@ -28,9 +26,6 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         var (armed, problem) = await TryArmAsync(plan.Title, Waves(plan), ct, who.CharacterId);
         return new Result(plan, analysis, armed, problem);
     }
-
-    /// <summary>Forget the armed mission.</summary>
-    public async Task<bool> ClearAsync(CancellationToken ct) => (await TryArmAsync("", null, ct)).Armed == true;
 
     /// <summary>
     /// The engine's view of a plan: per wave its title, the trigger's names, what spawns, and the expected

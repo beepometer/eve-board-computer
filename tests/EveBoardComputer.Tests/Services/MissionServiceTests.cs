@@ -48,16 +48,6 @@ public sealed class MissionServiceTests
     }
 
     [Fact]
-    public async Task Clear_ArmsTheEngineThroughItsView()
-    {
-        var view = DispatchProxy.Create<IBoardComputerView, RecordingView>();
-        Assert.True(await Service(view).ClearAsync(default));
-        var call = Assert.Single(((RecordingView)(object)view).Armed);
-        Assert.Equal("", call.Title);
-        Assert.Null(call.Waves);
-    }
-
-    [Fact]
     public async Task TrackingDeclinedForAnotherPilotKeepsTheArmedMission()
     {
         var view = DispatchProxy.Create<IBoardComputerView, RecordingView>();
@@ -76,9 +66,10 @@ public sealed class MissionServiceTests
     [Fact]
     public async Task NoEngine_IsReportedNotThrown()
     {
-        Assert.False(await Service(null).ClearAsync(default));
+        List<FightState.MissionWave> waves = [new("Wave", null, "Ships")];
+        Assert.False((await Service(null).TryArmAsync("Mission", waves, default, 1)).Armed);
         // Claude's process with no engine answering (and none to start)
         var remote = new RemoteBoardComputer($"EveBoardComputer-test-{Guid.NewGuid():N}", startEngine: null);
-        Assert.False(await Service(remote).ClearAsync(default));
+        Assert.False((await Service(remote).TryArmAsync("Mission", waves, default, 1)).Armed);
     }
 }

@@ -72,8 +72,7 @@ experiments.
 - **Local paste → dossier**: per pilot, from public killboard data: danger, *site-hunter
   signature* (share of kills on PvE hulls away from gates and stations), usual gang size,
   signature ships, cyno/bait flags, whether they are usually active at this hour, age
-  (scout alt or new player = "eyes, not teeth"). Spoken: the worst two names only; full table
-  on the phone.
+  (scout alt or new player = "eyes, not teeth"). Spoken: the worst two names only.
 - **Local diff**: paste again and it speaks only who arrived. The highest-value habit to build.
 - **D-scan paste as radar**:
   - combat probes on scan = urgent ("Combat probes, three AU. Someone is probing.");
@@ -116,8 +115,7 @@ experiments.
   logged (verify)**. All four brainstorms agree on the same three fixes:
   1. A small particle filter over starting HP, repairer on/off/heated and its start time.
      Report the 10th–90th percentile band; warnings always use the pessimistic end.
-  2. **Pilot as sensor**: "armor sixty" by voice, or a one-thumb 10-button pad on the phone,
-     collapses the band. The cheapest accuracy gain in the product.
+  2. **Pilot as sensor**: "armor sixty" by voice collapses the band.
   3. **Layer fingerprint**: against an NPC with a known damage profile, the ratio of logged to
      raw damage jumps when shield breaks into armor (very different resists). That is a free
      "shield gone" anchor, and it also shows how far the reactive hardener has adapted.
@@ -172,8 +170,7 @@ experiments.
 |---|---|---|
 | Optional audio | urgent warnings and brief responses | lists, repeated state |
 | Earcons | recurring states (new wave, wave clear, estimate stale) | first occurrence of anything |
-| Phone | alerts, live verdict, estimate bands, evidence and history | automated client input |
-| Phone vibration | urgent alerts where supported | routine events |
+| Phone | fresh combat cue, route evidence, PC scans, deadlines and history | automated client input |
 | TV / game window | nothing | everything (no overlays) |
 
 - **Attention budget**: a bucket of speech-seconds per minute (combat 6 s, travel 12 s, warp
@@ -237,9 +234,9 @@ keep dossiers on other players beyond public killboard data (local, expire after
 **Phase A: foundations — built 2026-11-29** (`Computer/FightState.cs`): fight state from the
 combat log (incoming/outgoing damage, attackers, player detection, tackle registry, neuts,
 remote reps), HP band per layer with "assumed full at fight start" anchor, pilot pins by voice
-("armor sixty", "rep on/off") or phone pad, measured readings from optional modules; calls:
+("armor sixty", "rep on/off"), measured readings from optional modules; calls:
 scrambled/pointed, player, losing (3× exit time), warp out (1.5×), tank fading while tackled;
-voice "status", "why", "stay or go", "who's on me"; phone Fight screen; ship profile from the
+voice "status", "why", "stay or go", "who's on me"; ship profile from the
 current fit through the engine. Log is read 4×/s during a fight. Verified with a simulated fight
 through the live app; still to verify on real combat logs (section 7).
 **Phase A (original plan), about 2 days.**
@@ -247,14 +244,13 @@ through the live app; still to verify on real combat logs (section 7).
   registry, player-vs-NPC detection.
 - Urgent calls: "Scrammed", "Player", "Warp out" (simple band).
 - Voice grammar v1: status, armor N, quiet, why, say again.
-- Phone Fight screen.
 
 **Phase B: forecasting — built 2026-11-29** (`Computer/ThreatField.cs`, `Computer/ScanMemory.cs`):
 gate-camp classifier on live kills (same gate, same attackers, pods, smartbombs, gate-gun
 tankers, mixed victims, decay after 40 quiet minutes); gangs by alliance/corp with a trail,
 speed from their hulls and an earliest arrival ("3-man gang, 2 jumps out, heading your way");
 Local repeat paste → who arrived (worst two named with their ship); d-scan → combat-probe
-alarm, ships closing in warp from two pastes, new contacts; phone "Threats near you"; voice
+alarm, ships closing in warp from two pastes, new contacts; phone Intel; voice
 "threats". Offline, it locates the pilot once and keeps the picture silently for the phone.
 **Phase B leftovers built 2026-11-29 (#29):**
 - Hour-of-week hazard prior (`Services/HazardPrior.cs`, `Computer/Features/HazardPriorFeature.cs`):

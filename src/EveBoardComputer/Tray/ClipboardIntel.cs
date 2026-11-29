@@ -95,15 +95,18 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var s = _services;
+        var fix = _computer.FollowedPilot;
+        var copiedAt = DateTime.UtcNow;
         switch (kind)
         {
             case Kind.Local:
             {
                 // A repeat paste in the same system: only who arrived matters
                 var names = text.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(n => n.Trim()).ToList();
-                var diff = _computer.Scans.Local(names, _computer.SystemId, DateTime.UtcNow);
+                var diff = _computer.Scans.Local(names, fix.SystemId, copiedAt);
                 if (diff is { Arrived.Count: 0 })
                 {
+                    RecordLocal(false, []);
                     _computer.Announce(0, "intel", $"Local: no new pilots{(diff.Left.Count > 0 ? $", {diff.Left.Count} left" : "")} ({names.Count} now).");
                     break;
                 }
@@ -127,8 +130,13 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                         ? $"Local: {count} pilots, nobody dangerous."
                         : $"Local: {count} pilots, {dangerous.Count} dangerous: {string.Join("; ", worst)}{(dangerous.Count > 2 ? " and more" : "")}.";
                 if (red > 0) summary += $" {red} on your red list.";
+                RecordLocal(dangerous.Count > 0 || red > 0, worst.Count > 0 ? worst : diff?.Arrived.Take(3).ToList() ?? []);
                 _computer.Announce(dangerous.Count > 0 || red > 0 ? 2 : 1, "intel", summary);
                 break;
+
+                void RecordLocal(bool warning, IReadOnlyList<string> findings)
+                    => _computer.Scans.RecordResult(fix.Who?.CharacterId,
+                        new("Local", copiedAt, fix.SystemName, names.Count, diff?.Arrived.Count, diff?.Left.Count, warning, findings));
             }
             case Kind.DScan:
             {
@@ -136,7 +144,15 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 var read = report.Read;
                 var urgent = report.Urgent;
                 // Compared with the last scan: probes, ships closing in warp, new contacts
-                var change = _computer.Scans.Scan(text, DateTime.UtcNow);
+                var change = _computer.Scans.Scan(text, copiedAt);
+                var findings = new List<string>();
+                if (change.CombatProbes) findings.Add("Combat scanner probes");
+                findings.AddRange(report.Threats.Select(t => t.Threat));
+                findings.AddRange(change.Closing.Take(2).Select(c => $"{c.Type} closing · {c.ToAu:0.#} AU"));
+                if (change.NewTypes.Count > 0) findings.Add($"New · {string.Join(", ", change.NewTypes.Take(4))}");
+                _computer.Scans.RecordResult(fix.Who?.CharacterId,
+                    new("D-scan", copiedAt, fix.SystemName, report.Ships, null, null,
+                        urgent || change.CombatProbes || change.Closing.Count > 0, findings.Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
                 if (change.CombatProbes)
                     _computer.Announce(2, "intel", "Combat probes on d-scan.");
                 foreach (var c in change.Closing.Take(2))

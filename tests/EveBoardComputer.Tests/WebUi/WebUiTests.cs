@@ -1,85 +1,12 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
 public sealed class WebUiTests
 {
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData(" \t ")]
-    public async Task TrackMission_RejectsABlankNameBeforeCallingTheService(string? name)
-    {
-        var result = await WebUiEndpoints.TrackMissionAsync(new(name, 4, null), null!, CancellationToken.None);
-        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
-    }
-
-    [Fact]
-    public void Tools_OnlyDedicatedWorkflowsAreOffered()
-    {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
-        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false).AddWebUi();
-        using var services = builder.Services.BuildServiceProvider();
-        var tools = ToolInvoker.Discover(services.GetRequiredService<IServiceProviderIsService>().IsService);
-        Assert.Equal(new[]
-        {
-            "eve_briefing", "eve_contract_deals", "eve_dscan", "eve_history", "eve_hot_systems", "eve_intel_pilots",
-            "eve_me_industry", "eve_me_orders", "eve_me_overview", "eve_me_planets", "eve_me_ships", "eve_me_skills",
-            "eve_me_wallet", "eve_open_window", "eve_opportunities", "eve_route_danger"
-        }, tools.Select(t => t.Name).Order(StringComparer.Ordinal));
-        Assert.Equal("eve_open_window", Assert.Single(tools, t => t.Action).Name);
-    }
-
-    [Theory]
-    [InlineData("\"12\"", typeof(int), 12)]
-    [InlineData("7", typeof(int?), 7)]
-    [InlineData("\"on\"", typeof(bool), true)]
-    [InlineData("\"5000000\"", typeof(double), 5_000_000d)]
-    public void Arguments_FromTheFormAreConverted(string json, Type type, object expected)
-        => Assert.Equal(expected, ToolInvoker.Convert(JsonDocument.Parse(json).RootElement, type, "x"));
-
-    [Fact]
-    public void Arguments_ThatAreNotNumbersAreRejected()
-        => Assert.Throws<ArgumentException>(() => ToolInvoker.Convert(JsonDocument.Parse("\"ten\"").RootElement, typeof(int), "jumps"));
-
-    [Fact]
-    public void Settings_OnlyTheAllowlistIsChangedFromThePage()
-    {
-        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine", Voice = false };
-        c.Events["kill"] = new EventRule { Speak = false };
-        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""
-            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "notable", "kill": "urgent",
-             "instructor": "notable", "combat": "silent", "session": "briefing"},
-             "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
-             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "piper", "Voice": true, "ReactionSeconds": 6, "Nope": 1}
-            """)!.AsObject());
-        Assert.Equal(30, c.Radius);                       // clamped
-        Assert.Equal(["a", "b"], c.IntelChannels);
-        Assert.Equal("notable", EventRule.ModeOf(c.Events["market"]));
-        Assert.Equal("urgent", EventRule.ModeOf(c.Events["kill"]));
-        Assert.False(c.Events["kill"].Speak);
-        Assert.False(c.Events.ContainsKey("instructor"));
-        Assert.False(c.Events.ContainsKey("combat"));
-        Assert.False(c.Events.ContainsKey("session"));
-        Assert.Null(c.PiperPath);                         // never from the web
-        Assert.False(c.OptionalModules);
-        Assert.Equal("https://ntfy.sh/mine", c.PushUrl);
-        Assert.Null(c.HueBridge);
-        Assert.Equal("secret", c.HueKey);
-        Assert.Equal("windows", c.VoiceEngine);
-        Assert.False(c.Voice);
-        Assert.Null(c.ReactionSeconds);
-        WebUiEndpoints.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "default"}}""")!.AsObject());
-        Assert.False(c.Events.ContainsKey("market"));
-    }
-
     private static DefaultHttpContext Request(string method, string host, string? origin = null, string? contentType = null, string? site = null)
     {
         var http = new DefaultHttpContext();

@@ -11,8 +11,6 @@ public enum SettingsScope
 {
     /// <summary>The tray window and menu: everything.</summary>
     Tray,
-    /// <summary>The phone page: everyday settings only (see <see cref="SettingsStore.WebKeys"/>).</summary>
-    Web,
     /// <summary>Claude's eve_computer / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
     Claude
 }
@@ -132,16 +130,6 @@ public sealed class SettingsStore : IDisposable
 
     // ---- the rules ----
 
-    /// <summary>What the phone page may change. Anything that runs programs, loads code, sends data
-    /// elsewhere or changes access (Piper path, optional modules, push URL, Hue bridge, the web
-    /// server itself, voice-command hotkey, followed character) stays in the tray window.</summary>
-    public static readonly string[] WebKeys =
-    [
-        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline",
-        "Radius", "IntelChannels", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps",
-        "_events"
-    ];
-
     /// <summary>What Claude's tools may change (eve_computer configure/mute, eve_redlist).</summary>
     public static readonly string[] ClaudeKeys =
     [
@@ -153,7 +141,6 @@ public sealed class SettingsStore : IDisposable
 
     private static bool Allowed(string key, SettingsScope scope) => scope switch
     {
-        SettingsScope.Web => WebKeys.Contains(key),
         SettingsScope.Claude => ClaudeKeys.Contains(key),
         _ => true
     };

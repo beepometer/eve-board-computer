@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#07090d">
+<meta name="theme-color" content="#0c1015">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -16,32 +16,25 @@
 <body>
 <header class="top">
   <div class="brand"><img src="/icon.svg" alt=""><span>Board Computer</span></div>
-  <div class="pill" id="pill"><span class="dot" id="dot"></span><span id="who">Connecting…</span></div>
+  <div class="connection" id="connection"><span class="dot" aria-hidden="true"></span><span id="connection-label" role="status">Connecting</span></div>
 </header>
 
-<nav class="nav" id="nav">
-  <a href="#now" data-page="now"><span class="i" aria-hidden="true">◈</span><span>Now</span></a>
-  <a href="#fight" data-page="fight"><span class="i" aria-hidden="true">✦</span><span>Fight</span></a>
-  <a href="#alerts" data-page="alerts"><span class="i" aria-hidden="true">⚠</span><span>Alerts</span></a>
-  <a href="#intel" data-page="intel"><span class="i" aria-hidden="true">◎</span><span>Intel</span></a>
-  <a href="#contracts" data-page="contracts"><span class="i" aria-hidden="true">⇄</span><span>Contracts</span></a>
-  <a href="#pilot" data-page="pilot"><span class="i" aria-hidden="true">☰</span><span>Pilot</span></a>
-  <a href="#settings" data-page="settings"><span class="i" aria-hidden="true">⚙</span><span>Settings</span></a>
+<nav class="nav" id="nav" aria-label="Phone tabs" hidden>
+  <a href="#now" data-page="now"><span class="i" aria-hidden="true">◈</span>Now</a>
+  <a href="#intel" data-page="intel"><span class="i" aria-hidden="true">◎</span>Intel</a>
+  <a href="#inbox" data-page="inbox"><span class="i" aria-hidden="true">▤</span>Inbox</a>
 </nav>
 
 <main id="main"></main>
 
-<div id="toasts"></div>
-
 <template id="pair-tpl">
-  <section class="pair card">
-    <img src="/icon.svg" alt="" class="pair-logo">
-    <h1>Pair device</h1>
-    <div class="dim">PC → Settings → Phone</div>
+  <section class="pair card" aria-labelledby="pair-title">
+    <h1 id="pair-title">Pair device</h1>
+    <p class="dim">PC → Settings → Devices → Pair phone</p>
     <form id="pair-form" class="row">
       <input id="pair-pin" aria-label="PIN" placeholder="4-digit PIN" inputmode="numeric"
         maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" required>
-      <button class="btn primary">Pair</button>
+      <button class="btn">Pair</button>
     </form>
     <div id="pair-msg" class="bad" role="status"></div>
   </section>

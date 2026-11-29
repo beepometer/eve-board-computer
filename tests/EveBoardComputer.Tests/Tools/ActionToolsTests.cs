@@ -8,9 +8,6 @@ using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
-using EveBoardComputer.WebUi;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Tools;
@@ -388,37 +385,6 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("44992", result);
         Assert.Contains("/ui/openwindow/marketdetails?type_id=44992", _handler.LastRequest.RequestUri!.ToString());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Web_OpenContractReflectsEsiAcknowledgement(bool hasScope)
-    {
-        using var pilot = new ActionToolsTests(hasScope ? ["esi-ui.open_window.v1"] : []);
-        using var services = new ServiceCollection().AddSingleton(pilot._sso).AddSingleton(pilot._me)
-            .AddSingleton(pilot._search).AddSingleton(pilot._sde).BuildServiceProvider();
-        if (hasScope)
-            pilot._handler.QueueResponse(HttpStatusCode.NoContent);
-        var tools = new ToolInvoker(services);
-        using var args = JsonDocument.Parse("""{"window":"contract","target":"12345"}""");
-        var unconfirmed = await WebUiEndpoints.RunWebToolAsync(tools, "eve_open_window", args.RootElement, false, CancellationToken.None);
-        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(unconfirmed).StatusCode);
-        Assert.Empty(pilot._handler.Requests);
-
-        var result = await WebUiEndpoints.RunWebToolAsync(tools, "eve_open_window", args.RootElement, true, CancellationToken.None);
-        var status = Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode;
-        if (hasScope)
-        {
-            Assert.Equal(StatusCodes.Status200OK, status);
-            Assert.Contains("/ui/openwindow/contract?contract_id=12345", Assert.Single(pilot._handler.Requests).RequestUri!.ToString());
-        }
-        else
-        {
-            Assert.Equal(StatusCodes.Status400BadRequest, status);
-            Assert.Contains("lacks esi-ui.open_window.v1", JsonSerializer.Serialize(Assert.IsAssignableFrom<IValueHttpResult>(result).Value));
-            Assert.Empty(pilot._handler.Requests);
-        }
     }
 
     [Fact]

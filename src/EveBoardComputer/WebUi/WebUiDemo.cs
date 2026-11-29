@@ -13,8 +13,8 @@ namespace EveBoardComputer.WebUi;
 
 /// <summary>
 /// <c>--render-web [folder]</c>: the README screenshots of the phone pages, made reproducibly without a
-/// live session. Serves the real page on a free localhost port with fixed sample answers (WebUi/Demo/demo.json
-/// and the demo alerts of <see cref="BoardComputer.UseDemoData"/>), photographs each page with headless
+/// live session. Serves the real page on a free localhost port with sample answers (WebUi/Demo/demo.json),
+/// photographs each page with headless
 /// Chrome (or Edge) at a phone width, and stops. No pairing, nothing but localhost, nothing personal; the
 /// browser gets a fresh throw-away profile per shot. Browser: EVEBC_BROWSER, else Chrome or Edge where installed.
 /// </summary>
@@ -32,17 +32,14 @@ internal static class WebUiDemo
     /// <summary>How long the page's load event is held so its data is drawn before the picture.</summary>
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
 
-    /// <param name="Hash">The page and its deep-link arguments (see app.js hashArgs).</param>
+    /// <param name="Hash">The phone tab.</param>
     internal sealed record Shot(string Name, string Hash, bool Pairing = false);
 
     internal static readonly Shot[] Shots =
     [
         new("web-now", "now"),
-        new("web-fight", "fight"),
-        new("web-alerts", "alerts"),
         new("web-intel", "intel"),
-        new("web-contracts", "contracts?want="),
-        new("web-settings", "settings"),
+        new("web-inbox", "inbox"),
         new("web-pair", "now", Pairing: true),
     ];
 
@@ -56,45 +53,18 @@ internal static class WebUiDemo
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
     internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false)
     {
-        IResult Demo(string key) => Results.Text(demo[key]!.ToJsonString(), "application/json");
-        var json = WebUiEndpoints.Json;
-        var tracking = true;
-        IResult Fight()
+        IResult Demo(string key)
         {
-            var snapshot = demo["fight"]!.DeepClone();
-            if (!Volatile.Read(ref tracking)) snapshot["mission"] = null;
-            return Results.Json(snapshot, json);
+            var sample = demo[key]!.DeepClone();
+            ResolveTimes(sample, computer.UtcNow);
+            return Results.Json(sample, WebUiEndpoints.Json);
         }
 
-        app.MapGet("/api/status", () => pairing ? Results.Unauthorized() : Results.Json(WebUiEndpoints.StatusForPage(computer), json));
-        app.MapGet("/api/alerts", (int? count) => Results.Json(computer.Recent(Math.Clamp(count ?? 100, 1, 500)), json));
-        app.MapGet("/api/config", () => Demo("config"));
-        app.MapPost("/api/config", () => Demo("config"));
-        app.MapGet("/api/fight", Fight);
-        app.MapPost("/api/fight/anchor", Fight);
-        app.MapPost("/api/fight/repairer", Fight);
-        app.MapGet("/api/threats", () => Demo("threats"));
-        app.MapPost("/api/mission", (WebUiEndpoints.MissionRequest request) =>
-        {
-            if (string.IsNullOrWhiteSpace(request.Name))
-                return Results.BadRequest(new { error = "Enter a mission name." });
-            if (!request.Name.Trim().Equals("The Blockade", StringComparison.OrdinalIgnoreCase))
-                return Results.BadRequest(new { error = "Sample mission: The Blockade." });
-            Volatile.Write(ref tracking, true);
-            return Demo("mission");
-        });
-        app.MapPost("/api/mission/clear", () =>
-        {
-            Volatile.Write(ref tracking, false);
-            return Results.NoContent();
-        });
-        app.MapPost("/api/contracts/{id:long}/open", (long id, WebUiEndpoints.OpenContractRequest request) => request.Confirm && id > 0
-            ? Results.Json(new { opened = "contract", id }, json)
-            : Results.BadRequest(new { error = "Confirm the action first." }));
-        app.MapPost("/api/tool/{name}", (string name) => demo["tools"]?[name] is { } answer
-            ? Results.Text(answer.ToJsonString(), "application/json")
-            : Results.BadRequest(new { error = $"{name} is not part of the demo." }));
-        app.MapGet("/api/events", () => Results.StatusCode(204)); // no live stream (the shots use ?nolive)
+        app.MapGet("/api/status", () => pairing ? Results.Unauthorized() : Demo("status"));
+        app.MapGet("/api/intel", () => Demo("intel"));
+        app.MapGet("/api/inbox", () => Demo("inbox"));
+        app.MapGet("/api/history", () => Demo("history"));
+        app.MapGet("/api/events", () => Results.StatusCode(204)); // the demo uses snapshots
 
         // Headless Chrome takes its picture at the load event, before the page's own fetches have drawn
         // anything: a hidden image that answers a moment late holds the load event until they have
@@ -116,6 +86,29 @@ internal static class WebUiDemo
             $"<iframe src=\"/?nolive#{WebUtility.HtmlEncode(page ?? "now")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
+    }
+
+    // A fixture timestamp is an offset in seconds from the shot (prefixed with @).
+    private static JsonNode? ResolveTimes(JsonNode? node, DateTime now)
+    {
+        if (node is JsonObject obj)
+            foreach (var key in obj.Select(p => p.Key).ToList())
+            {
+                var original = obj[key];
+                if (ResolveTimes(original, now) is { } value && !ReferenceEquals(original, value))
+                    obj[key] = value;
+            }
+        else if (node is JsonArray array)
+            for (var i = 0; i < array.Count; i++)
+            {
+                var original = array[i];
+                if (ResolveTimes(original, now) is { } value && !ReferenceEquals(original, value))
+                    array[i] = value;
+            }
+        else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text)
+            && text.StartsWith('@') && int.TryParse(text.AsSpan(1), out var seconds))
+            return JsonValue.Create(now.AddSeconds(seconds));
+        return node;
     }
 
     private static WebApplication Start(IServiceProvider services, bool pairing = false)

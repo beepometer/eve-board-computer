@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Modules;
@@ -498,18 +497,7 @@ internal sealed partial class MainWindow
     internal static (string Label, string Target, bool Dashboard)? AlertActionFor(Alert alert)
     {
         if (alert.RuleId is "contract.first" or "contract.find")
-        {
-            var fragment = "contracts";
-            if (!string.IsNullOrWhiteSpace(alert.Subject))
-            {
-                fragment += $"?want={Uri.EscapeDataString(alert.Subject)}";
-                if (alert.Payload is { ValueKind: JsonValueKind.Object } payload
-                    && payload.TryGetProperty("jumps", out var jumps) && jumps.ValueKind == JsonValueKind.Number
-                    && jumps.TryGetInt32(out var distance) && distance is > 10 and <= 30)
-                    fragment += $"&jumps={distance}";
-            }
-            return ("Open Contracts", fragment, true);
-        }
+            return ("Open web Inbox", "inbox", true);
 
         if (alert.Kind == "kill" && Uri.TryCreate(alert.Url, UriKind.Absolute, out var kill)
             && kill.Scheme == Uri.UriSchemeHttps && kill.Host == "zkillboard.com")
@@ -525,9 +513,9 @@ internal sealed partial class MainWindow
             Open(action.Target);
             return;
         }
-        if (_web.CurrentListener is not { } listener)
+        if (!_computer.Config.WebUi || _web.CurrentListener is not { } listener)
         {
-            Feedback("Phone sharing is off", Theme.Warn);
+            ShowSetting("Devices");
             return;
         }
         LaunchDashboard(DashboardAddress(listener.Port, action.Target));
