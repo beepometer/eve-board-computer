@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
@@ -8,7 +9,7 @@ namespace EveBoardComputer.Esi;
 
 /// <summary>
 /// Central HTTP client for ESI: identifying headers on every request,
-/// Expires + ETag caching (size-bounded), shared error-limit throttling,
+/// HTTP caching (size-bounded), shared error-limit throttling,
 /// and bounded 429 retries. Only 404 maps to a null result; other 4xx,
 /// 5xx, and exhausted retries surface as <see cref="EsiApiException"/>.
 /// </summary>
@@ -24,7 +25,7 @@ public sealed partial class EsiClient : IDisposable
     private readonly TimeProvider _time;
     private DateTimeOffset Now => _time.GetUtcNow();
 
-    // Response cache: URL → (ETag, UTF-8 body, Expires). Bounded by MaxCacheSizeBytes.
+    // Response cache, bounded by MaxCacheSizeBytes.
     private readonly MemoryCache _cache;
 
     // Bulk routes (public contract lists and contents) get their own, smaller cache so a
@@ -46,7 +47,14 @@ public sealed partial class EsiClient : IDisposable
 
     // The body stays as the UTF-8 bytes ESI sent: half the size of a string, and
     // System.Text.Json reads UTF-8 directly.
-    private sealed record CachedResponse(string? ETag, byte[] Body, DateTimeOffset? Expires, int? Pages);
+    private sealed record CachedResponse(string? ETag, byte[] Body, int? Pages)
+    {
+        public CacheControlHeaderValue? Policy { get; init; }
+        public DateTimeOffset? Expires { get; init; }
+        public DateTimeOffset? FreshUntil { get; init; }
+    }
+
+    private readonly record struct CacheKey(string Url, Caller Caller);
 
     public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time = null)
     {
@@ -92,14 +100,13 @@ public sealed partial class EsiClient : IDisposable
     public async Task<EsiPage<T>> GetPageAsync<T>(string path, EsiAuth? auth, CancellationToken ct = default)
     {
         var url = AppendDatasource(path);
-        var cacheKey = auth is null ? url : $"{url}#char={auth.CharacterId}";
         var route = new RateRoute("GET", Template(path));
         var caller = Caller.For(auth);
+        var cacheKey = new CacheKey(url, caller);
         var cache = IsBulkRoute(path) ? _bulkCache : _cache;
         var cached = cache.Get<CachedResponse>(cacheKey);
 
-        // Honor Expires: ESI forbids re-requesting a resource before its cache expiry.
-        if (cached?.Expires is { } expires && DateTimeOffset.UtcNow < expires)
+        if (cached?.FreshUntil is { } expires && Now < expires)
         {
             _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
             return new EsiPage<T>(Deserialize<T>(cached.Body), cached.Pages ?? 1);
@@ -113,7 +120,7 @@ public sealed partial class EsiClient : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             if (auth is not null)
             {
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
             }
             if (cached?.ETag is not null)
             {
@@ -129,7 +136,7 @@ public sealed partial class EsiClient : IDisposable
             {
                 _logger.LogDebug("ESI cache hit (304) for {Url}", url);
                 var pages304 = ReadPages(response) ?? cached.Pages;
-                Cache(cache, cacheKey, cached with { Expires = response.Content.Headers.Expires, Pages = pages304 });
+                Cache(cache, cacheKey, response, cached with { Pages = pages304 });
                 return new EsiPage<T>(Deserialize<T>(cached.Body), pages304 ?? 1);
             }
 
@@ -147,13 +154,8 @@ public sealed partial class EsiClient : IDisposable
             await EnsureSuccessAsync(response, url, ct);
 
             var body = await response.Content.ReadAsByteArrayAsync(ct);
-            var etag = response.Headers.ETag?.Tag;
-            var expiry = response.Content.Headers.Expires;
             var pages = ReadPages(response);
-            if (etag is not null || expiry is not null)
-            {
-                Cache(cache, cacheKey, new CachedResponse(etag, body, expiry, pages));
-            }
+            Cache(cache, cacheKey, response, new CachedResponse(null, body, pages));
 
             return new EsiPage<T>(Deserialize<T>(body), pages ?? 1);
         }
@@ -212,7 +214,7 @@ public sealed partial class EsiClient : IDisposable
             await WaitIfErrorLimitExhaustedAsync(ct);
             await GuardAsync(route, caller, ct);
             using var request = new HttpRequestMessage(method, url);
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth.AccessToken);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
             if (content is not null)
                 request.Content = JsonContent.Create(content);
 
@@ -291,12 +293,29 @@ public sealed partial class EsiClient : IDisposable
     // so a shared memoized instance would leak one caller's changes into the next.
     private static T? Deserialize<T>(byte[] body) => JsonSerializer.Deserialize<T>(body, JsonOptions);
 
-    private static void Cache(MemoryCache cache, string url, CachedResponse entry)
+    private void Cache(MemoryCache cache, CacheKey key, HttpResponseMessage response, CachedResponse entry)
     {
-        cache.Set(url, entry, new MemoryCacheEntryOptions
+        var policy = response.Headers.CacheControl ?? entry.Policy;
+        var expires = response.Content.Headers.Expires ?? entry.Expires;
+        var etag = response.Headers.ETag?.ToString() ?? entry.ETag;
+        var now = Now;
+        var date = response.Headers.Date ?? now;
+        var age = response.Headers.Age ?? TimeSpan.Zero;
+        if (now - date > age) age = now - date;
+        TimeSpan? lifetime = policy?.MaxAge ?? (expires - date);
+        DateTimeOffset? freshUntil = policy?.NoCache != true && lifetime is { } freshFor && freshFor > age
+            ? now + (freshFor - age)
+            : null;
+        if (policy?.NoStore == true || etag is null && freshUntil is null)
+        {
+            cache.Remove(key);
+            return;
+        }
+
+        cache.Set(key, entry with { ETag = etag, Policy = policy, Expires = expires, FreshUntil = freshUntil }, new MemoryCacheEntryOptions
         {
             // In-memory footprint: UTF-8 body, UTF-16 key, plus entry overhead
-            Size = entry.Body.Length + url.Length * sizeof(char) + 64,
+            Size = entry.Body.Length + key.Url.Length * sizeof(char) + 64,
             SlidingExpiration = CacheSlidingExpiration
         });
     }

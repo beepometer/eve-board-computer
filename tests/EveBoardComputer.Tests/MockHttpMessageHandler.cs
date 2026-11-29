@@ -22,7 +22,8 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
     public IReadOnlyList<string?> RequestBodies => _bodies;
 
     /// <summary>Queue a response to be returned on the next SendAsync call.</summary>
-    public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null, int? pages = null)
+    public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null,
+        int? pages = null, string? cacheControl = null, TimeSpan? age = null)
     {
         var response = new HttpResponseMessage(statusCode);
         if (pages is not null)
@@ -35,11 +36,10 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
                 JsonSerializer.Serialize(body),
                 Encoding.UTF8,
                 "application/json");
-            if (expiresIn is not null)
-            {
-                response.Content.Headers.Expires = DateTimeOffset.UtcNow.Add(expiresIn.Value);
-            }
         }
+        if (expiresIn is { } expires) response.Content.Headers.Expires = DateTimeOffset.UtcNow.Add(expires);
+        if (cacheControl is not null) response.Headers.CacheControl = CacheControlHeaderValue.Parse(cacheControl);
+        response.Headers.Age = age;
         if (etag is not null)
         {
             response.Headers.ETag = new EntityTagHeaderValue($"\"{etag}\"");
