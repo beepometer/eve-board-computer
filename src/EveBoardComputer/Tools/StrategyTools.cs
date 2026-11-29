@@ -20,27 +20,6 @@ public static class StrategyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
 
-    // ---- shared: the character's skills as levels ----
-
-    internal static async Task<(SkillLevels Levels, TrainingAttributes Attrs)> LoadSkillsAsync(
-        CharacterDataService me, StoredCharacter who, CancellationToken ct)
-    {
-        var skills = await me.GetAsync<CharSkills>(who, "skills", ct) ?? new CharSkills();
-        var a = await me.GetAsync<CharAttributes>(who, "attributes", ct) ?? new CharAttributes
-        {
-            Charisma = 17, Intelligence = 17, Memory = 17, Perception = 17, Willpower = 17
-        };
-        var levels = new SkillLevels(
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.TrainedLevel),
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.ActiveLevel),
-            skills.Skills.ToDictionary(s => s.SkillId, s => s.Skillpoints),
-            skills.TotalSp + (skills.UnallocatedSp ?? 0));
-        return (levels, new TrainingAttributes(a.Charisma, a.Intelligence, a.Memory, a.Perception, a.Willpower));
-    }
-
-    /// <summary>True when the character's active levels sit below trained ones, i.e. an Alpha clone.</summary>
-    internal static bool LooksAlpha(SkillLevels l) => l.Trained.Any(kv => l.Active.GetValueOrDefault(kv.Key) < kv.Value);
-
     // ---- skill plan ----
 
     [McpServerTool(Name = "eve_skill_plan"), Description("Skill plan to use ships, modules or reach skill levels: every missing level in training order (prerequisites first) with SP and time at the character's attributes, for Omega and for Alpha (half speed), marking levels Alpha cannot train and skills already trained but capped by the Alpha clone. Targets by name: 'Gnosis', 'Heavy Pulse Laser II', 'Drones 5', 'Amarr Cruiser IV'.")]
@@ -55,8 +34,8 @@ public static class StrategyTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await LoadSkillsAsync(me, who, ct);
-            var isAlpha = LooksAlpha(levels);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
+            var isAlpha = SkillService.LooksAlpha(levels);
 
             var needed = new Dictionary<long, int>();
             var resolved = new List<object>();
@@ -137,7 +116,7 @@ public static class StrategyTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, _) = await LoadSkillsAsync(me, who, ct);
+            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
             var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
@@ -175,7 +154,7 @@ public static class StrategyTools
             return new
             {
                 character = who.Name,
-                alpha_clone = LooksAlpha(levels),
+                alpha_clone = SkillService.LooksAlpha(levels),
                 flyable = rows.Count(r => r.can_fly_now),
                 total = rows.Count,
                 ships = rows
@@ -201,7 +180,7 @@ public static class StrategyTools
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
                            ?? throw new ArgumentException("Could not read the character's location.");
             var standings = await me.GetAsync<List<Standing>>(who, "standings", ct) ?? [];
-            var (levels, _) = await LoadSkillsAsync(me, who, ct);
+            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
 
             const long connections = 3359, diplomacy = 3357;
             double Effective(double raw) => raw >= 0

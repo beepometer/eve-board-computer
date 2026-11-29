@@ -21,7 +21,7 @@ public static class EconomyTools
 
     private static async Task<SkillLevels?> SkillsOrNull(CharacterDataService me, string? character, CancellationToken ct)
     {
-        try { return (await StrategyTools.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels; }
+        try { return (await SkillService.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels; }
         catch (NotLoggedInException) { return null; }
     }
 
@@ -143,7 +143,7 @@ public static class EconomyTools
             try
             {
                 var who = me.ResolveCharacter(character);
-                skills = (await StrategyTools.LoadSkillsAsync(me, who, ct)).Levels;
+                skills = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
                 var bps = await me.GetAllPagesAsync<OwnedBlueprint>(who, "blueprints", 5, ct);
                 var best = bps.Where(b => b.TypeId == bp.BlueprintId).OrderByDescending(b => b.MaterialEfficiency).FirstOrDefault();
                 ownMe = best?.MaterialEfficiency;

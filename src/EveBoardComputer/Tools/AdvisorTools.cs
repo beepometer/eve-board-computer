@@ -160,7 +160,7 @@ public static class AdvisorTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
             var rawAttrs = await me.GetAsync<CharAttributes>(who, "attributes", ct);
             var implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
 
@@ -266,7 +266,7 @@ public static class AdvisorTools
             if (!sde.Masteries.TryGetValue(hit.Id, out var masteryLevels))
                 throw new ArgumentException($"{hit.Name} has no mastery data.");
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
 
             Dictionary<long, int> Needed(int level)
             {

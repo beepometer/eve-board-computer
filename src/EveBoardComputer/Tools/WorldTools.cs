@@ -172,7 +172,7 @@ public static class WorldTools
             if (a.Key == b.Key) throw new ArgumentException("from and to must differ.");
 
             var accounting = 0;
-            try { accounting = (await StrategyTools.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels.Active.GetValueOrDefault(16622); }
+            try { accounting = (await SkillService.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels.Active.GetValueOrDefault(16622); }
             catch (NotLoggedInException) { /* default tax */ }
             var tax = 0.075 * (1 - 0.11 * accounting);
 

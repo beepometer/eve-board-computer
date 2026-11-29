@@ -46,7 +46,7 @@ public static partial class FitTools
                 try
                 {
                     who = me.ResolveCharacter(character);
-                    levels = (await StrategyTools.LoadSkillsAsync(me, who, ct)).Levels;
+                    levels = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
                     implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
                 }
                 catch (NotLoggedInException)

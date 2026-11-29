@@ -243,7 +243,7 @@ public static partial class MarketAdvisorTools
             try
             {
                 var who = me.ResolveCharacter(character);
-                var (levels, attrs) = await StrategyTools.LoadSkillsAsync(me, who, ct);
+                var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
                 var planner = new SkillPlanner(sde);
                 var blocked = merged.Select(m => (m.Name, Missing: planner.MissingFor(m.Id, levels))).Where(x => x.Missing.Count > 0).ToList();
                 var needed = new Dictionary<long, int>();
