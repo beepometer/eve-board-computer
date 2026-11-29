@@ -6,7 +6,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Navigation intel: wormhole classes and statics, multi-stop route optimization, hottest systems nearby.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class NavTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

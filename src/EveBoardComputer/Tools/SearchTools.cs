@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tools;
 /// <summary>
 /// MCP tools for resolving EVE Online names ↔ IDs.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class SearchTools
 {
     /// <summary>ESI caps /universe/ids/ at 500 names per request.</summary>

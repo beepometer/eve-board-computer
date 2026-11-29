@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tools;
 /// <summary>
 /// MCP tools for the EVE Universe: regions, systems, types, factions, activity, etc.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class UniverseTools
 {
     [McpServerTool(Name = "eve_get_regions"), Description("Get a list of all EVE Online region IDs.")]

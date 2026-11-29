@@ -9,7 +9,7 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>Faction warfare status, epic arcs, and a hub-to-hub hauling planner.</summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class WorldTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

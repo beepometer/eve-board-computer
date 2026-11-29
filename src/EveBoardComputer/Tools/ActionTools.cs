@@ -14,7 +14,7 @@ namespace EveBoardComputer.Tools;
 /// These need the action scopes (re-run eve_auth_login after upgrading)
 /// and the character to be logged in to the game for UI actions.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.InGameAction)]
 public static class ActionTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
@@ -236,7 +236,7 @@ public static class ActionTools
 
     // ---- mail ----
 
-    [McpServerTool(Name = "eve_send_mail"), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
+    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
     public static Task<string> SendMail(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
@@ -268,7 +268,7 @@ public static class ActionTools
 
     // ---- contacts ----
 
-    [McpServerTool(Name = "eve_set_contact"), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
+    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated names")] string names,
@@ -308,7 +308,7 @@ public static class ActionTools
 
     // ---- fleet ----
 
-    [McpServerTool(Name = "eve_fleet"), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, or 'motd' to set the message of the day (boss/FC only).")]
+    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.Blocked), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, or 'motd' to set the message of the day (boss/FC only).")]
     public static Task<string> Fleet(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'info', 'invite', 'kick' or 'motd'")] string action = "info",

@@ -12,7 +12,7 @@ namespace EveBoardComputer.Tools;
 /// market, or contracts holding the things the pilot wants, near them and at the trade hubs,
 /// with the usual contract catches spelled out.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ContractTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";

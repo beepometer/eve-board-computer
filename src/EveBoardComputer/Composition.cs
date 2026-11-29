@@ -161,6 +161,12 @@ public static class Composition
             .WithToolsFromAssembly()
             .WithPromptsFromAssembly()
             .WithResourcesFromAssembly();
+
+        // Tool hints (read-only, destructive) come from [ToolSafety], the same source as the web page's rules
+        var services = builder.Services;
+        for (var i = 0; i < services.Count; i++)
+            if (services[i] is { ServiceType: var type, ImplementationFactory: { } create } d && type == typeof(ModelContextProtocol.Server.McpServerTool))
+                services[i] = new ServiceDescriptor(type, sp => ToolSafetyAttribute.Annotate((ModelContextProtocol.Server.McpServerTool)create(sp)), d.Lifetime);
         return builder;
     }
 

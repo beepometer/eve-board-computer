@@ -10,7 +10,7 @@ namespace EveBoardComputer.Tools;
 /// (all prices ≈ 1 MB, one page of Jita orders ≈ 240 KB), so every tool here
 /// filters or summarizes server-side before anything reaches the model.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class MarketTools
 {
     private const string RegionHint =

@@ -14,7 +14,7 @@ namespace EveBoardComputer.Tools;
 /// the pilot's current fit through the fitting engine. Per wave: what hits you and how hard, how
 /// long your tank lasts against how long the wave takes to clear, ewar, kill order, the trigger.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class MissionTools
 {
     public sealed record Row(string Class, int Count, string Name, string? Trigger, string? Ewar, string? Note);
@@ -101,7 +101,7 @@ public static partial class MissionTools
         }
     }
 
-    [McpServerTool(Name = "eve_mission_plan"), Description("Plan a mission before undocking: its waves and NPCs from the EVE University wiki mission page, each NPC's real stats from CCP's static data (damage per type, range, orbit, ewar, hit points), against your current fit: per wave the incoming damage vs your repairs, how long your tank lasts vs how long the wave takes to clear (all aggressive at once, paper numbers), ewar, a kill order and the trigger. Ends with the most likely way it goes wrong. Give the mission name with level (and faction for missions with several).")]
+    [McpServerTool(Name = "eve_mission_plan"), ToolSafety(ToolSafety.LocalChange), Description("Plan a mission before undocking: its waves and NPCs from the EVE University wiki mission page, each NPC's real stats from CCP's static data (damage per type, range, orbit, ewar, hit points), against your current fit: per wave the incoming damage vs your repairs, how long your tank lasts vs how long the wave takes to clear (all aggressive at once, paper numbers), ewar, a kill order and the trigger. Ends with the most likely way it goes wrong. Give the mission name with level (and faction for missions with several).")]
     public static Task<string> PlanMission(
         DogmaService dogma, SdeService sdeService, CharacterDataService me, IHttpClientFactory httpFactory,
         [Description("Mission name, e.g. 'The Blockade'")] string name,

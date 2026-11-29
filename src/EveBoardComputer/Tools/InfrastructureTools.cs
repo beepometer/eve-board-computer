@@ -9,7 +9,7 @@ namespace EveBoardComputer.Tools;
 /// The galaxy-wide feeds (industry indices ≈ 2 MB, sov map ≈ 400 KB, sov
 /// structures ≈ 640 KB) are filtered server-side; they never go out whole.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class InfrastructureTools
 {
 

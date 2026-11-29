@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tools;
 /// <summary>
 /// MCP tools for server status, killmails, wars, incursions, and insurance.
 /// </summary>
-[McpServerToolType]
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class GameplayTools
 {
     [McpServerTool(Name = "eve_get_server_status"), Description("Get EVE Online server status including player count, server version, and start time.")]
