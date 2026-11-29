@@ -130,6 +130,42 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task TackleExpiryDoesNotChangeTheRecordedLastEvent()
+    {
+        var config = new ComputerConfig { SystemReports = false, Watchers = false };
+        using var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", ["esi-killmails.read_killmails.v1"], DateTimeOffset.UtcNow));
+        replay.Pilot.SetOnline(true);
+        var last = Start.AddSeconds(10);
+        void Advance(DateTime at) => replay.Time.SetUtcNow(new DateTimeOffset(at));
+        var stop = CancellationToken.None;
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:00 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
+        await replay.Trust.StepAsync(stop);
+        Advance(last);
+        replay.GameLog.HandleCombat("[ 2026.11.28 20:58:10 ] (combat) Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!");
+        replay.Get<AlertBus>().Raise(2, "combat", "Tank fading.", facts: new AlertFacts("fight.tackled_fading"));
+        await replay.Trust.StepAsync(stop);
+        Advance(last.AddSeconds(25));
+        await replay.Trust.StepAsync(stop);
+
+        replay.PilotKillmails.Add(new EveBoardComputer.Models.Killmail
+        {
+            KillmailId = 99001, KillmailTime = last, SolarSystemId = ReplayEngine.Tama,
+            Victim = new EveBoardComputer.Models.KillmailVictim { CharacterId = 90000001, ShipTypeId = 587 }
+        });
+        Advance(last.AddSeconds(46));
+        await replay.Trust.StepAsync(stop);
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Contains(debrief.Change, c => c.Contains("tackler (Hostile Pilot)"));
+        Advance(last.AddMinutes(2));
+        await replay.Trust.StepAsync(stop);
+        var autopsy = Assert.Single(replay.Trust.Autopsies.All());
+        Assert.Contains(autopsy.Timeline, e => e.At == last && e.Text == "Tackled by Hostile Pilot");
+        Assert.Equal(last, autopsy.PointOfNoReturn);
+    }
+
+    [Fact]
     public async Task Debrief_IsOnTheTrustSnapshot()
     {
         using var replay = Evening();

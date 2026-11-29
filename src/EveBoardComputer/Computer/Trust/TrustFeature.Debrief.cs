@@ -51,16 +51,26 @@ public sealed partial class TrustFeature
         track.SystemId = _system;
     }
 
-    partial void RecordSample(Track track, FightState.View view, DateTime now)
+    partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now)
     {
         track.Ship ??= view.Ship?.Ship;
-        // An hour at one a second; a longer fight keeps its last sample updated
-        var sample = FightSample.From(track.LastEvent > now ? now : track.LastEvent, view);
         lock (track.Samples) // the loss autopsy may copy them from the killfeed's thread
         {
-            if (track.Samples.Count > 0 && track.Samples[^1].At == sample.At) track.Samples[^1] = sample;
-            else if (track.Samples.Count < 3600) track.Samples.Add(sample);
-            else track.Samples[^1] = sample;
+            if (eventView is not null)
+            {
+                var sample = FightSample.From(track.LastEvent, eventView);
+                var before = track.Samples.FindLastIndex(s => s.At <= sample.At);
+                track.Samples.Insert(before + 1, sample);
+                track.SampledEvent = track.LastEvent;
+            }
+            if (track.Samples.Count > 0 && now > track.Samples[^1].At)
+            {
+                var observation = FightSample.From(now, view);
+                var previous = track.Samples[^1];
+                if (observation.Tackled != previous.Tackled || observation.Tackler != previous.Tackler)
+                    track.Samples.Add(observation);
+            }
+            if (track.Samples.Count > 3600) track.Samples.RemoveRange(0, track.Samples.Count - 3600);
         }
     }
 

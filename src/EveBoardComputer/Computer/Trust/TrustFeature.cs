@@ -168,6 +168,7 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         public required DateTime Start;
         public DateTime LastEvent;
+        public DateTime? SampledEvent;
         public FightState.View? Last;
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
         /// <summary>The fight once a second (debrief, autopsy, reaction times).</summary>
@@ -187,11 +188,13 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         var fight = _gamelog.Fight;
         FightState.View view;
+        FightState.View? eventView;
         DateTime lastEvent;
         lock (fight)
         {
             view = fight.Read(now);
             lastEvent = fight.LastEvent;
+            eventView = view.Active && lastEvent != _track?.SampledEvent ? fight.Read(lastEvent) : null;
         }
         if (_track is null)
         {
@@ -211,7 +214,7 @@ public sealed partial class TrustFeature : IBoardFeature
         {
             track.LastEvent = lastEvent;
             track.Last = view;
-            RecordSample(track, view, now);
+            RecordSample(track, view, eventView, now);
         }
 
         // The end: docked or jumped out of it, or the log quiet long enough
@@ -239,7 +242,7 @@ public sealed partial class TrustFeature : IBoardFeature
     }
 
     partial void FightStarted(Track track, FightState.View view, DateTime now);
-    partial void RecordSample(Track track, FightState.View view, DateTime now);
+    partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now);
     partial void ReactionsFrom(Debrief d, Track track);
 
