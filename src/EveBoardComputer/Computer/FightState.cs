@@ -720,7 +720,7 @@ public sealed partial class FightState
         if (!warpAvailable && Rank(_verdict) <= Rank(previous)) return null;
         return want switch
         {
-            Verdict.Thinning => new Call(1, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
+            Verdict.Thinning => new Call(2, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
             Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why) { Rule = "fight.leave" },
             _ => null // tackle has its own call
         };

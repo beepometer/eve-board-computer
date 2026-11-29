@@ -43,6 +43,30 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void UrgentOnlySpeech_DeliversPlanExitDuringCombatBeforeWarp()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true, SpeakPriority = 2 });
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 0, 0, 5);
+        var arbiter = new SpeechArbiter();
+        var spoken = new List<string>();
+        var queued = 0;
+        for (var s = 0; s <= 9; s++)
+        {
+            var at = Start.AddSeconds(s);
+            replay.Time.SetUtcNow(new DateTimeOffset(at));
+            replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {(s < 8 ? 40 : 500)} from Raider - Hits");
+            foreach (var item in replay.Speech.All.Skip(queued))
+            {
+                arbiter.Add(item, -1);
+                queued++;
+            }
+            spoken.AddRange(arbiter.Take(at.AddMilliseconds(100), inCombat: true).Select(item => item.Text));
+        }
+
+        Assert.Equal(new[] { "Losing. Plan exit.", "Warp out now." }, spoken);
+    }
+
+    [Fact]
     public async Task EveningNearTama_RaisesTheExpectedAlerts()
     {
         using var replay = Evening(Config());
