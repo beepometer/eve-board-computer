@@ -19,7 +19,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 /// </summary>
 public sealed class RouteFeature : IBoardFeature
 {
-    public const string Limit = "Live warnings cover routes set with eve_set_destination while your jumps follow the route. ESI does not expose destinations set in EVE. The safer or shorter preference is inferred from your jumps.";
+    public const string Limit = "Live warnings cover routes set with eve_set_destination while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
 
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;

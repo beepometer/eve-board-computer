@@ -1,9 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Services;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -19,23 +20,20 @@ public sealed class WebUiTests
         Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
     }
 
-    private static readonly HashSet<Type> Services =
-    [
-        typeof(CharacterDataService), typeof(MarketService), typeof(UniverseService), typeof(EveBoardComputer.Sde.SdeService), typeof(ContractService),
-        typeof(IHttpClientFactory), typeof(EveBoardComputer.Dogma.DogmaService), typeof(BoardComputer), typeof(EveBoardComputer.Sde.SdeTables), typeof(EveBoardComputer.Esi.EsiClient)
-    ];
-
     [Fact]
     public void Tools_OnlyDedicatedWorkflowsAreOffered()
     {
-        var tools = ToolInvoker.Discover(t => Services.Contains(t) || t.Namespace?.StartsWith("EveBoardComputer") == true && t.IsClass && !t.IsAbstract && t != typeof(string));
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], DisableDefaults = true });
+        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false).AddWebUi();
+        using var services = builder.Services.BuildServiceProvider();
+        var tools = ToolInvoker.Discover(services.GetRequiredService<IServiceProviderIsService>().IsService);
         Assert.Equal(new[]
         {
             "eve_briefing", "eve_contract_deals", "eve_dscan", "eve_history", "eve_hot_systems", "eve_intel_pilots",
             "eve_me_industry", "eve_me_orders", "eve_me_overview", "eve_me_planets", "eve_me_ships", "eve_me_skills",
             "eve_me_wallet", "eve_open_window", "eve_opportunities", "eve_route_danger"
         }, tools.Select(t => t.Name).Order(StringComparer.Ordinal));
-        Assert.Equal("eve_open_window", Assert.Single(tools.Where(t => t.Action)).Name);
+        Assert.Equal("eve_open_window", Assert.Single(tools, t => t.Action).Name);
     }
 
     [Theory]
