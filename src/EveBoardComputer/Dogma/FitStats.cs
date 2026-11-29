@@ -16,6 +16,8 @@ public static class FitStats
     private const int SpeedFactor = 20, SpeedBoostFactor = 567, MassAddition = 796, SignatureBonus = 554;
     private const int DroneBandwidth = 1271, DroneBandwidthUsed = 1272, MaxActiveDrones = 352;
     private const int ArmorRepairAmount = 84, ShieldBoostAmount = 68, HullRepairAmount = 83;
+    private const long TargetManagement = 3429, AdvancedTargetManagement = 3430;
+    private const int SkillLevel = 280;
     private const int ChargesPerCycle = 56, LoadedArmorRepairMultiplier = 1886;
     private const long NaniteRepairPaste = 28668;
 
@@ -238,7 +240,8 @@ public static class FitStats
             Targeting: new TargetingReport(
                 LockRangeKm: Math.Round(G(ship, LockRange) / 1000, 1),
                 ScanResolutionMm: Math.Round(G(ship, ScanRes)),
-                MaxTargets: Math.Round(G(ship, MaxTargets))));
+                MaxTargets: Math.Round(Math.Min(G(ship, MaxTargets),
+                    2 + e.Skills.Where(s => s.TypeId is TargetManagement or AdvancedTargetManagement).Sum(s => G(s, SkillLevel))))));
     }
 
     private static double Seconds(FitEngine e, DogmaItem m, int attr)

@@ -36,6 +36,22 @@ public class FitEngineTests
         return dogma.TypeAttributes[sde.TypeByName[type]][attr];
     }
 
+    [Theory]
+    [InlineData(7, 0, 0, 2)]
+    [InlineData(7, 2, 0, 4)]
+    [InlineData(12, 5, 2, 9)]
+    [InlineData(3, 5, 5, 3)]
+    public void TargetLimitRespectsHullAndPilot(int hull, int targeting, int advanced, int expected)
+    {
+        var dogma = new DogmaData { TypeAttributes = { [1] = new() { [192] = hull } } };
+        var engine = new FitEngine(dogma, new SdeLite(), 1);
+        engine.AddSkill(3429, targeting);
+        engine.AddSkill(3430, advanced);
+        engine.Wire();
+
+        Assert.Equal(expected, FitStats.Compute(engine).Targeting.MaxTargets);
+    }
+
     [SdeFact]
     public void OfflineExpandedCargoholdKeepsDrawbacksWithoutCargoBonus()
     {
