@@ -237,7 +237,7 @@ pages.fight = async main => {
             h("div", { class: "stat" }, h("span", { class: "k" }, "Outgoing"), h("span", { class: "v" }, `${f.outgoing_dps}/s`)),
             f.capacitor ? h("div", { class: "stat" }, h("span", { class: "k" }, "Capacitor"),
               h("span", { class: "v " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
-                `${f.capacitor.pct}%${f.capacitor.empty_in_s != null ? ` · ${f.capacitor.empty_in_s}s` : ""}`)) : null))),
+                `${f.capacitor.pct}%${f.capacitor.empty_in_s != null ? ` · ${f.capacitor.empty_in_s}s` : ""}`)) : null)),
         h("section", { class: "card" }, h("h2", {}, "On you"),
           (f.tackle || []).length ? h("div", { class: "chips", style: "margin-bottom:8px" }, f.tackle.map(t => h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") }, `${t.Kind.toUpperCase()} · ${t.Source}`))) : null,
           (f.attackers || []).length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
