@@ -36,6 +36,52 @@ public sealed class ActionToolsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    [Fact]
+    public async Task History_ReportsAvailableComponentsFromPartialCaptures()
+    {
+        using var data = new FakeSde();
+        var captureStore = new EveBoardComputer.Computer.HistoryStore(new EveBoardComputer.Computer.ComputerOptions { DataPath = Path.Combine(_dir, "captures") });
+        var history = new EveBoardComputer.Computer.HistoryStore(new EveBoardComputer.Computer.ComputerOptions { DataPath = Path.Combine(_dir, "archive") });
+        var pilot = _me.ResolveCharacter(null);
+
+        async Task<EveBoardComputer.Computer.Snapshot> Capture(bool wallet, bool assets)
+        {
+            if (wallet) _handler.QueueJsonResponse(100_000_000);
+            else _handler.QueueResponse(HttpStatusCode.Forbidden);
+            _handler.Queue404().Queue404().Queue404(); // skills, location, ship
+            if (assets)
+            {
+                _handler.QueueJsonResponse(new[] { new { type_id = 587, quantity = 1 } });
+                _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 900_000_000 } });
+            }
+            else _handler.Queue500();
+            _handler.QueueJsonResponse(Array.Empty<object>());
+            return await EveBoardComputer.Computer.HistoryStore.CaptureAsync(captureStore, _me, pilot, default);
+        }
+
+        var complete = await Capture(wallet: true, assets: true);
+        var walletOnly = await Capture(wallet: true, assets: false);
+        var assetsOnly = await Capture(wallet: false, assets: true);
+        var now = DateTime.UtcNow;
+        history.Add(complete with { Time = now.AddDays(-2) });
+        history.Add(walletOnly with { Time = now.AddDays(-1) });
+        history.Add(assetsOnly with { Time = now });
+
+        using var result = System.Text.Json.JsonDocument.Parse(await HistoryTools.History(history, _me, data.Service));
+        var root = result.RootElement;
+        var net = root.GetProperty("net_worth");
+        Assert.True(net.GetProperty("partial").GetBoolean());
+        Assert.False(net.TryGetProperty("change", out _));
+        Assert.False(net.TryGetProperty("now", out _));
+        var rows = root.GetProperty("worth_by_day");
+        Assert.Equal(1_000_000_000, rows[0].GetProperty("worth").GetDouble());
+        Assert.Equal(100_000_000, rows[1].GetProperty("wallet").GetDouble());
+        Assert.False(rows[1].TryGetProperty("assets", out _));
+        Assert.True(rows[1].GetProperty("partial").GetBoolean());
+        Assert.Equal(900_000_000, rows[2].GetProperty("assets").GetDouble());
+        Assert.False(rows[2].TryGetProperty("wallet", out _));
+    }
+
     private static object JitaIds() => new
     {
         systems = new[] { new { id = 30000142, name = "Jita" } },

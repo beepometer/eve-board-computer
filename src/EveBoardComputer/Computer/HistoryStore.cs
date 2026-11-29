@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Services;
@@ -7,7 +8,11 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>One point in a character's history.</summary>
 public sealed record Snapshot(DateTime Time, long CharacterId, double? Wallet, long? TotalSp, long? UnallocatedSp,
-    double? AssetValue, long? SystemId, long? ShipTypeId);
+    double? AssetValue, long? SystemId, long? ShipTypeId, bool AssetsIncomplete = false)
+{
+    [JsonIgnore]
+    public double? NetWorth => !AssetsIncomplete && Wallet is { } wallet && AssetValue is { } assets ? wallet + assets : null;
+}
 
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
@@ -297,22 +302,34 @@ public sealed class HistoryStore
             try { return await f(); }
             catch (Exception ex) when (ex is Esi.EsiApiException or Auth.SsoException or HttpRequestException) { return default; }
         }
-        var wallet = await Try(async () => (double?)await me.GetAsync<double>(who, "wallet", ct));
+        var wallet = await Try(() => me.GetAsync<double?>(who, "wallet", ct));
         var skills = await Try(() => me.GetAsync<CharSkills>(who, "skills", ct));
         var location = await Try(() => me.GetAsync<CharLocation>(who, "location", ct));
         var ship = await Try(() => me.GetAsync<CharShip>(who, "ship", ct));
-        var assetValue = await Try(async () =>
+        var assets = await Try<(double? Value, bool Incomplete)?>(async () =>
         {
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            const int pageLimit = 20;
+            var first = await me.GetPageAsync<List<CharAsset>>(who, "assets?page=1", ct);
+            if (first.Data is not { } items) return null;
+            var holdings = new List<CharAsset>(items);
+            var incomplete = first.TotalPages > pageLimit;
+            for (int page = 2; page <= Math.Min(first.TotalPages, pageLimit); page++)
+            {
+                var next = await Try(() => me.GetAsync<List<CharAsset>>(who, $"assets?page={page}", ct));
+                if (next is null) incomplete = true;
+                else holdings.AddRange(next);
+            }
+            if (holdings.Count == 0) return (0, incomplete);
             var prices = await me.GetReferencePricesAsync(ct);
-            return (double?)Math.Round(assets.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity)));
+            if (prices.Count == 0) return null;
+            return (Math.Round(holdings.Sum(a => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity))), incomplete);
         });
         var journal = await Try(async () => (List<WalletJournalEntry>?)await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct));
         if (journal is not null)
             store.MergeJournal(who.CharacterId, journal);
 
-        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet, skills?.TotalSp, skills?.UnallocatedSp, assetValue,
-            location?.SolarSystemId, ship?.ShipTypeId);
+        var snapshot = new Snapshot(DateTime.UtcNow, who.CharacterId, wallet, skills?.TotalSp, skills?.UnallocatedSp, assets?.Value,
+            location?.SolarSystemId, ship?.ShipTypeId, assets?.Incomplete ?? true);
         store.Add(snapshot);
         return snapshot;
     }

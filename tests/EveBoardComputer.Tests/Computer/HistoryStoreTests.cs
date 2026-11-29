@@ -1,6 +1,7 @@
 using System.Text;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -49,6 +50,22 @@ public sealed class HistoryStoreTests : IDisposable
         File.AppendAllText(path, File.ReadAllText(path));
 
         Assert.Equal(10_000_000d, store.Journal(1).Sum(j => j.Amount ?? 0));
+    }
+
+    [Fact]
+    public void NetWorthTrend_UsesOnlyCompleteSnapshots()
+    {
+        var complete = Snap(DateTime.UtcNow.AddDays(-3), wallet: 100_000_000) with { AssetValue = 900_000_000 };
+        var walletOnly = complete with { Time = complete.Time.AddDays(1), AssetValue = null };
+        var assetsOnly = complete with { Time = complete.Time.AddDays(2), Wallet = null };
+        var cappedAssets = complete with { Time = complete.Time.AddDays(3), AssetValue = 50, AssetsIncomplete = true };
+
+        Assert.Equal(100_000_000d, walletOnly.Wallet);
+        Assert.Equal(900_000_000d, assetsOnly.AssetValue);
+        Assert.All(new[] { walletOnly, assetsOnly, cappedAssets }, s => Assert.Null(s.NetWorth));
+        Assert.Null(HistoryTools.NetWorthTrend([complete, walletOnly, assetsOnly, cappedAssets]).Change);
+        Assert.Equal(25d, HistoryTools.NetWorthTrend([complete, walletOnly, assetsOnly,
+            complete with { Time = complete.Time.AddDays(3), Wallet = 100_000_025 }]).Change);
     }
 
     [Theory]
