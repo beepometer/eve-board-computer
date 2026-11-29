@@ -1,0 +1,136 @@
+using EveBoardComputer.Computer;
+using Xunit.Abstractions;
+
+namespace EveBoardComputer.Tests.Computer.Replay;
+
+/// <summary>
+/// Recorded logs in, alerts out: an evening near Tama replayed through the engine as the app
+/// composes it (killfeed, an intel channel and a corp channel, the game log with a jump and a
+/// fight), on a fake clock. Kill fixtures are R2Z2 entries, chat logs UTF-16 with the client's
+/// header, the game log UTF-8 with the client's color tags.
+/// </summary>
+public sealed class ReplayTests(ITestOutputHelper output)
+{
+    private static readonly DateTime Start = new(2026, 11, 28, 20, 58, 0, DateTimeKind.Utc);
+    private static DateTime At(int h, int m, int s) => new(2026, 11, 28, h, m, s, DateTimeKind.Utc);
+
+    private static ComputerConfig Config() => new()
+    {
+        Radius = 5,
+        IntelChannels = ["intel"],
+        SystemReports = false, // the system report asks ESI and zKillboard: not part of a replay
+        Watchers = false,
+    };
+
+    private static ReplayEngine Evening(ComputerConfig config, TimeSpan? feedDelay = null)
+    {
+        var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetOnline(true);
+        // What the fitting engine would have said about the flown Rifter
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 450, 400, 500, 0, 0, 4.5);
+        replay.Killmails("killfeed.json", feedDelay);
+        replay.ChatLogFile("chatlog-intel.txt", "Tama_Intel_20261128_204520_90000001.txt");
+        replay.ChatLogFile("chatlog-corp.txt", "Corp_20261128_204520_90000001.txt");
+        replay.GameLogFile("gamelog.txt", "20261128_204512_90000001.txt");
+        return replay;
+    }
+
+    private void Dump(IEnumerable<Alert> alerts)
+    {
+        foreach (var a in alerts)
+            output.WriteLine($"{a.Time:HH:mm:ss} p{a.Priority} {a.RuleId} | {a.Text} | {a.Speech} | spoken={a.Spoken}");
+    }
+
+    [Fact]
+    public async Task EveningNearTama_RaisesTheExpectedAlerts()
+    {
+        using var replay = Evening(Config());
+        await replay.RunAsync(until: At(21, 30, 0));
+        var alerts = replay.Alerts.All;
+        Dump(alerts);
+
+        (DateTime, int, string, string)[] expected =
+        [
+            // Killfeed: the first gate kill; the pod 15 s later is held back by the 3-minute kill cooldown, but makes it a camp
+            (At(20, 58, 31), 2, "killfeed.kill", "Kill in your system in Tama: Venture (1.2M ISK) by 4 pilots in Catalyst, on a stargate."),
+            (At(20, 58, 46), 2, "threat.camp", "Probable gate camp on the Nourvukaiken gate in Tama (95%)"),
+            (At(21, 2, 1), 2, "killfeed.kill", "Kill in your system in Tama: Rifter (3.5M ISK) by 4 pilots in Catalyst, on a stargate."),
+            // Intel: the repeat 15 s later is held back, the MOTD and the corp channel are not intel
+            (At(21, 2, 6), 2, "intel.report", "Tama Intel: Tama (in your system) — Scout Alpha: Nourvukaiken gate in tama +4 red"),
+            // The NPC kill in Tama and the Jita kill say nothing; the Atron gang comes closer
+            (At(21, 3, 21), 0, "killfeed.kill", "Kill 3 jumps out in Sujarento: Venture (1.2M ISK) by 3 pilots in Atron."),
+            (At(21, 4, 31), 0, "intel.clear", "Tama Intel: Okkamon (2 jumps out) — Scout Bravo: Okkamon clr"),
+            (At(21, 4, 31), 2, "threat.gang", "3-pilot gang (Atron) killed in Okkamon, 2 jumps from you, moving your way."),
+            (At(21, 4, 31), 1, "killfeed.kill", "Kill 2 jumps out in Okkamon: Rifter (3.3M ISK) by 3 pilots in Atron."),
+            // Game log: the jump moves the pilot at once, then the fight on the other side
+            (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
+            (At(21, 6, 32), 2, "fight.call", "Player engaging: Hostile Pilot in a Sabre."),
+            (At(21, 6, 32), 2, "fight.call", "Leave now"),
+            (At(21, 6, 32), 2, "fight.call", "Warp scrambled by Hostile Pilot (Sabre)."),
+            (At(21, 6, 32), 2, "fight.call", "Tank fading while tackled"),
+            // Intel after the jump counts from Nourvukaiken: Tama is one jump now
+            (At(21, 7, 31), 1, "intel.report", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
+            // Twenty quiet minutes end the session
+            (At(21, 27, 1), 1, "session.report", "Session 21:06-21:06 UTC: 0 thousand ISK bounties, damage taken 1,166, dealt 275, 1 jumps."),
+        ];
+        Assert.Equal(expected.Length, alerts.Count);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var (time, priority, rule, text) = expected[i];
+            var a = alerts[i];
+            Assert.True((time, priority, rule) == (a.Time, a.Priority, a.RuleId) && a.Text.StartsWith(text, StringComparison.Ordinal),
+                $"alert {i}: expected {time:HH:mm:ss} p{priority} {rule} \"{text}\", got {a.Time:HH:mm:ss} p{a.Priority} {a.RuleId} \"{a.Text}\"");
+        }
+
+        // The structured side the journal keeps
+        var camp = alerts.Single(a => a.RuleId == "threat.camp");
+        Assert.Equal((0.95, ReplayEngine.Tama, "the Nourvukaiken gate"), (camp.Confidence!.Value, camp.SystemId!.Value, camp.Subject));
+        Assert.Equal(ReplayEngine.TamaNourvukaikenGate, camp.Payload!.Value.GetProperty("gate_id").GetInt64());
+        var kill = alerts.First(a => a.RuleId == "killfeed.kill");
+        Assert.Equal(131000101, kill.Payload!.Value.GetProperty("killmail_id").GetInt64());
+        Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
+        Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
+
+        // Spoken: everything notable or urgent, the info items only logged (default speak priority 1)
+        Assert.Equal(alerts.Where(a => a.Priority >= 1).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
+        Assert.All(alerts, a => Assert.Equal(a.Priority >= 1, a.Spoken));
+        Assert.Contains(replay.Speech.All, s => s is { Kind: "intel", Priority: 2, Text: "Intel. Tama, in your system." });
+
+        // The pilot followed the game log into Nourvukaiken, with the near systems counted from there
+        Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.Now.SystemId);
+        Assert.Equal(1, replay.Pilot.Now.Near[ReplayEngine.Tama]);
+        Assert.Null(replay.GameLog.Session!.Current(At(21, 30, 0))); // the session ended
+    }
+
+    [Fact]
+    public async Task KillsTheFeedDeliversLate_AreTrackedButNotAnnounced()
+    {
+        // zKillboard sometimes gets killmails hours late: old news is not read out, but camps still show on the threat page
+        using var replay = Evening(Config(), feedDelay: TimeSpan.FromMinutes(11));
+        await replay.RunAsync(until: At(21, 10, 0));
+        var alerts = replay.Alerts.All;
+        Dump(alerts);
+        Assert.DoesNotContain(alerts, a => a.RuleId is "killfeed.kill" or "threat.camp" or "threat.gang");
+        Assert.Contains(replay.Killfeed.Threats.Camps(At(21, 10, 0)), c => c.GateId == ReplayEngine.TamaNourvukaikenGate);
+        Assert.Contains(alerts, a => a.RuleId == "intel.report");
+    }
+
+    [Fact]
+    public async Task EventRules_ApplyInTheReplay()
+    {
+        // The pilot switched kill alerts off and keeps intel silent
+        var config = Config();
+        config.Events["kill"] = new EventRule { Enabled = false };
+        config.Events["intel"] = new EventRule { Speak = false };
+        config.CombatAlerts = false;
+        using var replay = Evening(config);
+        await replay.RunAsync(until: At(21, 10, 0));
+        var alerts = replay.Alerts.All;
+        Dump(alerts);
+        Assert.DoesNotContain(alerts, a => a.Kind == "kill" || a.Kind == "combat");
+        Assert.Contains(alerts, a => a.RuleId == "threat.camp"); // camps are intel, still raised
+        Assert.All(alerts.Where(a => a.Kind == "intel"), a => Assert.False(a.Spoken));
+        Assert.DoesNotContain(replay.Speech.All, s => s.Kind == "intel");
+    }
+}

@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Recorded logs and killfeed for the replay tests -->
+    <None Update="Computer\Replay\*.txt;Computer\Replay\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\EveBoardComputer\EveBoardComputer.csproj" />
     <!-- Built first, not referenced: ModuleLoaderTests load it as a module from fixtures\TestModule -->
     <ProjectReference Include="..\EveBoardComputer.TestModule\EveBoardComputer.TestModule.csproj" ReferenceOutputAssembly="false" />

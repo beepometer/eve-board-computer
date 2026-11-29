@@ -1,0 +1,93 @@
+[
+  {
+    "killmail_id": 131000101,
+    "esi": {
+      "killmail_time": "2026-11-28T20:58:10Z",
+      "solar_system_id": 30002813,
+      "victim": { "character_id": 2112000001, "corporation_id": 1000168, "ship_type_id": 32880 },
+      "attackers": [
+        { "character_id": 2120000001, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16240, "weapon_type_id": 2873 },
+        { "character_id": 2120000002, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16240, "weapon_type_id": 2873 },
+        { "character_id": 2120000003, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16242, "weapon_type_id": 2873 },
+        { "character_id": 2120000004, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 22456, "weapon_type_id": 2873 }
+      ]
+    },
+    "zkb": { "locationID": 50001248, "hash": "a1", "totalValue": 1210000.0, "npc": false, "solo": false }
+  },
+  {
+    "killmail_id": 131000102,
+    "esi": {
+      "killmail_time": "2026-11-28T20:58:25Z",
+      "solar_system_id": 30002813,
+      "victim": { "character_id": 2112000001, "corporation_id": 1000168, "ship_type_id": 670 },
+      "attackers": [
+        { "character_id": 2120000001, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16240, "weapon_type_id": 2873 },
+        { "character_id": 2120000004, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 22456, "weapon_type_id": 2873 }
+      ]
+    },
+    "zkb": { "locationID": 50001248, "hash": "a2", "totalValue": 10000.0, "npc": false, "solo": false }
+  },
+  {
+    "killmail_id": 131000103,
+    "esi": {
+      "killmail_time": "2026-11-28T21:01:40Z",
+      "solar_system_id": 30002813,
+      "victim": { "character_id": 2112000002, "corporation_id": 1000168, "ship_type_id": 587 },
+      "attackers": [
+        { "character_id": 2120000001, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16240, "weapon_type_id": 2873 },
+        { "character_id": 2120000002, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16240, "weapon_type_id": 2873 },
+        { "character_id": 2120000003, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 16242, "weapon_type_id": 2873 },
+        { "character_id": 2120000004, "corporation_id": 98000123, "alliance_id": 99000123, "ship_type_id": 22456, "weapon_type_id": 2873 }
+      ]
+    },
+    "zkb": { "locationID": 50001248, "hash": "a3", "totalValue": 3480000.0, "npc": false, "solo": false }
+  },
+  {
+    "killmail_id": 131000104,
+    "esi": {
+      "killmail_time": "2026-11-28T21:02:00Z",
+      "solar_system_id": 30002813,
+      "victim": { "character_id": 2112000003, "corporation_id": 1000168, "ship_type_id": 587 },
+      "attackers": [ { "corporation_id": 1000127, "ship_type_id": 16240 } ]
+    },
+    "zkb": { "locationID": 40176310, "hash": "a4", "totalValue": 2900000.0, "npc": true, "solo": true }
+  },
+  {
+    "killmail_id": 131000105,
+    "esi": {
+      "killmail_time": "2026-11-28T21:02:30Z",
+      "solar_system_id": 30000142,
+      "victim": { "character_id": 2112000004, "corporation_id": 1000168, "ship_type_id": 626 },
+      "attackers": [ { "character_id": 2140000001, "corporation_id": 98000999, "ship_type_id": 16240, "weapon_type_id": 2873 } ]
+    },
+    "zkb": { "locationID": 60003760, "hash": "a5", "totalValue": 18500000.0, "npc": false, "solo": true }
+  },
+  {
+    "killmail_id": 131000106,
+    "esi": {
+      "killmail_time": "2026-11-28T21:03:00Z",
+      "solar_system_id": 30002810,
+      "victim": { "character_id": 2112000005, "corporation_id": 1000168, "ship_type_id": 32880 },
+      "attackers": [
+        { "character_id": 2130000001, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 },
+        { "character_id": 2130000002, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 },
+        { "character_id": 2130000003, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 }
+      ]
+    },
+    "zkb": { "locationID": 40176400, "hash": "a6", "totalValue": 1150000.0, "npc": false, "solo": false }
+  },
+  {
+    "killmail_id": 131000107,
+    "esi": {
+      "killmail_time": "2026-11-28T21:04:10Z",
+      "solar_system_id": 30002811,
+      "victim": { "character_id": 2112000006, "corporation_id": 1000168, "ship_type_id": 587 },
+      "attackers": [
+        { "character_id": 2130000001, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 },
+        { "character_id": 2130000002, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 },
+        { "character_id": 2130000003, "corporation_id": 98000777, "alliance_id": 99000777, "ship_type_id": 608, "weapon_type_id": 2873 }
+      ]
+    },
+    "zkb": { "locationID": 40176420, "hash": "a7", "totalValue": 3300000.0, "npc": false, "solo": false }
+  }
+]
