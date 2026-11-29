@@ -10,12 +10,12 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'route' (the route set with eve_set_destination it checks ahead for camps; 'route_clear' forgets it), 'intel' (how often each intel-channel reporter's reports were confirmed; the confidence intel alerts carry).")]
+    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("The board computer: a background intel engine that watches the live killfeed near you, intel chat channels, your combat log (tackle), system changes, skill queue, industry, notifications, undercut orders and PI extractors, and SPEAKS alerts. Actions: 'status', 'alerts' (recent alerts), 'configure' (set options), 'say' (speak text), 'voices' (installed voices), 'mute'/'unmute', 'route' (the route set with eve_set_destination it checks ahead for camps; 'route_clear' forgets it), 'intel' (how often each intel-channel reporter's reports were confirmed; the confidence intel alerts carry), 'trust' (how often each kind of call was right: calibration per rule and hedge word, rules speaking more carefully, proposed setting changes), 'debrief' (the last fights: duration, damage, closest call, the calls made and whether they were right, what to change), 'autopsy' (lost ships: the timeline before the loss and whether leaving at a call would have saved it, estimated), 'accept' (apply a proposal from 'trust' when the pilot says so; text = its id).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | configure | say | test | voices | mute | unmute | route | route_clear | intel")] string action = "status",
-        [Description("say: text to speak")] string? text = null,
-        [Description("alerts: how many (default 20)")] int count = 20,
+        [Description("status | alerts | configure | say | test | voices | mute | unmute | route | route_clear | intel | trust | debrief | autopsy | accept")] string action = "status",
+        [Description("say: text to speak; accept: the proposal id")] string? text = null,
+        [Description("alerts: how many (default 20); debrief/autopsy: how many")] int count = 20,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
         [Description("configure: minimum priority spoken (0 all, 1 notable, 2 urgent only)")] int? speakPriority = null,
@@ -49,13 +49,17 @@ public static class ComputerTools
                 "test" => await Test(computer, ct),
                 "mute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = false }, ct),
                 "unmute" => await computer.ConfigureAsync(new JsonObject { ["Voice"] = true }, ct),
+                "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
+                "debrief" or "debriefs" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
+                "autopsy" or "autopsies" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
+                "accept" => await Accept(computer, text, ct),
                 "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, speakPriority, voiceRate, voiceName, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, voiceEngine, piperVoice, chimes, volume, events, contractWatch,
                     contractMinDiscount, contractMaxPrice), ct),
                 "route" => await computer.RouteAsync(null, ct),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
                 "intel" => await computer.IntelAsync(ct),
-                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute, route, route_clear or intel.", nameof(action))
+                _ => throw new ArgumentException("action must be status, alerts, configure, say, test, voices, mute, unmute, route, route_clear, intel, trust, debrief, autopsy or accept.", nameof(action))
             };
         });
 
@@ -98,6 +102,22 @@ public static class ComputerTools
             p["_events"] = modes;
         }
         return p;
+    }
+
+    /// <summary>Apply one of the trust feature's proposals (the pilot asked for it): the same settings change the phone's Accept makes.</summary>
+    private static async Task<object> Accept(IBoardComputerView computer, string? id, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            throw new ArgumentException("accept needs text: the proposal's id (see action 'trust').");
+        var trust = System.Text.Json.JsonSerializer.SerializeToElement(await computer.TrustAsync("trust", 10, ct));
+        if (trust.TryGetProperty("proposals", out var proposals))
+            foreach (var p in proposals.EnumerateArray())
+                if (p.TryGetProperty("id", out var pid) && pid.GetString() == id.Trim() && p.TryGetProperty("setting", out var setting) && p.TryGetProperty("to", out var to))
+                {
+                    await computer.ConfigureAsync(new JsonObject { [setting.GetString()!] = JsonNode.Parse(to.GetRawText()) }, ct);
+                    return new { accepted = id.Trim(), setting = setting.GetString(), to = JsonNode.Parse(to.GetRawText()) };
+                }
+        throw new ArgumentException($"No proposal '{id}' right now (see action 'trust').");
     }
 
     private static async Task<object> Test(IBoardComputerView computer, CancellationToken ct)

@@ -74,6 +74,9 @@ public sealed class BoardComputer : BackgroundService
         };
     }
 
+    /// <summary>A running feature by type (the trust feature for the web page and the tray), or null when it is not registered.</summary>
+    public T? Feature<T>() where T : class, IBoardFeature => _features.OfType<T>().FirstOrDefault();
+
     /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
     public SettingsStore Settings { get; }
 

@@ -19,6 +19,8 @@ public sealed class EventRule
         ("system", "Jump reports"),
         ("notification", "Wars, attacks and important notifications"),
         ("session", "Session reports (ISK/hour, damage)"),
+        ("debrief", "Debriefs after fights and loss autopsies"),
+        ("instructor", "Instructor: why each fight call was made"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),
@@ -128,6 +130,13 @@ public sealed class ComputerConfig
     public bool Watchers { get; set; } = true;
     /// <summary>Character to follow (name); default the only logged-in one.</summary>
     public string? Character { get; set; }
+    /// <summary>
+    /// Seconds the pilot takes to act on an exit call, part of the leave call's lead time (null: 3 s).
+    /// Learned from debriefs and only ever changed when the pilot accepts the Trust page's proposal.
+    /// </summary>
+    public double? ReactionSeconds { get; set; }
+    /// <summary>Instructor mode: a short spoken "why" after each fight call, retiring rule by rule as the pilot follows them.</summary>
+    public bool Instructor { get; set; }
     /// <summary>Your own KOS list: pilot, corporation or alliance names (case-insensitive).</summary>
     public List<string> RedList { get; set; } = [];
 }

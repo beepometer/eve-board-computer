@@ -1,0 +1,138 @@
+using EveBoardComputer.Computer;
+using Xunit.Abstractions;
+
+namespace EveBoardComputer.Tests.Computer.Replay;
+
+/// <summary>
+/// Phase E end to end: the evening near Tama replayed through the engine, and what the trust
+/// feature makes of it: the claims scored in the ledger, the fight's debrief.
+/// </summary>
+public sealed class TrustReplayTests(ITestOutputHelper output)
+{
+    private static readonly DateTime Start = new(2026, 11, 28, 20, 58, 0, DateTimeKind.Utc);
+    private static DateTime At(int h, int m, int s) => new(2026, 11, 28, h, m, s, DateTimeKind.Utc);
+
+    internal static ReplayEngine Evening()
+    {
+        var config = new ComputerConfig { Radius = 5, IntelChannels = ["intel"], SystemReports = false, Watchers = false };
+        var replay = new ReplayEngine(Start, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, config.Radius);
+        replay.Pilot.SetOnline(true);
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 450, 400, 500, 0, 0, 4.5);
+        replay.Killmails("killfeed.json");
+        replay.ChatLogFile("chatlog-intel.txt", "Tama_Intel_20261128_204520_90000001.txt");
+        replay.ChatLogFile("chatlog-corp.txt", "Corp_20261128_204520_90000001.txt");
+        replay.GameLogFile("gamelog.txt", "20261128_204512_90000001.txt");
+        return replay;
+    }
+
+    [Fact]
+    public async Task Evening_ScoresTheClaims()
+    {
+        using var replay = Evening();
+        await replay.RunAsync(until: At(21, 30, 0));
+        var outcomes = replay.Trust.Ledger.Outcomes();
+        foreach (var o in outcomes)
+            output.WriteLine($"{o.Prediction.At:HH:mm:ss} {o.Prediction.RuleId} {o.Prediction.Band} → {o.Outcome} at {o.ResolvedAt:HH:mm:ss}: {o.Evidence}");
+
+        string Of(string rule, int nth = 0) => outcomes.Where(o => o.Prediction.RuleId == rule).ElementAt(nth).Outcome;
+        // The camp: the Rifter killed on the same gate three minutes later
+        Assert.Equal(PredictionOutcome.Right, Of("threat.camp"));
+        // "Tama +4": the killfeed had the gate kill five seconds before the scout's report
+        Assert.Equal(PredictionOutcome.Right, Of("intel.report"));
+        // "Okkamon clr" right after the kill there: nothing more in 15 minutes
+        Assert.Equal(PredictionOutcome.Right, Of("intel.clear"));
+        // The Sabre fight: "Warp out now" and "Tank fading", but the Rifter held and nobody died
+        Assert.Equal(PredictionOutcome.Wrong, Of("fight.leave"));
+        Assert.Equal(PredictionOutcome.Wrong, Of("fight.tackled_fading"));
+        Assert.Contains("the tank held", outcomes.First(o => o.Prediction.RuleId == "fight.leave").Evidence);
+        // "sabre left tama": nothing seen there, and the pilot never went back
+        Assert.Equal(PredictionOutcome.Unresolved, Of("intel.report", 1));
+        // The Atron gang is still being watched (30 minutes)
+        Assert.Contains(replay.Trust.Ledger.Pending(), p => p.RuleId == "threat.gang");
+        // ESI was asked (no character logged in: the killfeed alone checks for losses)
+        Assert.Contains("killfeed only", replay.Trust.LossSource);
+    }
+
+    [Fact]
+    public async Task Evening_DebriefsTheSabreFight()
+    {
+        using var replay = Evening();
+        await replay.RunAsync(until: At(21, 30, 0));
+        var d = Assert.Single(replay.Trust.Debriefs.All());
+        output.WriteLine(DebriefBuilder.Text(d));
+        foreach (var c in d.Calls) output.WriteLine($"  {c.At:HH:mm:ss} {c.Rule} \"{c.Said}\" → {c.Outcome}: {c.Why}");
+
+        Assert.Equal((At(21, 6, 31), At(21, 6, 40), "Rifter", "Nourvukaiken"), (d.Start, d.End, d.Ship, d.System));
+        // Damage both ways from the session meter, over the fight only
+        Assert.Equal((1166L, 275L), (d.DamageIn, d.DamageOut));
+        // 1,166 into 450 shield and 400 armor: the hull at about 37% (no repairer fitted)
+        Assert.Equal("hull about 37%", d.ClosestCall);
+        Assert.Equal(("stayed (tackled)", false), (d.Ending, d.Left));
+        // The calls, and what became of them once the ledger settled them
+        Assert.Equal(["fight.player", "fight.leave", "fight.tackle", "fight.tackled_fading"], d.Calls.Select(c => c.Rule));
+        Assert.Equal("wrong", d.Calls.Single(c => c.Rule == "fight.leave").Outcome);
+        Assert.Contains("the tank held", d.Calls.Single(c => c.Rule == "fight.leave").Why);
+        Assert.Equal("fact", d.Calls.Single(c => c.Rule == "fight.tackle").Outcome);
+        Assert.StartsWith("Tackled with the tank fading: next time kill the tackler (Hostile Pilot) first", d.Change[0]);
+
+        // Stored in the data folder, spoken briefly
+        Assert.True(File.Exists(replay.Trust.Debriefs.FilePath));
+        Assert.Contains("\"outcome\":\"wrong\"", File.ReadAllText(replay.Trust.Debriefs.FilePath!));
+        var alert = replay.Alerts.All.Single(a => a.RuleId == "debrief.fight");
+        Assert.Equal("Debrief. 9 seconds. Took 1,200, dealt 280. Closest call: hull about 37 percent. Details on the phone.", alert.Speech);
+        Assert.Contains(replay.Speech.All, s => s.Text == alert.Speech);
+    }
+
+    [Fact]
+    public async Task Evening_WhenTheRifterDies_TheAutopsyExplainsIt()
+    {
+        using var replay = Evening();
+        // The pilot logs in with ESI after the fight; the loss reaches ESI's killmails a little later
+        replay.At(At(21, 6, 50), () =>
+        {
+            replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+            replay.PilotKillmails.Add(new EveBoardComputer.Models.Killmail
+            {
+                KillmailId = 131009999, KillmailTime = At(21, 6, 41), SolarSystemId = ReplayEngine.Nourvukaiken,
+                Victim = new EveBoardComputer.Models.KillmailVictim { CharacterId = 90000001, ShipTypeId = 587 },
+                Attackers = [new EveBoardComputer.Models.KillmailAttacker { CharacterId = 2120000009, CorporationId = 98000123, ShipTypeId = 22456 }]
+            });
+        });
+        await replay.RunAsync(until: At(21, 30, 0));
+
+        var a = Assert.Single(replay.Trust.Autopsies.All());
+        foreach (var e in a.Timeline) output.WriteLine($"{e.At:HH:mm:ss} {e.Text}");
+        output.WriteLine(string.Join(" ", a.Verdict) + " " + a.Counterfactual);
+        Assert.Equal(("131009999", "Rifter", "Nourvukaiken", "1 attacker (Sabre)"), (a.Id, a.Ship, a.System, a.Attackers));
+        Assert.Equal("Lost 10 s into the fight to 1 attacker (Sabre).", a.Verdict[0]);
+        Assert.Equal("“Warp out now.” came 9 s before the loss.", a.Verdict[1]);
+        // Scrammed before the call: leaving was never possible, killing the Sabre was the way out
+        Assert.StartsWith("Estimate: At “Warp out now.” you were already tackled by Hostile Pilot", a.Counterfactual);
+        Assert.Contains("committed from 21:06:31", a.Counterfactual);
+        Assert.Equal(At(21, 6, 31), a.PointOfNoReturn);
+        Assert.Contains(a.Timeline, e => e.Text == "Tackled by Hostile Pilot");
+        Assert.Contains(a.Timeline, e => e.Text == "Call: Warp out now.");
+        Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight
+        Assert.Equal("Rifter destroyed", a.Timeline[^1].Text);
+        Assert.True(File.Exists(replay.Trust.Autopsies.FilePath));
+
+        // The debrief knows, and "Warp out now" turns out right
+        var d = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal((true, "131009999"), (d.Lost, d.AutopsyId));
+        Assert.Equal(PredictionOutcome.Right, replay.Trust.Ledger.Outcomes().Single(o => o.Prediction.RuleId == "fight.leave").Outcome);
+        Assert.Contains(replay.Alerts.All, x => x.RuleId == "autopsy.loss" && x.Url == "https://zkillboard.com/kill/131009999/");
+        Assert.Contains("your ESI killmails", replay.Trust.LossSource);
+    }
+
+    [Fact]
+    public async Task Debrief_IsOnTheTrustSnapshot()
+    {
+        using var replay = Evening();
+        await replay.RunAsync(until: At(21, 10, 0));
+        var json = System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("all"));
+        Assert.Contains("\"duration\":\"9 s\"", json);
+        Assert.Contains("\"outcome\":\"pending\"", json); // the loss check runs six minutes after the fight
+        Assert.Contains("\"summary\":", json);
+    }
+}

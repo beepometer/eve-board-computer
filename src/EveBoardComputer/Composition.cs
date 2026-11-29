@@ -164,6 +164,9 @@ public static class Composition
         services.AddBoardFeature<ContractWatchFeature>();
         services.AddBoardFeature<BriefingFeature>();
         services.AddBoardFeature<ModuleHostFeature>();
+        // Trust and learning: scores the calls above, debriefs fights (reads the other features, changes none)
+        services.TryAddSingleton<IPilotKillmails, EsiPilotKillmails>();
+        services.AddBoardFeature<TrustFeature>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
         services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>(),

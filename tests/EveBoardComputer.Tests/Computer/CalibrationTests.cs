@@ -1,0 +1,96 @@
+using EveBoardComputer.Computer;
+using EveBoardComputer.Tests.Computer.Replay;
+
+namespace EveBoardComputer.Tests.Computer;
+
+/// <summary>The Trust page's numbers and the self-demotion of spoken wording.</summary>
+public sealed class CalibrationTests
+{
+    private static readonly DateTime T0 = new(2026, 11, 29, 20, 0, 0, DateTimeKind.Utc);
+
+    private static IEnumerable<PredictionOutcome> Outcomes(string rule, double? confidence, int right, int wrong, string? source = null, int untested = 0)
+    {
+        var band = PredictionRules.BandOf(confidence);
+        PredictionOutcome One(int i, string outcome, bool? happened) => new(
+            new Prediction($"{rule}-{outcome}-{i}", T0.AddMinutes(i), rule, "camp", confidence, band, 1, "the gate", T0.AddMinutes(i + 30), "text", Source: source),
+            outcome, T0.AddMinutes(i + 5), "evidence", happened);
+        return Enumerable.Range(0, right).Select(i => One(i, PredictionOutcome.Right, true))
+            .Concat(Enumerable.Range(0, wrong).Select(i => One(i, PredictionOutcome.Wrong, false)))
+            .Concat(Enumerable.Range(0, untested).Select(i => One(i, PredictionOutcome.Untested, null)));
+    }
+
+    [Fact]
+    public void Wilson_IsNarrowWithManyCallsAndWideWithFew()
+    {
+        var few = Calibration.Wilson(4, 5);
+        var many = Calibration.Wilson(80, 100);
+        Assert.InRange(many.Low, 0.75, 0.8);
+        Assert.InRange(many.High, 0.8, 0.85);
+        Assert.True(few.High - few.Low > many.High - many.Low);
+        Assert.Equal((0.0, 1.0), Calibration.Wilson(0, 0));
+    }
+
+    [Theory]
+    [InlineData("likely", 9, 3, 0)]     // too few scored
+    [InlineData("likely", 20, 16, 0)]   // 80%: as said
+    [InlineData("likely", 20, 15, 0)]   // 75%: within the margin
+    [InlineData("likely", 40, 28, 1)]   // 70%: probably
+    [InlineData("likely", 20, 10, 2)]   // 50%: maybe
+    [InlineData("likely", 20, 2, 2)]    // never more than two steps
+    [InlineData("probably", 20, 9, 1)]  // 45%: maybe
+    [InlineData("unrated", 50, 5, 0)]   // says no number: nothing to demote
+    public void Demotion_StepsDownByTheHitRate(string band, int scored, int right, int steps)
+        => Assert.Equal(steps, Calibration.Demotion(band, scored, right));
+
+    [Fact]
+    public void Build_PerBandPerRulePerReporter()
+    {
+        var all = Outcomes("threat.camp", 0.9, 8, 2)
+            .Concat(Outcomes("fight.losing", 0.7, 5, 7, untested: 4))
+            .Concat(Outcomes("intel.report", null, 6, 2, source: "Scout Alpha"))
+            .Concat(Outcomes("fight.leave", 0.85, 3, 9));
+        var r = Calibration.Build(all, T0);
+
+        Assert.Equal(["likely", "probably"], r.Bands.Select(b => b.Band));
+        Assert.Equal("When I said 'likely', I was right 50% of the time (22 calls).", r.Bands[0].Line);
+        var losing = r.Rules.Single(x => x.RuleId == "fight.losing");
+        Assert.Equal((16, 12, 5, 4, "probably", 1, true, "maybe"), (losing.Said, losing.Scored, losing.Right, losing.Untested, losing.StatedBand, losing.Demotion, losing.Applied, losing.SpokenAs));
+        Assert.NotNull(losing.Brier);
+        // "Warp out now" has a poor record too, but a safety call is never softened
+        var leave = r.Rules.Single(x => x.RuleId == "fight.leave");
+        Assert.Equal((2, false), (leave.Demotion, leave.Applied));
+        Assert.Contains("never softened", leave.Note);
+        Assert.Equal(new Dictionary<string, int> { ["fight.losing"] = 1 }, r.Demotions());
+        var scout = Assert.Single(r.Reporters);
+        Assert.Equal(("Scout Alpha", 8, 6), (scout.Source, scout.Scored, scout.Right));
+    }
+
+    [Theory]
+    [InlineData("Probable camp on the Nourvukaiken gate.", 1, "Possible camp on the Nourvukaiken gate.")]
+    [InlineData("Holding. Armor near sixty, likely.", 1, "Holding. Armor near sixty, probably.")]
+    [InlineData("Holding. Armor near sixty, likely.", 2, "Holding. Armor near sixty, maybe.")]
+    [InlineData("Likely camp, probably smartbombs.", 1, "Probably camp, probably smartbombs.")]
+    [InlineData("Losing. Plan exit.", 1, "Rough guess. Losing. Plan exit.")]
+    [InlineData("Losing. Plan exit.", 0, "Losing. Plan exit.")]
+    public void Soften_StepsTheFirstHedgeWordDown(string speech, int steps, string expected)
+        => Assert.Equal(expected, Calibration.Soften(speech, steps));
+
+    [Fact]
+    public async Task ADemotedRule_SpeaksMoreCarefully_TheTextStaysAsItWas()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { SystemReports = false, Watchers = false });
+        // Camps said "likely" twenty times and were right half of them
+        replay.Trust.Ledger.ReplaceOutcomes(Outcomes("threat.camp", 0.9, 10, 10));
+        var bus = replay.Get<AlertBus>();
+        var camp = bus.Raise(2, "intel", "Probable gate camp on the Nourvukaiken gate in Tama (90%).", "Probable camp on the Nourvukaiken gate in Tama.",
+            facts: new AlertFacts("threat.camp", 0.9, 30002813, "the Nourvukaiken gate", new { gate_id = 50001248 }))!;
+        var other = bus.Raise(1, "intel", "Intel: Tama.", "Intel. Tama, likely hostile.", facts: new AlertFacts("intel.report", null, 30002813, "Tama"))!;
+
+        Assert.Equal("Probable gate camp on the Nourvukaiken gate in Tama (90%).", camp.Text);
+        Assert.Equal("Possible camp on the Nourvukaiken gate in Tama.", camp.Speech);
+        Assert.Equal("Intel. Tama, likely hostile.", other.Speech); // another rule: unchanged
+        Assert.Contains(replay.Speech.All, s => s.Text == "Possible camp on the Nourvukaiken gate in Tama.");
+        Assert.Contains("1 rule speaking more carefully", replay.Trust.SummaryLine());
+        await Task.CompletedTask;
+    }
+}

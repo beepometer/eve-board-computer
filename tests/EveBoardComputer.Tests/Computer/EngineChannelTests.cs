@@ -60,7 +60,7 @@ public class EngineChannelTests
 
         Assert.Equal("""{"route":{"destination":"Amamake","jumps_left":4}}""", set);
         Assert.Equal(2, engine.Routes.Count);
-        Assert.Equal(new RouteRequest(30002537, true, true), engine.Routes[0] with { Systems = null });
+        Assert.Equal(new RouteRequest(30002537, true, true), engine.Routes[0]! with { Systems = null });
         Assert.Null(engine.Routes[1]);
     }
 

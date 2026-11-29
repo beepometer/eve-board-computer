@@ -55,7 +55,7 @@ public static class EngineChannel
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
     public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra, ILogger? logger, CancellationToken stop)
     {
-        using var gate = new SemaphoreSlim(8);
+        var gate = new SemaphoreSlim(8); // not disposed: handlers may still release it after the loop ends (it holds no wait handle)
         while (!stop.IsCancellationRequested)
         {
             var server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
@@ -70,13 +70,23 @@ public static class EngineChannel
                 if (stop.IsCancellationRequested) return;
                 throw;
             }
-            await gate.WaitAsync(stop);
+            // Handle it on its own task and listen again at once: a caller arriving meanwhile finds a pipe
+            // (the gate limits how many requests run, not how many callers can connect)
             _ = Task.Run(async () =>
             {
-                try { await HandleAsync(server, view, extra, logger, stop); }
+                var entered = false;
+                try
+                {
+                    await gate.WaitAsync(stop);
+                    entered = true;
+                    await HandleAsync(server, view, extra, logger, stop);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                }
                 finally
                 {
-                    gate.Release();
+                    if (entered) gate.Release();
                     await server.DisposeAsync();
                 }
             }, CancellationToken.None);
@@ -146,6 +156,8 @@ public static class EngineChannel
             case "fight_repairer":
                 await view.FightRepairerAsync(Get<bool>("on"), ct);
                 return true;
+            case "trust":
+                return ToNode(await view.TrustAsync(Get<string>("part") ?? "all", Get<int?>("count") ?? 10, ct));
             case "fight_mission":
                 await view.FightMissionAsync(Get<string>("title") ?? "", Get<List<FightState.MissionWave>>("waves"), ct);
                 return true;
@@ -257,7 +269,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         var timeout = callTimeout ?? TimeSpan.FromSeconds(15);
         try
         {
-            return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromMilliseconds(800), timeout, ct);
+            // 2 s: a busy engine host may take a moment to accept, and a wrong "not running" would start a second host
+            return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(2), timeout, ct);
         }
         catch (Exception ex) when (ex is TimeoutException or IOException)
         {
@@ -331,6 +344,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
         => CallAsync("fight_anchor", new JsonObject { ["shield"] = shield, ["armor"] = armor, ["hull"] = hull, ["source"] = source }, ct);
     public Task FightRepairerAsync(bool running, CancellationToken ct) => CallAsync("fight_repairer", new JsonObject { ["on"] = running }, ct);
+    public async Task<object> TrustAsync(string part, int count, CancellationToken ct)
+        => (await CallAsync("trust", new JsonObject { ["part"] = part, ["count"] = count }, ct))?.Deserialize<JsonElement>() ?? (object)new { };
     public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct)
         => CallAsync("fight_mission", new JsonObject { ["title"] = title, ["waves"] = JsonSerializer.SerializeToNode(waves, EngineChannel.Wire) }, ct);
 

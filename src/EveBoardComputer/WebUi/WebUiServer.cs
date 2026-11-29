@@ -166,6 +166,7 @@ public sealed class WebUiServer : BackgroundService
         app.MapConfigEndpoints(_computer, () => Problem);
         app.MapIntelEndpoints(_computer, _services.GetRequiredService<Services.MissionService>());
         app.MapFightEndpoints(_computer);
+        if (_computer.Feature<TrustFeature>() is { } trust) app.MapTrustEndpoints(_computer, trust);
         app.MapToolEndpoints(_tools!, _toolGate);
 
         // Live: alerts as they happen, status every 10 s (Server-Sent Events)
