@@ -39,6 +39,7 @@ if (!computerOnly)
     builder.Services
         .AddMcpServer()
         .WithStdioServerTransport()
+        .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
         .WithToolsFromAssembly()
         .WithPromptsFromAssembly()
         .WithResourcesFromAssembly();
