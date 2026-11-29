@@ -9,22 +9,46 @@ namespace EveBoardComputer.Services;
 /// "Can I win this?" against a player (flight assistant phase D): their likely fits come from
 /// their own lost ships of that hull (public killmails carry the whole fit), else from recent
 /// losses of the hull by anyone. Each fit runs through the fitting engine against the pilot's
-/// current ship, both ways: time to kill each other with the other's damage mix, tackle, neuts,
-/// speed. Paper numbers: range, tracking, heat and piloting decide the rest. Shared by eve_duel
-/// and the board computer's duel call.
+/// current ship, both ways: each side's tank against the other's damage mix, repairs, tackle,
+/// neuts, speed. The verdict is a win chance (<see cref="DuelModel.Simulate"/>): damage applied at
+/// the range the faster ship picks (tracking, falloff, explosion radius and velocity against
+/// signature and speed), over the candidate fits, heat, their skills (from character age) and hit
+/// quality, times a bait penalty (their corp's usual gang size, other players on you, corp mates
+/// in Local). Shared by eve_duel and the board computer's duel call.
 /// </summary>
 public static class DuelService
 {
     public sealed record Side(double Dps, double Ehp, double RepairEhp, double Speed, double[] DamageMix);
 
+    /// <param name="PWin">Your win chance against this fit (before the bait penalty).</param>
+    /// <param name="Range">Where the fight likely happens and what lands there.</param>
+    /// <param name="Weight">Prior weight of the fit (source, recency, what the fight showed).</param>
+    /// <param name="TheyKillMeAppliedS">Time to kill at the planned range with applied damage (NaN: not worked out).</param>
     public sealed record Candidate(string Source, DateTime When, string Fit, Side Them, Side Me, double TheyKillMeS, double IKillThemS,
-        bool Scram, bool Point, bool Web, bool Neut, string Verdict);
+        bool Scram, bool Point, bool Web, bool Neut, string Verdict,
+        double? PWin = null, DuelModel.RangePlan? Range = null, double Weight = 1,
+        double TheyKillMeAppliedS = double.NaN, double IKillThemAppliedS = double.NaN);
 
-    public sealed record Result(string Pilot, string Ship, List<Candidate> Fits, string Verdict, string Spoken);
+    /// <param name="PWin">Your win chance, bait penalty included; PWinLow/PWinHigh its spread.</param>
+    /// <param name="PWinDuel">The win chance one against one (no bait penalty).</param>
+    /// <param name="TheirSkill">The skill multiplier used for them (null: unknown age, drawn from 0.85/0.95/1.0).</param>
+    public sealed record Result(string Pilot, string Ship, List<Candidate> Fits, string Verdict, string Spoken,
+        double PWin = 0.5, double PWinLow = 0.5, double PWinHigh = 0.5, double PWinDuel = 0.5,
+        DuelModel.Bait? Bait = null, double? TheirSkill = null, int? TheirAgeDays = null);
+
+    /// <summary>What the caller knows of the fight: other players shooting you, Local, what they hit you with.</summary>
+    public sealed record Context(int OthersInFight = 0, IReadOnlyList<string>? Local = null, DuelModel.Observed? Seen = null);
+
+    private const string OwnLoss = "their own loss";
+
+    /// <summary>Kills sampled for the corp's usual gang size.</summary>
+    private const int GangSample = 8;
 
     public static async Task<Result> RunAsync(DogmaService dogmaService, SdeService sdeService, CharacterDataService me, SearchService search,
-        GameplayService gameplay, ZkillClient zkill, string? pilot, string ship, int count, string? character, CancellationToken ct)
+        GameplayService gameplay, ZkillClient zkill, string? pilot, string ship, int count, string? character, CancellationToken ct,
+        Context? context = null)
     {
+        context ??= new Context();
         var sde = await sdeService.GetAsync(ct);
         var fits = new FitAnalysisService(dogmaService, sdeService, me);
         // Several types can share a name ("Comet" is also a charge): pick the published ship
@@ -43,10 +67,19 @@ public static class DuelService
             pilotId = (await search.ResolveNamesToIdsAsync([pilot.Trim()], ct))?.Characters?.FirstOrDefault()?.Id
                       ?? throw new ArgumentException($"No pilot named '{pilot}'.");
 
+        // Their public sheet: age (skills) and corporation (bait)
+        var chars = new CharacterService(me.Client);
+        CharacterPublicInfo? info = null;
+        if (pilotId is { } id)
+            try { info = await chars.GetCharacterAsync(id, ct); }
+            catch (Exception e) when (e is Esi.EsiApiException or HttpRequestException) { /* public data unavailable: skills unknown, no corp */ }
+        int? ageDays = info is null ? null : (int)(DateTime.UtcNow - info.Birthday).TotalDays;
+        var theirSkill = DuelModel.SkillFromAge(ageDays);
+
         // Their fits: their own losses of this hull first, then anyone's
         var losses = new List<(ZkillKill Kill, string Source)>();
         if (pilotId is { } pid)
-            losses.AddRange((await zkill.LossesAsync($"characterID/{pid}/shipTypeID/{hull}", ct)).Take(count).Select(k => (k, "their own loss")));
+            losses.AddRange((await zkill.LossesAsync($"characterID/{pid}/shipTypeID/{hull}", ct)).Take(count).Select(k => (k, OwnLoss)));
         if (losses.Count < count)
             losses.AddRange((await zkill.LossesAsync($"shipTypeID/{hull}", ct)).Take(count - losses.Count).Select(k => (k, "recent loss of this hull")));
         if (losses.Count == 0)
@@ -54,7 +87,9 @@ public static class DuelService
 
         var who = me.ResolveCharacter(character);
         var mine = await StatsAsync(fits, "current", "mine", who.Name, null, ct);
+        var (myScram, myWeb) = await MyTackleAsync(me, who, sde, ct);
         var candidates = new List<Candidate>();
+        var priors = new List<DuelModel.Prior>();
         foreach (var (kill, source) in losses)
         {
             if (kill.Zkb?.Hash is not { } hash || await gameplay.GetKillmailAsync(kill.KillmailId, hash, ct) is not { Victim: { } victim } km)
@@ -69,23 +104,136 @@ public static class DuelService
             bool Has(string group) => modules.Any(m => sde.TypeByName.TryGetValue(m, out var t) && sde.Groups.GetValueOrDefault(sde.Types[t].GroupId)?.Name == group);
             var scram = modules.Any(m => m.Contains("Scrambler", StringComparison.OrdinalIgnoreCase));
             var point = !scram && Has("Warp Scrambler");
-            candidates.Add(Judge(source, km.KillmailTime, eft, them, meSide, scram, point, Has("Stasis Web"), Has("Energy Neutralizer")));
+            var web = Has("Stasis Web");
+            var paper = Judge(source, km.KillmailTime, eft, them, meSide, scram, point, web, Has("Energy Neutralizer"));
+
+            var themShip = DuelModel.ShipOf(theirsRaw, scram, web);
+            var meShip = DuelModel.ShipOf(mineVs, myScram, myWeb);
+            var resistFactor = mineVs.Tank.Ehp > 0 ? mineVs.Tank.Hp / mineVs.Tank.Ehp : 1;
+            var weight = DuelModel.PriorWeight(source == OwnLoss, km.KillmailTime, DateTime.UtcNow)
+                         * DuelModel.Likelihood(theirsRaw, eft, resistFactor, context.Seen);
+            var plan = DuelModel.PlanRange(meShip, DuelModel.Skilled(themShip, theirSkill ?? 0.95));
+            candidates.Add(paper with
+            {
+                Range = plan, Weight = weight,
+                TheyKillMeAppliedS = Ttk(meSide.Ehp, plan.TheirDpsApplied, meSide.RepairEhp),
+                IKillThemAppliedS = Ttk(them.Ehp, plan.YourDpsApplied, them.RepairEhp)
+            });
+            priors.Add(new DuelModel.Prior(themShip, meShip, weight));
         }
         if (candidates.Count == 0)
             throw new ArgumentException("Could not read their fits from the killmails.");
-        var wins = candidates.Count(c => c.Verdict.StartsWith("you win"));
-        var losesN = candidates.Count(c => c.Verdict.StartsWith("you lose"));
-        var verdict = wins == candidates.Count ? "You win against every fit seen."
-            : losesN == candidates.Count ? "You lose against every fit seen."
-            : $"Depends on the fit: you win against {wins} of {candidates.Count}.";
-        var holds = candidates.Any(c => c.Scram || c.Point);
-        var fastest = candidates.Max(c => c.Them.Speed) > candidates[0].Me.Speed * 1.15;
-        var spoken = (wins == candidates.Count ? "You likely win." : losesN == candidates.Count ? "You likely lose." : "Coin flip.")
-                     + (losesN > 0 && holds ? " He can hold you." : "") + (losesN > 0 && !holds && !fastest ? " You can leave." : "")
-                     + (candidates.Any(c => c.Neut) ? " Neuts." : "");
-        return new Result(pilot ?? "(any pilot)", sde.Types[hull].Name, candidates, verdict, spoken);
+
+        var odds = DuelModel.Simulate(priors, theirSkill);
+        candidates = candidates.Select((c, i) => WithOdds(c, odds.PerCandidate[i])).ToList();
+        var bait = await BaitAsync(chars, search, gameplay, zkill, pilotId, info, context, ct);
+        var (verdict, spoken) = Summarize(candidates, odds, bait);
+        return new Result(pilot ?? "(any pilot)", sde.Types[hull].Name, candidates, verdict, spoken,
+            Math.Round(odds.PWin * bait.Penalty, 3), Math.Round(odds.Low * bait.Penalty, 3), Math.Round(odds.High * bait.Penalty, 3),
+            Math.Round(odds.PWin, 3), bait, theirSkill, ageDays);
     }
 
+    /// <summary>
+    /// The overall verdict (the per-fit count as before, then the win chance and its spread, the
+    /// likely fit's range story and bait) and the spoken line, both driven by the win chance.
+    /// </summary>
+    internal static (string Verdict, string Spoken) Summarize(List<Candidate> candidates, DuelModel.Odds odds, DuelModel.Bait bait)
+    {
+        var p = odds.PWin * bait.Penalty;
+        var wins = candidates.Count(c => c.Verdict.StartsWith("you win"));
+        var losesN = candidates.Count(c => c.Verdict.StartsWith("you lose"));
+        var likely = candidates.MaxBy(c => c.Weight)!;
+        var verdict = (wins == candidates.Count ? "You win against every fit seen."
+                          : losesN == candidates.Count ? "You lose against every fit seen."
+                          : $"Depends on the fit: you win against {wins} of {candidates.Count}.")
+                      + $" Win chance {Pct(p)} ({Math.Round(odds.Low * bait.Penalty * 100):0}-{Pct(odds.High * bait.Penalty)})."
+                      + (likely.Range is { } r ? $" Likely fit: {string.Join("; ", r.Notes)}." : "")
+                      + (bait.Likely ? $" Bait likely: {bait.Why}." : bait.Why is { } w ? $" Careful: {w}." : "");
+        var holds = candidates.Any(c => c.Scram || c.Point);
+        var fastest = candidates.Max(c => c.Them.Speed) > candidates[0].Me.Speed * 1.15;
+        var outranged = likely.Range is { YouControl: false } lr && lr.Notes.Any(n => n.StartsWith("you cannot apply"));
+        var spoken = DuelModel.VerdictOf(p) switch { "you win" => "You likely win.", "you lose" => "You likely lose.", _ => "Coin flip." }
+                     + (bait.Likely ? " Bait likely." : "")
+                     + (outranged ? " He out-ranges you." : "")
+                     + (losesN > 0 && holds ? " He can hold you." : "") + (losesN > 0 && !holds && !fastest ? " You can leave." : "")
+                     + (candidates.Any(c => c.Neut) ? " Neuts." : "");
+        return (verdict, spoken);
+    }
+
+    private static string Pct(double p) => $"{Math.Round(p * 100):0}%";
+
+    /// <summary>The per-fit verdict from its win chance (the neut warning kept).</summary>
+    internal static Candidate WithOdds(Candidate c, double pWin)
+    {
+        var verdict = DuelModel.VerdictOf(pWin);
+        if (c.Neut && verdict != "you win") verdict += " (neuts will shut your repairer down)";
+        return c with { PWin = Math.Round(pWin, 3), Verdict = verdict };
+    }
+
+    /// <summary>Your own scram and web (best effort: without the fit, none).</summary>
+    private static async Task<(bool Scram, bool Web)> MyTackleAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct)
+    {
+        try
+        {
+            var parsed = await FitParser.CurrentShipAsync(me, who, sde, ct);
+            var types = parsed.Modules.Select(m => sde.Types.GetValueOrDefault(m.TypeId)).OfType<SdeType>().ToList();
+            return (types.Any(t => t.Name.Contains("Scrambler", StringComparison.OrdinalIgnoreCase)),
+                types.Any(t => sde.Groups.GetValueOrDefault(t.GroupId)?.Name == "Stasis Web"));
+        }
+        catch (Exception e) when (e is ArgumentException or Esi.EsiApiException or HttpRequestException)
+        {
+            return (false, false);
+        }
+    }
+
+    /// <summary>
+    /// Bait signs, best effort within a few seconds: the median number of player attackers on their
+    /// corporation's recent kills (ESI killmails), other players already on you, and their corp or
+    /// alliance mates among the Local names given.
+    /// </summary>
+    private static async Task<DuelModel.Bait> BaitAsync(CharacterService chars, SearchService search, GameplayService gameplay, ZkillClient zkill,
+        long? pilotId, CharacterPublicInfo? info, Context context, CancellationToken ct)
+    {
+        var gangs = new List<int>();
+        var mates = 0;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(8));
+        if (info is { CorporationId: > 0 } && !IsNpcCorp(info.CorporationId))
+        {
+            try
+            {
+                var kills = (await zkill.KillsAsync($"corporationID/{info.CorporationId}", cts.Token))
+                    .Where(k => k.Zkb?.Npc != true && k.Zkb?.Hash is not null).Take(GangSample).ToList();
+                var mails = await Task.WhenAll(kills.Select(k => gameplay.GetKillmailAsync(k.KillmailId, k.Zkb!.Hash!, cts.Token)));
+                gangs.AddRange(GangSizes(mails));
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or Esi.EsiApiException or UpstreamUnavailableException)
+            { /* zKillboard or ESI slow: judge on what there is */ }
+        }
+        if (info is not null && context.Local is { Count: > 0 } local)
+        {
+            try
+            {
+                var ids = ((await search.ResolveNamesToIdsAsync(local.Distinct(StringComparer.OrdinalIgnoreCase).Take(500).ToList(), cts.Token))?.Characters ?? [])
+                    .Select(c => c.Id).Where(i => i != pilotId).ToList();
+                if (ids.Count > 0)
+                    mates = (await chars.GetAffiliationsAsync(ids, cts.Token) ?? [])
+                        .Count(a => a.CorporationId == info.CorporationId || (info.AllianceId is { } al && a.AllianceId == al));
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or OperationCanceledException or Esi.EsiApiException)
+            { /* Local not resolvable: no count */ }
+        }
+        return DuelModel.JudgeBait(gangs, context.OthersInFight, mates);
+    }
+
+    /// <summary>Player attackers per killmail (NPCs and structures do not count).</summary>
+    internal static IEnumerable<int> GangSizes(IEnumerable<Killmail?> mails)
+        => mails.Where(m => m?.Attackers is { Count: > 0 }).Select(m => m!.Attackers!.Count(a => a.CharacterId is not null)).Where(n => n > 0);
+
+    /// <summary>NPC corporations (starter corps) say nothing about a gang.</summary>
+    private static bool IsNpcCorp(long corporationId) => corporationId is >= 1_000_000 and < 2_000_000;
+
+    /// <summary>The paper verdict: both clocks from paper DPS (the per-fit verdict is then set from the win chance).</summary>
     internal static Candidate Judge(string source, DateTime when, string eft, Side them, Side me, bool scram, bool point, bool web, bool neut)
     {
         var theyKillMe = Ttk(me.Ehp, them.Dps, me.RepairEhp);

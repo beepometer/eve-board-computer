@@ -271,8 +271,18 @@ the resist-layer anchor, inverse range estimation, crystal choice by NPC resists
 
 **Phase D: duels — first part built 2026-11-29** (`Tools/DuelTools.cs`, eve_duel): fit priors from
 the pilot's own losses of the hull (else recent hull losses), engine both ways with each side's
-damage mix and repairs, tackle/neut/speed; spoken after "Player." in a fight. Not yet: Monte
-Carlo spread, bait detector, refining the fit from their observed volley.
+damage mix and repairs, tackle/neut/speed; spoken after "Player." in a fight.
+**Phase D leftovers built 2026-11-29 (#31)** (`Services/DuelModel.cs`): win chance P(win) with a
+spread from a Monte Carlo over the candidate fits (own losses ×2, half weight per 90 days of
+age), heat on/off per side, their skill multiplier from character age (0.85 / 0.95 / 1.0) and
+hit-quality jitter; verdicts from P(win) (> 0.65 win, < 0.35 lose). Damage is applied at the
+range the faster ship picks (turret tracking and falloff, missile explosion radius/velocity
+against signature and speed; scram switches the MWD off, webs slow), with a note when one side
+cannot apply at the other's range. Bait penalty from the corp's median gang on its recent kills,
+other players already on you and corp mates in Local. Their weapon and top hit re-weight the
+fits. Still open: the board computer's duel call passes none of the fight context yet (other
+players on you, Local, their weapon and top hit) because FightState does not keep per-attacker
+weapon and biggest hit.
 **Phase D (original plan), about 2 days.**
 - Fit priors from losses, duel verdict and race calls, bait detector.
 
