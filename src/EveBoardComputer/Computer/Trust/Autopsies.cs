@@ -1,7 +1,13 @@
+using System.Text.Json.Serialization;
+
 namespace EveBoardComputer.Computer;
 
 /// <summary>One moment on a loss's timeline.</summary>
-public sealed record AutopsyEvent(DateTime At, string Text);
+public sealed record AutopsyEvent(DateTime At, string Text, string? Outcome = null, string? Evidence = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Context { get; init; }
+}
 
 /// <summary>
 /// What happened when the pilot lost a ship: the timeline from the event journal and the recorded
@@ -14,6 +20,11 @@ public sealed record Autopsy(string Id, DateTime At, string? Ship, string? Syste
     DateTime? PointOfNoReturn, List<AutopsyEvent> Timeline, string Note, string? DebriefId = null)
 {
     public FightEncounter? Encounter { get; init; }
+    public long? PilotId { get; init; }
+    public long SystemId { get; init; }
+    public string? Pilot { get; init; }
+    public DateTime? RecordedAt { get; init; }
+    public FightEstimate? Estimate { get; init; }
 }
 
 /// <summary>Builds the loss autopsy. Pure.</summary>
@@ -48,14 +59,18 @@ public static class AutopsyBuilder
             fight.Count == 0
                 ? "No fight was recorded before the loss (the game log was not followed, or it was one volley): the timeline is from the journal only."
                 : "Times from the game log; the tank and the time getting out takes are the board computer's estimates, not a full simulation.",
-            debriefId) { Encounter = loss.Encounter };
+            debriefId)
+        {
+            Encounter = loss.Encounter, PilotId = loss.CharacterId ?? loss.VictimId, SystemId = loss.SystemId,
+            RecordedAt = start, Estimate = FightEstimate.From(fight)
+        };
     }
 
     private static List<AutopsyEvent> Timeline(Evidence.Kill loss, List<FightSample> fight, List<Alert> calls)
     {
         var events = new List<AutopsyEvent>();
         if (fight.FirstOrDefault() is { } first)
-            events.Add(new(first.At, $"Fight starts: {first.IncomingDps:0} damage a second incoming{(first.Tank is null ? "" : $", {first.Tank}")}"));
+            events.Add(new(first.At, "Combat logged"));
         FightSample? prev = null;
         var said = new HashSet<string>();
         foreach (var s in fight)
@@ -77,10 +92,11 @@ public static class AutopsyBuilder
         foreach (var a in calls)
         {
             var rule = a.RuleId ?? a.Kind;
-            var text = rule.StartsWith("fight.", StringComparison.Ordinal) ? $"Call: {a.Speech ?? a.Text}"
+            var isCall = rule.StartsWith("fight.", StringComparison.Ordinal);
+            var text = isCall ? $"Call: {a.Speech ?? a.Text}"
                 : rule.StartsWith("debrief.", StringComparison.Ordinal) ? null
                 : $"{char.ToUpperInvariant(a.Kind[0])}{a.Kind[1..]}: {a.Text}";
-            if (text is not null) events.Add(new(a.Time, text));
+            if (text is not null) events.Add(new AutopsyEvent(a.Time, text) { Context = !isCall });
         }
         events.Add(new(loss.Time, $"{loss.VictimShip ?? "Ship"} destroyed"));
         return events.OrderBy(e => e.At).ToList();
@@ -104,7 +120,7 @@ public static class AutopsyBuilder
             return ($"Estimate: {why}{pnrText}", finalTackle?.At);
         }
         var atCall = fight.LastOrDefault(s => s.At <= call.Time);
-        if (atCall is null) return (null, finalTackle?.At);
+        if (atCall?.Tank is null) return (null, finalTackle?.At);
         var exit = atCall.Exit;
         var lead = (loss - call.Time).TotalSeconds;
         var name = call.Speech ?? call.Text;

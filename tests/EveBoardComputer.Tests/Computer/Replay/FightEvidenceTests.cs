@@ -1,6 +1,7 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
 
@@ -192,11 +193,31 @@ public sealed class FightEvidenceTests
         Assert.Equal(["3", "4"], replay.Trust.Autopsies.All().Select(a => a.Id));
         var alert = Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "autopsy.loss"));
         Assert.EndsWith("/4/", alert.Url);
+        Assert.Equal("loss-4", TrustFeature.ReviewId(alert));
+        var killmailOnly = replay.Trust.Review("loss-3");
+        Assert.NotNull(killmailOnly);
+        Assert.True(killmailOnly.KillmailOnly);
+        Assert.Null(killmailOnly.DamageTaken);
+        Assert.Null(killmailOnly.Estimate);
+        Assert.Single(killmailOnly.Timeline);
+        Assert.Null(replay.Trust.LatestReview(Pilot + 1));
 
         await At(replay, 45);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Equal(PredictionOutcome.Right, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
         Assert.True(debrief.Lost);
         Assert.Equal(debrief.Id, replay.Trust.Autopsies.Find("4")?.DebriefId);
+        var review = replay.Trust.LatestReview(Pilot);
+        Assert.NotNull(review);
+        Assert.Equal(debrief.Id, review.Id);
+        Assert.Equal(review.Id, replay.Trust.Review("loss-4")?.Id);
+        Assert.Equal("4", replay.Trust.Review(debrief.Id)?.KillmailId);
+        Assert.False(review.KillmailOnly);
+        Assert.Contains(review.Timeline, e => e.Outcome == PredictionOutcome.Right);
+        var prompt = EvePrompts.ReviewPrompt(review);
+        Assert.Contains("Demo Pilot", prompt);
+        Assert.Contains(debrief.Id, prompt);
+        Assert.Contains("\"killmail_id\":\"4\"", prompt);
+        Assert.DoesNotContain("last 2 hours", prompt);
     }
 }

@@ -11,8 +11,7 @@ internal static partial class WebUiEndpoints
         var pilot = fix.Who;
         var config = computer.Config;
         var watched = config.Enabled && config.Watchers;
-        var fight = pilot is null ? null : computer.Feature<TrustFeature>()?.Debriefs.All()
-            .Where(d => d.Encounter?.CharacterId == pilot.CharacterId).MaxBy(d => d.End);
+        var fight = computer.Feature<TrustFeature>()?.LatestReview(pilot?.CharacterId);
         return new
         {
             CharacterId = pilot?.CharacterId, Character = pilot?.Name, Watching = watched,
@@ -21,10 +20,22 @@ internal static partial class WebUiEndpoints
             Matches = computer.Feature<ContractWatchFeature>()?.Matches() ?? [],
             Fight = fight is null ? null : new
             {
-                fight.Ship, fight.System, fight.End, fight.Lost, fight.Ending,
-                fight.ClosestCall, Change = fight.Change.FirstOrDefault()
+                fight.Id, fight.Ship, fight.System, fight.At, fight.Outcome
             }
         };
+    }
+
+    internal static void MapContractDetails(this WebApplication app, BoardComputer computer)
+    {
+        app.MapGet("/api/inbox/contracts/{pilotId:long}/{contractId:long}", IResult (long pilotId, long contractId, Guid? eventId) =>
+        {
+            var match = computer.Feature<ContractWatchFeature>()?.FindMatch(pilotId, contractId)
+                ?? (eventId is { } id && computer.Journal.Find(id) is { } alert && alert.CharacterId == pilotId
+                    && ContractWatchFeature.FromAlert(alert) is { } saved && saved.ContractId == contractId ? saved : null)
+                ?? computer.Recent(AlertJournal.Keep).Where(a => a.CharacterId == pilotId && a.RuleId == "contract.find")
+                    .Reverse().Select(ContractWatchFeature.FromAlert).FirstOrDefault(m => m?.ContractId == contractId);
+            return match is null ? Results.NotFound() : Results.Json(match, Json);
+        });
     }
 
     internal static void MapTradingInbox(this WebApplication app, BoardComputer computer, Func<long, long, bool> open)

@@ -126,6 +126,16 @@ public static class TrayApp
             Capture("inbox-event");
             window.ReviewLastFight();
             Capture("review");
+            window.ShowLossDemo();
+            Capture("review-killmail");
+            window.ShowContractDemo();
+            Capture("inbox-contract");
+            window.ShowContractDemo(confirm: true);
+            Capture("inbox-contract-confirm");
+            window.ShowContractDemo(partial: true);
+            Capture("inbox-contract-partial");
+            window.ShowContractDemo(expired: true);
+            Capture("inbox-contract-expired");
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);

@@ -171,6 +171,7 @@ internal sealed partial class MainWindow : Form
                 "Settings" => SettingsPage(),
                 "Route" => RoutePage(),
                 "Inbox" => InboxPage(),
+                "Contract" => ContractPage(),
                 "Review" => ReviewPage(),
                 _ => throw new ArgumentOutOfRangeException(nameof(page))
             };

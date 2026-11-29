@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using ContractMatch = EveBoardComputer.Computer.ContractWatchFeature.ContractMatch;
 
 namespace EveBoardComputer.Tray;
 
@@ -46,9 +47,9 @@ internal sealed partial class MainWindow
             matches =
             [
                 new(1, "Demo Pilot", now.AddMinutes(-10), "ready",
-                    [new("Confessor", "Jita", 82_000_000, 14, now.AddDays(1))]),
+                    [Demo<ContractMatch>("contract")]),
                 new(2, "Demo Trader", null, "partial",
-                    [new("Confessor", "Amarr", 95_000_000, null, now.AddDays(2))])
+                    [Demo<ContractMatch>("contract-partial")])
             ];
         }
 
@@ -110,9 +111,9 @@ internal sealed partial class MainWindow
                 card.Controls.Add(Caption($"{group.Pilot}  ·  {InboxCheckLabel(group.State, group.LastSuccess, "Partial scan")}", color: Theme.Gold));
                 foreach (var item in group.Items)
                 {
-                    var discount = item.DiscountPct is { } pct ? $"{pct:0}% below parts" : "—";
-                    card.Controls.Add(Caption($"{item.Name}  ·  {Isk((decimal)item.Price)} ISK  ·  {discount}", color: Theme.Text));
-                    card.Controls.Add(Caption($"{item.Location}  ·  {item.Expires:MMM d, HH:mm} UTC"));
+                    card.Controls.Add(Row(Action(item.Name, () => ShowContract(item), width: 180),
+                        Caption($"{Price(item.Price)} · {item.Location}", 380, Theme.Text)
+                            .Also(l => l.Margin = new Padding(0, 12, 0, 0))));
                 }
                 if (group.Items.Length == 0 && group.State == "ready") card.Controls.Add(Caption("No matches"));
                 into.Controls.Add(card);

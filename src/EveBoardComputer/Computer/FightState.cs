@@ -60,7 +60,7 @@ public sealed partial class FightState
     /// <summary>A player appeared in the fight (name, ship): the board computer looks up a duel verdict.</summary>
     public event Action<string, string?>? PlayerSeen;
 
-    private const int Window = 10;                       // seconds for damage rates
+    internal const int DamageWindowSeconds = 10;
     private static readonly TimeSpan FightGap = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan TackleHold = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ContactHold = TimeSpan.FromSeconds(30);
@@ -655,9 +655,9 @@ public sealed partial class FightState
 
     private double Rate(List<(DateTime Time, long Amount, string Who)> events, DateTime now)
     {
-        var from = now.AddSeconds(-Window);
-        var span = Math.Max(3, Math.Min(Window, (now - (Started ?? now)).TotalSeconds));
-        return events.Where(e => e.Time > from).Sum(e => e.Amount) / span;
+        var from = now.AddSeconds(-DamageWindowSeconds);
+        var span = Math.Max(3, Math.Min(DamageWindowSeconds, (now - (Started ?? now)).TotalSeconds));
+        return events.Where(e => e.Time > from && e.Time <= now).Sum(e => e.Amount) / span;
     }
 
     /// <summary>Share of your last shots that grazed/glanced or missed (null under 8 shots).</summary>

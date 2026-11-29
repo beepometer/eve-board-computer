@@ -531,31 +531,12 @@ internal sealed partial class MainWindow
         return body;
     }
 
-    internal static (string Label, string Target, bool Dashboard)? AlertActionFor(Alert alert)
+    internal static (string Label, string Target)? AlertActionFor(Alert alert)
     {
-        if (alert.RuleId is "contract.first" or "contract.find")
-            return ("Open web Inbox", "inbox", true);
-
         if (alert.Kind == "kill" && Uri.TryCreate(alert.Url, UriKind.Absolute, out var kill)
             && kill.Scheme == Uri.UriSchemeHttps && kill.Host == "zkillboard.com")
-            return ("Open kill", kill.AbsoluteUri, false);
+            return ("Open kill", kill.AbsoluteUri);
         return null;
-    }
-
-    private void OpenAlert(Alert alert)
-    {
-        if (AlertActionFor(alert) is not { } action) return;
-        if (!action.Dashboard)
-        {
-            Open(action.Target);
-            return;
-        }
-        if (!_computer.Config.WebUi || _web.CurrentListener is not { } listener)
-        {
-            ShowSetting("Devices");
-            return;
-        }
-        LaunchDashboard(DashboardAddress(listener.Port, action.Target));
     }
 
     private void LaunchDashboard(Uri address)
