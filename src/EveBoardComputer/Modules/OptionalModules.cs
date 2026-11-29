@@ -103,10 +103,10 @@ public static class ModuleLoader
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
     }
 
-    /// <summary>Module types in an assembly (public, concrete, with a parameterless constructor).</summary>
+    /// <summary>Module types in an assembly (public, concrete, closed, with a parameterless constructor).</summary>
     internal static IEnumerable<IOptionalModule> FindIn(Assembly assembly)
         => assembly.GetExportedTypes()
-            .Where(t => typeof(IOptionalModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false } && t.GetConstructor(Type.EmptyTypes) is not null)
+            .Where(t => typeof(IOptionalModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false } && t.GetConstructor(Type.EmptyTypes) is not null)
             .Select(t => (IOptionalModule)Activator.CreateInstance(t)!)
             .ToList();
 

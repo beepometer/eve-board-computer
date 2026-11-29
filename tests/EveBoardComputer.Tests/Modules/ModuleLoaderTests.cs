@@ -103,10 +103,13 @@ public sealed class ModuleLoaderTests : IDisposable
     }
 
     [Fact]
-    public async Task LoadedModule_RunsAgainstTheHost()
+    public async Task ApprovedAssembly_SkipsOpenGenericAndRunsConcreteModule()
     {
         Install();
-        var loaded = Assert.Single(Load(ApproveAll()).Loaded);
+        var result = Load(ApproveAll());
+        Assert.Empty(result.Failed);
+        var loaded = Assert.Single(result.Loaded);
+        Assert.Contains(loaded.Module.GetType().Assembly.GetExportedTypes(), t => t.ContainsGenericParameters);
         var host = new RecordingHost(loaded.Context.Folder);
         await loaded.Module.RunAsync(host, default);
         await loaded.Module.RunAsync(host, default);

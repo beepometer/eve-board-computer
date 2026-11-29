@@ -19,3 +19,11 @@ public sealed class ProbeModule : IOptionalModule
         return Task.CompletedTask;
     }
 }
+
+public sealed class GenericProbeModule<T> : IOptionalModule
+{
+    public string Name => "Generic";
+    public string Description => "Open generic test module";
+    public bool GreyArea => false;
+    public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
+}
