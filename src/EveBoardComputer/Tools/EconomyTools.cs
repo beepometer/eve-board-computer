@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -245,37 +246,6 @@ public static class EconomyTools
                 planets = rows.OrderBy(r => r.Next ?? DateTime.MaxValue).Select(r => r.Row).ToList()
             };
         });
-
-    public sealed class PlanetRow
-    {
-        [JsonPropertyName("planet_id")] public long PlanetId { get; set; }
-        [JsonPropertyName("planet_type")] public string PlanetType { get; set; } = "";
-        [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
-        [JsonPropertyName("upgrade_level")] public int UpgradeLevel { get; set; }
-        [JsonPropertyName("last_update")] public DateTime LastUpdate { get; set; }
-    }
-
-    public sealed class PlanetDetail
-    {
-        [JsonPropertyName("pins")] public List<PlanetPin> Pins { get; set; } = [];
-    }
-
-    public sealed class PlanetPin
-    {
-        [JsonPropertyName("pin_id")] public long PinId { get; set; }
-        [JsonPropertyName("type_id")] public long TypeId { get; set; }
-        [JsonPropertyName("expiry_time")] public DateTime? ExpiryTime { get; set; }
-        [JsonPropertyName("schematic_id")] public long? SchematicId { get; set; }
-        [JsonPropertyName("extractor_details")] public ExtractorDetails? ExtractorDetails { get; set; }
-        [JsonPropertyName("factory_details")] public JsonElement? FactoryDetails { get; set; }
-    }
-
-    public sealed class ExtractorDetails
-    {
-        [JsonPropertyName("product_type_id")] public long? ProductTypeId { get; set; }
-        [JsonPropertyName("qty_per_cycle")] public long? QtyPerCycle { get; set; }
-        [JsonPropertyName("cycle_time")] public long? CycleTime { get; set; }
-    }
 
     private sealed class OwnedBlueprint
     {

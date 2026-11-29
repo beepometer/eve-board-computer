@@ -7,7 +7,7 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
-using EveBoardComputer.Tools;
+using EveBoardComputer.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -131,7 +131,7 @@ public sealed partial class BoardComputer
                     $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
 
         // Important notifications (every other round: ESI caches them 10 minutes and rate-limits this route tightly)
-        var notes = round % 2 == 0 ? await _me.GetAsync<List<AdvisorTools.NotificationRow>>(who, "notifications", stop) ?? [] : [];
+        var notes = round % 2 == 0 ? await _me.GetAsync<List<NotificationRow>>(who, "notifications", stop) ?? [] : [];
         foreach (var n in notes.OrderBy(n => n.Timestamp))
             if (_seenNotifications.Add(n.NotificationId) && !first && n.Timestamp > DateTime.UtcNow.AddHours(-2))
             {
@@ -164,9 +164,9 @@ public sealed partial class BoardComputer
         // Planetary extractors expiring within 2 hours (every 6th round ≈ 30 minutes)
         if (round % 6 == 0)
         {
-            foreach (var p in await _me.GetAsync<List<EconomyTools.PlanetRow>>(who, "planets", stop) ?? [])
+            foreach (var p in await _me.GetAsync<List<PlanetRow>>(who, "planets", stop) ?? [])
             {
-                var detail = await _me.GetAsync<EconomyTools.PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
+                var detail = await _me.GetAsync<PlanetDetail>(who, $"planets/{p.PlanetId}", stop);
                 foreach (var pin in detail?.Pins ?? [])
                     if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
                         Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
