@@ -44,7 +44,8 @@ public class EngineChannelTests
         var engine = new FakeEngine();
         var stop = new CancellationTokenSource();
         var server = EngineChannel.ServeAsync(pipe, engine, m => m == "hello" ? new JsonObject { ["host"] = "tray" } : null, null, stop.Token);
-        await Task.Yield();
+        // Wait until the server answers: on a busy machine the client could otherwise try before the pipe exists
+        await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), default);
         return (engine, new RemoteBoardComputer(pipe, startEngine: null), stop, server);
     }
 
