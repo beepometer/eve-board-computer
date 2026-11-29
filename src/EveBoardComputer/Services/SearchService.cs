@@ -32,7 +32,9 @@ public sealed class SearchService(EsiClient client, ILogger<SearchService>? logg
     /// Constellations, Regions, Types, Factions.
     /// </summary>
     private Task<List<UniverseName>?> ResolveIdsToNamesAsync(long[] ids, CancellationToken ct)
-        => client.PostAsync<List<UniverseName>>("/universe/names/", ids, ct);
+        => ids.Length == 0
+            ? Task.FromResult<List<UniverseName>?>([])
+            : client.PostAsync<List<UniverseName>>("/universe/names/", ids, ct);
 
     /// <summary>
     /// Best-effort lookup for callers that only need names. Reports misses in the app log.

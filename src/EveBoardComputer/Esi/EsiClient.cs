@@ -178,6 +178,8 @@ public sealed partial class EsiClient : IDisposable
             if (content is not null)
             {
                 request.Content = JsonContent.Create(content);
+                // ESI can read a chunked JSON body as empty when it arrives in separate writes.
+                await request.Content.LoadIntoBufferAsync(ct);
             }
 
             using var response = await SendAsync(request, url, ct);

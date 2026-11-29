@@ -72,6 +72,38 @@ public sealed class MeOverviewTests : IDisposable
         Assert.All(_esi.Requests.Where(r => r.Method == HttpMethod.Post), r => Assert.Null(r.Headers.Authorization));
     }
 
+    [Theory]
+    [InlineData(CorporationId, "Academy Eternal War", "[98678692]")]
+    [InlineData(1000035L, "Caldari Navy", null)]
+    public async Task Overview_PostsOnlyUnresolvedIdsWithContentLength(long corporationId, string corporationName, string? expectedBody)
+    {
+        _esi.QueueJsonResponse(new { corporation_id = corporationId })
+            .QueueJsonResponse(new { solar_system_id = SystemId, station_id = StationId })
+            .QueueJsonResponse(new { ship_type_id = 587, ship_name = "Test Rifter" })
+            .QueueJsonResponse(new { online = true })
+            .QueueJsonResponse(1000)
+            .QueueJsonResponse(new { total_sp = 100_000 })
+            .QueueJsonResponse(new[] { new { skill_id = 3393, queue_position = 0, finished_level = 5 } })
+            .QueueJsonResponse(new { home_location = new { location_id = StationId, location_type = "station" } })
+            .QueueJsonResponse(new[] { 13283 });
+        if (expectedBody is not null)
+            _esi.QueueJsonResponse(new[] { new { id = corporationId, name = corporationName, category = "corporation" } });
+
+        using var json = JsonDocument.Parse(await MeTools.Overview(_me, _characters, _sde.Service));
+        Assert.Equal(corporationName, json.RootElement.GetProperty("corporation").GetString());
+        Assert.False(json.RootElement.TryGetProperty("unavailable", out _));
+        var posts = _esi.Requests.Where(r => r.Method == HttpMethod.Post);
+        if (expectedBody is null)
+        {
+            Assert.Empty(posts);
+            return;
+        }
+
+        Assert.Equal("/universe/names/", Assert.Single(posts).RequestUri!.AbsolutePath);
+        Assert.Equal(expectedBody, _esi.RequestBodies[^1]);
+        Assert.Equal((long)expectedBody.Length, _esi.RequestContentLengths[^1]);
+    }
+
     [Fact]
     public async Task LookupNamesAsync_UsesCharacterAuthorizationForStructureOnly()
     {
