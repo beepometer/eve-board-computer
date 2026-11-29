@@ -15,7 +15,9 @@ public sealed partial class PilotSession
 {
     public enum Where { Unknown, Docked, InSpace }
 
-    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null);
+    public sealed record Travel(string? From, string To, DateTime At);
+
+    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null);
 
     /// <summary>One finished (or running) session.</summary>
     public sealed record Report(
@@ -100,7 +102,7 @@ public sealed partial class PilotSession
             Station = null;
             System = u.Groups[2].Value.Trim();
             Begin(time);
-            events.Add(new Event("undocked", $"Undocked from {u.Groups[1].Value.Trim()} into {System}."));
+            events.Add(new Event("undocked", $"Undocked from {u.Groups[1].Value.Trim()} into {System}.", Move: new Travel(null, System, time)));
         }
         else if (Jump().Match(text) is { Success: true } j)
         {
@@ -108,7 +110,8 @@ public sealed partial class PilotSession
             System = j.Groups[2].Value.Trim();
             if (_start is null) Begin(time);
             _jumps++;
-            events.Add(new Event("jumped", $"Jumped from {j.Groups[1].Value.Trim()} to {System}."));
+            var from = j.Groups[1].Value.Trim();
+            events.Add(new Event("jumped", $"Jumped from {from} to {System}.", Move: new Travel(from, System, time)));
         }
         else if (Dock().Match(text) is { Success: true } d)
         {

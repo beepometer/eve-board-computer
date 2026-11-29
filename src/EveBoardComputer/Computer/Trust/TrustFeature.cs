@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using EveBoardComputer.Models;
 using Microsoft.Extensions.Logging;
 
@@ -20,16 +21,18 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly TimeProvider _time;
     private readonly HashSet<long> _seenKills = [];
     private readonly string _folder;
+    private readonly ChannelReader<PilotTracker.Movement> _moves;
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
-    public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, IPilotContext pilot, SettingsStore settings,
+    public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, PilotTracker pilot, SettingsStore settings,
         ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null)
     {
         _bus = bus;
         _gamelog = gamelog;
         _pilot = pilot;
+        (_system, _moves) = pilot.ObserveMoves();
         _settings = settings;
         _killmails = killmails;
         _logger = logger;
@@ -144,19 +147,18 @@ public sealed partial class TrustFeature : IBoardFeature
 
     private void WatchPilot(DateTime now)
     {
-        var fix = _pilot.Now;
         var session = _gamelog.Session;
-        // The log line's own time when it is fresh (the jump or dock happened then), else now
-        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
-        if (fix.SystemId != 0 && fix.SystemId != _system)
+        while (_moves.TryRead(out var move))
         {
-            if (_system != 0)
+            if (move.From != 0)
             {
-                _jumpedAt = at;
-                Feed(new Evidence.Arrived(at, _system, fix.SystemId));
+                _jumpedAt = move.At ?? now;
+                Feed(new Evidence.Arrived(_jumpedAt.Value, move.From, move.To));
             }
-            _system = fix.SystemId;
+            _system = move.To;
         }
+        // Prefer the docking log's timestamp when the last line is fresh.
+        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
         if (session is { } snap && snap.State != _where)
         {
             if (snap.State == PilotSession.Where.Docked && _where != PilotSession.Where.Unknown) _dockedAt = at;
