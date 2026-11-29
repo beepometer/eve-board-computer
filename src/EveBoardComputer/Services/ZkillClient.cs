@@ -72,9 +72,15 @@ public sealed class ZkillClient
     }
 
     /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
-    public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
+    public Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
+        => ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct);
+
+    /// <summary>Kills (newest first): "corporationID/123", "allianceID/456". Entries carry the id and hash, not the attackers.</summary>
+    public Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
+        => ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct);
+
+    private async Task<List<ZkillKill>> ListAsync(string url, CancellationToken ct)
     {
-        var url = $"https://zkillboard.com/api/losses/{filter.Trim('/')}/";
         await _gate.WaitAsync(ct);
         try
         {
