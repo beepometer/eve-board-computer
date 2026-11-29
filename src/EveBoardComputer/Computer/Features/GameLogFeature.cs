@@ -201,7 +201,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 }
                 break;
             case "arrived" when followed:
-                _alerts.Raise(1, "system", e.Text, "Destination reached.");
+                _alerts.Raise(1, "system", e.Text, "Destination reached.", facts: new AlertFacts("nav.arrived", Subject: SessionOf(characterId).System));
                 break;
             case "session" when e.Session is { } report:
                 var usual = _history.UsualIskPerHour(characterId);
@@ -210,7 +210,13 @@ public sealed partial class GameLogFeature : IBoardFeature
                 {
                     var coach = e.Review is { } rv ? FightCoach.Spoken(rv) : null;
                     _alerts.Raise(1, "session", SessionText(report) + (e.Review is { Advice.Count: > 0 } r2 ? " " + string.Join(" ", r2.Advice) : ""),
-                        PilotSession.Speak(report, usual) + (coach is null ? "" : " " + coach));
+                        PilotSession.Speak(report, usual) + (coach is null ? "" : " " + coach),
+                        facts: new AlertFacts("session.report", Subject: report.StartSystem, Payload: new
+                        {
+                            start = report.Start, end = report.End, bounty_isk = Math.Round(report.BountyIsk), isk_per_hour = report.IskPerHour is { } iph ? Math.Round(iph) : (double?)null,
+                            usual_isk_per_hour = usual is { } u ? Math.Round(u) : (double?)null, damage_taken = report.DamageTaken, damage_dealt = report.DamageDealt,
+                            jumps = report.Jumps, ore_units = report.OreUnits
+                        }));
                 }
                 break;
         }

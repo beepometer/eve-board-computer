@@ -57,7 +57,7 @@ public sealed class BriefingFeature : IBoardFeature
         {
             var lines = await BriefingLinesAsync(characterId, stop);
             if (lines.Count > 0)
-                _alerts.Raise(1, "briefing", "Undock briefing: " + string.Join(" ", lines), string.Join(" ", lines));
+                _alerts.Raise(1, "briefing", "Undock briefing: " + string.Join(" ", lines), string.Join(" ", lines), facts: new AlertFacts("briefing.undock", Payload: new { character_id = characterId }));
         }
         catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or InvalidOperationException)
         {

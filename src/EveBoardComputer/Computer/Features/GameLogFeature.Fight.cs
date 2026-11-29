@@ -41,7 +41,8 @@ public sealed partial class GameLogFeature
                     _duels[(pilot, ship)] = d;
                 }
                 if (_fight.Active(DateTime.UtcNow))
-                    _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5));
+                    _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
+                        facts: new AlertFacts("fight.duel", Subject: pilot, Payload: new { ship }));
             }
             catch (Exception ex)
             {
@@ -81,7 +82,8 @@ public sealed partial class GameLogFeature
     private void RaiseFightCalls(List<FightState.Call> calls)
     {
         foreach (var c in calls)
-            _alerts.Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30));
+            _alerts.Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
+                facts: new AlertFacts("fight.call", Subject: c.Speech, Payload: new { why = c.Why }));
     }
 
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>

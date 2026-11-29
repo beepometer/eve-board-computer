@@ -103,7 +103,7 @@ public sealed class WatchersFeature : IBoardFeature
             if (breaking.Count > 0)
             {
                 _logger.LogWarning("ESI published breaking changes after our pinned date {Pinned}: {Routes}", pinned, string.Join("; ", breaking.Take(20)));
-                _alerts.Raise(0, "system", $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
+                _alerts.Raise(0, "system", facts: new AlertFacts("esi.changelog", Payload: new { pinned, breaking = breaking.Take(20).ToList() }), text: $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
             }
             if (newest != seen)
             {
@@ -139,13 +139,13 @@ public sealed class WatchersFeature : IBoardFeature
         {
             if (queue.Count == 0)
             {
-                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.");
+                _alerts.Raise(1, "skills", "Skill queue is empty: no skills are training.", "Your skill queue is empty.", facts: new AlertFacts("skills.empty", Subject: who.Name));
                 _queueWarned = DateTime.UtcNow;
             }
             else if (end is { } e && e < DateTime.UtcNow.AddHours(24) && e > DateTime.UtcNow)
             {
                 _alerts.Raise(1, "skills", $"Skill queue ends {e:yyyy-MM-dd HH:mm} UTC (in {(e - DateTime.UtcNow).TotalHours:0} h).",
-                    $"Skill queue runs out in {(e - DateTime.UtcNow).TotalHours:0} hours.");
+                    $"Skill queue runs out in {(e - DateTime.UtcNow).TotalHours:0} hours.", facts: new AlertFacts("skills.ending", Subject: who.Name, Payload: new { ends = e }));
                 _queueWarned = DateTime.UtcNow;
             }
         }
@@ -155,7 +155,8 @@ public sealed class WatchersFeature : IBoardFeature
         foreach (var j in jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow))
             if (_seenJobs.Add(j.JobId) && !first)
                 _alerts.Raise(1, "industry", $"Industry job ready: {Name(j.ProductTypeId ?? j.BlueprintTypeId)} ({j.Runs} runs).",
-                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.");
+                    $"Industry job complete. {Name(j.ProductTypeId ?? j.BlueprintTypeId)}.",
+                    facts: new AlertFacts("industry.ready", Subject: Name(j.ProductTypeId ?? j.BlueprintTypeId), Payload: new { job_id = j.JobId, runs = j.Runs }));
 
         // Important notifications (every 10 minutes: ESI caches them that long and rate-limits this route tightly)
         List<NotificationRow> notes = [];
@@ -169,7 +170,8 @@ public sealed class WatchersFeature : IBoardFeature
             {
                 var important = n.Type.Contains("War") || n.Type.Contains("Attack") || n.Type.Contains("Kill") || n.Type.Contains("Structure");
                 if (important)
-                    _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.");
+                    _alerts.Raise(2, "notification", $"{n.Type} at {n.Timestamp:HH:mm} UTC.", $"Alert. {Humanize(n.Type)}.",
+                        facts: new AlertFacts("notification.important", Subject: n.Type, Payload: new { notification_id = n.NotificationId, at = n.Timestamp }));
             }
 
         // Market orders undercut (every 15 minutes)
@@ -187,7 +189,8 @@ public sealed class WatchersFeature : IBoardFeature
                     var beaten = rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price);
                     if (beaten && _undercutOrders.Add(o.OrderId))
                         _alerts.Raise(1, "market", $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)} (your price {o.Price:N2}).",
-                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.");
+                            $"{(isBuy ? "Outbid" : "Undercut")} on {Name(o.TypeId)}.",
+                            facts: new AlertFacts(isBuy ? "market.outbid" : "market.undercut", Subject: Name(o.TypeId), Payload: new { order_id = o.OrderId, type_id = o.TypeId, price = o.Price }));
                     else if (!beaten)
                         _undercutOrders.Remove(o.OrderId);
                 }
@@ -204,7 +207,8 @@ public sealed class WatchersFeature : IBoardFeature
                 foreach (var pin in detail?.Pins ?? [])
                     if (pin.ExpiryTime is { } exp && exp > DateTime.UtcNow && exp < DateTime.UtcNow.AddHours(2))
                         _alerts.Raise(1, "planets", $"Extractor on planet {p.PlanetId} stops at {exp:HH:mm} UTC.", "Planetary extractor expiring soon.",
-                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3));
+                            key: $"pi:{pin.PinId}", cooldown: TimeSpan.FromHours(3),
+                            facts: new AlertFacts("planets.extractor", Subject: p.PlanetId.ToString(), Payload: new { planet_id = p.PlanetId, pin_id = pin.PinId, expires = exp }));
             }
         }
     }

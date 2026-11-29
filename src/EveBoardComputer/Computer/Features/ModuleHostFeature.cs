@@ -50,9 +50,10 @@ public sealed class ModuleHostFeature : IBoardFeature
         var result = ModuleLoader.LoadAll(_logger, _settings.Current.ApprovedModules);
         _modules = result.Loaded;
         foreach (var f in result.NotApproved)
-            _alerts.Raise(1, "status", $"Optional module {f.Name} is not approved (new or changed file): approve it in the board computer window, Data page.");
+            _alerts.Raise(1, "status", $"Optional module {f.Name} is not approved (new or changed file): approve it in the board computer window, Data page.",
+                facts: new AlertFacts("module.not_approved", Subject: f.Name));
         foreach (var f in result.Failed)
-            _alerts.Raise(1, "status", $"Optional module {f.Module.Name} was not loaded: {f.Reason}.");
+            _alerts.Raise(1, "status", $"Optional module {f.Module.Name} was not loaded: {f.Reason}.", facts: new AlertFacts("module.failed", Subject: f.Module.Name));
         var running = new List<(ModuleLoadContext Context, Task Run)>();
         foreach (var loaded in _modules)
         {
@@ -67,7 +68,7 @@ public sealed class ModuleHostFeature : IBoardFeature
                 {
                     // A module's failure must never take the board computer down
                     _logger.LogWarning(ex, "Optional module {Name} stopped", m.Name);
-                    _alerts.Raise(1, "status", $"Optional module {m.Name} stopped: {ex.Message}");
+                    _alerts.Raise(1, "status", $"Optional module {m.Name} stopped: {ex.Message}", facts: new AlertFacts("module.stopped", Subject: m.Name));
                 }
             }, CancellationToken.None)));
         }
@@ -75,7 +76,8 @@ public sealed class ModuleHostFeature : IBoardFeature
         foreach (var group in running.GroupBy(r => r.Context))
             _ = Task.WhenAll(group.Select(g => g.Run)).ContinueWith(_ => group.Key.Unload(), TaskScheduler.Default);
         if (_modules.Count > 0)
-            _alerts.Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.");
+            _alerts.Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.",
+                facts: new AlertFacts("module.loaded", Payload: new { modules = _modules.Select(x => x.Module.Name).ToList() }));
     }
 
     /// <summary>The pilot as a module sees it.</summary>
@@ -113,7 +115,8 @@ public sealed class ModuleHostFeature : IBoardFeature
                 _ => LogLevel.Information
             }, error, "Module {Module}: {Message}", name, message);
 
-        public void Announce(int priority, string text, string? speech = null) => owner._alerts.Raise(Math.Clamp(priority, 0, 2), "module", $"{name}: {text}", speech);
+        public void Announce(int priority, string text, string? speech = null)
+            => owner._alerts.Raise(Math.Clamp(priority, 0, 2), "module", $"{name}: {text}", speech, facts: new AlertFacts("module.announce", Subject: name));
 
         public void Report(ModuleReading reading)
         {

@@ -41,7 +41,9 @@ public static class ComputerTools
             return action.Trim().ToLowerInvariant() switch
             {
                 "status" => await computer.StatusAsync(ct),
-                "alerts" => await computer.RecentAsync(Math.Clamp(count, 1, 300), ct),
+                // Compact: the journal's facts without the payload and the spoken form
+                "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
+                    .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
                 "say" => await Say(computer, text, ct),
                 "voices" => await computer.VoicesAsync(ct),
                 "test" => await Test(computer, ct),

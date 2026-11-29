@@ -82,7 +82,8 @@ public sealed class ContractWatchFeature : IBoardFeature
                 _primed = true;
                 if (fresh.Count > 0)
                     _alerts.Raise(1, "market", $"Contract watch: {fresh.Count} good contract(s) up for {config.ContractWatch}. Ask Claude for eve_contract_deals to see them.",
-                        $"{fresh.Count} good contracts are up for your watch list.");
+                        $"{fresh.Count} good contracts are up for your watch list.",
+                        facts: new AlertFacts("contract.first", Subject: config.ContractWatch, Payload: new { count = fresh.Count }));
                 return;
             }
             foreach (var d in fresh.Take(3))
@@ -93,7 +94,9 @@ public sealed class ContractWatchFeature : IBoardFeature
                 _alerts.Raise(1, "market",
                     $"Contract: {what}{(d.Appraisal.Included.Count > 1 ? $" + {d.Appraisal.Included.Count - 1} more" : "")} for {ContractAppraiser.Isk(d.Appraisal.Price)} in {d.Location} ({d.Appraisal.DiscountPct:0}% under parts{jumps}). Contract {d.ContractId}.",
                     $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
-                    key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30));
+                    key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30),
+                    facts: new AlertFacts("contract.find", null, d.SystemId, what,
+                        new { contract_id = d.ContractId, price = d.Appraisal.Price, discount_pct = Math.Round(d.Appraisal.DiscountPct, 1), jumps = d.Jumps }));
             }
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)

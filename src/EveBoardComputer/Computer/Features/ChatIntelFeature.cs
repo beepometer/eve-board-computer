@@ -96,7 +96,8 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
         var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
         var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
-        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45));
+        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{clear}", cooldown: TimeSpan.FromSeconds(45),
+            facts: new AlertFacts(clear ? "intel.clear" : "intel.report", null, nearest, name, new { channel, speaker, jumps }));
     }
 
     /// <summary>System names mentioned in a message (1–3 word names, any case).</summary>

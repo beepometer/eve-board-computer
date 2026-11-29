@@ -129,7 +129,8 @@ public sealed class PositionFeature : IBoardFeature
                         var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
                         var cameOnline = online && !wasOnline;
                         if (cameOnline)
-                            _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.");
+                            _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.",
+                                facts: new AlertFacts("pilot.online", Subject: who.Name));
                         _pilot.SetOnline(online);
                         lastOnlineCheck = DateTime.UtcNow;
                         checkedOnline = true;
@@ -228,6 +229,7 @@ public sealed class PositionFeature : IBoardFeature
             speech += $" That's {unusual}.";
             priority = Math.Max(priority, unusual.Contains("times") ? 2 : 1);
         }
-        _alerts.Raise(priority, "system", text, speech);
+        _alerts.Raise(priority, "system", text, speech, facts: new AlertFacts("system.report", SystemId: systemId, Subject: sys.Name,
+            Payload: new { security = sec, player_kills = pvp, gate_kills = gateKills, esi_ship_kills = esi?.ShipKills, esi_pod_kills = esi?.PodKills }));
     }
 }

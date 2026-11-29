@@ -183,7 +183,9 @@ public sealed class KillfeedFeature : IBoardFeature
             _alerts.Raise(jumps == 0 ? 2 : 1, "intel",
                 $"Probable gate camp {where} ({camp.Probability:P0}): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
                 $"Probable camp {where}. {camp.Kills} kills, {(camp.Smartbombs ? "smartbombs" : $"{camp.Pilots} pilots")}.",
-                key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20));
+                key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20),
+                facts: new AlertFacts("threat.camp", camp.Probability, esi.SolarSystemId, GateName(g),
+                    new { gate_id = g, jumps, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots, smartbombs = camp.Smartbombs }));
         }
 
         // Gangs on this kill heading the pilot's way
@@ -196,7 +198,9 @@ public sealed class KillfeedFeature : IBoardFeature
             _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
                 $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
                 $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
-                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10));
+                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10),
+                facts: new AlertFacts("threat.gang", null, esi.SolarSystemId, gang.Key,
+                    new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId }));
         }
     }
 
@@ -231,6 +235,8 @@ public sealed class KillfeedFeature : IBoardFeature
             : $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
         // One spoken alert per system per 3 minutes; the rest are logged
         _alerts.Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
-            url: $"https://zkillboard.com/kill/{kill.KillmailId}/");
+            url: $"https://zkillboard.com/kill/{kill.KillmailId}/",
+            facts: new AlertFacts(mine ? "killfeed.loss" : "killfeed.kill", null, esi.SolarSystemId, victim,
+                new { killmail_id = kill.KillmailId, jumps, value_isk = Math.Round(value), attackers, main_ship = mainShip, on_gate = onGate }));
     }
 }
