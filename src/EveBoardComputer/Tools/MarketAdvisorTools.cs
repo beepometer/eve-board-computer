@@ -34,10 +34,12 @@ public static partial class MarketAdvisorTools
         string? ship = null;
 
         var raw = text.Replace("\r", "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
-        // A single line with commas is a comma list, unless the commas are thousands separators or an inventory paste
-        if (raw.Count == 1 && !raw[0].StartsWith('[') && raw[0].Contains(',') && !raw[0].Contains('\t')
-            && !QtyPrefix().IsMatch(raw[0]) && !QtySuffix().IsMatch(raw[0]))
-            raw = raw[0].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+        var isEft = raw.Count > 0 && EftHeader().IsMatch(raw[0]);
+        if (!isEft && raw.Any(l => l.Contains(',') && !l.Contains('\t')))
+        {
+            var maxNameParts = 1 + sde.TypeByName.Keys.Select(n => n.Count(ch => ch == ',')).DefaultIfEmpty().Max();
+            raw = raw.SelectMany(l => l.Contains('\t') ? new[] { l } : SplitItems(l, sde, maxNameParts)).ToList();
+        }
 
         void Add(string name, long qty, bool charge)
         {
@@ -63,16 +65,10 @@ public static partial class MarketAdvisorTools
                 Add(tab[0].Trim(), tq, false);
                 continue;
             }
-            var xSuffix = QtySuffix().Match(l);
-            if (xSuffix.Success)
+            var (name, quantity) = ItemQuantity(l, sde);
+            if (name != l || !isEft || sde.TypeByName.ContainsKey(name))
             {
-                Add(xSuffix.Groups[1].Value.Trim(), long.Parse(xSuffix.Groups[2].Value.Replace(",", "")), false);
-                continue;
-            }
-            var xPrefix = QtyPrefix().Match(l);
-            if (xPrefix.Success)
-            {
-                Add(xPrefix.Groups[2].Value.Trim(), long.Parse(xPrefix.Groups[1].Value.Replace(",", "")), false);
+                Add(name.Replace("/offline", "").Trim(), quantity, false);
                 continue;
             }
             // "Module, Charge" (EFT loaded charge)
@@ -87,6 +83,40 @@ public static partial class MarketAdvisorTools
         }
         return (lines, unknown, ship);
     }
+
+    private static IEnumerable<string> SplitItems(string line, SdeLite sde, int maxNameParts)
+    {
+        var parts = ItemSeparator().Split(line);
+        for (var start = 0; start < parts.Length;)
+        {
+            var end = Math.Min(start + maxNameParts, parts.Length);
+            // Prefer the longest exact name, with or without a quantity.
+            for (; end > start + 1; end--)
+            {
+                var candidate = string.Join(",", parts, start, end - start).Trim();
+                if (sde.TypeByName.ContainsKey(ItemQuantity(candidate, sde).Name))
+                    break;
+            }
+            var entry = string.Join(",", parts, start, end - start).Trim();
+            if (entry.Length > 0) yield return entry;
+            start = end;
+        }
+    }
+
+    private static (string Name, long Quantity) ItemQuantity(string entry, SdeLite sde)
+    {
+        if (sde.TypeByName.ContainsKey(entry)) return (entry, 1);
+        var suffix = QtySuffix().Match(entry);
+        if (suffix.Success && long.TryParse(suffix.Groups[2].Value.Replace(",", ""), out var amount))
+            return (suffix.Groups[1].Value.Trim(), amount);
+        var prefix = QtyPrefix().Match(entry);
+        if (prefix.Success && long.TryParse(prefix.Groups[1].Value.Replace(",", ""), out amount))
+            return (prefix.Groups[2].Value.Trim(), amount);
+        return (entry, 1);
+    }
+
+    [GeneratedRegex(@",(?!(?<=\d,)\d{3}(?!\d))")]
+    private static partial Regex ItemSeparator();
 
     [GeneratedRegex(@"^\[([^,\]]+),?[^\]]*\]$")]
     private static partial Regex EftHeader();
