@@ -368,7 +368,7 @@ public sealed class WebUiServer : BackgroundService
                     {
                         // Fight state every second while fighting; status every 10 seconds
                         if (_computer.Fight.Active(DateTime.UtcNow))
-                            queue.Writer.TryWrite("event: fight\ndata: " + JsonSerializer.Serialize(_computer.FightSnapshot(), Json) + "\n\n");
+                            queue.Writer.TryWrite("event: fight\ndata: " + _computer.SharedFightJson() + "\n\n"); // one snapshot a second for all streams
                         if (n++ % 10 == 0)
                             queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(new { _computer.Summary.Character, _computer.Summary.Online, _computer.Summary.System, muted = !_computer.Config.Voice }, Json) + "\n\n");
                     }
