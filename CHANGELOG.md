@@ -12,6 +12,8 @@
 - The push URL, the Hue bridge and key, and optional-module approvals moved out of `computer.json` into `computer-private.json` next to it. Existing settings are moved on the first start (and again if a hand edit puts one back into `computer.json`); nothing to do by hand.
 - After "Update static data" every cache built from it reloads (NPC catalog, epic arcs, wormhole and signature tables, fitting data), in the tray and in Claude's process, without a restart. The danger baseline reloads when refreshed. Contract structure names are looked up again after a few hours.
 - Piper voices download from a pinned revision: the current Jenny and Amy voices crashed the bundled Piper build. An installed voice from the newer revision is downloaded again automatically.
+- Faster start: the static-data cache is split into a core part (types, groups, categories, skills, map, gates, stations, regions, corporations, wormholes), read at start, and a tools part (missions, agents, reprocessing, manufacturing, masteries, certificates, implants), read the first time a tool needs it. The core loads in about half the time and holds about 16 MB instead of 28 MB. The cache files are now `sde-core.json.gz` and `sde-tools.json.gz`, built once on the first start after the update (the old `sde-lite.json.gz` is left for older versions and can be deleted).
+- The fight assistant's NPC catalog loads in the background on the first combat line instead of at every start.
 
 ## 1.0.0 — first release
 

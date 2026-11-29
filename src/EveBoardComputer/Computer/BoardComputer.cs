@@ -313,20 +313,9 @@ public sealed partial class BoardComputer : BackgroundService
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
 
-        // NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update)
+        // NPC stats for the fight assistant: loaded in the background on the first combat line (HandleCombat),
+        // not here, so start-up does not pay for it (built once per static-data version; reloaded after an update)
         lock (_fight) _fight.Npcs = _npcs.Find;
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                if (_npcs.Catalog is { } catalog)
-                    _logger.LogInformation("NPC catalog: {Count} NPCs", catalog.ByName.Count);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or NullReferenceException)
-            {
-                _logger.LogWarning(ex, "NPC catalog not available");
-            }
-        }, stop);
 
         // Optional modules from the data folder (none in releases; the pilot builds and enables them)
         if (_config.OptionalModules)
