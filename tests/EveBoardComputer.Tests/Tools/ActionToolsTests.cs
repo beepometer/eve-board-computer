@@ -88,6 +88,31 @@ public sealed class ActionToolsTests : IDisposable
         corporations = new[] { new { id = 383768304, name = "Jita" } }
     };
 
+    [Theory]
+    [InlineData("motd", null)]
+    [InlineData("invite", " , ")]
+    [InlineData("kick", null)]
+    public async Task Fleet_MissingWriteInputMakesNoRequests(string action, string? value)
+    {
+        var response = await ActionTools.Fleet(_me, _sso, _search, _sde, action, value);
+
+        Assert.StartsWith("Invalid parameter", response);
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task Fleet_ExplicitClearWritesAndReportsEmptyMotd()
+    {
+        _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+
+        var result = await ActionTools.Fleet(_me, _sso, _search, _sde, "clear_motd");
+
+        Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
+        Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
+        Assert.Equal("{\"motd\":\"\"}", result);
+    }
+
     [Fact]
     public async Task SetDestination_PrefersTheSystemOverASameNamedCorporation()
     {

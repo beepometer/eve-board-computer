@@ -327,20 +327,28 @@ public static class ActionTools
 
     // ---- fleet ----
 
-    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.Blocked), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, or 'motd' to set the message of the day (boss/FC only).")]
+    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.Blocked), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
     public static Task<string> Fleet(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
-        [Description("'info', 'invite', 'kick' or 'motd'")] string action = "info",
+        [Description("'info', 'invite', 'kick', 'motd' or 'clear_motd'")] string action = "info",
         [Description("invite/kick: comma-separated pilot names; motd: the text")] string? value = null,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            var op = action.Trim().ToLowerInvariant();
+            if (op is not ("info" or "invite" or "kick" or "motd" or "clear_motd"))
+                throw new ArgumentException("Use info, invite, kick, motd or clear_motd.", nameof(action));
+            var targets = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (op is "invite" or "kick" && targets.Length == 0)
+                throw new ArgumentException("Give at least one pilot name.", nameof(value));
+            if (op == "motd" && string.IsNullOrWhiteSpace(value))
+                throw new ArgumentException("Give MOTD text or use clear_motd.", nameof(value));
+
             var who = me.ResolveCharacter(character);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            var op = action.Trim().ToLowerInvariant();
             switch (op)
             {
                 case "info":
@@ -364,10 +372,9 @@ public static class ActionTools
                 }
                 case "invite" or "kick":
                 {
-                    var list = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                    var hits = await ResolveAsync(search, null, list, ct);
+                    var hits = await ResolveAsync(search, null, targets, ct);
                     var done = new List<string>();
-                    foreach (var n in list.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
+                    foreach (var n in targets.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
                     {
                         if (op == "invite")
                             await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, "esi-fleets.write_fleet.v1", ct);
@@ -375,13 +382,12 @@ public static class ActionTools
                             await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, "esi-fleets.write_fleet.v1", ct);
                         done.Add(n);
                     }
-                    return new { action = op, done, not_found = list.Except(done).ToList() };
+                    return new { action = op, done, not_found = targets.Except(done).ToList() };
                 }
-                case "motd":
-                    await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd = value ?? "" }, "esi-fleets.write_fleet.v1", ct);
-                    return new { motd = value };
                 default:
-                    throw new ArgumentException("action must be info, invite, kick or motd.", nameof(action));
+                    var motd = op == "clear_motd" ? "" : value!;
+                    await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd }, "esi-fleets.write_fleet.v1", ct);
+                    return new { motd };
             }
         });
 
