@@ -20,6 +20,20 @@ public sealed class SpeechArbiter
     public static readonly TimeSpan NotableLife = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan BurstWindow = TimeSpan.FromMilliseconds(400);
     public static readonly TimeSpan QuietAfterUrgent = TimeSpan.FromSeconds(6);
+    /// <summary>A "say" line (Claude, the phone, tests) that could not be spoken within this is dropped.</summary>
+    public static readonly TimeSpan SayLife = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Too old to speak, judged by when it was raised (not when it reached the speech loop):
+    /// an urgent line after 30 s, a notable one after 2 minutes, a "say" line after a minute.
+    /// Info lines are never spoken, so they still go to the briefing digest.
+    /// </summary>
+    public static bool Stale(Item item, DateTime now)
+    {
+        if (item.Priority <= 0 && item.Kind != "say") return false;
+        var life = item.Kind == "say" ? SayLife : item.Priority >= 2 ? UrgentLife : NotableLife;
+        return now - item.At > life;
+    }
 
     private readonly List<Item> _queue = [];
     private readonly List<Item> _digest = [];
