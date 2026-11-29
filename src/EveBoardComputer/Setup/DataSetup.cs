@@ -109,6 +109,8 @@ public sealed class DataSetup
 
     /// <summary>Human-readable progress of the current download, if any.</summary>
     public string? Progress { get; private set; }
+    public string? DownloadProblem { get; private set; }
+    internal TimeSpan BodyInactivityTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public bool SdeInstalled => _sde.HasArchive;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
@@ -301,59 +303,81 @@ public sealed class DataSetup
     private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct,
         Func<string, CancellationToken, Task>? install = null)
     {
-        // Unique per process: the tray and Claude's instance may both be downloading
+        // The tray and Claude's instance may both be downloading.
         var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
+        DownloadProblem = null;
+        Progress = $"Downloading {label}…";
         try
         {
-        using (var response = await Client().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            using var client = Client();
+            using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            {
+                response.EnsureSuccessStatusCode();
+                await DownloadBodyAsync(response.Content, tmp, label, ct);
+            }
+            if (sha256 is not null)
+            {
+                await using var f = File.OpenRead(tmp);
+                var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
+                if (hash != sha256)
+                    throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
+            }
+            if (install is not null)
+            {
+                await install(tmp, ct);
+            }
+            else
+            {
+                for (var attempt = 1; ; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        File.Move(tmp, target, overwrite: true);
+                        break;
+                    }
+                    catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+                    {
+                        await Task.Delay(500 * attempt, ct); // target briefly open by a reader
+                    }
+                }
+            }
+            _logger.LogInformation("Downloaded {Label} to {Target}", label, target);
+        }
+        finally
         {
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength;
-            await using var src = await response.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(tmp);
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private async Task DownloadBodyAsync(HttpContent content, string path, string label, CancellationToken ct)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            idle.CancelAfter(BodyInactivityTimeout);
+            await using var src = await content.ReadAsStreamAsync(idle.Token);
+            idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            await using var dst = File.Create(path);
+            var total = content.Headers.ContentLength;
             var buffer = new byte[1 << 16];
             long done = 0;
-            int read;
-            while ((read = await src.ReadAsync(buffer, ct)) > 0)
+            while (true)
             {
+                idle.CancelAfter(BodyInactivityTimeout);
+                var read = await src.ReadAsync(buffer.AsMemory(), idle.Token);
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (read == 0) return;
                 await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                 done += read;
                 Progress = total is > 0 ? $"Downloading {label}: {done * 100 / total}%" : $"Downloading {label}: {done / 1_048_576} MB";
             }
         }
-        if (sha256 is not null)
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && idle.IsCancellationRequested)
         {
-            await using var f = File.OpenRead(tmp);
-            var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
-            if (hash != sha256)
-            {
-                throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
-            }
-        }
-        if (install is not null)
-        {
-            await install(tmp, ct);
-        }
-        else
-        {
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(tmp, target, overwrite: true);
-                    break;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
-                {
-                    await Task.Delay(500 * attempt, ct); // target briefly open by a reader
-                }
-            }
-        }
-        _logger.LogInformation("Downloaded {Label} to {Target}", label, target);
-        }
-        finally
-        {
-            try { File.Delete(tmp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            var problem = $"Download stalled for {label}. Retry from Data.";
+            DownloadProblem = problem;
+            throw new TimeoutException(problem, ex);
         }
     }
 }

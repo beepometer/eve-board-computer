@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.IO.Pipelines;
 using System.Net;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
@@ -81,10 +82,44 @@ public sealed class DataSetupTests : IDisposable
         Assert.Equal(42, (await sde.GetAsync()).Build);
     }
 
+    [Fact]
+    public async Task StalledDownloadBodyTimesOutAndReleasesSetupForRetry()
+    {
+        var pipe = new Pipe();
+        var calls = 0;
+        var sde = NewSde();
+        var setup = NewSetup(sde, (_, _) =>
+        {
+            if (++calls == 1)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) });
+            return Task.FromResult(Response(SdeZip(42)));
+        }, TimeSpan.FromMilliseconds(150));
+        var testTimeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(
+                () => setup.DownloadSdeAsync(CancellationToken.None).WaitAsync(testTimeout));
+            Assert.Contains("Download stalled for CCP static data", error.Message);
+            Assert.Equal(error.Message, setup.DownloadProblem);
+            Assert.Null(setup.Progress);
+            Assert.Empty(Directory.GetFiles(_paths.Sde));
+
+            await setup.DownloadSdeAsync(CancellationToken.None).WaitAsync(testTimeout);
+            Assert.Equal(2, calls);
+            Assert.Null(setup.DownloadProblem);
+            Assert.Equal(42, (await sde.GetAsync()).Build);
+        }
+        finally { await pipe.Writer.CompleteAsync(); }
+    }
+
     private SdeService NewSde() => new(new SdeOptions { Path = _paths.Sde }, NullLogger<SdeService>.Instance);
 
-    private DataSetup NewSetup(SdeService sde, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
-        => new(sde, new Factory(new Handler(send)), NullLogger<DataSetup>.Instance, paths: _paths);
+    private DataSetup NewSetup(SdeService sde, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
+        TimeSpan? bodyTimeout = null)
+        => new(sde, new Factory(new Handler(send)), NullLogger<DataSetup>.Instance, paths: _paths)
+        {
+            BodyInactivityTimeout = bodyTimeout ?? TimeSpan.FromSeconds(30)
+        };
 
     private static HttpResponseMessage Response(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 

@@ -310,7 +310,7 @@ public sealed class BoardComputer : BackgroundService
             _ = Task.Run(async () =>
             {
                 try { await _setup.RefreshDangerBaselineAsync(stop); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TimeoutException or TaskCanceledException)
                 {
                     _logger.LogInformation("Danger baseline not refreshed: {Message}", ex.Message);
                 }
@@ -321,7 +321,7 @@ public sealed class BoardComputer : BackgroundService
             _ = Task.Run(async () =>
             {
                 try { await _setup.RepairVoiceAsync(config.PiperVoice, stop); }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TimeoutException or TaskCanceledException or UnauthorizedAccessException)
                 {
                     _logger.LogInformation("Piper voice not repaired: {Message}", ex.Message);
                 }

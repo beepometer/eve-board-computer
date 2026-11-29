@@ -278,6 +278,8 @@ public static class TrayApp
 
             // Data
             var data = new ToolStripMenuItem("Data");
+            if (_setup.DownloadProblem is { } problem)
+                data.DropDownItems.Add(new ToolStripMenuItem(problem) { Enabled = false });
             data.DropDownItems.Add(new ToolStripMenuItem(_setup.SdeInstalled ? "EVE static data: installed" : "EVE static data: missing") { Enabled = false });
             data.DropDownItems.Add(Item("Update EVE static data", () => RunSetup("Static data", ct => _setup.UpdateAllAsync(ct))));
             data.DropDownItems.Add(Item("Open data folder", () => Open(DataPaths.Root)));

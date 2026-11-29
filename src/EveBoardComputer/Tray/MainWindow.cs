@@ -622,6 +622,7 @@ internal sealed class MainWindow : Form
     {
         var page = Page();
         page.Controls.Add(H("Data"));
+        if (_setup.DownloadProblem is { } problem) page.Controls.Add(P(problem));
         page.Controls.Add(P($"EVE static data: {(_setup.SdeInstalled ? "installed" : "missing — downloads automatically")}. " +
                             $"Wormhole statics: {(_setup.StaticsInstalled ? "installed" : "missing")}."));
         page.Controls.Add(Row(Action("Update static data", () => Download("EVE static data", ct => _setup.UpdateAllAsync(ct))),

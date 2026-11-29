@@ -83,6 +83,7 @@ internal static class ToolRunner
         ArgumentException => $"Invalid parameter: {ex.Message}",
         HttpRequestException http => $"A web service did not answer: {(http.StatusCode is { } code ? $"{(int)code} " : "")}{ex.Message}",
         TaskCanceledException => "A web service took too long to answer; try again.",
+        TimeoutException => ex.Message,
         JsonException => $"A web service sent something unreadable: {ex.Message}",
         Auth.SsoException => $"EVE login problem: {ex.Message}",
         InvalidOperationException when ex.Source == typeof(ToolRunner).Assembly.GetName().Name => $"Cannot do that right now: {ex.Message}",
