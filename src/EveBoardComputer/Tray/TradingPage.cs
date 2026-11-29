@@ -12,6 +12,11 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     private bool _allTraders, _allOrders;
+    private long? _tradingPilotId;
+    private sealed record TradingChoice(long? Id, string Name)
+    {
+        public override string ToString() => Name;
+    }
     private (long Pilot, long Order)? _tradingSelection;
     private bool _locatingTradingOrder;
     private readonly Dictionary<(long Pilot, long Order), decimal> _exitPrices = [];
@@ -19,14 +24,20 @@ internal sealed partial class MainWindow
 
     internal void OpenTradingOrder(long pilotId, long orderId)
     {
-        _allTraders = TradingPilot()?.CharacterId != pilotId;
+        _allTraders = false;
+        _tradingPilotId = pilotId;
         _allOrders = true;
         _tradingSelection = (pilotId, orderId);
         _locatingTradingOrder = true;
         ShowPage("Trading");
     }
 
-    private StoredCharacter? TradingPilot() => _computer.FollowedPilot.Who ?? Followed(Characters());
+    private StoredCharacter? TradingPilot() => _computer.IsDemo ? Followed(Characters())
+        : _computer.Feature<Computer.PositionFeature>()?.PickCharacter();
+
+    private IReadOnlyList<StoredCharacter> TradingDemoRoster() => Characters().FirstOrDefault() is { } primary
+        ? [primary with { Scopes = [TradingOrderService.OrdersScope] },
+            new StoredCharacter(2, "Demo Trader", "", [TradingOrderService.OrdersScope], DateTimeOffset.UtcNow)] : [];
 
     private Control TradingPage()
     {
@@ -79,7 +90,9 @@ internal sealed partial class MainWindow
         var tab = Theme.Label("Orders", Theme.Heading, Theme.Gold);
         tab.Margin = new Padding(0, 0, 0, 2);
         var listState = Theme.Label("", Theme.Small, Theme.Warn);
-        var tabLabel = Row(tab, listState);
+        var checkedAt = Theme.Label("", Theme.Small, Theme.Dim);
+        var tabLabel = Row(tab, listState, checkedAt);
+        checkedAt.Margin = new Padding(7, 4, 0, 0);
         listState.Margin = new Padding(12, 4, 0, 0);
         page.Controls.Add(TradingBar(tabLabel, reviewFilter, allFilter).Also(p => p.Padding = new Padding(0, 8, 0, 4)), 0, 2);
 
@@ -116,6 +129,7 @@ internal sealed partial class MainWindow
         var updatingRows = false;
         var resizingRows = false;
         long? followedId = null;
+        IReadOnlyList<StoredCharacter> target = [];
         var hasTarget = false;
         (long, long)? exitOrder = null;
         long lastMinute = -1;
@@ -136,7 +150,9 @@ internal sealed partial class MainWindow
         picker.SelectedIndexChanged += (_, _) =>
         {
             if (loading || picker.SelectedIndex < 0) return;
-            _allTraders = picker.SelectedIndex == 1;
+            if (picker.SelectedItem is not TradingChoice choice) return;
+            _allTraders = choice.Id == 0;
+            _tradingPilotId = _allTraders ? null : choice.Id;
             _tradingSelection = null;
             _locatingTradingOrder = false;
             review = _tradingDemo;
@@ -173,7 +189,7 @@ internal sealed partial class MainWindow
         {
             if (firstLoad || !loading && !_computer.IsDemo && followedId != TradingPilot()?.CharacterId)
             {
-                if (!firstLoad && !_allTraders)
+                if (!firstLoad && !_allTraders && _tradingPilotId is null)
                 {
                     review = null;
                     _tradingSelection = null;
@@ -185,6 +201,7 @@ internal sealed partial class MainWindow
             }
             else if (!loading && review is not null)
             {
+                RenderLastCheck();
                 var now = DateTimeOffset.UtcNow;
                 var minute = now.ToUnixTimeSeconds() / 60;
                 if (minute != lastMinute || shown.Any(o => o.ExpiresAt <= now
@@ -234,19 +251,26 @@ internal sealed partial class MainWindow
             if (loading || page.IsDisposed) return;
             var followed = TradingPilot();
             followedId = followed?.CharacterId;
-            var roster = _computer.IsDemo ? Characters() : service.TradingCharacters;
-            var target = _allTraders ? roster : followed is null ? [] : new[] { followed };
+            var roster = _computer.IsDemo ? TradingDemoRoster() : _computer.Feature<Computer.PositionFeature>()?.TradingPilots() ?? [];
+            var selectedPilot = _tradingPilotId is { } id
+                ? roster.FirstOrDefault(c => c.CharacterId == id)
+                    ?? service.TradingCharacters.FirstOrDefault(c => c.CharacterId == id)
+                : followed;
+            target = _allTraders ? roster : selectedPilot is null ? [] : [selectedPilot];
             hasTarget = target.Count > 0;
             var focusOrder = _tradingSelection?.Order;
             loading = true;
             picker.Enabled = refresh.Enabled = false;
-            if (picker.Items.Count == 0 || !Equals(picker.Items[0], followed?.Name ?? "No pilot"))
-            {
-                picker.Items.Clear();
-                picker.Items.Add(followed?.Name ?? "No pilot");
-                picker.Items.Add("All trading characters");
-            }
-            picker.SelectedIndex = _allTraders ? 1 : 0;
+            var choices = new List<TradingChoice> { new(null, followed?.Name ?? "No pilot"), new(0, "All trading characters") };
+            choices.AddRange(roster.Where(c => c.CharacterId != followed?.CharacterId).Select(c => new TradingChoice(c.CharacterId, c.Name)));
+            if (_tradingPilotId is { } selectedId && selectedId == followed?.CharacterId)
+                choices[0] = new(selectedId, followed.Name);
+            else if (_tradingPilotId is { } missingId && !choices.Any(c => c.Id == missingId))
+                choices.Add(new(missingId, selectedPilot?.Name ?? "Unavailable"));
+            picker.Items.Clear();
+            picker.Items.AddRange(choices.Cast<object>().ToArray());
+            picker.SelectedIndex = choices.FindIndex(c => c.Id == (_allTraders ? 0L : _tradingPilotId));
+            RenderLastCheck();
             RenderOrders();
             try
             {
@@ -276,8 +300,23 @@ internal sealed partial class MainWindow
                     refresh.Enabled = hasTarget;
                     RenderSummary();
                     RenderOrders();
+                    RenderLastCheck();
                 }
             }
+        }
+
+        void RenderLastCheck()
+        {
+            var wanted = target.Select(c => c.CharacterId).ToHashSet();
+            if (wanted.Count == 0) { checkedAt.Text = ""; return; }
+            var checks = InboxTradingChecks().Where(c => wanted.Contains(c.PilotId)).ToArray();
+            var state = checks.Any(c => c.State == "stale") ? "stale"
+                : checks.Any(c => c.State == "unavailable") ? "unavailable"
+                : checks.Length != wanted.Count || checks.Any(c => c.State == "pending") ? "pending"
+                : checks.Any(c => c.State == "partial") ? "partial" : "ready";
+            var last = checks.Length == wanted.Count && checks.All(c => c.LastSuccess.HasValue)
+                ? checks.Min(c => c.LastSuccess) : null;
+            checkedAt.Text = checks.Length == 0 ? "" : InboxCheckLabel(state, last, "Partial check");
         }
 
         void RenderSummary()
@@ -578,9 +617,11 @@ internal sealed partial class MainWindow
                 BookAt: coverage == TradingBookCoverage.Stale ? now.AddMinutes(-24) : now.AddMinutes(-1),
                 BookUntil: now.AddMinutes(4), Fees: fees, SellBasis: basis);
 
-        _allTraders = _allOrders = state == "all";
+        _allTraders = state == "all";
+        _allOrders = state is "all" or "alt";
+        _tradingPilotId = state == "alt" ? 2 : null;
         _locatingTradingOrder = false;
-        _tradingSelection = state switch { "review" => (1L, 1L), "buy" => (1L, 2L), "all" => (2L, 6L), _ => null };
+        _tradingSelection = state switch { "review" => (1L, 1L), "buy" => (1L, 2L), "all" or "alt" => (2L, 6L), _ => null };
         _exitPrices[(1, 2)] = 41_000_000m;
         _exitPrices[(2, 6)] = 43_000m;
         IReadOnlyList<TradingOrderReview> rows = state switch
@@ -592,6 +633,11 @@ internal sealed partial class MainWindow
                 Row(3, "Warp Disruptor II", false, 1_380_000m, 1_380_000m, 19, 8.5, TradingOrderStatus.Tied),
                 Row(4, "Oxygen Isotopes", false, 991.50m, null, 84_000, 96, TradingOrderStatus.Undercut, TradingBookCoverage.Partial),
                 Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked)
+            ],
+            "alt" =>
+            [
+                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true),
+                Row(9, "Vexor", false, 12_930_000m, null, 6, 102, TradingOrderStatus.OnlyOrder, alt: true)
             ],
             "all" =>
             [
@@ -607,7 +653,8 @@ internal sealed partial class MainWindow
             412_600_000, 17_191_667, day.AddDays(-24), day, 17_860_000_000, now.UtcDateTime.AddMinutes(-12),
             [12, 12.5, 11, 12, 13, 12.5, 14, 13, 14.5, null, 15, 16, 15.5, 17, 17.86]);
         _tradingDemo = new(rows, summary?.BuyEscrow, [], summary);
-        ShowPage("Trading");
+        if (state == "alt") OpenTradingOrder(2, 6);
+        else ShowPage("Trading");
     }
 
     private static string Isk(decimal? value) => value switch

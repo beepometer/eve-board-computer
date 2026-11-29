@@ -1,0 +1,203 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Services;
+using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+
+namespace EveBoardComputer.Tests.Computer;
+
+public sealed class WatchersFeatureTests
+{
+    private static readonly DateTime Start = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task DeadlinesRetainSeparateCoverageForEachPilotAndSource()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var failQueue = false;
+        var requests = new List<(string, string?)>();
+        using var esi = Client(clock, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/') + "/";
+            requests.Add((path, request.Headers.Authorization?.Parameter));
+            return path switch
+            {
+                "/characters/1/skillqueue/" when failQueue => new(HttpStatusCode.Forbidden),
+                "/characters/1/skillqueue/" => Json(new[] { new { finish_date = Start.AddHours(2) } }),
+                "/characters/2/skillqueue/" => Json(Array.Empty<int>()),
+                "/characters/1/industry/jobs/" => Json(Array.Empty<int>()),
+                "/characters/2/industry/jobs/" => Json(new[] { new { job_id = 5, status = "ready" } }),
+                "/characters/1/planets/" => Json(new[] { new { planet_id = 44, solar_system_id = ReplayEngine.Tama } }),
+                "/characters/1/planets/44/" => Json(new { pins = new[] { new { pin_id = 12, expiry_time = Start.AddHours(1) } } }),
+                "/characters/2/planets/" => new(HttpStatusCode.Forbidden),
+                "/characters/1/contracts/" => Json(Array.Empty<int>()),
+                "/characters/2/contracts/" => Json(new[] { new { contract_id = 3, type = "courier", status = "in_progress",
+                    date_accepted = Start.AddHours(-22), days_to_complete = 1 } }),
+                "/characters/1/notifications/" => Json(Array.Empty<int>()),
+                "/characters/2/notifications/" => Json(new[] { new { notification_id = 6, type = "WarDeclared",
+                    timestamp = Start, text = "warID: 77" } }),
+                "/characters/2/" => Json(new { corporation_id = 100 }),
+                "/wars/77/" => Json(new { id = 77, started = Start.AddHours(1), defender = new { corporation_id = 100 } }),
+                _ => throw new InvalidOperationException(path)
+            };
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi);
+        var first = Login(replay, 1);
+        var second = Login(replay, 2);
+        replay.Pilot.SetWho(first);
+        var watch = replay.Get<WatchersFeature>();
+
+        await watch.CheckDeadlinesAsync(first, CancellationToken.None);
+        await watch.CheckDeadlinesAsync(second, CancellationToken.None);
+        var before = watch.Deadlines();
+        Assert.Equal(new[] { "training", "extractor" }, before.Single(g => g.PilotId == 1).Checks.SelectMany(c => c.Items).Select(i => i.Kind));
+        var secondChecks = before.Single(g => g.PilotId == 2).Checks;
+        Assert.Equal(new[] { "queue_empty", "jobs_ready", "contract_due", "war_starts" }, secondChecks.SelectMany(c => c.Items).Select(i => i.Kind));
+        Assert.Equal("unavailable", secondChecks.Single(c => c.Source == "PI").State);
+        Assert.All(requests.Where(r => r.Item1.StartsWith("/characters/1/")), r => Assert.Equal("token-1", r.Item2));
+        Assert.All(requests.Where(r => r.Item1.StartsWith("/characters/2/") && r.Item1 != "/characters/2/"),
+            r => Assert.Equal("token-2", r.Item2));
+
+        failQueue = true;
+        clock.Advance(TimeSpan.FromMinutes(21));
+        replay.Time.Advance(TimeSpan.FromMinutes(21));
+        await watch.CheckDeadlinesAsync(first, CancellationToken.None);
+        var failed = watch.Deadlines().Single(g => g.PilotId == 1).Checks.Single(c => c.Source == "Skills");
+        Assert.Equal("stale", failed.State);
+        Assert.Equal(Start, failed.LastSuccess);
+        Assert.Empty(failed.Items);
+        Assert.Contains(watch.Deadlines().Single(g => g.PilotId == 2).Checks.SelectMany(c => c.Items), i => i.Kind == "war_starts");
+
+        replay.Get<EveSsoService>().Logout(2);
+        Assert.Equal(1, Assert.Single(watch.Deadlines()).PilotId);
+    }
+
+    [Fact]
+    public async Task TradingAltsSharePublicETagsAndResolvePerPilotIncidents()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var bookRequests = new List<string?>();
+        var open = true;
+        var rival = true;
+        var forbidden = false;
+        var ownRequests = new List<string>();
+        using var esi = Client(clock, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/') + "/";
+            if (path.EndsWith("/orders/") && path.StartsWith("/characters/"))
+            {
+                var token = request.Headers.Authorization!.Parameter!;
+                ownRequests.Add(token);
+                if (token == "token-2" && forbidden) return new(HttpStatusCode.Forbidden);
+                return token == "token-2" && !open ? Json(Array.Empty<object>())
+                    : Json(new[] { Order(token == "token-1" ? 101 : 102, token == "token-1" ? 100 : 95) });
+            }
+            if (path.StartsWith("/markets/"))
+            {
+                Assert.Null(request.Headers.Authorization);
+                var etag = request.Headers.IfNoneMatch.SingleOrDefault()?.Tag;
+                bookRequests.Add(etag);
+                HttpResponseMessage response;
+                if (etag == "\"same\"" && rival)
+                    response = new(HttpStatusCode.NotModified);
+                else
+                {
+                    var orders = new List<object> { Order(101, 100) };
+                    if (open) orders.Add(Order(102, 95));
+                    if (rival) orders.Add(Order(999, 90));
+                    response = Json(orders);
+                }
+                response.Headers.ETag = new EntityTagHeaderValue(rival ? "\"same\"" : "\"clear\"");
+                response.Content.Headers.Expires = clock.GetUtcNow().AddMinutes(5);
+                return response;
+            }
+            return path == "/universe/names/" ? Json(new[] { new { id = 34, name = "Tritanium", category = "inventory_type" },
+                new { id = 60003760, name = "Jita", category = "station" } }) : throw new InvalidOperationException(path);
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig { TradingAlts = [2] }, esi);
+        var first = Login(replay, 1);
+        var alt = Login(replay, 2);
+        Login(replay, 3);
+        var roster = replay.Get<PositionFeature>().TradingPilots();
+        var watch = replay.Get<WatchersFeature>();
+        Assert.Equal(new long[] { 1, 2 }, roster.Select(c => c.CharacterId).Order());
+
+        await Poll(first);
+        Assert.Empty(bookRequests);
+        Assert.Equal(["token-1"], ownRequests);
+        await Poll(alt);
+        Assert.Single(bookRequests);
+        Assert.Equal(new long[] { 1, 2 }, watch.OrderExceptions().Select(o => o.PilotId).Order());
+        Assert.All(watch.OrderExceptions(), o => Assert.Equal(90m, o.RivalPrice));
+        var firstDetection = watch.OrderExceptions().Single(o => o.PilotId == 1).At;
+
+        Advance(6);
+        Assert.All(watch.OrderExceptions(), o => { Assert.Equal("stale", o.Coverage); Assert.Null(o.RivalPrice); });
+        await Poll(first);
+        Assert.Equal(new string?[] { null, "\"same\"" }, bookRequests);
+        Assert.Equal(firstDetection, watch.OrderExceptions().Single(o => o.PilotId == 1).At);
+        Assert.Equal(2, replay.Alerts.All.Count(a => a.RuleId == "market.undercut"));
+
+        forbidden = true;
+        await Poll(alt);
+        Assert.All(watch.OrderExceptions(), o => Assert.Null(o.RivalPrice));
+        Assert.Equal("stale", watch.TradingChecks().Single(o => o.PilotId == 2).State);
+        forbidden = false;
+        open = false;
+        await Poll(alt);
+        Assert.Equal(1, Assert.Single(watch.OrderExceptions()).PilotId);
+
+        Advance(6);
+        rival = false;
+        await Poll(first);
+        Assert.Empty(watch.OrderExceptions());
+
+        Advance(6);
+        rival = true;
+        await Poll(first);
+        Assert.True(Assert.Single(watch.OrderExceptions()).At > firstDetection);
+        Assert.Equal(3, replay.Alerts.All.Count(a => a.RuleId == "market.undercut"));
+
+        Task Poll(StoredCharacter who) => watch.CheckTradingAsync(who, roster, CancellationToken.None);
+        void Advance(int minutes)
+        {
+            clock.Advance(TimeSpan.FromMinutes(minutes));
+            replay.Time.Advance(TimeSpan.FromMinutes(minutes));
+        }
+    }
+
+    private static StoredCharacter Login(ReplayEngine replay, long id)
+    {
+        var pilot = new StoredCharacter(id, $"Pilot {id}", $"refresh-{id}", [TradingOrderService.OrdersScope], Start);
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(id, $"token-{id}", TimeSpan.FromHours(1));
+        return pilot;
+    }
+
+    private static object Order(long id, int price) => new
+    {
+        order_id = id, price, volume_remain = 100, type_id = 34, location_id = 60003760,
+        region_id = 10000002, duration = 1, issued = Start, is_buy_order = false
+    };
+
+    private static HttpResponseMessage Json<T>(T body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
+
+    private static EsiClient Client(TimeProvider clock, Func<HttpRequestMessage, HttpResponseMessage> send)
+        => new(new HttpClient(new Handler(send, clock)), new EsiClientOptions { CheckRouteHealth = false },
+            NullLogger<EsiClient>.Instance, clock);
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> send, TimeProvider clock) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = send(request);
+            response.Headers.Date = clock.GetUtcNow();
+            return Task.FromResult(response);
+        }
+    }
+}

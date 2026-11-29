@@ -122,6 +122,7 @@ public sealed class ComputerConfig
     public bool Watchers { get; set; } = true;
     /// <summary>Character to follow (name); default the only logged-in one.</summary>
     public string? Character { get; set; }
+    public List<long> TradingAlts { get; set; } = [];
     /// <summary>
     /// Seconds the pilot takes to act on an exit call, part of the leave call's lead time (null: 3 s).
     /// Learned from debriefs and only ever changed when the pilot accepts the Trust page's proposal.

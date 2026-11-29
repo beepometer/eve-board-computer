@@ -223,6 +223,7 @@ public sealed class SettingsStore : IDisposable
         c.PiperVoice = string.IsNullOrWhiteSpace(c.PiperVoice) ? new ComputerConfig().PiperVoice : c.PiperVoice.Trim();
         c.VoiceName = Blank(c.VoiceName);
         c.Character = Blank(c.Character);
+        c.TradingAlts = (c.TradingAlts ?? []).Where(id => id > 0).Distinct().ToList();
         c.ContractWatch = Blank(c.ContractWatch) is { } cw && !cw.Equals("none", StringComparison.OrdinalIgnoreCase) ? cw : null;
         c.IntelChannels = (c.IntelChannels ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();

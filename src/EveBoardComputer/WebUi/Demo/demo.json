@@ -66,34 +66,38 @@
     "CharacterId": 1,
     "Character": "Demo Pilot",
     "Watching": true,
-    "Deadlines": {
-      "Checked": "@-80",
-      "Partial": false,
-      "Items": [
-        { "Kind": "jobs_ready", "Count": 2 },
-        { "Kind": "extractor", "At": "@1920" },
-        { "Kind": "training", "At": "@22800" }
-      ]
-    },
-    "Orders": [
-      { "PilotId": 1, "Pilot": "Demo Pilot", "Items": [
-        { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
-          "Price": 921500000, "RivalPrice": 919900000, "At": "@-182" }
+    "Deadlines": [
+      { "PilotId": 1, "Pilot": "Demo Pilot", "Checks": [
+        { "Source": "Skills", "LastSuccess": "@-80", "State": "ready", "Items": [{ "Kind": "training", "At": "@22800" }] },
+        { "Source": "PI", "LastSuccess": "@-145", "State": "ready", "Items": [{ "Kind": "extractor", "At": "@1920", "Subject": "Siseide" }] }
       ] },
-      { "PilotId": 2, "Pilot": "Demo Trader", "Items": [
-        { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
-          "Price": 38500, "RivalPrice": 38510, "At": "@-182" }
+      { "PilotId": 2, "Pilot": "Demo Trader", "Checks": [
+        { "Source": "Industry", "LastSuccess": "@-125", "State": "ready", "Items": [{ "Kind": "jobs_ready", "Count": 2 }] },
+        { "Source": "Contracts", "LastSuccess": "@-140", "State": "ready", "Items": [{ "Kind": "contract_due", "At": "@14400", "Subject": "Jita delivery" }] },
+        { "Source": "War notices", "LastSuccess": "@-250", "State": "ready", "Items": [{ "Kind": "war_starts", "At": "@1000", "Subject": "#1472" }] },
+        { "Source": "Skills", "LastSuccess": "@-2520", "State": "stale", "Items": [] }
       ] }
     ],
-    "Matches": {
-      "Want": "Confessor",
-      "Checked": "@-600",
-      "Partial": false,
-      "Items": [
-        { "Name": "Confessor", "Location": "Jita", "Price": 82000000, "DiscountPct": 14, "Expires": "@126100" },
+    "Orders": [
+      { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-130", "State": "ready", "Items": [
+        { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
+          "Price": 921500000, "RivalPrice": 919900000, "At": "@-242", "Coverage": "ready" }
+      ] },
+      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": "@-428", "State": "ready", "Items": [
+        { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
+          "Price": 38500, "RivalPrice": null, "At": "@-724", "BookAt": "@-428", "Coverage": "stale" },
+        { "OrderId": 8, "Item": "Core Scanner Probe I", "Station": "Jita IV - Moon 4", "Status": "Undercut",
+          "Price": 13880, "RivalPrice": null, "At": "@-428", "BookAt": "@-428", "Coverage": "partial" }
+      ] }
+    ],
+    "Matches": [
+      { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-600", "State": "ready", "Items": [
+        { "Name": "Confessor", "Location": "Jita", "Price": 82000000, "DiscountPct": 14, "Expires": "@126100" }
+      ] },
+      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": null, "State": "partial", "Items": [
         { "Name": "Confessor", "Location": "Amarr", "Price": 95000000, "DiscountPct": 8, "Expires": "@194200" }
-      ]
-    },
+      ] }
+    ],
     "Fight": {
       "Ship": "Retribution",
       "System": "Siseide",

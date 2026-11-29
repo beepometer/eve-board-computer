@@ -141,6 +141,9 @@ public sealed class War
 
     [JsonPropertyName("defender")]
     public WarParty? Defender { get; set; }
+
+    [JsonPropertyName("allies")]
+    public List<WarParty> Allies { get; set; } = [];
 }
 
 public sealed class WarParty

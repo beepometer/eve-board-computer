@@ -59,13 +59,13 @@ public sealed record TradingReview(IReadOnlyList<TradingOrderReview> Orders, dec
 public sealed class TradingOrderService(CharacterDataService me, EveSsoService sso, HistoryStore history, TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private const string OrdersScope = "esi-markets.read_character_orders.v1";
+    internal const string OrdersScope = "esi-markets.read_character_orders.v1";
     private const int BookLimit = 25;
     private const int MaxBookPages = 3;
     private const int SummaryDays = 30;
     private const long Accounting = 16622, BrokerRelations = 3446, AdvancedBrokerRelations = 16597;
 
-    private sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders);
+    internal sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders);
     private sealed record Fills(List<EconomyTools.Transaction> Transactions, DateTime From, DateTime Until);
     private sealed record PilotPricing(Fills? Fills, CharSkills? Skills, List<StrategyTools.Standing>? Standings);
 
@@ -77,8 +77,17 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
     {
         if (pilots.Count == 0) return new([], null, []);
         var roster = TradingCharacters.Concat(pilots).DistinctBy(c => c.CharacterId).ToArray();
-        var all = await Task.WhenAll(roster.Select(async pilot =>
-            new PilotOrders(pilot, await TryRead(() => me.GetAsync<List<CharOrder>>(pilot, "orders", ct), ct))));
+        var all = await Task.WhenAll(roster.Select(pilot => ReadOrdersAsync(pilot, ct)));
+        return await ReviewOrdersAsync(pilots, all, ct, includeSummary, includePricing, focusOrderId);
+    }
+
+    internal async Task<PilotOrders> ReadOrdersAsync(StoredCharacter pilot, CancellationToken ct)
+        => new(pilot, await TryRead(() => me.GetAsync<List<CharOrder>>(pilot, "orders", ct), ct));
+
+    internal async Task<TradingReview> ReviewOrdersAsync(IReadOnlyList<StoredCharacter> pilots,
+        IReadOnlyList<PilotOrders> all, CancellationToken ct, bool includeSummary = false,
+        bool includePricing = true, long? focusOrderId = null)
+    {
         var selectedIds = pilots.Select(p => p.CharacterId).ToHashSet();
         var selected = all.Where(p => selectedIds.Contains(p.Pilot.CharacterId)).ToArray();
         var missing = selected.Where(p => p.Orders is null).Select(p => p.Pilot.CharacterId).ToArray();

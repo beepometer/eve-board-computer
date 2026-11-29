@@ -42,6 +42,8 @@ internal static class WebUiDemo
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-inbox", "inbox"),
+        new("web-inbox-orders", "inbox", Scenario: "inbox-orders"),
+        new("web-inbox-matches", "inbox", Scenario: "inbox-matches"),
         new("web-gate-alert", "intel", Scenario: "gate"),
         new("web-muted", "now", Scenario: "muted"),
         new("web-notification-event", "event=16700000000000000000000000000003"),
@@ -83,10 +85,24 @@ internal static class WebUiDemo
 
         // Headless Chrome takes its picture at the load event, before the page's own fetches have drawn
         // anything: a hidden image that answers a moment late holds the load event until they have
-        app.MapGet("/", async () =>
+        app.MapGet("/", async (string? scenario) =>
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
+            if (scenario is "inbox-orders" or "inbox-matches")
+                html = html.Replace("</body>", $$"""
+                    <script>
+                    const demoScroll = new MutationObserver(() => {
+                      const section = document.getElementById("{{scenario}}");
+                      if (section) {
+                        demoScroll.disconnect();
+                        requestAnimationFrame(() => window.scrollTo(0, section.getBoundingClientRect().top + window.scrollY - 66));
+                      }
+                    });
+                    demoScroll.observe(document.getElementById("main"), { childList: true, subtree: true });
+                    </script>
+                    </body>
+                    """, StringComparison.Ordinal);
             html = html.Replace("</body>", "<img src=\"/demo-settle.png\" alt=\"\" hidden>\n</body>", StringComparison.Ordinal);
             return Results.Content(html, "text/html; charset=utf-8");
         });

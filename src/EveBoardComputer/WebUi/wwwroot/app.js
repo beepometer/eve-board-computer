@@ -263,42 +263,72 @@ function drawIntel(data) {
 
 const deadlineLabels = {
   training: "Training ends", queue_empty: "Skill queue empty", training_paused: "Training paused",
-  job_due: "Industry job completes", extractor: "Extractor expires"
+  job_due: "Industry job due", job_ready: "Industry job ready", jobs_paused: "Jobs paused",
+  extractor: "Extractor expires", contract_expires: "Contract expires", contract_due: "Courier due",
+  courier_overdue: "Courier overdue", war_starts: "War starts", war_ends: "War ends", war_active: "War active"
 };
 
+function checkBadge(state, checked, partial = "Partial") {
+  const label = { pending: "Pending", partial, unavailable: "Unavailable",
+    stale: checked ? `Stale · ${age(checked)}` : "Stale" }[state];
+  const result = label ? badge(label, state === "pending" ? undefined : "warn") : time(checked);
+  if (state === "stale" && checked) result.dataset.staleAt = checked;
+  return result;
+}
+
+function pilotGroup(pilot, meta, ...items) {
+  return h("div", { class: "order-group" },
+    h("div", { class: "row identity" }, h("strong", {}, pilot), meta), items);
+}
+
+function deadlineItem(item) {
+  const label = item.Kind === "jobs_ready" ? item.Count == null ? "Jobs ready" : `${plural(item.Count, "job")} ready`
+    : deadlineLabels[item.Kind];
+  return row(label, time(item.At, true), item.Subject && h("div", { class: "meta" }, item.Subject));
+}
+
+function pilotDeadlines(group) {
+  const items = group.Checks.flatMap(check => check.Items)
+    .sort((a, b) => (a.At ?? "").localeCompare(b.At ?? ""));
+  const checked = group.Checks.map(check => check.LastSuccess).filter(Boolean).sort()[0];
+  const issues = group.Checks.filter(check => check.State !== "ready");
+  const pending = issues.length === group.Checks.length && issues.every(check => check.State === "pending");
+  const visible = items.slice(0, 4).map(deadlineItem);
+  if (!pending && issues.length) visible.push(details(`checks-${group.PilotId}`,
+    issues.some(check => check.State === "stale") ? "Stale checks" : "Coverage",
+    issues.map(check => row(check.Source, checkBadge(check.State, check.LastSuccess)))));
+  if (items.length > 4) visible.push(details(`deadlines-${group.PilotId}`, "More deadlines", items.slice(4).map(deadlineItem)));
+  if (!issues.length && !items.length) visible.push(muted("No deadlines"));
+  return pilotGroup(group.Pilot, pending ? checkBadge("pending") : time(checked), visible);
+}
+
 function drawInbox(data) {
-  const deadlines = data.Deadlines;
-  const match = data.Matches;
   const fight = data.Fight;
-  const matches = (match?.Items || []).map(m => row(m.Name, badge(`${isk.format(m.Price)} ISK`, "good"),
-    h("div", { class: "meta" }, m.Location, ` · ${Math.round(m.DiscountPct)}% below parts`, h("br"), "Expires ", time(m.Expires, true))));
   const history = details("history", "History", h("div", { id: "history" }));
   history.addEventListener("toggle", () => {
     if (history.open) loadHistory($("#history", history));
   });
-  return [
-    section("Deadlines", h("div", { class: "row identity" }, h("strong", {}, data.Character || "No pilot"),
-      deadlines?.Checked ? time(deadlines.Checked) : null),
-    data.Character && !data.Watching ? muted("Watchers paused") : null,
-    data.Character && data.Watching && !deadlines?.Checked ? muted("Awaiting check") : null,
-    deadlines?.Partial ? badge("Partial check", "warn") : null,
-    deadlines?.Items.map(item => row(
-      item.Kind === "jobs_ready" ? `${plural(item.Count, "job")} ready` : deadlineLabels[item.Kind], time(item.At, true))),
-    data.Character && data.Watching && deadlines?.Checked && !deadlines.Partial && !deadlines.Items.length ? muted("No upcoming deadlines") : null),
-    ...(data.Orders?.length ? [section("Order exceptions", data.Orders.map(group =>
-      h("div", { class: "order-group" }, h("div", { class: "row identity" }, h("strong", {}, group.Pilot)),
-        group.Items.map(order => orderException(group.PilotId, order)))))] : []),
-    section("Watch matches",
-      !match ? muted("Watch off") : h("div", { class: "row identity" }, h("strong", {}, data.Character),
-        match.Partial ? badge("Partial scan", "warn") : time(match.Checked)),
-      match && !match.Checked ? muted("Awaiting scan") : null,
-      match?.Checked && !matches.length ? muted("No matches") : null,
-      matches.slice(0, 3), matches.length > 3 ? details("matches", "More matches", matches.slice(3)) : null),
+  const deadlines = section("Deadlines", !data.Deadlines.length ? muted("No pilots")
+    : !data.Watching ? muted("Paused") : data.Deadlines.map(pilotDeadlines));
+  const orders = section("Order exceptions", data.Orders.map(group => pilotGroup(
+    group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial check"),
+    group.Items.length ? group.Items.map(order => orderException(group.PilotId, order))
+      : group.State === "ready" ? muted("No exceptions") : null)));
+  orders.id = "inbox-orders";
+  const matches = section("Watch matches", data.Matches.map(group => {
+    const items = group.Items.map(m => row(m.Name, badge(`${isk.format(m.Price)} ISK`, "good"),
+      h("div", { class: "meta" }, m.Location, m.DiscountPct == null ? " · —" : ` · ${Math.round(m.DiscountPct)}% below parts`,
+        h("br"), time(m.Expires, true))));
+    return pilotGroup(group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial scan"),
+      items.slice(0, 3), items.length > 3 ? details(`matches-${group.PilotId}`, "More matches", items.slice(3)) : null,
+      !items.length && group.State === "ready" ? muted("No matches") : null);
+  }));
+  matches.id = "inbox-matches";
+  return [deadlines, ...(data.Orders.length ? [orders] : []), ...(data.Matches.length ? [matches] : []),
     section("Last fight", fight ? row(fight.Ship || "Unknown ship", time(fight.End, true),
       h("div", {}, h("p", { class: "meta" }, [fight.System, fight.Lost ? "Ship lost" : titleCase(fight.Ending)].filter(Boolean).join(" · ")),
         fight.ClosestCall ? h("p", {}, fight.ClosestCall) : null, fight.Change ? h("p", {}, fight.Change) : null)) : muted("No recorded fight")),
-    h("section", { class: "card history" }, history)
-  ];
+    h("section", { class: "card history" }, history)];
 }
 
 function orderException(pilotId, order) {
@@ -312,16 +342,19 @@ function orderException(pilotId, order) {
       result.textContent = "Sent to PC";
     } catch (error) {
       if (error instanceof Unauthorized) showPair();
-      else result.textContent = "PC view unavailable";
+      else result.textContent = "Order unavailable";
     } finally {
       action.disabled = false;
     }
   });
+  const at = order.BookAt ?? order.EvidenceAt;
+  const state = order.Coverage === "ready" ? badge(order.Status, "bad")
+    : checkBadge(order.Coverage, at, "Partial book");
   return h("div", { class: "item order-item" },
-    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), badge(order.Status, "bad")),
-    h("div", { class: "row meta" }, h("span", {}, orderIsk.format(order.Price),
-      order.RivalPrice == null ? null : ` / ${orderIsk.format(order.RivalPrice)}`, " ISK"),
-      h("time", { datetime: order.At, title: age(order.At) }, clock.format(new Date(order.At)) + " UTC")),
+    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), state),
+    h("div", { class: "row meta" }, h("span", { "aria-label": "Own / rival price" }, orderIsk.format(order.Price),
+      " / ", order.RivalPrice == null ? "—" : orderIsk.format(order.RivalPrice), " ISK"),
+      h("time", { datetime: order.At, "data-age": order.At }, age(order.At))),
     result);
 }
 
@@ -365,7 +398,11 @@ async function refreshPanel() {
     const data = await api(pilotRequest(`/api/${page}`));
     if (request !== refreshId || !panel.isConnected || data.CharacterId !== status?.CharacterId) return;
     const serialized = JSON.stringify(data);
-    if (serialized === previousPanel) return;
+    if (serialized === previousPanel) {
+      panel.querySelectorAll("[data-age]").forEach(el => { el.textContent = age(el.dataset.age); });
+      panel.querySelectorAll("[data-stale-at]").forEach(el => { el.textContent = `Stale · ${age(el.dataset.staleAt)}`; });
+      return;
+    }
     const content = views[page](data);
     const open = new Set([...panel.querySelectorAll("details[open]")].map(d => d.dataset.key));
     const focus = document.activeElement?.closest("details")?.dataset.key;

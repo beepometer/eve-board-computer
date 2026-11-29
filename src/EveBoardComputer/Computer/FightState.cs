@@ -328,6 +328,18 @@ public sealed partial class FightState
         _repairHistory = default;
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal void ClearFollowedPilot()
+    {
+        Ship = null;
+        SetMission("", null);
+        StartFight(default);
+        Started = null;
+        LastEvent = default;
+        LastWhy = null;
+        _lagSeconds.Clear();
+    }
+
     private static bool HasTankCapacity(ShipProfile profile)
         => double.IsFinite(profile.Shield) && profile.Shield >= 0
             && double.IsFinite(profile.Armor) && profile.Armor >= 0

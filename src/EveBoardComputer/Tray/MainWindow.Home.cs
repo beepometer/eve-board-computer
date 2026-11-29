@@ -554,8 +554,12 @@ internal sealed partial class MainWindow
         page.Controls.Add(Heading("Inbox"));
         page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: !_history && _inboxEvent is null),
             Action("History", () => ShowInbox(history: true), primary: _history && _inboxEvent is null)));
+        var cover = Column();
+        page.Controls.Add(cover);
+        cover.Visible = !_history && _inboxEvent is null;
         var events = Column();
         page.Controls.Add(events);
+        var coverageKey = "";
         Alert? latest = null;
         var initialized = false;
         RefreshEvents();
@@ -564,17 +568,18 @@ internal sealed partial class MainWindow
 
         void RefreshEvents()
         {
+            if (!_history && _inboxEvent is null) RefreshInboxCoverage(cover, ref coverageKey);
             IEnumerable<Alert> source = _computer.Recent(100);
             if (_computer.IsDemo) source = source.Append(DemoCamp());
             var shown = _inboxEvent is { } selected ? [selected] : source.Reverse()
-                .Where(a => _history || a.Priority > 0).Take(_history ? 40 : 20).ToArray();
+                .Where(a => _history || a.Priority > 0 && !IsWatchedInboxEvent(a)).Take(_history ? 40 : 20).ToArray();
             var first = shown.FirstOrDefault();
             if (initialized && (first == latest || _computer.IsDemo)) return;
             initialized = true;
             latest = first;
             events.SuspendLayout();
             foreach (Control child in events.Controls.Cast<Control>().ToArray()) child.Dispose();
-            if (shown.Length == 0) events.Controls.Add(Caption("No events"));
+            if (shown.Length == 0 && cover.Controls.Count == 0) events.Controls.Add(Caption("No events"));
 
             foreach (var alert in shown)
             {

@@ -46,6 +46,41 @@ public sealed class ReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task InterleavedClientsKeepCombatAndTravelOnTheFollowedPilot()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000001, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var primary = Path.Combine(replay.GameLogs, "20261128_205800_90000001.txt");
+        var alt = Path.Combine(replay.GameLogs, "20261128_205800_90000002.txt");
+        File.WriteAllText(primary, "Listener: Demo Pilot\r\n");
+        File.WriteAllText(alt, "Listener: Demo Alt\r\n");
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+
+        File.AppendAllLines(alt,
+        [
+            "[ 2026.11.28 20:58:01 ] (None) Jumping from Tama to Nourvukaiken",
+            "[ 2026.11.28 20:58:03 ] (combat) Warp scramble attempt from Alt Hostile to you!"
+        ]);
+        File.AppendAllLines(primary,
+        [
+            "[ 2026.11.28 20:58:02 ] (None) Jumping from Tama to Kedama",
+            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Primary Hostile to you!"
+        ]);
+        replay.Time.Advance(TimeSpan.FromSeconds(5));
+        await replay.GameLog.StepAsync(true, CancellationToken.None);
+
+        Assert.Equal(ReplayEngine.Kedama, replay.Pilot.Now.SystemId);
+        Assert.Equal("Nourvukaiken", replay.GameLog.SessionFor(90000002)?.System);
+        Assert.Contains(replay.Alerts.All, a => a.Text.Contains("Primary Hostile"));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Text.Contains("Alt Hostile"));
+        Assert.True(replay.GameLog.Fight.Active(Start.AddSeconds(5)));
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000002, "Demo Alt", "", [], DateTimeOffset.UtcNow));
+        Assert.False(replay.GameLog.Fight.Active(Start.AddSeconds(5)));
+        Assert.Equal("Nourvukaiken", replay.GameLog.Session?.System);
+    }
+
+    [Fact]
     public async Task BatchedJumpsReachRouteAndTrustInLogOrder()
     {
         using var replay = new ReplayEngine(Start, Config());

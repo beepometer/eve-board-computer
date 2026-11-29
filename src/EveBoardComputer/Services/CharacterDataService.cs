@@ -32,6 +32,7 @@ public sealed class CharacterDataService
     public EsiClient Client => _client;
     public SearchService Search => _search;
     public MarketService Market => _market;
+    internal IReadOnlyList<StoredCharacter> Characters => _sso.Characters;
 
     /// <summary>Re-read the login for an already selected pilot. Never fall back to another login.</summary>
     internal StoredCharacter RequireCharacter(long characterId)
@@ -95,6 +96,29 @@ public sealed class CharacterDataService
         for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
             all.AddRange((await GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct)).Data ?? []);
         return all;
+    }
+
+    internal async Task<(List<T>? Items, bool Complete)> GetBoundedPagesAsync<T>(
+        StoredCharacter who, string suffix, int maxPages, CancellationToken ct)
+    {
+        var first = await GetPageAsync<List<T>>(who, $"{suffix}?page=1", ct);
+        if (first.Data is null) return (null, false);
+        var items = new List<T>(first.Data);
+        for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
+        {
+            EsiPage<List<T>> next;
+            try { next = await GetPageAsync<List<T>>(who, $"{suffix}?page={page}", ct); }
+            catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or JsonException
+                || ex is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                return (items, false);
+            }
+            if (next.Data is null || next.TotalPages != first.TotalPages ||
+                first.ModifiedAt is { } at && next.ModifiedAt is { } modified && at != modified)
+                return (items, false);
+            items.AddRange(next.Data);
+        }
+        return (items, first.TotalPages <= maxPages);
     }
 
     public async Task<long> GetCorporationIdAsync(StoredCharacter who, CancellationToken ct)
