@@ -3,7 +3,8 @@ using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Tests.Computer;
 
-public sealed class FightPhaseCTests
+/// <summary>What FightState calls out during a fight: contacts and waves, kills, kill order, grazing hits, capacitor.</summary>
+public sealed class FightCallTests
 {
     private static readonly DateTime T0 = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
     private static readonly double[][] Flat = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];

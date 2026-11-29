@@ -65,11 +65,10 @@ public class AdvisorTests
         Assert.Equal(["Not An Item"], unknown);
     }
 
-    [Fact]
+    [SdeFact]
     public void RealSde_MissionsMasteriesImplants()
     {
         var zip = TestData.SdeZip;
-        if (!File.Exists(zip)) return;
         var sde = SdeService.BuildFromZip(zip, CancellationToken.None);
         sde.Index();
 

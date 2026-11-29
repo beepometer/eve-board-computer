@@ -11,10 +11,10 @@ public sealed class WormholeDataTests
         return WormholeData.Load(folder);
     }
 
-    [Fact]
+    [WormholeFact]
     public void JSpaceSystems_HaveClassEffectAndStatics()
     {
-        if (Data() is not { } wh) return;
+        var wh = Data() ?? throw TestData.NoData();
 
         Assert.True(wh.SystemsByName.Count > 2500);
         var thera = wh.SystemsByName["Thera"];
@@ -23,10 +23,10 @@ public sealed class WormholeDataTests
         Assert.True(shattered.Shattered);
     }
 
-    [Fact]
+    [WormholeFact]
     public void Holes_KnowMassAndSignatureStrength()
     {
-        if (Data() is not { } wh) return;
+        var wh = Data() ?? throw TestData.NoData();
 
         var h296 = wh.Holes["H296"];
         Assert.Equal("C5", wh.Area(h296.Destination));
@@ -34,10 +34,10 @@ public sealed class WormholeDataTests
         Assert.NotNull(wh.Holes["K162"]);
     }
 
-    [Fact]
+    [WormholeFact]
     public void Effects_ScaleWithClass()
     {
-        if (Data() is not { } wh) return;
+        var wh = Data() ?? throw TestData.NoData();
 
         var c1 = wh.EffectFor("Red Giant", 1)!;
         var c6 = wh.EffectFor("Red Giant", 6)!;
@@ -45,10 +45,10 @@ public sealed class WormholeDataTests
         Assert.Equal("+100%", c6["Buffs"]["Smart Bomb Damage"]);
     }
 
-    [Fact]
+    [WormholeFact]
     public void Sites_AreCategorised()
     {
-        if (Data() is not { } wh) return;
+        var wh = Data() ?? throw TestData.NoData();
 
         var site = wh.Sites.First(s => s.Name.StartsWith("Forgotten Perimeter", StringComparison.Ordinal));
         Assert.Equal("Relic Site", site.Category);

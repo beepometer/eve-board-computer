@@ -7,10 +7,10 @@ public sealed class NpcCatalogTests
 {
     private static readonly Lazy<NpcCatalog?> Catalog = new(() => File.Exists(TestData.SdeZip) ? NpcCatalog.Build(TestData.SdeZip) : null);
 
-    [Fact]
+    [SdeFact]
     public void Breaker_FiresMissiles_ScramsAndWebs()
     {
-        if (Catalog.Value?.Find("Gistum Breaker") is not { } n) return;
+        var n = Catalog.Value?.Find("Gistum Breaker") ?? throw TestData.NoData();
         Assert.True(n.Damage[3] > n.Damage[2] && n.Damage[2] > 0, "explosive/kinetic missiles");
         Assert.Equal(0, n.Damage[0]);
         Assert.True(n.Scram);
@@ -19,10 +19,10 @@ public sealed class NpcCatalogTests
         Assert.Equal(0.46, n.Resonance[0][0]); // shield EM
     }
 
-    [Fact]
+    [SdeFact]
     public void Nullifier_Jams_AndEngraver_FiresLasers()
     {
-        if (Catalog.Value is not { } c) return;
+        var c = Catalog.Value ?? throw TestData.NoData();
         Assert.True(c.Find("Pithum Nullifier")!.Jam);
         var engraver = c.Find("Corpum Arch Engraver")!;
         Assert.True(engraver.Damage[0] > 0 && engraver.Damage[1] > 0, "EM/thermal");
@@ -30,10 +30,10 @@ public sealed class NpcCatalogTests
         Assert.True(engraver.Ehp([0.5, 0.5, 0, 0]) > engraver.Hp.Sum(), "resists make EHP larger than raw HP");
     }
 
-    [Fact]
+    [SdeFact]
     public void ManyNpcs_AreKnown()
     {
-        if (Catalog.Value is not { } c) return;
+        var c = Catalog.Value ?? throw TestData.NoData();
         Assert.True(c.ByName.Count > 5000, $"{c.ByName.Count} NPCs");
     }
 }
