@@ -275,6 +275,23 @@ public sealed partial class BoardComputer : BackgroundService
             // "Everything" also speaks info items, at quiet moments like notable ones
             _speech.Writer.TryWrite((speech ?? text, Math.Max(priority, _config.SpeakPriority == 0 ? 1 : 0), kind));
         AlertRaised?.Invoke(alert);
+        if (priority >= 2 && _active)
+            BeyondSpeakers(kind, text, key ?? kind);
+    }
+
+    /// <summary>Urgent alerts to the phone (when away) and the lights, at most every 30 s per alert type.</summary>
+    private void BeyondSpeakers(string kind, string text, string key)
+    {
+        lock (_ambientSent)
+        {
+            if (_ambientSent.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30)) return;
+            _ambientSent[key] = DateTime.UtcNow;
+        }
+        var c = _config;
+        if (!string.IsNullOrWhiteSpace(c.PushUrl) && (c.PushIdleMinutes <= 0 || Ambient.Idle() >= TimeSpan.FromMinutes(c.PushIdleMinutes)))
+            _ = Ambient.PushAsync(c.PushUrl, $"EVE: {kind}", text, urgent: true, CancellationToken.None);
+        if (!string.IsNullOrWhiteSpace(c.HueBridge) && !string.IsNullOrWhiteSpace(c.HueKey))
+            _ = Ambient.HueFlashAsync(c.HueBridge, c.HueKey, c.HueGroup, CancellationToken.None);
     }
 
     private static string PriorityName(int p) => p switch { >= 2 => "URGENT", 1 => "notable", _ => "info" };
@@ -376,6 +393,9 @@ public sealed partial class BoardComputer : BackgroundService
     // ---- speech ----
 
     private readonly SpeechArbiter _arbiter = new();
+    private Ambient? _ambient;
+    internal Ambient Ambient => _ambient ??= new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } });
+    private readonly Dictionary<string, DateTime> _ambientSent = [];
     private volatile int _playingPriority = -1;
     private readonly SemaphoreSlim _speechSignal = new(0);
 
@@ -419,6 +439,7 @@ public sealed partial class BoardComputer : BackgroundService
                     var wav = await Task.Run(() => voice.Render(text, priority, _config), stop);
                     if (wav is null) continue;
                     _playingPriority = priority;
+                    if (_config.DuckEve) Ambient.DuckEve(_config.DuckLevel);
                     await Task.Run(() => voice.PlayWav(wav), stop);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -428,6 +449,7 @@ public sealed partial class BoardComputer : BackgroundService
                 finally
                 {
                     _playingPriority = -1;
+                    if (_arbiter.Pending == 0) Ambient.RestoreEve();
                 }
             }
         }

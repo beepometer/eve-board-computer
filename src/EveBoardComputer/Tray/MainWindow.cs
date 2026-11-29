@@ -34,7 +34,7 @@ internal sealed class MainWindow : Form
     private Label? _statusLine, _statusDetail;
     private ListView? _alertList;
 
-    public static readonly string[] PageNames = ["Status", "Alerts", "Voice", "Characters", "Claude", "Data"];
+    public static readonly string[] PageNames = ["Status", "Alerts", "Delivery", "Voice", "Characters", "Claude", "Data"];
 
     public MainWindow(BoardComputer computer, EveSsoService sso, DataSetup setup, string? startPage = null)
     {
@@ -51,6 +51,7 @@ internal sealed class MainWindow : Form
 
         _pages["Status"] = StatusPage;
         _pages["Alerts"] = AlertsPage;
+        _pages["Delivery"] = DeliveryPage;
         _pages["Voice"] = VoicePage;
         _pages["Characters"] = CharactersPage;
         _pages["Claude"] = ClaudePage;
@@ -68,8 +69,8 @@ internal sealed class MainWindow : Form
     {
         base.OnLoad(e);
         // Now DeviceDpi is the monitor the window is on
-        ClientSize = Px(new Size(820, 580));
-        MinimumSize = Px(new Size(760, 540));
+        ClientSize = Px(new Size(820, 620));
+        MinimumSize = Px(new Size(760, 580));
         CenterToScreen();
         BuildChrome();
         ShowPage(_startPage ?? (Characters().Count == 0 ? "Characters" : "Status"));
@@ -157,6 +158,12 @@ internal sealed class MainWindow : Form
         b.Click += (_, _) => ShowPage(name);
     });
 
+    /// <summary>How many pixels of the current page are below the visible area (0 if it fits).</summary>
+    internal int PageOverflow()
+        => _content.Controls.Count > 0 && _content.Controls[0] is ScrollableControl page
+            ? Math.Max(0, page.DisplayRectangle.Height - page.ClientSize.Height)
+            : 0;
+
     /// <summary>Scale factor from 96-DPI design pixels to this monitor.</summary>
     private float S => DeviceDpi / 96f;
     private int Px(int value) => (int)Math.Round(value * S);
@@ -223,6 +230,9 @@ internal sealed class MainWindow : Form
         bar.ValueChanged += (_, _) => { if (_building) return; timer.Stop(); timer.Start(); };
         bar.Disposed += (_, _) => { if (timer.Enabled) { timer.Stop(); save(); } timer.Dispose(); };
     }
+
+    private static Button Action(string text, Func<Task> onClick, int width = 0)
+        => Action(text, () => { _ = onClick(); }, width);
 
     private static Button Action(string text, Action onClick, int width = 0)
     {
@@ -346,6 +356,13 @@ internal sealed class MainWindow : Form
             { Set(x => x.RedList = red.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()); Toast("Saved."); })));
         page.Controls.Add(P("Pilots, corporations or alliances you consider hostile. Pilot checks flag them as RED LIST."));
 
+        return page;
+    }
+
+    private Control DeliveryPage()
+    {
+        var c = _computer.Config;
+        var page = Page();
         page.Controls.Add(H("Each alert type"));
         page.Controls.Add(P("Urgent alerts cut in immediately; notable ones wait for a quiet moment and never during combat; briefing-only ones are saved for your next briefing."));
         string[] labels = ["Normal", "Urgent (interrupts)", "Notable", "Briefing only", "Silent (log only)", "Off"];
@@ -363,6 +380,47 @@ internal sealed class MainWindow : Form
             };
             page.Controls.Add(Row(Theme.Label(label).Also(l => { l.AutoSize = false; l.Width = 330; l.Margin = new Padding(0, 9, 8, 0); }), mode));
         }
+
+        page.Controls.Add(H("Beyond the speakers"));
+        page.Controls.Add(Toggle("Turn EVE's own sound down while the computer speaks", c.DuckEve, v => Set(x => x.DuckEve = v)));
+
+        page.Controls.Add(Theme.Label("Urgent alerts to my phone (ntfy topic or Discord webhook URL)").Also(l => l.Margin = new Padding(0, 10, 0, 2)));
+        var push = new TextBox { Text = c.PushUrl ?? "", Width = 380, Margin = new Padding(0, 0, 8, 4) };
+        page.Controls.Add(Row(push,
+            Action("Save", () => { Set(x => x.PushUrl = string.IsNullOrWhiteSpace(push.Text) ? null : push.Text.Trim()); Toast("Saved."); }),
+            Action("Test", () => { if (!string.IsNullOrWhiteSpace(push.Text)) _ = _computer.Ambient.PushAsync(push.Text.Trim(), "EVE Board Computer", "Test: urgent alerts will arrive here.", false, CancellationToken.None); Toast("Sent."); })));
+        var idle = new NumericUpDown { Minimum = 0, Maximum = 120, Value = Math.Clamp(c.PushIdleMinutes, 0, 120), Width = 70 };
+        idle.ValueChanged += (_, _) => { if (!_building) Set(x => x.PushIdleMinutes = (int)idle.Value); };
+        page.Controls.Add(Row(Field("Only after idle (min)"), idle));
+        page.Controls.Add(P("ntfy: install the ntfy app, subscribe to a hard-to-guess topic, paste https://ntfy.sh/<topic>. Anyone who knows the topic can read it, so make it long. 0 minutes = always push."));
+
+        page.Controls.Add(Theme.Label("Philips Hue: flash the lights on urgent alerts").Also(l => l.Margin = new Padding(0, 6, 0, 2)));
+        var bridge = new TextBox { Text = c.HueBridge ?? "", Width = 160, Margin = new Padding(0, 0, 8, 4) };
+        var hueState = Theme.Label(string.IsNullOrEmpty(c.HueKey) ? "not paired" : "paired", Theme.Small, string.IsNullOrEmpty(c.HueKey) ? Theme.Dim : Theme.Good).Also(l => l.Margin = new Padding(0, 10, 0, 0));
+        page.Controls.Add(Row(bridge,
+            Action("Find", async () =>
+            {
+                try { var found = await _computer.Ambient.HueDiscoverAsync(CancellationToken.None); if (found.Count > 0) bridge.Text = found[0]; Toast(found.Count > 0 ? $"Found {found[0]}." : "No bridge found."); }
+                catch (HttpRequestException) { Toast("Discovery failed: type the bridge's IP address."); }
+            }),
+            Action("Pair", async () =>
+            {
+                try
+                {
+                    var key = await _computer.Ambient.HuePairAsync(bridge.Text.Trim(), CancellationToken.None);
+                    Set(x => { x.HueBridge = bridge.Text.Trim(); x.HueKey = key; });
+                    hueState.Text = "paired";
+                    hueState.ForeColor = Theme.Good;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
+                {
+                    MessageBox.Show(this, ex.Message, "Philips Hue");
+                }
+            }),
+            Action("Test", () => { if (c.HueBridge is { } hb && c.HueKey is { } hk) _ = _computer.Ambient.HueFlashAsync(hb, hk, c.HueGroup, CancellationToken.None); }),
+            Action("Unpair", () => { Set(x => { x.HueBridge = null; x.HueKey = null; }); hueState.Text = "not paired"; hueState.ForeColor = Theme.Dim; }),
+            hueState));
+        page.Controls.Add(P("Press the round link button on the bridge, then Pair within 30 seconds. The lights only flash for urgent alerts."));
         return page;
     }
 

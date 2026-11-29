@@ -65,6 +65,18 @@ public sealed class ComputerConfig
     /// <summary>Voice commands on a global hotkey (opt-in; tray app only).</summary>
     public bool VoiceCommands { get; set; }
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
+    /// <summary>Turn EVE's own sound down while the computer speaks.</summary>
+    public bool DuckEve { get; set; } = true;
+    /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
+    public double DuckLevel { get; set; } = 0.35;
+    /// <summary>Urgent alerts to the pilot's phone: an ntfy topic URL or a Discord webhook URL (https).</summary>
+    public string? PushUrl { get; set; }
+    /// <summary>Push only after this many idle minutes at the PC (0 = always).</summary>
+    public int PushIdleMinutes { get; set; } = 5;
+    /// <summary>Philips Hue bridge address and the app key from pairing; lights flash on urgent alerts.</summary>
+    public string? HueBridge { get; set; }
+    public string? HueKey { get; set; }
+    public string HueGroup { get; set; } = "0";
 
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; } = true;

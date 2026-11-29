@@ -80,6 +80,19 @@ public static class TrayApp
                 using var bmp = new Bitmap(window.Width, window.Height);
                 window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
                 bmp.Save(Path.Combine(dir, $"window-{page.ToLowerInvariant()}.png"), System.Drawing.Imaging.ImageFormat.Png);
+
+                // And the whole page when it scrolls (for checking long pages)
+                var extra = window.PageOverflow();
+                if (extra > 0)
+                {
+                    var normal = window.Height;
+                    window.Height = normal + extra;
+                    Application.DoEvents();
+                    using var full = new Bitmap(window.Width, window.Height);
+                    window.DrawToBitmap(full, new Rectangle(Point.Empty, window.Size));
+                    full.Save(Path.Combine(dir, $"window-{page.ToLowerInvariant()}-full.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    window.Height = normal;
+                }
             }
             window.Close();
         });
