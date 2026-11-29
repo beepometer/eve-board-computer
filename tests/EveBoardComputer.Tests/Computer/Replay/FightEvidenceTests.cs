@@ -16,6 +16,8 @@ public sealed class FightEvidenceTests
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
         replay.Pilot.SetWho(new StoredCharacter(Pilot, "Demo Pilot", "", esi ? [KillmailScope] : [], DateTimeOffset.UtcNow));
         replay.Pilot.SetOnline(true);
+        // Keep the tank healthy so the only exit call is the one the scenario raises.
+        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 4000, 3000, 2000, 0, 0, 4.5);
         _ = replay.Trust;
         return replay;
     }
