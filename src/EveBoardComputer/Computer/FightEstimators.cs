@@ -130,22 +130,38 @@ public static class LayerFingerprint
 public sealed partial record TurretGeometry(string Weapon, double Optimal, double Falloff, double Tracking, double SignatureResolution)
 {
     /// <summary>
-    /// The first turret of a fit, from the engine's weapon lines ("12.4 km + 5 km falloff, tracking 0.3").
-    /// Signature resolution comes from the turret size, read from its name (small 40, medium 125, large 400,
-    /// capital 1000 m). Null without turrets.
+    /// The first turret of a fit. From the engine's application numbers (<see cref="WeaponReport.Application"/>:
+    /// optimal, falloff, tracking and the turret's own signature resolution, all from the static data) when
+    /// the report has them; otherwise from the weapon line ("12.4 km + 5 km falloff, tracking 0.3") with the
+    /// signature resolution guessed (see <see cref="SignatureResolutionFor"/>). Null without turrets.
     /// </summary>
     public static TurretGeometry? From(IEnumerable<WeaponReport> weapons)
     {
         foreach (var w in weapons)
+        {
+            if (w.Application is { Missile: false, FalloffM: > 0, Tracking: > 0 } a)
+                return new TurretGeometry(w.Weapon, a.OptimalM, a.FalloffM, a.Tracking,
+                    a.OptimalSigRadiusM > 0 ? a.OptimalSigRadiusM : SignatureResolutionFor(w.Weapon, a.Tracking));
+            if (w.Application is { Missile: true }) continue;
             if (TurretRange().Match(w.Range) is { Success: true } m)
             {
                 double D(int g) => double.Parse(m.Groups[g].Value, CultureInfo.InvariantCulture);
-                return new TurretGeometry(w.Weapon, D(1) * 1000, D(2) * 1000, D(3), SignatureResolutionOf(w.Weapon));
+                return new TurretGeometry(w.Weapon, D(1) * 1000, D(2) * 1000, D(3), SignatureResolutionFor(w.Weapon, D(3)));
             }
+        }
         return null;
     }
 
-    /// <summary>Turret size from its name: the size words of lasers, hybrids and projectiles.</summary>
+    /// <summary>
+    /// The signature resolution that goes with a tracking number when the static data's own value is
+    /// missing (a fallback). Today's static data rates every turret's tracking at a 40,000 m signature
+    /// resolution (tracking numbers in the hundreds); the older scale (tracking under ten radians per
+    /// second) went with the turret size, read from its name.
+    /// </summary>
+    public static double SignatureResolutionFor(string weapon, double tracking)
+        => tracking > 10 ? 40_000 : SignatureResolutionOf(weapon);
+
+    /// <summary>Turret size from its name: the size words of lasers, hybrids and projectiles (the old 40/125/400/1000 m scale).</summary>
     public static double SignatureResolutionOf(string weapon)
     {
         var n = weapon;

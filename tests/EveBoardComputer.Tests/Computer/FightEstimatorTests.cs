@@ -253,6 +253,62 @@ public sealed class FightEstimatorTests
         Assert.Equal(125, TurretGeometry.SignatureResolutionOf("Heavy Neutron Blaster II"));
         Assert.Equal(40, TurretGeometry.SignatureResolutionOf("200mm AutoCannon II"));
         Assert.Equal(125, TurretGeometry.SignatureResolutionOf("200mm Railgun II"));
+        // Today's tracking numbers (hundreds) go with the static data's 40 km signature resolution
+        Assert.Equal(40_000, TurretGeometry.From([new WeaponReport("Heavy Pulse Laser II", "Scorch M", 60, 120, "20 km + 5 km falloff, tracking 98.5")])!.SignatureResolution);
+    }
+
+    [Fact]
+    public void TurretGeometry_UsesTheEnginesApplicationNumbers_WhenTheReportHasThem()
+    {
+        // The weapon line rounds; the application numbers are the static data's own, signature resolution included
+        var w = new WeaponReport("Heavy Pulse Laser II", "Scorch M", 60, 120, "20 km + 5 km falloff, tracking 98.5")
+        {
+            Application = new WeaponApplication(false, 20_350, 5_020, 98.46, 40_000, 0, 0, 0, 0)
+        };
+        var missile = new WeaponReport("Light Missile Launcher II", "Scourge Light Missile", 50, 100, "40.5 km")
+        {
+            Application = new WeaponApplication(true, 0, 0, 0, 0, 40_500, 40, 170, 0.6)
+        };
+        var t = TurretGeometry.From([missile, w])!;
+        Assert.Equal(("Heavy Pulse Laser II", 20_350.0, 5_020.0, 98.46, 40_000.0), (t.Weapon, t.Optimal, t.Falloff, t.Tracking, t.SignatureResolution));
+        Assert.Null(TurretGeometry.From([missile]));
+    }
+
+    [SdeFact]
+    public void RealTurret_FromTheEngine_PutsATrackingProblemCloseIn()
+    {
+        // With the engine's real tracking (rated at 40 km signature resolution) a fast frigate orbiting
+        // close is a tracking problem; the old name guess (125 m with the same tracking) saw none at all
+        if (!File.Exists(TestData.SdeZip)) throw TestData.NoData();
+        var sde = SdeService.BuildFromZip(TestData.SdeZip, CancellationToken.None);
+        sde.Index();
+        var dogma = ClientEffects.Patch(DogmaData.Build(TestData.SdeZip, sde, CancellationToken.None));
+        var fit = EveBoardComputer.Services.FitParser.Parse("""
+            [Omen, lasers]
+            Heavy Pulse Laser II, Scorch M
+            Heavy Pulse Laser II, Scorch M
+            Heavy Pulse Laser II, Scorch M
+            Heavy Pulse Laser II, Scorch M
+            """, sde, dogma);
+        var e = new FitEngine(dogma, sde, fit.ShipTypeId);
+        foreach (var m in fit.Modules) e.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
+        foreach (var s in sde.Skills.Keys.Where(s => sde.Types[s].Published)) e.AddSkill(s, 5);
+        e.Wire();
+        var turret = TurretGeometry.From(FitStats.Compute(e).Damage.Weapons)!;
+        Assert.Equal(40_000, turret.SignatureResolution);
+        Assert.True(turret.Tracking > 10, $"tracking {turret.Tracking}");
+        // A frigate orbiting at 5 km as fast as makes these guns hit about a third of the time
+        const double orbit = 5_000, sig = 35;
+        var speed = Math.Sqrt(Math.Log2(1 / 0.35)) * turret.Tracking * sig / turret.SignatureResolution * orbit;
+        var frigate = new NpcInfo(9, "Frigate", "Frigate", [10, 0, 0, 0], 10_000, orbit, 2 * speed, sig, [500, 500, 500], Flat,
+            false, false, false, false, 0, TurretCycle: 3, CruiseSpeed: speed);
+        Assert.InRange(speed, 30, 400); // a plausible frigate orbit speed
+        var chance = Chance(orbit, turret, frigate);
+        Assert.InRange(chance, 0.34, 0.36);
+        var r = RangeInverter.Estimate(Shots(24, chance), turret, frigate)!;
+        Assert.Equal("tracking", r.Regime);
+        // The old guess from the name (a medium turret: 125 m) with the same tracking number: no tracking term at all
+        Assert.True(Chance(orbit, turret with { SignatureResolution = TurretGeometry.SignatureResolutionOf(turret.Weapon) }, frigate) > 0.99);
     }
 
     // ---- crystals ----
