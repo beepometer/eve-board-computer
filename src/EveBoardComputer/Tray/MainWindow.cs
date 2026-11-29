@@ -587,30 +587,33 @@ internal sealed class MainWindow : Form
         var addresses = EveBoardComputer.WebUi.WebUiServer.Addresses(c.WebUiPort);
         // Each visit to this page shows a fresh code, valid for 15 minutes and for one device
         var token = EveBoardComputer.WebUi.WebUiAccess.NewCode();
-        if (addresses.Count == 0)
+        var (here, phone) = PairingLinks(c.WebUiPort, token, addresses);
+        if (phone is not null)
         {
-            page.Controls.Add(P("No local network address found: connect the PC to your home network or Tailscale."));
-            return page;
+            try
+            {
+                using var qr = new QRCoder.QRCodeGenerator();
+                var png = new QRCoder.PngByteQRCode(qr.CreateQrCode(phone, QRCoder.QRCodeGenerator.ECCLevel.M)).GetGraphic(6, [7, 9, 13], [217, 226, 236]);
+                using var stream = new MemoryStream(png);
+                using var image = Image.FromStream(stream);
+                var preview = new Bitmap(image);
+                var picture = new PictureBox { Image = preview, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(190, 190), Margin = new Padding(0, 8, 0, 4) };
+                picture.Disposed += (_, _) => preview.Dispose();
+                page.Controls.Add(picture);
+                page.Controls.Add(P("Scan to pair your phone."));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                page.Controls.Add(P("Open the address and enter the pairing code."));
+            }
         }
-        var first = addresses[0].Url;
-        var link = $"{first}/#pair={token}";
-        try
-        {
-            using var qr = new QRCoder.QRCodeGenerator();
-            var png = new QRCoder.PngByteQRCode(qr.CreateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M)).GetGraphic(6, [7, 9, 13], [217, 226, 236]);
-            var image = Image.FromStream(new MemoryStream(png));
-            page.Controls.Add(new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Size = Px(new Size(190, 190)), Margin = new Padding(0, 8, 0, 4) });
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-        }
-        page.Controls.Add(P("Scan with your phone's camera to open and pair it, then add it to the home screen."));
+        else page.Controls.Add(P("No LAN address. Pair on this PC."));
         foreach (var (url, kind) in addresses)
             page.Controls.Add(Row(Theme.Label($"{url}   ({kind})", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
                 Action("Copy", () => { Clipboard.SetText(url); Toast("Copied."); })));
         page.Controls.Add(Row(Theme.Label($"Pairing code: {token}  (15 minutes, one device)", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
             Action("New code", () => ShowPage("Phone")),
-            Action("Open here", () => Open($"http://localhost:{c.WebUiPort}/#pair={token}"))));
+            Action("Open here", () => LaunchDashboard(here))));
         page.Controls.Add(P("Away from home: with Tailscale on the phone, the Tailscale address works anywhere."));
 
         // Paired devices, each signed out on its own
@@ -737,12 +740,39 @@ internal sealed class MainWindow : Form
         _ => voice
     };
 
+    internal static (Uri Here, string? Phone) PairingLinks(int port, string token, IReadOnlyList<(string Url, string Kind)> addresses)
+    {
+        var fragment = $"pair={Uri.EscapeDataString(token)}";
+        return (DashboardAddress(port, fragment), addresses.Count == 0 ? null : $"{addresses[0].Url}/#{fragment}");
+    }
+
+    private static Uri DashboardAddress(int port, string fragment)
+        => new UriBuilder(Uri.UriSchemeHttp, "localhost", port) { Fragment = fragment }.Uri;
+
+    private void LaunchDashboard(Uri address)
+    {
+        if (!Launch(address.AbsoluteUri)) Toast("Could not open the dashboard.");
+    }
+
     internal static void Open(string target)
     {
-        // Only web links and local files we own: never anything taken verbatim from game data
-        if (!(target.StartsWith("https://", StringComparison.Ordinal) || Path.IsPathRooted(target))) return;
-        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        if (CanOpen(target)) Launch(target);
+    }
+
+    internal static bool CanOpen(string target)
+        => target.StartsWith("https://", StringComparison.Ordinal) || Path.IsPathRooted(target);
+
+    private static bool Launch(string target)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     protected override void Dispose(bool disposing)
