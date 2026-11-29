@@ -16,7 +16,10 @@ public sealed partial class BoardComputer
 
     private void StartModules(CancellationToken stop)
     {
-        _modules = ModuleLoader.LoadAll(_logger);
+        var (loadedModules, notApproved) = ModuleLoader.LoadAll(_logger, _config.ApprovedModules);
+        _modules = loadedModules;
+        foreach (var f in notApproved)
+            Raise(1, "status", $"Optional module {f.Name} is not approved (new or changed file): approve it in the board computer window, Data page.");
         foreach (var loaded in _modules)
         {
             var m = loaded.Module;

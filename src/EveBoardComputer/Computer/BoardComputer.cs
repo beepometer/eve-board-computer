@@ -274,7 +274,9 @@ public sealed partial class BoardComputer : BackgroundService
         try
         {
             Directory.CreateDirectory(_options.Folder);
-            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {kind}: {text}{(url is null ? "" : " " + url)}{Environment.NewLine}");
+            // Control characters (from chat, names, modules) must not forge extra log lines
+            var line = System.Text.RegularExpressions.Regex.Replace($"{kind}: {text}{(url is null ? "" : " " + url)}", @"\p{Cc}", " ");
+            File.AppendAllText(AlertLogPath, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{PriorityName(priority)}] {line}{Environment.NewLine}");
         }
         catch (IOException) { /* log is best effort */ }
         if (_config.Voice && speak && priority >= _config.SpeakPriority)

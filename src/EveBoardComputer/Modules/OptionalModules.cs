@@ -5,9 +5,10 @@ using Microsoft.Extensions.Logging;
 namespace EveBoardComputer.Modules;
 
 /// <summary>
-/// An optional module: a separate assembly the pilot builds from the repository's optional/
-/// folder and drops into the data folder's "modules" directory. Releases ship none. Modules can
-/// only report to the board computer; they get no access to ESI tokens or settings.
+/// An optional module: a separate assembly the pilot builds and drops into the data folder's
+/// "modules" directory. Releases ship none. The interface only lets a module talk and report,
+/// but it runs inside the app with the user's rights, so only modules the pilot approved in the
+/// tray (by the file's SHA-256) are loaded; a changed file needs approving again.
 /// </summary>
 public interface IOptionalModule
 {
@@ -49,31 +50,59 @@ public static class ModuleLoader
 
     public sealed record Loaded(IOptionalModule Module, string Path);
 
+    /// <summary>A module DLL in the folder: its name, path and SHA-256 (hex).</summary>
+    public sealed record Found(string Name, string Path, string Sha256);
+
+    /// <summary>Every module DLL in the folder (modules\&lt;Name&gt;\&lt;Name&gt;.dll), approved or not.</summary>
+    public static List<Found> Scan()
+    {
+        var found = new List<Found>();
+        if (!Directory.Exists(Folder)) return found;
+        foreach (var dir in Directory.GetDirectories(Folder))
+        {
+            var name = System.IO.Path.GetFileName(dir);
+            var dll = System.IO.Path.Combine(dir, name + ".dll");
+            if (!File.Exists(dll)) continue;
+            try
+            {
+                using var f = File.OpenRead(dll);
+                found.Add(new Found(name, dll, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f))));
+            }
+            catch (IOException) { }
+        }
+        return found;
+    }
+
     /// <summary>Module types in an assembly (public, concrete, with a parameterless constructor).</summary>
     internal static IEnumerable<IOptionalModule> FindIn(Assembly assembly)
         => assembly.GetExportedTypes()
             .Where(t => typeof(IOptionalModule).IsAssignableFrom(t) && t is { IsClass: true, IsAbstract: false } && t.GetConstructor(Type.EmptyTypes) is not null)
-            .Select(t => (IOptionalModule)Activator.CreateInstance(t)!);
+            .Select(t => (IOptionalModule)Activator.CreateInstance(t)!)
+            .ToList();
 
-    /// <summary>One DLL per module folder: modules\&lt;Name&gt;\&lt;Name&gt;.dll.</summary>
-    public static List<Loaded> LoadAll(ILogger logger)
+    /// <summary>Load the approved modules (name → SHA-256); anything else in the folder is skipped and reported.</summary>
+    public static (List<Loaded> Loaded, List<Found> NotApproved) LoadAll(ILogger logger, IReadOnlyDictionary<string, string> approved)
     {
-        var found = new List<Loaded>();
-        if (!Directory.Exists(Folder)) return found;
-        foreach (var dir in Directory.GetDirectories(Folder))
+        var loaded = new List<Loaded>();
+        var skipped = new List<Found>();
+        foreach (var f in Scan())
         {
-            var dll = Path.Combine(dir, Path.GetFileName(dir) + ".dll");
-            if (!File.Exists(dll)) continue;
+            if (!approved.TryGetValue(f.Name, out var hash) || !hash.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                skipped.Add(f);
+                continue;
+            }
             try
             {
-                var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(dll);
-                found.AddRange(FindIn(assembly).Select(m => new Loaded(m, dll)));
+                var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(f.Path);
+                loaded.AddRange(FindIn(assembly).Select(m => new Loaded(m, f.Path)));
             }
-            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or ReflectionTypeLoadException or TypeLoadException or MissingMethodException)
+            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or FileNotFoundException or ReflectionTypeLoadException
+                                       or TypeLoadException or MissingMethodException or TargetInvocationException)
             {
-                logger.LogWarning(ex, "Optional module {Path} could not be loaded", dll);
+                logger.LogWarning(ex, "Optional module {Path} could not be loaded", f.Path);
             }
         }
-        return found;
+        return (loaded, skipped);
     }
 }

@@ -141,9 +141,14 @@ public sealed class Ambient
 
     // ---- Philips Hue ----
 
+    /// <summary>A bridge is a bare host name or IP address (no path, query or credentials to smuggle in).</summary>
+    internal static bool BridgeAddress(string bridge)
+        => System.Text.RegularExpressions.Regex.IsMatch(bridge ?? "", @"^[A-Za-z0-9.\-]{1,253}(:\d{1,5})?$");
+
     /// <summary>Flash a Hue group (local bridge API v1): a few seconds for urgent alerts.</summary>
     public async Task HueFlashAsync(string bridge, string appKey, string group, CancellationToken ct)
     {
+        if (!BridgeAddress(bridge)) return;
         try
         {
             var url = $"http://{bridge}/api/{Uri.EscapeDataString(appKey)}/groups/{Uri.EscapeDataString(group)}/action";
@@ -160,6 +165,7 @@ public sealed class Ambient
     /// <summary>Pair with a Hue bridge: the pilot presses the bridge's link button first. Returns the app key.</summary>
     public async Task<string> HuePairAsync(string bridge, CancellationToken ct)
     {
+        if (!BridgeAddress(bridge)) throw new InvalidOperationException("Type the bridge's IP address (like 192.168.1.20).");
         using var response = await _http.PostAsJsonAsync($"http://{bridge}/api", new { devicetype = "eve_board_computer#pc" }, ct);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var first = doc.RootElement.EnumerateArray().FirstOrDefault();

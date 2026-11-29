@@ -28,7 +28,7 @@ public sealed class WebUiServer : BackgroundService
     private readonly IServiceProvider _services;
     private readonly ILogger<WebUiServer> _logger;
     private WebApplication? _app;
-    private (bool On, int Port) _running;
+    private (bool On, int Port, string Addresses) _running;
     private ToolInvoker? _tools;
 
     public WebUiServer(BoardComputer computer, IServiceProvider services, ILogger<WebUiServer> logger)
@@ -38,30 +38,8 @@ public sealed class WebUiServer : BackgroundService
         _logger = logger;
     }
 
-    public static string TokenPath => Path.Combine(DataPaths.Root, "webui-token.txt");
-
-    /// <summary>The pairing token (created on first use).</summary>
-    public static string Token
-    {
-        get
-        {
-            try
-            {
-                if (File.Exists(TokenPath) && File.ReadAllText(TokenPath).Trim() is { Length: >= 20 } t) return t;
-            }
-            catch (IOException) { }
-            return RenewToken();
-        }
-    }
-
-    /// <summary>New token: every paired device has to pair again.</summary>
-    public static string RenewToken()
-    {
-        var t = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
-        Directory.CreateDirectory(DataPaths.Root);
-        File.WriteAllText(TokenPath, t);
-        return t;
-    }
+    private readonly SemaphoreSlim _toolGate = new(3);
+    private int _streams;
 
     /// <summary>Addresses the page is reachable at (local network first, then Tailscale).</summary>
     public static List<(string Url, string Kind)> Addresses(int port)
@@ -87,7 +65,8 @@ public sealed class WebUiServer : BackgroundService
             while (!stop.IsCancellationRequested)
             {
                 var c = _computer.Config;
-                var want = (c.WebUi && _computer.Summary.Active, Math.Clamp(c.WebUiPort, 1024, 65535));
+                var port = Math.Clamp(c.WebUiPort, 1024, 65535);
+                var want = (c.WebUi && _computer.Summary.Active, port, string.Join(",", Addresses(port).Select(a => a.Url)));
                 if (want != _running)
                 {
                     await StopAppAsync();
@@ -119,7 +98,15 @@ public sealed class WebUiServer : BackgroundService
             _tools ??= new ToolInvoker(_services);
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
             builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(k => k.ListenAnyIP(port));
+            builder.WebHost.ConfigureKestrel(k =>
+            {
+                // Only this PC and the home-network / Tailscale addresses: never every interface
+                k.Listen(IPAddress.Loopback, port);
+                foreach (var (url, _) in Addresses(port))
+                    k.Listen(IPAddress.Parse(new Uri(url).Host), port);
+                k.Limits.MaxRequestBodySize = 64 * 1024;
+                k.Limits.MaxConcurrentConnections = 64;
+            });
             var app = builder.Build();
             Map(app);
             await app.StartAsync(stop);
@@ -139,11 +126,34 @@ public sealed class WebUiServer : BackgroundService
     private const string Cookie = "evebc";
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = null };
 
-    internal static bool Authorized(HttpContext http, string token)
+    /// <summary>A live device session, from the cookie or an "Authorization: Bearer" header.</summary>
+    internal static bool Authorized(HttpContext http, Func<string?, bool> valid)
     {
         var given = http.Request.Cookies.TryGetValue(Cookie, out var c) ? c
             : http.Request.Headers.Authorization.ToString() is { } h && h.StartsWith("Bearer ") ? h[7..] : null;
-        return given is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(token));
+        return valid(given);
+    }
+
+    /// <summary>
+    /// Requests must be addressed to this server by a name it serves (no DNS rebinding), and
+    /// changes must come from its own page: JSON bodies (a cross-site form or no-cors fetch cannot
+    /// send that without a CORS preflight, which is never granted) and no foreign Origin.
+    /// </summary>
+    internal static string? Reject(HttpContext http, IEnumerable<string> hosts)
+    {
+        var host = http.Request.Host.Host;
+        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase))
+            return "unknown host";
+        if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)) return null;
+        var origin = http.Request.Headers.Origin.ToString();
+        if (origin.Length > 0 && !origin.Equals($"{http.Request.Scheme}://{http.Request.Host}", StringComparison.OrdinalIgnoreCase))
+            return "foreign origin";
+        var site = http.Request.Headers["Sec-Fetch-Site"].ToString();
+        if (site.Length > 0 && site is not ("same-origin" or "none"))
+            return "cross-site request";
+        if (!(http.Request.ContentType ?? "").StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
+            return "JSON required";
+        return null;
     }
 
     private void Map(WebApplication app)
@@ -154,25 +164,42 @@ public sealed class WebUiServer : BackgroundService
             http.Response.Headers["X-Content-Type-Options"] = "nosniff";
             http.Response.Headers["X-Frame-Options"] = "DENY";
             http.Response.Headers["Referrer-Policy"] = "no-referrer";
-            http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://images.evetech.net; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'";
-            if (http.Request.Path.StartsWithSegments("/api") && !http.Request.Path.StartsWithSegments("/api/pair") && !Authorized(http, Token))
+            http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://images.evetech.net; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
+            var hosts = new[] { "localhost", "127.0.0.1" }.Concat(Addresses(_computer.Config.WebUiPort).Select(a => new Uri(a.Url).Host));
+            if (Reject(http, hosts) is { } why)
+            {
+                http.Response.StatusCode = 403;
+                await http.Response.WriteAsync(why);
+                return;
+            }
+            if (http.Request.Path.StartsWithSegments("/api") && !http.Request.Path.StartsWithSegments("/api/pair") && !Authorized(http, WebUiAccess.Valid))
             {
                 http.Response.StatusCode = 401;
                 return;
             }
-            await next();
+            try
+            {
+                await next();
+            }
+            catch (JsonException) when (!http.Response.HasStarted)
+            {
+                http.Response.StatusCode = 400; // a malformed body is the caller's mistake, not a server error
+                await http.Response.WriteAsync("malformed JSON");
+            }
         });
 
         app.MapPost("/api/pair", async (HttpContext http) =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
-            var code = body.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "";
-            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(code.Trim()), Encoding.UTF8.GetBytes(Token)))
+            var code = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
+            if (WebUiAccess.Pair(code, WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent)) is not { } session)
             {
                 await Task.Delay(1500); // slow guessing down
                 return Results.Unauthorized();
             }
-            http.Response.Cookies.Append(Cookie, Token, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(365), IsEssential = true });
+            // The cookie holds this device's own session, never the pairing code
+            http.Response.Cookies.Append(Cookie, session, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, MaxAge = TimeSpan.FromDays(180), IsEssential = true });
+            _logger.LogInformation("Web control center: a device paired ({Device})", WebUiAccess.DeviceLabel(http.Request.Headers.UserAgent));
             return Results.Ok(new { ok = true });
         });
 
@@ -235,6 +262,8 @@ public sealed class WebUiServer : BackgroundService
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Request.Body);
             var args = body.TryGetProperty("args", out var a) ? a : default;
             var confirmed = body.TryGetProperty("confirm", out var cf) && cf.ValueKind == JsonValueKind.True;
+            if (!await _toolGate.WaitAsync(TimeSpan.FromSeconds(30), http.RequestAborted))
+                return Results.Json(new { error = "busy: other tool calls are still running" }, statusCode: 429);
             try
             {
                 var text = await _tools!.InvokeAsync(name, args, confirmed, http.RequestAborted);
@@ -244,11 +273,21 @@ public sealed class WebUiServer : BackgroundService
             {
                 return Results.BadRequest(new { error = ex.Message });
             }
+            finally
+            {
+                _toolGate.Release();
+            }
         });
 
         // Live: alerts as they happen, status every 10 s (Server-Sent Events)
         app.MapGet("/api/events", async (HttpContext http) =>
         {
+            if (Interlocked.Increment(ref _streams) > 8)
+            {
+                Interlocked.Decrement(ref _streams);
+                http.Response.StatusCode = 429;
+                return;
+            }
             http.Response.Headers.ContentType = "text/event-stream";
             http.Response.Headers.CacheControl = "no-cache";
             var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropOldest });
@@ -285,6 +324,7 @@ public sealed class WebUiServer : BackgroundService
             {
                 _computer.AlertRaised -= OnAlert;
                 _computer.ConfigChanged -= OnConfig;
+                Interlocked.Decrement(ref _streams);
             }
         });
 
@@ -306,14 +346,16 @@ public sealed class WebUiServer : BackgroundService
 
     // ---- settings ----
 
-    private const string Hidden = "••••••";
-
     private JsonObject ConfigForPage()
     {
-        var node = JsonSerializer.SerializeToNode(_computer.Config, Json)!.AsObject();
-        if (node["HueKey"] is not null) node["HueKey"] = Hidden;
+        var all = JsonSerializer.SerializeToNode(_computer.Config, Json)!.AsObject();
+        var node = new JsonObject();
+        foreach (var key in WebEditable)
+            node[key] = all[key]?.DeepClone();
         node["_web"] = new JsonObject
         {
+            ["push"] = string.IsNullOrEmpty(_computer.Config.PushUrl) ? "not set" : "set (change it in the board computer window)",
+            ["hue"] = string.IsNullOrEmpty(_computer.Config.HueKey) ? "not paired" : "paired",
             ["addresses"] = new JsonArray(Addresses(_computer.Config.WebUiPort).Select(a => (JsonNode)new JsonObject { ["url"] = a.Url, ["kind"] = a.Kind }).ToArray()),
             ["voices"] = JsonSerializer.SerializeToNode(BoardComputer.WindowsVoiceNames()),
             ["modes"] = JsonSerializer.SerializeToNode(EventRule.Modes),
@@ -332,6 +374,18 @@ public sealed class WebUiServer : BackgroundService
         _computer.Configure(c => ApplyTo(c, patch));
     }
 
+    /// <summary>
+    /// What the web page may change. Anything that runs programs, loads code, sends data
+    /// elsewhere or changes access (Piper path, optional modules, push URL, Hue bridge, the web
+    /// server itself, voice-command hotkey, followed character) stays in the tray window.
+    /// </summary>
+    internal static readonly string[] WebEditable =
+    [
+        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
+        "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
+        "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps"
+    ];
+
     internal static void ApplyTo(ComputerConfig c, JsonObject patch)
     {
         foreach (var (key, value) in patch)
@@ -347,16 +401,26 @@ public sealed class WebUiServer : BackgroundService
                     }
                 continue;
             }
-            if (key.StartsWith('_') || (key == "HueKey" && value?.ToString() == Hidden)) continue;
-            var prop = typeof(ComputerConfig).GetProperty(key);
-            if (prop is null || !prop.CanWrite) continue;
-            if (key == nameof(ComputerConfig.Events))
+            if (!WebEditable.Contains(key) || typeof(ComputerConfig).GetProperty(key) is not { CanWrite: true } prop) continue;
+            try
             {
-                var events = value.Deserialize<Dictionary<string, EventRule>>(Json) ?? [];
-                c.Events = new Dictionary<string, EventRule>(events, StringComparer.OrdinalIgnoreCase);
-                continue;
+                prop.SetValue(c, value.Deserialize(prop.PropertyType, Json));
             }
-            prop.SetValue(c, value.Deserialize(prop.PropertyType, Json));
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or NotSupportedException)
+            {
+                // a value of the wrong type: ignore that field
+            }
         }
+        // Keep every number in its range, and the voice engine to the known ones
+        c.Radius = Math.Clamp(c.Radius, 0, 30);
+        c.SpeakPriority = Math.Clamp(c.SpeakPriority, 0, 2);
+        c.VoiceRate = Math.Clamp(c.VoiceRate, -10, 10);
+        c.Volume = Math.Clamp(c.Volume, 0.05, 1);
+        c.DuckLevel = Math.Clamp(c.DuckLevel, 0, 1);
+        c.PushIdleMinutes = Math.Clamp(c.PushIdleMinutes, 0, 120);
+        c.ContractMinDiscount = Math.Clamp(c.ContractMinDiscount, 0, 95);
+        c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);
+        if (c.VoiceEngine is not ("windows" or "piper")) c.VoiceEngine = "windows";
+        if (c.IntelChannels.Count > 20) c.IntelChannels = c.IntelChannels.Take(20).ToList();
     }
 }

@@ -166,3 +166,5 @@ th { color: var(--dim); font-weight: 500; font-size: .78rem; text-transform: upp
 .small { font-size: .78rem; }
 .pad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .pad .btn { padding: 12px 0; font-size: 1rem; }
+
+.order { margin: 0; padding-left: 20px; } .order li { margin: 3px 0; }

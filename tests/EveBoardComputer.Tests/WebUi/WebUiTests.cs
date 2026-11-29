@@ -38,26 +38,112 @@ public sealed class WebUiTests
         => Assert.Throws<ArgumentException>(() => ToolInvoker.Convert(JsonDocument.Parse("\"ten\"").RootElement, typeof(int), "jumps"));
 
     [Fact]
-    public void Settings_FromThePageAreApplied_HiddenKeyKept()
+    public void Settings_OnlyTheAllowlistIsChangedFromThePage()
     {
-        var c = new ComputerConfig { HueKey = "secret", Radius = 5 };
-        WebUiServer.ApplyTo(c, JsonNode.Parse("""{"Radius": 8, "HueKey": "••••••", "IntelChannels": ["a","b"], "Nope": 1, "_events": {"market": "silent"}}""")!.AsObject());
-        Assert.Equal(8, c.Radius);
-        Assert.Equal("secret", c.HueKey);
+        var c = new ComputerConfig { HueKey = "secret", Radius = 5, PushUrl = "https://ntfy.sh/mine" };
+        WebUiServer.ApplyTo(c, JsonNode.Parse("""
+            {"Radius": 80, "IntelChannels": ["a","b"], "_events": {"market": "silent"},
+             "PiperPath": "\\\\attacker\\share", "OptionalModules": true, "PushUrl": "https://evil.example/x",
+             "HueBridge": "evil.example", "WebUi": false, "VoiceEngine": "something", "Nope": 1}
+            """)!.AsObject());
+        Assert.Equal(30, c.Radius);                       // clamped
         Assert.Equal(["a", "b"], c.IntelChannels);
         Assert.Equal("silent", EventRule.ModeOf(c.Events["market"]));
+        Assert.Null(c.PiperPath);                         // never from the web
+        Assert.False(c.OptionalModules);
+        Assert.Equal("https://ntfy.sh/mine", c.PushUrl);
+        Assert.Null(c.HueBridge);
+        Assert.Equal("secret", c.HueKey);
+        Assert.Equal("windows", c.VoiceEngine);
         WebUiServer.ApplyTo(c, JsonNode.Parse("""{"_events": {"market": "normal"}}""")!.AsObject());
         Assert.False(c.Events.ContainsKey("market"));
     }
 
-    [Fact]
-    public void Api_NeedsTheToken()
+    private static DefaultHttpContext Request(string method, string host, string? origin = null, string? contentType = null, string? site = null)
     {
         var http = new DefaultHttpContext();
-        Assert.False(WebUiServer.Authorized(http, "the-token-123456789012"));
+        http.Request.Method = method;
+        http.Request.Scheme = "http";
+        http.Request.Host = new HostString(host);
+        if (origin is not null) http.Request.Headers.Origin = origin;
+        if (contentType is not null) http.Request.ContentType = contentType;
+        if (site is not null) http.Request.Headers["Sec-Fetch-Site"] = site;
+        return http;
+    }
+
+    [Fact]
+    public void Requests_FromElsewhere_AreRejected()
+    {
+        string[] hosts = ["localhost", "127.0.0.1", "192.168.31.48"];
+        Assert.Null(WebUiServer.Reject(Request("GET", "192.168.31.48:8790"), hosts));
+        Assert.Equal("unknown host", WebUiServer.Reject(Request("GET", "attacker.example:8790"), hosts));     // DNS rebinding
+        Assert.Null(WebUiServer.Reject(Request("POST", "localhost:8790", "http://localhost:8790", "application/json", "same-origin"), hosts));
+        Assert.Equal("foreign origin", WebUiServer.Reject(Request("POST", "localhost:8790", "http://localhost:3000", "application/json"), hosts));
+        Assert.Equal("cross-site request", WebUiServer.Reject(Request("POST", "localhost:8790", contentType: "application/json", site: "same-site"), hosts));
+        Assert.Equal("JSON required", WebUiServer.Reject(Request("POST", "localhost:8790", contentType: "text/plain"), hosts)); // no-cors fetch
+    }
+
+    [Fact]
+    public void Api_NeedsALiveSession()
+    {
+        var http = new DefaultHttpContext();
+        Assert.False(WebUiServer.Authorized(http, s => s == "good"));
         http.Request.Headers.Authorization = "Bearer wrong";
-        Assert.False(WebUiServer.Authorized(http, "the-token-123456789012"));
-        http.Request.Headers.Authorization = "Bearer the-token-123456789012";
-        Assert.True(WebUiServer.Authorized(http, "the-token-123456789012"));
+        Assert.False(WebUiServer.Authorized(http, s => s == "good"));
+        http.Request.Headers.Authorization = "Bearer good";
+        Assert.True(WebUiServer.Authorized(http, s => s == "good"));
+    }
+
+    [Fact]
+    public void PiperPath_MustBeALocalFixedDrive_AndHueBridgeABareHost()
+    {
+        Assert.False(VoiceOutput.LocalFixedFolder(@"\\attacker\share"));
+        Assert.False(VoiceOutput.LocalFixedFolder("//attacker/share"));
+        Assert.False(VoiceOutput.LocalFixedFolder(@"relative\piper"));
+        Assert.True(VoiceOutput.LocalFixedFolder(Path.GetTempPath()));
+        Assert.True(Ambient.BridgeAddress("192.168.1.20"));
+        Assert.True(Ambient.BridgeAddress("hue-bridge.local:80"));
+        Assert.False(Ambient.BridgeAddress("evil.example/api?x="));
+        Assert.False(Ambient.BridgeAddress("user@evil.example"));
+    }
+}
+
+/// <summary>Pairing and sessions use the data folder: run alone, in a temporary one.</summary>
+[CollectionDefinition("DataPaths", DisableParallelization = true)]
+public sealed class DataPathsCollection;
+
+[Collection("DataPaths")]
+public sealed class WebUiAccessTests
+{
+    [Fact]
+    public void PairingCode_WorksOnce_AndGivesADeviceSession()
+    {
+        var before = DataPaths.Root;
+        DataPaths.Root = Path.Combine(Path.GetTempPath(), "evebc-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            WebUiAccess.SignOutAll();
+            var code = WebUiAccess.NewCode();
+            Assert.Null(WebUiAccess.Pair("wrong-code-1234", "test"));
+            var session = WebUiAccess.Pair(code, "Android · Chrome");
+            Assert.NotNull(session);
+            Assert.NotEqual(code, session);                  // the cookie never carries the pairing code
+            Assert.Null(WebUiAccess.Pair(code, "second device"));   // one device per code
+            Assert.True(WebUiAccess.Valid(session));
+            Assert.False(WebUiAccess.Valid("guess"));
+            var stored = Assert.Single(WebUiAccess.Sessions());
+            Assert.DoesNotContain(session!, File.ReadAllText(WebUiAccess.SessionsPath)); // only hashes on disk
+            WebUiAccess.SignOut(stored.Hash);
+            Assert.False(WebUiAccess.Valid(session));
+            // An old code expires
+            var old = WebUiAccess.NewCode();
+            File.SetLastWriteTimeUtc(WebUiAccess.CodePath, DateTime.UtcNow - WebUiAccess.CodeLifetime - TimeSpan.FromMinutes(1));
+            Assert.Null(WebUiAccess.Pair(old, "late"));
+        }
+        finally
+        {
+            WebUiAccess.SignOutAll();
+            DataPaths.Root = before;
+        }
     }
 }

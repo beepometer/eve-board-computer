@@ -19,6 +19,10 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Phone Fight screen: state colour for peripheral vision, tank bands, damage rates, attackers, armor pad, the reasoning behind the current call.
 - Optional modules (not in releases) can report measured shield/armor/hull, which then replaces the estimate.
 
+### Flight assistant (phase C: knowing the fight)
+- Every NPC from CCP's static data (damage per type, range, orbit, speed, hit points and resists, scram/web/neut/jam), cached once per static-data version.
+- Contact and new-wave calls with what the NPCs do; kill counting; kill order (most damage to you per second of killing it, tackle and ewar first), called when you shoot something else; grazing and missing calls; capacitor replayed from your fit and the neuts in the log, with warnings at 45 and 20 seconds. All on the phone's Fight screen.
+
 ### Flight assistant (phase B: threats before contact)
 - Probable gate camps from the live killfeed (same gate, same attackers, pods, smartbombs), spoken when in or next to your system.
 - Roaming gangs tracked across kills with an earliest arrival time: "Three man gang, two jumps out, heading your way. Earliest arrival about two minutes."
@@ -31,7 +35,8 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 
 ### Web control center
 - Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
-- Pairing by QR code or code from the tray window (Phone page); random token, HTTP-only cookie, renewable. Never runs in Claude's MCP instance.
+- Pairing by QR code or code from the tray window (Phone page): the code is valid 15 minutes and for one device, which gets its own session (HTTP-only cookie, only its hash stored); paired devices are listed and signed out one by one. Never runs in Claude's MCP instance.
+- Hardened: listens only on localhost, the home-network and Tailscale addresses; requests must name this server (no DNS rebinding), changes must be JSON from its own page (no cross-site requests), the page may change only everyday settings (never the voice program, optional modules, push URL, Hue bridge or the web server itself), request size, connection, live-stream and tool-call limits.
 
 ### MCP server (118 tools, 9 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.

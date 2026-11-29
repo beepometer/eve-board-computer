@@ -86,10 +86,31 @@ public sealed class VoiceOutput
         return names.FirstOrDefault();
     }
 
+    /// <summary>A fully qualified path on a local fixed drive (no UNC, no \\?\ prefixes, no removable media).</summary>
+    internal static bool LocalFixedFolder(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.StartsWith("//")) return false;
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            return root is { Length: > 0 } && new DriveInfo(root).DriveType == DriveType.Fixed;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Local neural voice through Piper (only when the user enabled it); returns null on any failure.</summary>
     private short[]? PiperPcm(string text, ComputerConfig config)
     {
         var folder = config.PiperPath ?? DataPaths.Piper;
+        // Never run a program from a network share or removable drive
+        if (!LocalFixedFolder(folder))
+        {
+            _logger.LogWarning("Piper path {Path} is not a folder on a local fixed drive; using the Windows voice", folder);
+            return null;
+        }
         var exe = Path.Combine(folder, "piper", "piper.exe");
         // Only the known voices: the name ends up in a file path
         if (!Setup.DataSetup.Voices.ContainsKey(config.PiperVoice))

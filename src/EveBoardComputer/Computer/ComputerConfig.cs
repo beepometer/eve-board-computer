@@ -99,6 +99,8 @@ public sealed class ComputerConfig
     public int SpeakPriority { get; set; } = 1;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
+    /// <summary>Approved optional modules: folder name → SHA-256 of the DLL (a changed file is not loaded).</summary>
+    public Dictionary<string, string> ApprovedModules { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; needs the pairing code).</summary>
     public bool WebUi { get; set; }

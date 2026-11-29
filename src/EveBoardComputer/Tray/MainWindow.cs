@@ -556,12 +556,13 @@ internal sealed class MainWindow : Form
         page.Controls.Add(Row(Field("Port"), port));
         if (!c.WebUi)
         {
-            page.Controls.Add(P("When you switch it on, Windows may ask whether to allow the app on your networks: allow Private networks only."));
+            page.Controls.Add(P("When you switch it on, Windows may ask whether to allow the app on your networks: allow Private networks only. It listens only on this PC, your home-network address and Tailscale."));
             return page;
         }
 
         var addresses = EveBoardComputer.WebUi.WebUiServer.Addresses(c.WebUiPort);
-        var token = EveBoardComputer.WebUi.WebUiServer.Token;
+        // Each visit to this page shows a fresh code, valid for 15 minutes and for one device
+        var token = EveBoardComputer.WebUi.WebUiAccess.NewCode();
         if (addresses.Count == 0)
         {
             page.Controls.Add(P("No local network address found: connect the PC to your home network or Tailscale."));
@@ -583,10 +584,24 @@ internal sealed class MainWindow : Form
         foreach (var (url, kind) in addresses)
             page.Controls.Add(Row(Theme.Label($"{url}   ({kind})", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
                 Action("Copy", () => { Clipboard.SetText(url); Toast("Copied."); })));
-        page.Controls.Add(Row(Theme.Label($"Pairing code: {token}", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
-            Action("Renew", () => { EveBoardComputer.WebUi.WebUiServer.RenewToken(); Toast("New code: paired devices must pair again."); ShowPage("Phone"); }),
+        page.Controls.Add(Row(Theme.Label($"Pairing code: {token}  (15 minutes, one device)", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+            Action("New code", () => ShowPage("Phone")),
             Action("Open here", () => Open($"http://localhost:{c.WebUiPort}/#pair={token}"))));
-        page.Controls.Add(P("Away from home: with Tailscale on the phone, the Tailscale address works anywhere. Renewing the code signs every paired device out."));
+        page.Controls.Add(P("Away from home: with Tailscale on the phone, the Tailscale address works anywhere."));
+
+        // Paired devices, each signed out on its own
+        var sessions = EveBoardComputer.WebUi.WebUiAccess.Sessions();
+        page.Controls.Add(H("Paired devices"));
+        if (sessions.Count == 0)
+            page.Controls.Add(P("None yet."));
+        foreach (var sdev in sessions.OrderByDescending(x => x.LastSeen))
+        {
+            var hash = sdev.Hash;
+            page.Controls.Add(Row(Theme.Label($"{sdev.Device} · paired {sdev.Created.ToLocalTime():yyyy-MM-dd} · last seen {sdev.LastSeen.ToLocalTime():yyyy-MM-dd HH:mm}", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+                Action("Sign out", () => { EveBoardComputer.WebUi.WebUiAccess.SignOut(hash); ShowPage("Phone"); })));
+        }
+        if (sessions.Count > 1)
+            page.Controls.Add(Row(Action("Sign out all devices", () => { EveBoardComputer.WebUi.WebUiAccess.SignOutAll(); Toast("All devices signed out."); ShowPage("Phone"); })));
         return page;
     }
 
@@ -602,9 +617,17 @@ internal sealed class MainWindow : Form
 
         var baseline = DangerBaseline.Load();
         page.Controls.Add(Toggle("Load optional modules from the data folder (not part of releases; restart to apply)", _computer.Config.OptionalModules, v => Set(x => x.OptionalModules = v)));
-        page.Controls.Add(P(_computer.Modules.Count == 0
-            ? "No optional modules running. They are built from the optional/ folder of the source code and copied to modules\\<Name>\\ in the data folder; grey-area modules are your own risk under CCP's rules."
-            : "Running: " + string.Join(", ", _computer.Modules.Select(m => m.Module.Name + (m.Module.GreyArea ? " (grey area)" : "")))).Also(l => l.Margin = new Padding(0, 0, 0, 10)));
+        // Each module file must be approved by its hash; a changed file needs approving again
+        foreach (var f in EveBoardComputer.Modules.ModuleLoader.Scan())
+        {
+            var approved = _computer.Config.ApprovedModules.TryGetValue(f.Name, out var h) && h.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase);
+            var running = _computer.Modules.Any(m => m.Path == f.Path);
+            page.Controls.Add(Row(Theme.Label($"{f.Name}: {(running ? "running" : approved ? "approved (restart to load)" : "not approved")} · SHA-256 {f.Sha256[..12]}…", Theme.Body, Theme.Text).Also(l => l.Margin = new Padding(0, 6, 8, 0)),
+                approved
+                    ? Action("Revoke", () => { Set(x => x.ApprovedModules.Remove(f.Name)); ShowPage("Data"); })
+                    : Action("Approve", () => { Set(x => x.ApprovedModules[f.Name] = f.Sha256); Toast("Approved. Restart the app to load it."); ShowPage("Data"); })));
+        }
+        page.Controls.Add(P("Optional modules are not part of releases: built from source and copied to modules\\<Name>\\ in the data folder, then approved here. They run with your rights; grey-area modules are your own risk under CCP's rules.").Also(l => l.Margin = new Padding(0, 0, 0, 10)));
         page.Controls.Add(Toggle("Danger baseline from CCP's monthly economic report (about 70 MB once a month, about 2 MB kept)", _computer.Config.DangerBaseline, v => Set(x => x.DangerBaseline = v)));
         page.Controls.Add(P(baseline is null ? "Not downloaded yet." : $"Using {baseline.Month[..4]}-{baseline.Month[4..]}: jump reports say when a system is busier than usual for the hour.").Also(l => l.Margin = new Padding(24, 0, 0, 10)));
 

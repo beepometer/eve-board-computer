@@ -234,13 +234,22 @@ pages.fight = async main => {
           h("div", { class: "stats", style: "margin-top:10px" },
             h("div", { class: "stat" }, h("span", { class: "k" }, "Incoming"), h("span", { class: "v bad" }, `${f.incoming_dps}/s`)),
             h("div", { class: "stat" }, h("span", { class: "k" }, "Repairs"), h("span", { class: "v good" }, f.repairs_per_s != null ? `${f.repairs_per_s}/s` : "—")),
-            h("div", { class: "stat" }, h("span", { class: "k" }, "Outgoing"), h("span", { class: "v" }, `${f.outgoing_dps}/s`)))),
+            h("div", { class: "stat" }, h("span", { class: "k" }, "Outgoing"), h("span", { class: "v" }, `${f.outgoing_dps}/s`)),
+            f.capacitor ? h("div", { class: "stat" }, h("span", { class: "k" }, "Capacitor"),
+              h("span", { class: "v " + (f.capacitor.empty_in_s != null && f.capacitor.empty_in_s < 45 ? "bad" : "") },
+                `${f.capacitor.pct}%${f.capacitor.empty_in_s != null ? ` · ${f.capacitor.empty_in_s}s` : ""}`)) : null))),
         h("section", { class: "card" }, h("h2", {}, "On you"),
           (f.tackle || []).length ? h("div", { class: "chips", style: "margin-bottom:8px" }, f.tackle.map(t => h("span", { class: "chip " + (t.Kind === "scram" || t.Kind === "point" ? "bad" : "warn") }, `${t.Kind.toUpperCase()} · ${t.Source}`))) : null,
           (f.attackers || []).length ? h("div", { class: "items" }, f.attackers.map(a => h("div", { class: "item row" },
-            h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Name), h("span", { class: "spacer" }),
+            h("span", { class: a.Player ? "warn" : "" }, a.Player ? `${a.Name} (${a.Ship})` : a.Name),
+            a.Ewar ? h("span", { class: "chip warn" }, a.Ewar) : null,
+            a.Name === f.target ? h("span", { class: "chip good" }, "your target") : null,
+            h("span", { class: "spacer" }),
             h("span", { class: "num dim" }, `${fmtNum(a.Damage)} dmg`)))) : h("div", { class: "empty" }, "Nobody is shooting you."),
-          f.hit_quality ? h("p", { class: "dim", style: "margin-top:8px" }, `Your shots: ${f.hit_quality.weak_pct}% weak, ${f.hit_quality.miss_pct}% missed`) : null)),
+          f.hit_quality ? h("p", { class: "dim", style: "margin-top:8px" }, `Your shots: ${f.hit_quality.weak_pct}% weak, ${f.hit_quality.miss_pct}% missed`) : null,
+          (f.kill_order || []).length > 1 ? h("div", { style: "margin-top:10px" }, h("div", { class: "section-title" }, "Kill order"),
+            h("ol", { class: "order" }, f.kill_order.map(o => h("li", {}, h("strong", {}, o.name), h("span", { class: "dim" }, ` — ${o.reason}`))))) : null,
+          f.kills ? h("p", { class: "dim small" }, "Killed: " + f.kills.map(k => `${k.count}× ${k.name}`).join(", ")) : null)),
       h("section", { class: "card", style: "margin-top:12px" },
         h("div", { class: "card-head" }, h("h2", {}, "Tell it"), h("span", { class: "dim small" }, `repairer: ${f.repairer}`)),
         h("p", { class: "dim" }, "Tap your armor to pin the estimate, or say “armor sixty”."),
@@ -432,7 +441,7 @@ pages.settings = async main => {
       h("section", { class: "card" }, h("h2", {}, "Alert types"), ev),
       h("section", { class: "card" }, h("h2", {}, "Delivery"),
         sw(c, "Notifications", "Windows notifications for urgent alerts"),
-        field(c, "PushUrl", "Phone push (ntfy topic or Discord webhook)", { nullable: true, placeholder: "https://ntfy.sh/your-long-topic" }),
+        h("div", { class: "kv" }, h("div", { class: "k" }, "Phone push"), h("div", { class: "v" }, web.push || "not set")),
         field(c, "PushIdleMinutes", "Push only after idle minutes", { type: "number", min: 0, max: 120 }),
         h("div", { class: "section-title" }, "Contract watch"),
         field(c, "ContractWatch", "Ships and items", { nullable: true, placeholder: "Confessor, Imperial Navy Heat Sink" }),
@@ -440,7 +449,7 @@ pages.settings = async main => {
         h("div", { class: "section-title" }, "This page"),
         h("div", { class: "kv" }, (web.addresses || []).map(a => [h("div", { class: "k" }, a.kind), h("div", { class: "v" }, a.url)])),
         web.problem ? h("p", { class: "bad" }, web.problem) : null,
-        h("p", { class: "dim" }, "To switch the web control center off or renew the pairing code, use the board computer window on the PC."))));
+        h("p", { class: "dim" }, "Push, Hue, optional modules, the voice program, and this page itself (on/off, devices, pairing) are changed only in the board computer window on the PC."))));
 };
 
 pages.tools = async main => {
@@ -492,7 +501,7 @@ function showPair() {
 let current = null;
 async function route() {
   const name = (location.hash || "#dash").slice(1).split("?")[0];
-  const page = pages[name] ? name : "dash";
+  const page = Object.hasOwn(pages, name) ? name : "dash";
   document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === page));
   current?.dispose?.();
   const main = h("div", {});
