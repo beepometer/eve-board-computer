@@ -37,7 +37,7 @@ public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials,
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 7;
+    public const int CurrentVersion = 8;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -66,6 +66,8 @@ public sealed class SdeLite
     public Dictionary<long, int> AlphaCaps { get; set; } = [];
     public Dictionary<long, SdeSystem> Systems { get; set; } = [];
     public Dictionary<long, List<long>> Gates { get; set; } = [];
+    /// <summary>Stargate → the system it leads to (gate names such as "the Amamake gate").</summary>
+    public Dictionary<long, long> GateDestinations { get; set; } = [];
     public Dictionary<long, long> StationSystem { get; set; } = [];
     public List<SdeAgent> Agents { get; set; } = [];
     public Dictionary<long, string> Divisions { get; set; } = [];
@@ -76,6 +78,12 @@ public sealed class SdeLite
 
     [JsonIgnore] public Dictionary<string, long> TypeByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonIgnore] public Dictionary<string, long> SystemByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>"the Amamake gate" for a stargate, or null when the gate or its destination is unknown.</summary>
+    public string? GateName(long stargateId)
+        => GateDestinations.TryGetValue(stargateId, out var to) && Systems.GetValueOrDefault(to)?.Name is { } name
+            ? $"the {name} gate"
+            : null;
 
     public void Index()
     {
@@ -271,6 +279,7 @@ public sealed class SdeService
         {
             var from = L(r, "solarSystemID");
             var to = r.GetProperty("destination").GetProperty("solarSystemID").GetInt64();
+            d.GateDestinations[Key(r)] = to;
             if (!d.Gates.TryGetValue(from, out var list))
                 d.Gates[from] = list = [];
             if (!list.Contains(to))
@@ -384,6 +393,9 @@ public sealed class SdeService
         text = System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
         return text.Length > max ? text[..max] + "…" : text;
     }
+
+    /// <summary>The data if it is already loaded, without waiting or loading it (null otherwise).</summary>
+    public SdeLite? Loaded => _data;
 
     /// <summary>Drop the loaded data so the next call reloads (after an SDE update).</summary>
     public void Invalidate() => _data = null;

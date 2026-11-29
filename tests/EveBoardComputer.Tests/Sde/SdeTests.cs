@@ -114,4 +114,25 @@ public class RealSdeTests
         Assert.True(safe[jita] >= any[jita]);
         Assert.True(sde.Agents.Count > 5000);
     }
+
+    [Fact]
+    public void RealSde_EveryGateLeadsWhereTheGateMapSays()
+    {
+        var sde = Data.Value;
+        if (sde is null) return;
+
+        Assert.True(sde.GateDestinations.Count > 10000);
+        var jita = sde.SystemByName["Jita"];
+        var perimeter = sde.SystemByName["Perimeter"];
+        // Jita's gates lead to exactly its neighbours, and each gate is named after where it leads
+        var jitaGates = new SdeTables(new SdeService(new SdeOptions { Path = Path.GetDirectoryName(Zip) },
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SdeService>.Instance))
+            .Find("mapSolarSystems", jita)!.Value;
+        var gateIds = SdeTables.Longs(jitaGates, "stargateIDs");
+        Assert.Equal(sde.Gates[jita].Order(), gateIds.Select(g => sde.GateDestinations[g]).Distinct().Order());
+        Assert.Contains("the Perimeter gate", gateIds.Select(sde.GateName));
+        Assert.Contains(perimeter, sde.Gates[jita]);
+        // Every gate leads to a known system, so every gate has a name
+        Assert.All(sde.GateDestinations.Values, to => Assert.True(sde.Systems.ContainsKey(to)));
+    }
 }
