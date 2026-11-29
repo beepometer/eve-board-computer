@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -168,9 +169,9 @@ public static class ActionTools
 
     // ---- fittings ----
 
-    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Sections in EFT order: low, mid, high, rigs, subsystems; 'Item xN' lines go to the drone bay (drones) or cargo.")]
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots.")]
     public static Task<string> SaveFitting(
-        CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService,
+        CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService, DogmaService dogmaService,
         [Description("EFT fit text")] string eft,
         [Description("Optional: fitting name (default: the name in the EFT header)")] string? name = null,
         [Description(CharacterParam)] string? character = null,
@@ -179,7 +180,7 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var sde = await sdeService.GetAsync(ct);
-            var (shipId, fitName, items, unknown) = EftToFitting(eft, sde);
+            var (shipId, fitName, items, unknown) = EftToFitting(eft, sde, await dogmaService.GetAsync(ct));
             if (unknown.Count > 0)
                 throw new ArgumentException($"Unknown items: {string.Join(", ", unknown)}.");
             var body = new
@@ -198,39 +199,38 @@ public static class ActionTools
 
     internal sealed record FitSlot(long TypeId, string Flag, long Quantity);
 
-    /// <summary>EFT → ESI fitting items with slot flags, by EFT section order.</summary>
-    internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde)
+    /// <summary>EFT → ESI fitting items with slot flags from dogma and EFT gap markers.</summary>
+    internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde, DogmaData dogma)
     {
         long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
-        bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
+        string Bay(long id) => sde.Groups.GetValueOrDefault(sde.Types[id].GroupId)?.CategoryId switch
+        {
+            18 => "DroneBay", 87 => "FighterBay", _ => "Cargo"
+        };
 
         var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
         var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
                      ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
         var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
         var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
-        string[] sectionFlags = ["LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot"];
+        var nextSlot = new Dictionary<string, int>();
 
         var items = new List<FitSlot>();
         var unknown = new List<string>();
-        var section = 0;
-        var slot = 0;
-        var sawItemInSection = false;
         foreach (var l in lines.SkipWhile(l => l != header).Skip(1))
         {
-            if (l.Length == 0)
+            if (l.Length == 0) continue;
+            if (Eft.EmptySlotFamily(l) is { } empty)
             {
-                if (sawItemInSection) { section++; slot = 0; sawItemInSection = false; }
+                nextSlot[empty] = nextSlot.GetValueOrDefault(empty) + 1;
                 continue;
             }
-            sawItemInSection = true;
-            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase)) { slot++; continue; }
 
             var qty = System.Text.RegularExpressions.Regex.Match(l, @"^(.+?)\s+x(\d+)$");
             if (qty.Success)
             {
                 if (Find(qty.Groups[1].Value) is { } bayId)
-                    items.Add(new FitSlot(bayId, IsDrone(bayId) ? "DroneBay" : "Cargo", long.Parse(qty.Groups[2].Value)));
+                    items.Add(new FitSlot(bayId, Bay(bayId), long.Parse(qty.Groups[2].Value)));
                 else unknown.Add(qty.Groups[1].Value);
                 continue;
             }
@@ -238,9 +238,15 @@ public static class ActionTools
             var module = (comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[..comma] : l).Replace("/offline", "").Trim();
             var charge = comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[(comma + 2)..].Trim() : null;
             if (Find(module) is not { } modId) { unknown.Add(module); continue; }
-            var flag = section < sectionFlags.Length ? $"{sectionFlags[section]}{slot}" : "Cargo";
+            var family = FitParser.SlotOf(dogma, modId);
+            if (family is null && sde.Groups.GetValueOrDefault(sde.Types[modId].GroupId)?.CategoryId is 7 or 32)
+            {
+                unknown.Add($"{module} (slot unknown)");
+                continue;
+            }
+            var flag = family is null ? Bay(modId) : $"{family}{nextSlot.GetValueOrDefault(family)}";
             items.Add(new FitSlot(modId, flag, 1));
-            slot++;
+            if (family is not null) nextSlot[family] = nextSlot.GetValueOrDefault(family) + 1;
             if (charge is not null)
             {
                 if (Find(charge) is { } chId) items.Add(new FitSlot(chId, "Cargo", 1));

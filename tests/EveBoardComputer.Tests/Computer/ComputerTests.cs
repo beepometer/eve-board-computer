@@ -1,3 +1,4 @@
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -28,7 +29,7 @@ public class ComputerTests
     }
 
     [Fact]
-    public void EftToFitting_AssignsSlotFlagsBySection()
+    public void EftToFitting_UsesMetadataAndExplicitGaps()
     {
         const string eft = """
             [Rifter, Brawler]
@@ -46,7 +47,13 @@ public class ComputerTests
             EMP S x400
             """;
 
-        var (ship, name, items, unknown) = ActionTools.EftToFitting(eft, Sde());
+        var dogma = new DogmaData
+        {
+            TypeEffects = { [2046] = [1], [5973] = [2], [484] = [3], [31718] = [4] },
+            Effects = { [1] = new("loPower", 0, []), [2] = new("medPower", 0, []),
+                [3] = new("hiPower", 0, []), [4] = new("rigSlot", 0, []) }
+        };
+        var (ship, name, items, unknown) = ActionTools.EftToFitting(eft, Sde(), dogma);
 
         Assert.Equal(587, ship);
         Assert.Equal("Brawler", name);

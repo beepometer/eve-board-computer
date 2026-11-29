@@ -1,6 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -168,6 +170,34 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
         Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
         Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
+    }
+
+    [Fact]
+    public async Task SaveFitting_PreservesExportedMidSlotsWithEmptyLowSectionAndGap()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[123] = new("Test Mid Module", 999, true, 1);
+        sde.Groups[999] = new("Module", 7);
+        sde.Index();
+        var dogma = new DogmaData
+        {
+            Version = DogmaData.CurrentVersion, TypeEffects = { [123] = [501] }, Effects = { [501] = new("medPower", 0, []) }
+        };
+        await using (var file = File.Create(Path.Combine(data.Folder, "sde-dogma.json.gz")))
+        await using (var gzip = new GZipStream(file, CompressionLevel.Optimal))
+            await JsonSerializer.SerializeAsync(gzip, dogma);
+        var dogmaService = new DogmaService(data.Service, NullLogger<DogmaService>.Instance);
+        var types = new Dictionary<long, CharacterDataService.TypeMeta> { [123] = new(123, "Test Mid Module", 999, "Module", 7, 1) };
+        var eft = Eft.Format("Rifter", "Test", [new(123, "MedSlot0", 1), new(123, "MedSlot2", 1)], types);
+        Assert.Contains("[Empty Med slot]", eft);
+        _handler.QueueJsonResponse(new { fitting_id = 77 });
+
+        var saved = await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService, eft);
+        Assert.Contains("saved", saved);
+        using var payload = JsonDocument.Parse(_handler.RequestBodies[^1]!);
+        Assert.Equal(new[] { "MedSlot0", "MedSlot2" }, payload.RootElement.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("flag").GetString()));
     }
 
     [Theory]

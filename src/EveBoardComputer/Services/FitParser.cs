@@ -47,20 +47,6 @@ public static partial class FitParser
     /// </summary>
     public static ParsedFit Parse(string eft, SdeLite sde, DogmaData? dogma = null)
     {
-        string? SlotOf(long typeId)
-        {
-            if (dogma?.TypeEffects.GetValueOrDefault(typeId) is not { } effects) return null;
-            foreach (var id in effects)
-                switch (dogma.Effects.GetValueOrDefault(id)?.Name)
-                {
-                    case "loPower": return "LoSlot";
-                    case "medPower": return "MedSlot";
-                    case "hiPower": return "HiSlot";
-                    case "rigSlot": return "RigSlot";
-                    case "subSystem": return "SubSystemSlot";
-                }
-            return null;
-        }
         var slotCounters = new Dictionary<string, int>();
         long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
         bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
@@ -107,7 +93,7 @@ public static partial class FitParser
                 chargeId = Find(chargeName);
                 if (chargeId is null) unknown.Add(chargeName);
             }
-            var flag = SlotOf(modId) is { } kind
+            var flag = SlotOf(dogma, modId) is { } kind
                 ? $"{kind}{(slotCounters[kind] = slotCounters.GetValueOrDefault(kind, -1) + 1)}"
                 : section < sections.Length ? $"{sections[section]}{slot}" : "Cargo";
             if (flag != "Cargo")
@@ -115,6 +101,21 @@ public static partial class FitParser
             slot++;
         }
         return new ParsedFit(shipId, parts.Length > 1 ? parts[1] : sde.Types[shipId].Name, modules, drones, unknown);
+    }
+
+    internal static string? SlotOf(DogmaData? dogma, long typeId)
+    {
+        if (dogma?.TypeEffects.GetValueOrDefault(typeId) is not { } effects) return null;
+        foreach (var id in effects)
+            switch (dogma.Effects.GetValueOrDefault(id)?.Name)
+            {
+                case "loPower": return "LoSlot";
+                case "medPower": return "MedSlot";
+                case "hiPower": return "HiSlot";
+                case "rigSlot": return "RigSlot";
+                case "subSystem": return "SubSystemSlot";
+            }
+        return null;
     }
 
     [GeneratedRegex(@"^(.+?)\s+x(\d+)$")]
