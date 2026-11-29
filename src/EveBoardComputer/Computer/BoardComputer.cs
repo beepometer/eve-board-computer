@@ -39,10 +39,15 @@ public sealed partial class BoardComputer : BackgroundService
 
     private readonly object _lock = new();
     private readonly LinkedList<Alert> _alerts = new();
-    private readonly Channel<(string Text, int Priority, string Kind)> _speech = Channel.CreateUnbounded<(string, int, string)>();
+    // Every line keeps the time it was raised: one that waited (for example while this instance was passive) is dropped, not spoken late
+    private readonly Channel<SpeechArbiter.Item> _speech = Channel.CreateBounded<SpeechArbiter.Item>(new BoundedChannelOptions(200) { FullMode = BoundedChannelFullMode.DropOldest });
     private readonly Dictionary<string, DateTime> _cooldowns = new();
+    private readonly IHostApplicationLifetime? _lifetime;
+    private readonly TaskCompletionSource _activated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private ComputerConfig _config;
+    /// <summary>Completes when this instance holds the engine mutex (the engine channel opens then).</summary>
+    internal Task WhenActive => _activated.Task;
+
     private Mutex? _mutex;
     private bool _active;
     private SdeLite? _sde;
@@ -57,7 +62,8 @@ public sealed partial class BoardComputer : BackgroundService
 
     public BoardComputer(EveSsoService sso, CharacterDataService me, SdeService sdeService, EveLogService logs, ZkillClient zkill,
         UniverseService universe, ComputerOptions options, HistoryStore history, Setup.DataSetup setup, ILogger<BoardComputer> logger,
-        SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null)
+        SdeTables? tables = null, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, Dogma.DogmaService? dogma = null,
+        IHostApplicationLifetime? lifetime = null)
     {
         _dogma = dogma;
         _tables = tables;
@@ -73,55 +79,28 @@ public sealed partial class BoardComputer : BackgroundService
         _universe = universe;
         _options = options;
         _logger = logger;
-        _config = LoadConfig();
-        WatchConfig();
+        _lifetime = lifetime;
+        Settings = new SettingsStore(ConfigPath, logger);
+        Settings.Changed += OnSettingsChanged;
     }
 
-    // The tray and Claude's MCP instances share computer.json: reload when another process changes it
-    private FileSystemWatcher? _configWatcher;
-    private string? _lastWrittenConfig;
-    private Timer? _reloadDebounce;
+    /// <summary>The settings (only the engine host writes computer.json; Claude's process asks it over the engine channel).</summary>
+    public SettingsStore Settings { get; }
 
-    private void WatchConfig()
-    {
-        try
-        {
-            Directory.CreateDirectory(_options.Folder);
-            _configWatcher = new FileSystemWatcher(_options.Folder, "computer.json")
-            {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-                EnableRaisingEvents = true
-            };
-            void Changed(object? _, FileSystemEventArgs __) =>
-                (_reloadDebounce ??= new Timer(_ => ReloadConfig())).Change(300, Timeout.Infinite);
-            _configWatcher.Changed += Changed;
-            _configWatcher.Created += Changed;
-            _configWatcher.Renamed += (s, e) => Changed(s, e);
-        }
-        catch (Exception ex) when (ex is IOException or ArgumentException or PlatformNotSupportedException)
-        {
-            _logger.LogWarning(ex, "Cannot watch the config file; changes from other instances apply after restart");
-        }
-    }
+    // The current snapshot: read it into a local when several fields must agree
+    private ComputerConfig _config => Settings.Current;
 
-    private void ReloadConfig()
+    private int _radiusApplied = -1;
+
+    private void OnSettingsChanged()
     {
-        string text;
-        try { text = File.ReadAllText(ConfigPath); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // mid-rename: the next event retries
-        lock (_lock)
-        {
-            if (text == _lastWrittenConfig) return; // our own write
-            try { _config = JsonSerializer.Deserialize<ComputerConfig>(text) ?? _config; }
-            catch (JsonException) { return; }
-            _lastWrittenConfig = text;
-        }
-        if (_sde is not null && _systemId != 0)
-            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
+        var radius = Settings.Current.Radius;
+        if (radius != Interlocked.Exchange(ref _radiusApplied, radius) && _sde is not null && _systemId != 0)
+            _near = Galaxy.Distances(_sde, _systemId, radius, false);
         ConfigChanged?.Invoke();
     }
 
-    /// <summary>Raised after settings changed (here or in another process).</summary>
+    /// <summary>Raised after settings changed (from the tray, the phone, Claude or a hand edit of the file).</summary>
     public event Action? ConfigChanged;
 
     /// <summary>Raised for every alert (the tray shows urgent ones as Windows notifications).</summary>
@@ -141,9 +120,7 @@ public sealed partial class BoardComputer : BackgroundService
     internal void UseDemoData()
     {
         _demo = true;
-        if (_configWatcher is not null)
-            _configWatcher.EnableRaisingEvents = false; // the real computer.json must not replace the sample settings
-        lock (_lock) _config = new ComputerConfig(); // defaults, in memory only
+        Settings.Freeze(new ComputerConfig()); // defaults, in memory only: the real computer.json is neither read nor written
         var now = DateTime.UtcNow;
         lock (_lock)
         {
@@ -164,12 +141,13 @@ public sealed partial class BoardComputer : BackgroundService
 
     // ---- public surface for the tools ----
 
-    public ComputerConfig Config { get { lock (_lock) return _config; } }
+    /// <summary>The current settings snapshot (never change it; use <see cref="Configure"/>).</summary>
+    public ComputerConfig Config => Settings.Current;
 
     public object Status() => new
     {
         running = _active,
-        note = _active ? null : "Another Claude/EVE board computer instance is the active one (or startup failed); this one is passive.",
+        note = _active ? null : "Another board computer (tray or --computer) is the active one, or startup failed; this one is passive.",
         since = _started,
         character = _who?.Name,
         online = _online,
@@ -197,67 +175,18 @@ public sealed partial class BoardComputer : BackgroundService
             return _alerts.Where(a => since is null || a.Time >= since).TakeLast(count).ToList();
     }
 
-    public void Configure(Action<ComputerConfig> change)
-    {
-        lock (_lock)
-        {
-            change(_config);
-            SaveConfig(_config);
-        }
-        if (_sde is not null && _systemId != 0)
-            _near = Galaxy.Distances(_sde, _systemId, Math.Clamp(_config.Radius, 0, 30), false);
-    }
+    /// <summary>Change settings on a copy (see <see cref="SettingsStore.Update"/>): a change that throws leaves them as they were.</summary>
+    public void Configure(Action<ComputerConfig> change) => Settings.Update(change);
 
     /// <summary>Raise an alert from outside the engine (clipboard intel in the tray app).</summary>
     public void Announce(int priority, string kind, string text, string? speech = null) => Raise(priority, kind, text, speech);
 
-    public void Say(string text, int priority = 1) => _speech.Writer.TryWrite((text, priority, "say"));
+    /// <param name="raisedAt">When the line was asked for (a remote caller's time); lines that waited too long are dropped.</param>
+    public void Say(string text, int priority = 1, DateTime? raisedAt = null)
+        => _speech.Writer.TryWrite(new SpeechArbiter.Item(text, priority, "say", raisedAt ?? DateTime.UtcNow));
 
     private string ConfigPath => Path.Combine(_options.Folder, "computer.json");
     public string AlertLogPath => Path.Combine(_options.Folder, "alerts.log");
-
-    private ComputerConfig LoadConfig()
-    {
-        try
-        {
-            if (File.Exists(ConfigPath))
-                return JsonSerializer.Deserialize<ComputerConfig>(File.ReadAllText(ConfigPath)) ?? new ComputerConfig();
-        }
-        catch (Exception ex) when (ex is IOException or JsonException)
-        {
-            _logger.LogWarning(ex, "Board computer config unreadable; using defaults");
-        }
-        return new ComputerConfig();
-    }
-
-    private void SaveConfig(ComputerConfig c)
-    {
-        Directory.CreateDirectory(_options.Folder);
-        var json = JsonSerializer.Serialize(c, new JsonSerializerOptions { WriteIndented = true });
-        _lastWrittenConfig = json;
-        // Write-then-rename so the other instance never reads half a file
-        var tmp = $"{ConfigPath}.{Environment.ProcessId}.tmp";
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.WriteAllText(tmp, json);
-                File.Move(tmp, ConfigPath, overwrite: true);
-                break;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (attempt >= 3)
-                {
-                    // Keep the setting in memory; the next change saves again
-                    _logger.LogWarning(ex, "Settings not saved");
-                    break;
-                }
-                Thread.Sleep(100 * attempt);
-            }
-        }
-        ConfigChanged?.Invoke();
-    }
 
     // ---- alerts ----
 
@@ -298,7 +227,7 @@ public sealed partial class BoardComputer : BackgroundService
         catch (IOException) { /* log is best effort */ }
         if (_config.Voice && speak && priority >= _config.SpeakPriority)
             // "Everything" also speaks info items, at quiet moments like notable ones
-            _speech.Writer.TryWrite((speech ?? text, Math.Max(priority, _config.SpeakPriority == 0 ? 1 : 0), kind));
+            _speech.Writer.TryWrite(new SpeechArbiter.Item(speech ?? text, Math.Max(priority, _config.SpeakPriority == 0 ? 1 : 0), kind, alert.Time));
         AlertRaised?.Invoke(alert);
         if (priority >= 2 && _active)
             BeyondSpeakers(kind, text, key ?? kind);
@@ -335,9 +264,17 @@ public sealed partial class BoardComputer : BackgroundService
             {
                 try
                 {
-                    if (_mutex.WaitOne(TimeSpan.FromSeconds(15))) break;
+                    if (_mutex.WaitOne(TimeSpan.FromSeconds(_options.ExitIfPassive ? 5 : 15))) break;
                 }
                 catch (AbandonedMutexException) { break; } // previous owner died; we own it now
+                if (_options.ExitIfPassive)
+                {
+                    // Started on demand by Claude's process, but another engine host is already running: not needed
+                    _logger.LogInformation("Board computer: another engine host is active; exiting");
+                    acquired.TrySetCanceled();
+                    _lifetime?.StopApplication();
+                    return;
+                }
             }
             if (stop.IsCancellationRequested) { acquired.TrySetCanceled(); return; }
             acquired.TrySetResult();
@@ -350,6 +287,7 @@ public sealed partial class BoardComputer : BackgroundService
         _active = true;
         _started = DateTime.UtcNow;
         _logger.LogInformation("Board computer: active");
+        _activated.TrySetResult();
 
         // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
@@ -465,7 +403,12 @@ public sealed partial class BoardComputer : BackgroundService
         while (await _speech.Reader.WaitToReadAsync(stop))
             while (_speech.Reader.TryRead(out var item))
             {
-                if (_arbiter.Add(new SpeechArbiter.Item(item.Text, item.Priority, item.Kind, DateTime.UtcNow), _playingPriority))
+                if (SpeechArbiter.Stale(item, DateTime.UtcNow))
+                {
+                    _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
+                    continue;
+                }
+                if (_arbiter.Add(item, _playingPriority))
                     VoiceOutput.Stop();
                 _speechSignal.Release();
             }

@@ -174,4 +174,21 @@ public class SettingsStoreTests
             try { Directory.Delete(dir, true); } catch (IOException) { }
         }
     }
+
+    [Fact]
+    public void ClaudeConfigureTool_BuildsAPatchTheStoreAccepts()
+    {
+        using var store = new SettingsStore(null);
+        var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", voiceName: "", events: "market=silent, kill=off",
+            contractWatch: "none", contractMaxPrice: 0);
+
+        var c = store.Apply(patch, SettingsScope.Claude, strict: true);
+
+        Assert.Equal(30, c.Radius);
+        Assert.Equal(["a", "b"], c.IntelChannels);
+        Assert.Null(c.VoiceName);
+        Assert.Equal("off", EventRule.ModeOf(c.Events["kill"]));
+        Assert.Null(c.ContractWatch);
+        Assert.Null(c.ContractMaxPrice);
+    }
 }

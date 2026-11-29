@@ -430,59 +430,16 @@ public sealed class WebUiServer : BackgroundService
         return node;
     }
 
-    /// <summary>Apply the page's changes (property names as in computer.json); unknown keys are ignored.</summary>
-    internal void ApplyConfig(JsonObject patch)
-    {
-        _computer.Configure(c => ApplyTo(c, patch));
-    }
+    /// <summary>Apply the page's changes (property names as in computer.json); keys the page may not change are ignored.</summary>
+    internal void ApplyConfig(JsonObject patch) => _computer.Settings.Apply(patch, SettingsScope.Web, strict: false);
 
-    /// <summary>
-    /// What the web page may change. Anything that runs programs, loads code, sends data
-    /// elsewhere or changes access (Piper path, optional modules, push URL, Hue bridge, the web
-    /// server itself, voice-command hotkey, followed character) stays in the tray window.
-    /// </summary>
-    internal static readonly string[] WebEditable =
-    [
-        "Enabled", "Killfeed", "ChatIntel", "CombatAlerts", "SystemReports", "Watchers", "DangerBaseline", "ClipboardIntel",
-        "Radius", "IntelChannels", "Voice", "Chimes", "DuckEve", "SpeakPriority", "VoiceEngine", "VoiceName", "VoiceRate",
-        "Volume", "DuckLevel", "Notifications", "PushIdleMinutes", "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "ContractJumps"
-    ];
+    /// <summary>What the web page may change (see <see cref="SettingsStore.WebKeys"/>).</summary>
+    internal static readonly string[] WebEditable = SettingsStore.WebKeys.Where(k => !k.StartsWith('_')).ToArray();
 
+    /// <summary>The page's rules on a plain settings object (the same path as <see cref="ApplyConfig"/>, without saving).</summary>
     internal static void ApplyTo(ComputerConfig c, JsonObject patch)
     {
-        foreach (var (key, value) in patch)
-        {
-            if (key == "_events" && value is JsonObject modes)
-            {
-                // Alert types by mode name, as in the tray window
-                foreach (var (kind, mode) in modes)
-                    if (EventRule.Kinds.Any(k => k.Kind == kind) && mode?.GetValue<string>() is { } m && EventRule.Modes.Contains(m))
-                    {
-                        if (EventRule.FromMode(m) is { } rule) c.Events[kind] = rule;
-                        else c.Events.Remove(kind);
-                    }
-                continue;
-            }
-            if (!WebEditable.Contains(key) || typeof(ComputerConfig).GetProperty(key) is not { CanWrite: true } prop) continue;
-            try
-            {
-                prop.SetValue(c, value.Deserialize(prop.PropertyType, Json));
-            }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or NotSupportedException)
-            {
-                // a value of the wrong type: ignore that field
-            }
-        }
-        // Keep every number in its range, and the voice engine to the known ones
-        c.Radius = Math.Clamp(c.Radius, 0, 30);
-        c.SpeakPriority = Math.Clamp(c.SpeakPriority, 0, 2);
-        c.VoiceRate = Math.Clamp(c.VoiceRate, -10, 10);
-        c.Volume = Math.Clamp(c.Volume, 0.05, 1);
-        c.DuckLevel = Math.Clamp(c.DuckLevel, 0, 1);
-        c.PushIdleMinutes = Math.Clamp(c.PushIdleMinutes, 0, 120);
-        c.ContractMinDiscount = Math.Clamp(c.ContractMinDiscount, 0, 95);
-        c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);
-        if (c.VoiceEngine is not ("windows" or "piper")) c.VoiceEngine = "windows";
-        if (c.IntelChannels.Count > 20) c.IntelChannels = c.IntelChannels.Take(20).ToList();
+        SettingsStore.ApplyPatch(c, patch, SettingsScope.Web);
+        SettingsStore.Normalize(c);
     }
 }

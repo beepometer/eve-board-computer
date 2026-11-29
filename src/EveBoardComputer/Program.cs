@@ -14,6 +14,8 @@ using EveBoardComputer.Services;
 //   (double-click, no args)        → tray app: the board computer with a menu in the notification area
 //   started by an MCP client       → MCP server over stdio (detected: stdin is a pipe), or --mcp
 //   --computer                     → headless board computer, no tray, no MCP
+//   --computer --on-demand         → the same, started by Claude's process when no engine answered;
+//                                    exits if another engine host is active, steps aside when the tray starts
 var mcpMode = args.Contains("--mcp") || (!args.Contains("--tray") && !args.Contains("--computer") && EveBoardComputer.Tray.StdIo.InputIsPipe());
 var trayMode = !mcpMode && !args.Contains("--computer");
 var computerOnly = !mcpMode;
@@ -111,16 +113,31 @@ builder.Services.AddHttpClient(nameof(ZkillClient), http =>
 });
 builder.Services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
 
-// Board computer: background intel engine with voice (one active instance per Windows session)
-builder.Services.AddSingleton(builder.Configuration.GetSection("Computer").Get<EveBoardComputer.Computer.ComputerOptions>() ?? new EveBoardComputer.Computer.ComputerOptions());
+// Board computer: background intel engine with voice. Only the tray or --computer hosts it (one active
+// per Windows session, named mutex); Claude's MCP process reaches it over the per-user engine channel.
+var computerOptions = builder.Configuration.GetSection("Computer").Get<EveBoardComputer.Computer.ComputerOptions>() ?? new EveBoardComputer.Computer.ComputerOptions();
+computerOptions.Host = trayMode ? "tray" : "computer";
+computerOptions.ExitIfPassive = !trayMode && args.Contains("--on-demand");
+builder.Services.AddSingleton(computerOptions);
 builder.Services.AddSingleton<EveBoardComputer.Computer.HistoryStore>();
-builder.Services.AddSingleton<EveBoardComputer.Computer.BoardComputer>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.Computer.BoardComputer>());
 if (computerOnly)
 {
+    builder.Services.AddSingleton<EveBoardComputer.Computer.BoardComputer>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.Computer.BoardComputer>());
+    builder.Services.AddSingleton<EveBoardComputer.Computer.IBoardComputerView>(sp =>
+        new EveBoardComputer.Computer.LocalBoardComputerView(sp.GetRequiredService<EveBoardComputer.Computer.BoardComputer>()));
+    builder.Services.AddHostedService<EveBoardComputer.Computer.EngineChannelServer>();
+
     // Web control center (phone dashboard): only in the board computer process, never in Claude's MCP instance
     builder.Services.AddSingleton<EveBoardComputer.WebUi.WebUiServer>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<EveBoardComputer.WebUi.WebUiServer>());
+}
+else
+{
+    // Claude's process never takes the engine role: it asks the tray (starting --computer when nothing answers)
+    builder.Services.AddSingleton<EveBoardComputer.Computer.IBoardComputerView>(sp => new EveBoardComputer.Computer.RemoteBoardComputer(
+        EveBoardComputer.Computer.EngineChannel.PipeName, EveBoardComputer.Computer.RemoteBoardComputer.StartEngineProcess,
+        sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveBoardComputer.Computer.RemoteBoardComputer>()));
 }
 
 // A background loop that fails must not stop the app (the tray would keep showing "Active" over a dead engine)

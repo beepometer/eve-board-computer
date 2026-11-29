@@ -26,7 +26,7 @@ public static partial class IntelTools
         ZkillClient zkill,
         SdeService sdeService,
         Esi.EsiClient esi,
-        Computer.BoardComputer computer,
+        Computer.IBoardComputerView computer,
         IHttpClientFactory httpFactory,
         [Description("Pilot names, one per line (Local copy-paste) or comma-separated")] string pilots,
         [Description("Optional: your character (for contacts/standings)")] string? character = null,
@@ -58,6 +58,10 @@ public static partial class IntelTools
             catch (ArgumentException) { /* not logged in */ }
 
             var sde = await sdeService.GetAsync(ct);
+            // The red list lives in the board computer's settings; without a running engine, check without it
+            List<string> red;
+            try { red = (await computer.ConfigAsync(ct)).RedList; }
+            catch (InvalidOperationException) { red = []; }
             var rows = new List<PilotRow>();
             foreach (var p in ids.Take(500))
             {
@@ -66,7 +70,6 @@ public static partial class IntelTools
                     .Select(id => standings.TryGetValue(id, out var s) ? s : (double?)null).OfType<double>().DefaultIfEmpty(0).MinBy(Math.Abs);
                 var friendly = a is not null && (a.CorporationId == myCorp || (myAlliance != 0 && a.AllianceId == myAlliance));
                 var row = new PilotRow(p.Id, p.Name, a?.CorporationId, a?.AllianceId, standing, friendly);
-                var red = computer.Config.RedList;
                 if (red.Count > 0)
                 {
                     var corpName = a?.CorporationId is { } cid ? groupNames.GetValueOrDefault(cid) : null;
@@ -284,26 +287,23 @@ public static partial class IntelTools
 
     [McpServerTool(Name = "eve_redlist"), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
     public static Task<string> RedList(
-        Computer.BoardComputer computer,
+        Computer.IBoardComputerView computer,
         [Description("'list' (default), 'add' or 'remove'")] string action = "list",
-        [Description("add/remove: comma-separated names")] string? names = null)
-        => ToolRunner.RunAsync<object>(() =>
+        [Description("add/remove: comma-separated names")] string? names = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
         {
-            var list = (names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            switch (action.Trim().ToLowerInvariant())
+            var list = new System.Text.Json.Nodes.JsonArray((names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(n => (System.Text.Json.Nodes.JsonNode)n).ToArray());
+            var settings = action.Trim().ToLowerInvariant() switch
             {
-                case "add":
-                    computer.Configure(c => c.RedList = c.RedList.Concat(list).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
-                    break;
-                case "remove":
-                    computer.Configure(c => c.RedList = c.RedList.Where(r => !list.Contains(r, StringComparer.OrdinalIgnoreCase)).ToList());
-                    break;
-                case "list":
-                    break;
-                default:
-                    throw new ArgumentException("action must be list, add or remove.", nameof(action));
-            }
-            return Task.FromResult<object?>(new { red_list = computer.Config.RedList });
+                // Applied inside the engine in one step, so a change made meanwhile in the tray is kept
+                "add" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistAdd"] = list }, ct),
+                "remove" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistRemove"] = list }, ct),
+                "list" => await computer.ConfigAsync(ct),
+                _ => throw new ArgumentException("action must be list, add or remove.", nameof(action))
+            };
+            return new { red_list = settings.RedList };
         });
 
     private sealed class ContactRow
