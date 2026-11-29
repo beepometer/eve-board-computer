@@ -33,27 +33,94 @@ public sealed record SdeWormhole(string Code, int TargetClass, double LifetimeHo
 /// <summary>Manufacturing recipe: blueprint, inputs per run, output per run, seconds per run.</summary>
 public sealed record SdeBlueprint(long BlueprintId, List<SdeMaterial> Materials, long ProductQuantity, int Seconds);
 
-/// <summary>The slice of the SDE the strategy tools need, small enough to load in a moment.</summary>
-public sealed class SdeLite
+/// <summary>
+/// The tools part of the SDE subset: what only some tools read (missions, agents, reprocessing,
+/// manufacturing, masteries, ...). Cached in its own file and loaded on first use, so the board
+/// computer's start-up reads only the core part. Reach it through <see cref="SdeLite"/>'s properties.
+/// </summary>
+public sealed class SdeToolsPart
 {
-    /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 8;
-
     public int Version { get; set; }
-    public int Build { get; set; }
+    /// <summary>The <see cref="SdeLite.Source"/> it was built with: both parts must come from the same sde.zip.</summary>
+    public string? Source { get; set; }
     public Dictionary<long, SdeMission> Missions { get; set; } = [];
     public Dictionary<long, SdeDungeon> Dungeons { get; set; } = [];
     public Dictionary<long, SdeTypeList> TypeLists { get; set; } = [];
-    /// <summary>Ship → mastery level (0..4) → certificate IDs.</summary>
     public Dictionary<long, List<List<long>>> Masteries { get; set; } = [];
     public Dictionary<long, SdeCertificate> Certificates { get; set; } = [];
-    /// <summary>Implant → attribute bonus [charisma, intelligence, memory, perception, willpower].</summary>
     public Dictionary<long, int[]> ImplantBonuses { get; set; } = [];
-    /// <summary>Reprocessing output per portion.</summary>
     public Dictionary<long, List<SdeMaterial>> TypeMaterials { get; set; } = [];
     public Dictionary<long, int> PortionSizes { get; set; } = [];
-    /// <summary>Product type → its manufacturing blueprint.</summary>
     public Dictionary<long, SdeBlueprint> ManufacturedBy { get; set; } = [];
+    public List<SdeAgent> Agents { get; set; } = [];
+    public Dictionary<long, string> Divisions { get; set; } = [];
+    public Dictionary<long, string> AgentTypes { get; set; } = [];
+}
+
+/// <summary>
+/// The slice of the SDE the strategy tools need, small enough to load in a moment. Two parts: the
+/// core (types, groups, categories, skills, map, stations, corporations, wormholes) loads with
+/// <see cref="SdeService.GetAsync"/>; the tools part (<see cref="SdeToolsPart"/>) loads on the first
+/// read of one of its properties. Callers see one object either way.
+/// </summary>
+public sealed class SdeLite
+{
+    /// <summary>Bump when the cached shape changes, so old caches rebuild. 9: split into core and tools files.</summary>
+    public const int CurrentVersion = 9;
+
+    public int Version { get; set; }
+    public int Build { get; set; }
+    /// <summary>The stamp of the sde.zip this was built from (ties the two cache files together).</summary>
+    public string? Source { get; set; }
+
+    // ---- tools part (loaded on first use) ----
+
+    private SdeToolsPart? _tools;
+    private Func<SdeToolsPart>? _loadTools;
+    private readonly object _toolsGate = new();
+
+    /// <summary>Where the tools part comes from when first read (set by <see cref="SdeService"/>).</summary>
+    internal void LoadToolsWith(Func<SdeToolsPart> loader) => _loadTools = loader;
+
+    /// <summary>True once the tools part is in memory.</summary>
+    [JsonIgnore] public bool ToolsLoaded => Volatile.Read(ref _tools) is not null;
+
+    /// <summary>The tools part, loaded (or, built in memory, created empty) on first read.</summary>
+    [JsonIgnore]
+    public SdeToolsPart Tools
+    {
+        get
+        {
+            if (Volatile.Read(ref _tools) is { } t) return t;
+            lock (_toolsGate)
+            {
+                if (_tools is null)
+                    Volatile.Write(ref _tools, _loadTools?.Invoke() ?? new SdeToolsPart { Version = Version, Source = Source });
+                return _tools!;
+            }
+        }
+        internal set => Volatile.Write(ref _tools, value);
+    }
+
+    [JsonIgnore] public Dictionary<long, SdeMission> Missions { get => Tools.Missions; set => Tools.Missions = value; }
+    [JsonIgnore] public Dictionary<long, SdeDungeon> Dungeons { get => Tools.Dungeons; set => Tools.Dungeons = value; }
+    [JsonIgnore] public Dictionary<long, SdeTypeList> TypeLists { get => Tools.TypeLists; set => Tools.TypeLists = value; }
+    /// <summary>Ship → mastery level (0..4) → certificate IDs.</summary>
+    [JsonIgnore] public Dictionary<long, List<List<long>>> Masteries { get => Tools.Masteries; set => Tools.Masteries = value; }
+    [JsonIgnore] public Dictionary<long, SdeCertificate> Certificates { get => Tools.Certificates; set => Tools.Certificates = value; }
+    /// <summary>Implant → attribute bonus [charisma, intelligence, memory, perception, willpower].</summary>
+    [JsonIgnore] public Dictionary<long, int[]> ImplantBonuses { get => Tools.ImplantBonuses; set => Tools.ImplantBonuses = value; }
+    /// <summary>Reprocessing output per portion.</summary>
+    [JsonIgnore] public Dictionary<long, List<SdeMaterial>> TypeMaterials { get => Tools.TypeMaterials; set => Tools.TypeMaterials = value; }
+    [JsonIgnore] public Dictionary<long, int> PortionSizes { get => Tools.PortionSizes; set => Tools.PortionSizes = value; }
+    /// <summary>Product type → its manufacturing blueprint.</summary>
+    [JsonIgnore] public Dictionary<long, SdeBlueprint> ManufacturedBy { get => Tools.ManufacturedBy; set => Tools.ManufacturedBy = value; }
+    [JsonIgnore] public List<SdeAgent> Agents { get => Tools.Agents; set => Tools.Agents = value; }
+    [JsonIgnore] public Dictionary<long, string> Divisions { get => Tools.Divisions; set => Tools.Divisions = value; }
+    [JsonIgnore] public Dictionary<long, string> AgentTypes { get => Tools.AgentTypes; set => Tools.AgentTypes = value; }
+
+    // ---- core part ----
+
     public Dictionary<long, SdeWormhole> Wormholes { get; set; } = [];
     /// <summary>Wormhole class per region / constellation (constellation wins). 1-6 C1-C6, 7 HS, 8 LS, 9 NS, 12 Thera, 13 shattered, 14-18 Drifter, 25 Pochven.</summary>
     public Dictionary<long, int> RegionWormholeClass { get; set; } = [];
@@ -69,9 +136,6 @@ public sealed class SdeLite
     /// <summary>Stargate → the system it leads to (gate names such as "the Amamake gate").</summary>
     public Dictionary<long, long> GateDestinations { get; set; } = [];
     public Dictionary<long, long> StationSystem { get; set; } = [];
-    public List<SdeAgent> Agents { get; set; } = [];
-    public Dictionary<long, string> Divisions { get; set; } = [];
-    public Dictionary<long, string> AgentTypes { get; set; } = [];
     public Dictionary<long, string> CorpNames { get; set; } = [];
     public Dictionary<long, long> CorpFaction { get; set; } = [];
     public Dictionary<long, string> RegionNames { get; set; } = [];
@@ -97,8 +161,9 @@ public sealed class SdeLite
 }
 
 /// <summary>
-/// Loads the SDE subset, building sde-lite.json.gz from sde.zip on first use
-/// (or when the zip is newer). Read-only; never downloads by itself.
+/// Loads the SDE subset, building its cache (sde-core.json.gz and sde-tools.json.gz) from sde.zip on
+/// first use (or when the zip is newer). Only the core file is read up front; the tools file is read
+/// when a caller first touches a tools property. Read-only; never downloads by itself.
 /// </summary>
 public sealed class SdeService
 {
@@ -119,7 +184,10 @@ public sealed class SdeService
     }
 
     public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
-    private string LitePath => Path.Combine(_options.Folder, "sde-lite.json.gz");
+
+    // Two cache files since version 9 (the older single sde-lite.json.gz is left for older app versions sharing the folder)
+    private string CorePath => Path.Combine(_options.Folder, "sde-core.json.gz");
+    private string ToolsPath => Path.Combine(_options.Folder, "sde-tools.json.gz");
 
     /// <summary>How often the zip's stamp is compared (another process may have updated it; lookups are frequent).</summary>
     internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
@@ -143,18 +211,24 @@ public sealed class SdeService
             if (_data is not null)
                 return _data;
             _loadedStamp = ZipStamp;
-            if (!File.Exists(ZipPath) && !File.Exists(LitePath))
+            if (!File.Exists(ZipPath) && !File.Exists(CorePath))
                 throw new ArgumentException(
                     $"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
 
-            var fresh = File.Exists(LitePath) && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(LitePath) >= File.GetLastWriteTimeUtc(ZipPath));
-            var data = fresh ? await LoadLiteAsync(ct) : null;
+            var fresh = File.Exists(CorePath) && File.Exists(ToolsPath)
+                        && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(CorePath) >= File.GetLastWriteTimeUtc(ZipPath));
+            var data = fresh ? await Task.Run(() => Load<SdeLite>(CorePath, ct), ct) : null;
             if (data is not null && data.Version != SdeLite.CurrentVersion)
                 data = null;
             if (data is null)
             {
                 data = await Task.Run(() => BuildFromZip(ct), ct);
-                await SaveLiteAsync(data, ct);
+                await Task.Run(() => Save(data), ct);
+            }
+            else
+            {
+                var core = data;
+                core.LoadToolsWith(() => LoadTools(core));
             }
             data.Index();
             return _data = data;
@@ -165,33 +239,75 @@ public sealed class SdeService
         }
     }
 
-    private async Task<SdeLite?> LoadLiteAsync(CancellationToken ct)
+    /// <summary>
+    /// The tools part for a loaded core: from its cache file, or rebuilt from sde.zip when that file is
+    /// missing, unreadable or from another build (then both files are written again).
+    /// </summary>
+    private SdeToolsPart LoadTools(SdeLite core)
+    {
+        if (Load<SdeToolsPart>(ToolsPath, default) is { } tools && tools.Version == SdeLite.CurrentVersion && tools.Source == core.Source)
+            return tools;
+        _logger.LogWarning("SDE tools cache missing or out of step with the core; rebuilding");
+        if (!File.Exists(ZipPath))
+            throw new ArgumentException($"EVE static data not found at {ZipPath}.");
+        var full = BuildFromZip(default);
+        Save(full);
+        return full.Tools;
+    }
+
+    private T? Load<T>(string path, CancellationToken ct) where T : class
     {
         try
         {
-            await using var file = File.OpenRead(LitePath);
-            await using var gz = new GZipStream(file, CompressionMode.Decompress);
-            return await JsonSerializer.DeserializeAsync<SdeLite>(gz, cancellationToken: ct);
+            using var file = File.OpenRead(path);
+            using var gz = new GZipStream(file, CompressionMode.Decompress);
+            using var buffered = new BufferedStream(gz, 1 << 16);
+            ct.ThrowIfCancellationRequested();
+            return JsonSerializer.Deserialize<T>(buffered);
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
         {
-            _logger.LogWarning(ex, "SDE cache unreadable; rebuilding");
+            _logger.LogWarning(ex, "SDE cache {File} unreadable; rebuilding", Path.GetFileName(path));
             return null;
         }
     }
 
-    private async Task SaveLiteAsync(SdeLite data, CancellationToken ct)
+    /// <summary>Write both cache files: the tools part first, so a core file never names a tools part that is not there yet.</summary>
+    private void Save(SdeLite data)
     {
-        var tmp = $"{LitePath}.{Environment.ProcessId}.tmp"; // the tray and Claude's process may build it at once
-        await using (var file = File.Create(tmp))
-        await using (var gz = new GZipStream(file, CompressionLevel.Optimal))
-            await JsonSerializer.SerializeAsync(gz, data, cancellationToken: ct);
-        File.Move(tmp, LitePath, overwrite: true);
+        try
+        {
+            Write(ToolsPath, data.Tools);
+            Write(CorePath, data);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: another builder (the tray and Claude's process, parallel tests) may be replacing the
+            // same file right now; the data in memory is complete either way, and the next start reads theirs
+            _logger.LogWarning("SDE cache not written: {Message}", ex.Message);
+        }
+    }
+
+    private static void Write<T>(string path, T value)
+    {
+        // Unique per writer: the tray, Claude's process (and parallel tests) may build at once
+        var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var file = File.Create(tmp))
+            using (var gz = new GZipStream(file, CompressionLevel.Optimal))
+                JsonSerializer.Serialize(gz, value);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     internal static SdeLite BuildFromZip(string zipPath, CancellationToken ct)
     {
-        var d = new SdeLite { Version = SdeLite.CurrentVersion };
+        var d = new SdeLite { Version = SdeLite.CurrentVersion, Source = FileStamp.Of(zipPath) };
         using var zip = ZipFile.OpenRead(zipPath);
 
         IEnumerable<JsonElement> Rows(string name)
