@@ -7,7 +7,7 @@ namespace EveBoardComputer.Computer;
 /// Everything that leaves the PC as sound or light: the spoken queue (through the
 /// <see cref="SpeechArbiter"/>), ducking EVE while speaking, and urgent alerts to the phone and the lights.
 /// </summary>
-public sealed class SpeechService
+public sealed class SpeechService : IBoardFeature
 {
     private readonly SettingsStore _settings;
     private readonly ComputerOptions _options;
@@ -28,6 +28,8 @@ public sealed class SpeechService
         _options = options;
         _logger = logger;
     }
+
+    public string Name => "speech";
 
     internal Ambient Ambient => LazyInitializer.EnsureInitialized(ref _ambient, () => new Ambient(_logger, new HttpClient { Timeout = TimeSpan.FromSeconds(10), DefaultRequestHeaders = { { "User-Agent", "EVEBoardComputer/1.0" } } }, _options.Folder));
 

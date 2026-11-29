@@ -1,0 +1,236 @@
+using System.Text.Json;
+using EveBoardComputer.Models;
+using EveBoardComputer.Services;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// Live kills near the pilot (zKillboard R2Z2), and the threats they add up to before contact
+/// (flight assistant phase B): probable gate camps and roaming gangs heading the pilot's way.
+/// </summary>
+public sealed class KillfeedFeature : IBoardFeature
+{
+    private readonly ZkillClient _zkill;
+    private readonly SettingsStore _settings;
+    private readonly AlertBus _alerts;
+    private readonly IPilotContext _pilot;
+    private readonly ILogger _logger;
+    private readonly ThreatField _threats = new();
+    private long _killSequence;
+    private int _killsSeen;
+
+    public KillfeedFeature(ZkillClient zkill, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger)
+    {
+        _zkill = zkill;
+        _settings = settings;
+        _alerts = alerts;
+        _pilot = pilot;
+        _logger = logger;
+    }
+
+    public string Name => "killfeed";
+
+    public ThreatField Threats => _threats;
+
+    /// <summary>Kills read from the feed since start.</summary>
+    public int KillsSeen => Volatile.Read(ref _killsSeen);
+
+    /// <summary>
+    /// Follow zKillboard's live feed (R2Z2): one small file per kill, numbered in sequence. Be a
+    /// polite client: wait 6 s when caught up (30 s while the pilot is offline), and when the
+    /// service says "too many requests" or fails, back off (its Retry-After, else 1 minute doubling
+    /// to 15) without skipping ahead, then rejoin at the live head.
+    /// </summary>
+    public async Task RunAsync(CancellationToken stop)
+    {
+        var misses = 0;
+        var backoff = TimeSpan.Zero;
+        while (!stop.IsCancellationRequested)
+        {
+            var config = _settings.Current;
+            if (!config.Enabled || !config.Killfeed || _pilot.Now.Near.Count == 0)
+            {
+                _killSequence = 0;
+                await Task.Delay(TimeSpan.FromSeconds(10), stop);
+                continue;
+            }
+            try
+            {
+                if (_killSequence == 0)
+                {
+                    _killSequence = await _zkill.LiveSequenceAsync(stop) + 1;
+                    _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _pilot.Now.Near.Count);
+                }
+                var kill = await _zkill.LiveKillAsync(_killSequence, stop);
+                if (backoff > TimeSpan.Zero)
+                {
+                    _logger.LogInformation("Killfeed: zKillboard answers again");
+                    backoff = TimeSpan.Zero;
+                }
+                var online = _pilot.Now.Online;
+                if (kill is null)
+                {
+                    // Caught up: wait for the next kill. Every ~3 minutes check where the feed is,
+                    // both ways (the sequence can also be ahead of it after a gap)
+                    if (++misses >= (online ? 30 : 6))
+                    {
+                        var latest = await _zkill.LiveSequenceAsync(stop);
+                        if (latest + 1 > _killSequence || _killSequence > latest + 1) _killSequence = latest + 1;
+                        misses = 0;
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(online ? 6 : 30), stop);
+                    continue;
+                }
+                misses = 0;
+                _killSequence++;
+                if (Interlocked.Increment(ref _killsSeen) % 100 == 0)
+                    _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _killSequence);
+                ProcessKill(kill);
+            }
+            catch (ZkillBusyException busy) when (!stop.IsCancellationRequested)
+            {
+                // Never skip ahead here: wait as told (or back off), then rejoin at the live head
+                backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
+                    : backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
+                _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, backoff.TotalMinutes);
+                await Task.Delay(backoff, stop);
+                _killSequence = 0; // rejoin at the head: kills from the pause are old news
+            }
+            catch (JsonException ex)
+            {
+                _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
+                _killSequence++; // a broken entry: never get stuck on it
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
+            {
+                // The network or the service is down: wait (1 min doubling to 15), never skip ahead
+                backoff = backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
+                _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, backoff.TotalMinutes);
+                await Task.Delay(backoff, stop);
+                _killSequence = 0; // rejoin at the live head
+            }
+        }
+    }
+
+    // ---- threats before contact (flight assistant phase B) ----
+
+    /// <summary>Camps and gangs within 10 jumps, for the phone and voice.</summary>
+    public object ThreatSnapshot()
+    {
+        var now = DateTime.UtcNow;
+        var sde = _pilot.Now.Sde;
+        string Sys(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && _pilot.JumpsTo(c.SystemId) is <= 10)
+            .Select(c => new
+            {
+                system = Sys(c.SystemId), gate = GateName(c.GateId), jumps = _pilot.JumpsTo(c.SystemId), probability = c.Probability,
+                verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
+                kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
+                minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), why = c.Reasons
+            }).ToList();
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
+            .Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
+            .Where(x => x.ap is { Jumps: <= 10 })
+            .OrderBy(x => x.ap!.Value.Jumps)
+            .Select(x => new
+            {
+                pilots = x.g.Pilots, ships = x.g.Ships, last_system = Sys(x.g.LastSystem), jumps = x.ap!.Value.Jumps,
+                closing = x.ap.Value.Closing, earliest_arrival_min = Math.Round(x.ap.Value.Earliest.TotalMinutes, 1),
+                trail = x.g.Trail.Select(t => Sys(t.System)).ToList(), minutes_ago = Math.Round((now - x.g.LastSeen).TotalMinutes)
+            }).Take(10).ToList();
+        return new { kills_tracked = _threats.Count, camps, gangs };
+    }
+
+    /// <summary>One spoken line for "threats".</summary>
+    public string ThreatSpoken()
+    {
+        var now = DateTime.UtcNow;
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && _pilot.JumpsTo(c.SystemId) is <= 5).ToList();
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
+            .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
+        if (camps.Count == 0 && gangs.Count == 0) return "No camps or gangs within five jumps.";
+        var parts = new List<string>();
+        if (camps.FirstOrDefault() is { } c)
+            parts.Add($"Camp on {GateName(c.GateId)} in {_pilot.Now.Sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {_pilot.JumpsTo(c.SystemId)} jumps");
+        if (gangs.FirstOrDefault() is { } g)
+            parts.Add($"{g.g.Pilots} man gang {g.ap!.Value.Jumps} jumps out{(g.ap.Value.Closing ? ", closing" : "")}");
+        return string.Join(". ", parts) + ".";
+    }
+
+    /// <summary>"the Amamake gate" from a stargate's ID.</summary>
+    public string GateName(long gateId) => _pilot.Now.Sde?.GateName(gateId) ?? "a stargate";
+
+    private void TrackThreats(PilotFix fix, LiveKill kill, LiveKillEsi esi, int jumps, bool speak)
+    {
+        if (fix.Sde is not { } sde || kill.Zkb?.Npc == true) return;
+        long Group(long? type) => type is { } t && sde.Types.TryGetValue(t, out var ty) ? ty.GroupId : 0;
+        var victimGroup = Group(esi.Victim?.ShipTypeId);
+        var attackers = esi.Attackers.Select(a => new ThreatField.Attacker(a.CharacterId, a.CorporationId, a.AllianceId,
+            a.ShipTypeId is null ? null : Group(a.ShipTypeId), a.ShipTypeId is { } st ? sde.Types.GetValueOrDefault(st)?.Name : null,
+            Group(a.WeaponTypeId) == 72)).ToList();
+        var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
+        _threats.Add(new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victimGroup,
+            sde.Types.GetValueOrDefault(esi.Victim?.ShipTypeId ?? 0)?.Name ?? "ship", victimGroup == ThreatField.CapsuleGroup, attackers));
+        var now = DateTime.UtcNow;
+        var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
+        if (!speak) return;
+
+        // A camp in or next to the pilot's system
+        if (gate is { } g && jumps <= 2 && _threats.Camps(now).FirstOrDefault(c => c.GateId == g) is { Probability: >= 0.7 } camp)
+        {
+            var where = $"on {GateName(g)} in {system}";
+            _alerts.Raise(jumps == 0 ? 2 : 1, "intel",
+                $"Probable gate camp {where} ({camp.Probability:P0}): {camp.Kills} kills{(camp.Pods > 0 ? $" and {camp.Pods} pods" : "")} by {camp.Pilots} pilots{(camp.Ships.Count > 0 ? $" in {string.Join(", ", camp.Ships)}" : "")}; {camp.Reasons}.",
+                $"Probable camp {where}. {camp.Kills} kills, {(camp.Smartbombs ? "smartbombs" : $"{camp.Pilots} pilots")}.",
+                key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20));
+        }
+
+        // Gangs on this kill heading the pilot's way
+        var keys = attackers.Where(a => a.CharacterId is not null).Select(a => a.AllianceId is { } al ? $"a{al}" : $"c{a.CorporationId}").ToHashSet();
+        foreach (var gang in _threats.Gangs(now).Where(x => keys.Contains(x.Key) && x.Pilots >= 2))
+        {
+            if (ThreatField.Approach(gang, _pilot.JumpsTo, now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
+            var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
+            var eta = ap.Earliest.TotalMinutes < 1 ? "under a minute" : $"about {Math.Ceiling(ap.Earliest.TotalMinutes):0} minutes";
+            _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
+                $"{gang.Pilots}-pilot gang ({ships}) killed in {system}, {ap.Jumps} jumps from you{(ap.Closing ? ", moving your way" : "")}. Earliest arrival {eta}.",
+                $"{gang.Pilots} man gang, {ap.Jumps} jumps out{(ap.Closing ? ", heading your way" : "")}. Earliest arrival {eta}.",
+                key: $"gang:{gang.Key}:{ap.Jumps}", cooldown: TimeSpan.FromMinutes(10));
+        }
+    }
+
+    private static bool Fresh(LiveKillEsi esi) => DateTime.UtcNow - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
+
+    /// <summary>One kill from the feed: threats within 10 jumps, an alert when it is near and fresh.</summary>
+    internal void ProcessKill(LiveKill kill)
+    {
+        var fix = _pilot.Now;
+        if (fix.Sde is not { } sde || kill.Esi is not { } wideEsi) return;
+        if (_pilot.JumpsTo(wideEsi.SolarSystemId) is { } far && far <= 10)
+            TrackThreats(fix, kill, wideEsi, far, speak: fix.Online && Fresh(wideEsi));
+        // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on;
+        // nor about old kills (zKillboard sometimes receives killmails hours late)
+        if (!fix.Online || kill.Esi is not { } esi || !Fresh(esi) || !fix.Near.TryGetValue(esi.SolarSystemId, out var jumps))
+            return;
+        if (kill.Zkb?.Npc == true)
+            return;
+        var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? esi.SolarSystemId.ToString();
+        var victim = esi.Victim is { } v ? sde.Types.GetValueOrDefault(v.ShipTypeId)?.Name ?? "ship" : "ship";
+        var mine = esi.Victim?.CharacterId == fix.Who?.CharacterId;
+        var attackers = esi.Attackers.Count;
+        var mainShip = esi.Attackers.Select(a => a.ShipTypeId ?? 0).Where(t => t > 0).GroupBy(t => t)
+            .OrderByDescending(g => g.Count()).Select(g => sde.Types.GetValueOrDefault(g.Key)?.Name).FirstOrDefault();
+        var onGate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000;
+        var value = kill.Zkb?.TotalValue ?? 0;
+        var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
+        var text = $"Kill {where} in {system}: {victim} ({value / 1e6:0.#}M ISK) by {attackers} {(attackers == 1 ? "pilot" : "pilots")}"
+                   + (mainShip is null ? "" : $" in {mainShip}") + (onGate ? ", on a stargate" : "") + ".";
+        var priority = mine ? 2 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
+        var speech = mine ? $"Ship lost. Your {victim} was destroyed in {system}."
+            : $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
+        // One spoken alert per system per 3 minutes; the rest are logged
+        _alerts.Raise(priority, "kill", text, speech, key: mine ? null : $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
+            url: $"https://zkillboard.com/kill/{kill.KillmailId}/");
+    }
+}

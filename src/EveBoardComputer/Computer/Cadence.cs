@@ -65,7 +65,7 @@ internal static class Cadence
 /// Is an EVE client running on this PC (exefile.exe)? Cached for a few seconds because three loops
 /// ask. Anything but Windows, or a failed probe, counts as running: never go quiet by mistake.
 /// </summary>
-internal sealed class EveClientProbe(Func<bool>? probe = null, TimeSpan? cache = null)
+public sealed class EveClientProbe(Func<bool>? probe = null, TimeSpan? cache = null)
 {
     private readonly Func<bool> _probe = probe ?? Default;
     private readonly TimeSpan _cache = cache ?? TimeSpan.FromSeconds(4);

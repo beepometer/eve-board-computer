@@ -77,10 +77,7 @@ public class ComputerTests
     public void Intel_FindsSystemsIncludingMultiWordNames()
     {
         var sde = Sde();
-        var computer = (EveBoardComputer.Computer.BoardComputer)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(EveBoardComputer.Computer.BoardComputer));
-        typeof(EveBoardComputer.Computer.BoardComputer).GetField("_sde", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(computer, sde);
-
-        var found = computer.FindSystems("tama +5 reds on gate, old man star clr").ToList();
+        var found = EveBoardComputer.Computer.ChatIntelFeature.FindSystems(sde, "tama +5 reds on gate, old man star clr").ToList();
 
         Assert.Contains(30002813L, found);
         Assert.Contains(30000001L, found);

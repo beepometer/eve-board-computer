@@ -1,0 +1,104 @@
+using EveBoardComputer.Auth;
+using EveBoardComputer.Services;
+using Microsoft.Extensions.Logging;
+
+namespace EveBoardComputer.Computer;
+
+/// <summary>
+/// The contract wishlist: new public contracts holding a watched ship or item at a good price, near
+/// the pilot or at the hubs. Checked every 30 minutes (when ESI refreshes public contracts) on the
+/// watchers' pace, the first time about four minutes after start. The first check reports what is
+/// already up in one line; later ones each new find.
+/// </summary>
+public sealed class ContractWatchFeature : IBoardFeature
+{
+    private readonly UniverseService _universe;
+    private readonly CharacterDataService _me;
+    private readonly SettingsStore _settings;
+    private readonly AlertBus _alerts;
+    private readonly IPilotContext _pilot;
+    private readonly PositionFeature _position;
+    private readonly EveClientProbe _client;
+    private readonly ContractService? _contracts;
+    private readonly IHttpClientFactory? _httpFactory;
+    private readonly ILogger _logger;
+    private readonly SemaphoreSlim _wake = new(0);
+    private readonly HashSet<long> _seen = [];
+    private bool _primed;
+    private DateTime _checkedAt = DateTime.MinValue;
+
+    public ContractWatchFeature(UniverseService universe, CharacterDataService me, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
+        PositionFeature position, EveClientProbe client, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null)
+    {
+        _universe = universe;
+        _me = me;
+        _settings = settings;
+        _alerts = alerts;
+        _pilot = pilot;
+        _position = position;
+        _client = client;
+        _logger = logger;
+        _contracts = contracts;
+        _httpFactory = httpFactory;
+        position.CameOnline += () => _wake.Release();
+    }
+
+    public string Name => "contracts";
+
+    public async Task RunAsync(CancellationToken stop)
+    {
+        // The watchers' rhythm: first round after 20 s, the first contract check a round after four minutes
+        await Task.Delay(TimeSpan.FromSeconds(20), stop);
+        var started = DateTime.UtcNow;
+        while (!stop.IsCancellationRequested)
+        {
+            var config = _settings.Current;
+            var now = DateTime.UtcNow;
+            if (config.Enabled && config.Watchers && _position.PickCharacter() is { } who
+                && now - started >= TimeSpan.FromMinutes(4) && Cadence.JobDue(_checkedAt, now, Cadence.ContractsEvery))
+            {
+                _checkedAt = now;
+                await CheckAsync(who, stop);
+            }
+            await Cadence.WaitOrWake(_wake, Cadence.WatchRound(_pilot.Now.Online || _client.Running(DateTime.UtcNow)), stop);
+        }
+    }
+
+    internal async Task CheckAsync(StoredCharacter who, CancellationToken stop)
+    {
+        var config = _settings.Current;
+        if (_contracts is null || _httpFactory is null || _pilot.Now.Sde is not { } sde || string.IsNullOrWhiteSpace(config.ContractWatch)) return;
+        try
+        {
+            var o = new ContractFinder.Options(config.ContractWatch, Math.Clamp(config.ContractJumps, 0, 30), "jita,amarr", 0, 0,
+                config.ContractMaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
+            var r = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory, o, who.Name, stop);
+            var good = r.Deals.Where(d => d.Appraisal.Warnings.Count(w => w.StartsWith("You must also") || w.StartsWith("The title")) == 0
+                    && (d.Appraisal.DiscountPct >= config.ContractMinDiscount || (config.ContractMaxPrice is { } max && d.Appraisal.Price <= max)))
+                .ToList();
+            var fresh = good.Where(d => _seen.Add(d.ContractId)).ToList();
+            if (!_primed)
+            {
+                _primed = true;
+                if (fresh.Count > 0)
+                    _alerts.Raise(1, "market", $"Contract watch: {fresh.Count} good contract(s) up for {config.ContractWatch}. Ask Claude for eve_contract_deals to see them.",
+                        $"{fresh.Count} good contracts are up for your watch list.");
+                return;
+            }
+            foreach (var d in fresh.Take(3))
+            {
+                var what = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).First().Name;
+                var where = sde.Systems.GetValueOrDefault(d.SystemId)?.Name ?? d.Location;
+                var jumps = d.Jumps is { } j ? $", {j} jump{(j == 1 ? "" : "s")}" : "";
+                _alerts.Raise(1, "market",
+                    $"Contract: {what}{(d.Appraisal.Included.Count > 1 ? $" + {d.Appraisal.Included.Count - 1} more" : "")} for {ContractAppraiser.Isk(d.Appraisal.Price)} in {d.Location} ({d.Appraisal.DiscountPct:0}% under parts{jumps}). Contract {d.ContractId}.",
+                    $"Contract find. {what} in {where}, {d.Appraisal.DiscountPct:0} percent under market{jumps}.",
+                    key: $"contract:{d.ContractId}", cooldown: TimeSpan.FromDays(30));
+            }
+        }
+        catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or System.Text.Json.JsonException or TaskCanceledException)
+        {
+            _logger.LogDebug(ex, "Contract watch failed");
+        }
+    }
+}

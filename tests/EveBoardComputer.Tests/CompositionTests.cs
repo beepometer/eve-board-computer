@@ -48,6 +48,34 @@ public sealed class CompositionTests
     }
 
     [Fact]
+    public void EngineMode_ResolvesTheEngineAndEveryFeatureOnce()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "evebc-composition-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var b = Builder();
+            b.Configuration["Computer:DataPath"] = folder;
+            b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+            using (var sp = b.Services.BuildServiceProvider())
+            {
+                // Constructing starts nothing: the features only run once the engine is active
+                var computer = sp.GetRequiredService<BoardComputer>();
+                var features = sp.GetServices<IBoardFeature>().ToList();
+                Assert.Equal(["speech", "position", "killfeed", "chat", "gamelog", "watchers", "contracts", "briefing", "modules"], features.Select(f => f.Name));
+                Assert.Same(sp.GetRequiredService<GameLogFeature>(), features.OfType<GameLogFeature>().Single());
+                Assert.Same(sp.GetRequiredService<PilotTracker>(), sp.GetRequiredService<IPilotContext>());
+                Assert.Same(computer.Settings, sp.GetRequiredService<SettingsStore>());
+                Assert.Equal(Path.Combine(folder, "alerts.log"), computer.AlertLogPath);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public void OnDemandComputer_ExitsIfPassive()
     {
         var b = Builder();
