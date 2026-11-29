@@ -110,7 +110,7 @@ public sealed class DataSetup
     /// <summary>Human-readable progress of the current download, if any.</summary>
     public string? Progress { get; private set; }
 
-    public bool SdeInstalled => File.Exists(_sde.ZipPath);
+    public bool SdeInstalled => _sde.HasArchive;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
     public bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
@@ -120,20 +120,26 @@ public sealed class DataSetup
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
     /// <summary>Download whatever required data is missing (SDE, wormhole statics). Safe to call repeatedly.</summary>
-    public async Task EnsureRequiredAsync(CancellationToken ct)
+    public Task EnsureRequiredAsync(CancellationToken ct) => LockedAsync(async c =>
     {
-        await _lock.WaitAsync(ct);
+        if (!await SdeReadyAsync(c))
+            await DownloadSdeCoreAsync(c);
+        if (!StaticsInstalled)
+            await DownloadStaticsCoreAsync(c);
+    }, ct);
+
+    private async Task<bool> SdeReadyAsync(CancellationToken ct)
+    {
+        if (!SdeInstalled) return false;
         try
         {
-            if (!SdeInstalled)
-                await DownloadSdeCoreAsync(ct);
-            if (!StaticsInstalled)
-                await DownloadStaticsCoreAsync(ct);
+            SdeService.VerifyCore(await _sde.GetAsync(ct));
+            return true;
         }
-        finally
+        catch (Exception ex) when (SdeService.IsInvalidArchive(ex))
         {
-            Progress = null;
-            _lock.Release();
+            _logger.LogWarning(ex, "Installed SDE is unusable; downloading a replacement");
+            return false;
         }
     }
 
@@ -172,11 +178,16 @@ public sealed class DataSetup
     private async Task DownloadSdeCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
-        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct);
-        _sde.Invalidate();
+        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct, async (archive, stop) =>
+        {
+            Progress = "Validating static data…";
+            try { await _sde.InstallStagedAsync(archive, stop); }
+            catch (Exception ex) when (SdeService.IsInvalidArchive(ex))
+            {
+                throw new InvalidDataException("CCP static data is invalid. Retry the update.", ex);
+            }
+        });
         RaiseUpdated(StaticDataKind.Sde);
-        Progress = "Building static data cache…";
-        await _sde.GetAsync(ct);
     }
 
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
@@ -287,10 +298,11 @@ public sealed class DataSetup
     }
 
     /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
-    private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct)
+    private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct,
+        Func<string, CancellationToken, Task>? install = null)
     {
         // Unique per process: the tray and Claude's instance may both be downloading
-        var tmp = $"{target}.{Environment.ProcessId}.download";
+        var tmp = $"{target}.{Environment.ProcessId}.{Guid.NewGuid():N}.download";
         try
         {
         using (var response = await Client().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
@@ -318,16 +330,23 @@ public sealed class DataSetup
                 throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
             }
         }
-        for (var attempt = 1; ; attempt++)
+        if (install is not null)
         {
-            try
+            await install(tmp, ct);
+        }
+        else
+        {
+            for (var attempt = 1; ; attempt++)
             {
-                File.Move(tmp, target, overwrite: true);
-                break;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
-            {
-                await Task.Delay(500 * attempt, ct); // target briefly open by a reader
+                try
+                {
+                    File.Move(tmp, target, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5)
+                {
+                    await Task.Delay(500 * attempt, ct); // target briefly open by a reader
+                }
             }
         }
         _logger.LogInformation("Downloaded {Label} to {Target}", label, target);

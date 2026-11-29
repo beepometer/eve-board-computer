@@ -185,9 +185,45 @@ public sealed class SdeService
 
     public string ZipPath => Path.Combine(_options.Folder, "sde.zip");
 
-    // Two cache files since version 9 (the older single sde-lite.json.gz is left for older app versions sharing the folder)
     private string CorePath => Path.Combine(_options.Folder, "sde-core.json.gz");
     private string ToolsPath => Path.Combine(_options.Folder, "sde-tools.json.gz");
+
+    private static readonly string[] RequiredTables =
+    [
+        "_sde", "categories", "groups", "types", "typeDogma", "dogmaAttributes", "dogmaEffects", "cloneGrades",
+        "mapRegions", "mapConstellations", "mapSolarSystems", "mapStargates", "npcStations", "npcCorporations",
+        "npcCorporationDivisions", "agentTypes", "typeLists", "dungeons", "missions", "typeMaterials",
+        "blueprints", "certificates", "masteries", "npcCharacters", "epicArcs"
+    ];
+
+    internal bool HasArchive
+    {
+        get
+        {
+            try
+            {
+                ValidateArchive(ZipPath);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static void ValidateArchive(string path)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        var entries = zip.Entries.ToLookup(e => e.FullName, StringComparer.Ordinal);
+        foreach (var table in RequiredTables)
+            if (entries[table + ".jsonl"].Count() != 1)
+                throw new InvalidDataException($"Missing or duplicated SDE table: {table}.");
+    }
+
+    internal static bool IsInvalidArchive(Exception ex)
+        => ex is InvalidDataException or JsonException or FormatException or InvalidOperationException
+            or KeyNotFoundException or OverflowException;
 
     /// <summary>How often the zip's stamp is compared (another process may have updated it; lookups are frequent).</summary>
     internal static readonly TimeSpan StampCheckInterval = TimeSpan.FromSeconds(30);
@@ -215,10 +251,9 @@ public sealed class SdeService
                 throw new ArgumentException(
                     $"EVE static data not found. Download https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip to {ZipPath}.");
 
-            var fresh = File.Exists(CorePath) && File.Exists(ToolsPath)
-                        && (!File.Exists(ZipPath) || File.GetLastWriteTimeUtc(CorePath) >= File.GetLastWriteTimeUtc(ZipPath));
-            var data = fresh ? await Task.Run(() => Load<SdeLite>(CorePath, ct), ct) : null;
-            if (data is not null && data.Version != SdeLite.CurrentVersion)
+            var data = File.Exists(CorePath) && File.Exists(ToolsPath)
+                ? await Task.Run(() => Load<SdeLite>(CorePath, ct), ct) : null;
+            if (data is not null && (data.Version != SdeLite.CurrentVersion || _loadedStamp is not null && data.Source != _loadedStamp))
                 data = null;
             if (data is null)
             {
@@ -236,6 +271,64 @@ public sealed class SdeService
         finally
         {
             _lock.Release();
+        }
+    }
+
+    internal static void VerifyCore(SdeLite data)
+    {
+        if (data.Build <= 0 || data.Types.Count == 0 || data.Groups.Count == 0 || data.Categories.Count == 0 || data.Systems.Count == 0)
+            throw new InvalidDataException("The SDE is missing core data.");
+    }
+
+    /// <summary>Build both caches in staging before the archive becomes visible to any reader.</summary>
+    internal async Task InstallStagedAsync(string archive, CancellationToken ct)
+    {
+        var core = archive + ".core.gz";
+        var tools = archive + ".tools.gz";
+        try
+        {
+            var data = await Task.Run(() =>
+            {
+                ValidateArchive(archive);
+                if (FileStamp.Of(archive) == ZipStamp)
+                    File.SetLastWriteTimeUtc(archive, File.GetLastWriteTimeUtc(archive).AddSeconds(1));
+                var next = BuildFromZip(archive, ct);
+                VerifyCore(next);
+                next.Index();
+                Write(tools, next.Tools);
+                ct.ThrowIfCancellationRequested();
+                Write(core, next);
+                return next;
+            }, ct);
+
+            await _lock.WaitAsync(ct);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                File.Move(archive, ZipPath, overwrite: true);
+
+                // The checked archive is authoritative. A reader holding one of the old cache
+                // files can delay replacement. Source stamps force a rebuild from the new zip.
+                try
+                {
+                    File.Move(tools, ToolsPath, overwrite: true);
+                    File.Move(core, CorePath, overwrite: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "SDE caches could not be replaced; they will rebuild from the new archive");
+                }
+                _loadedStamp = data.Source;
+                _data = data;
+            }
+            finally { _lock.Release(); }
+
+            Invalidated?.Invoke();
+        }
+        finally
+        {
+            foreach (var staged in new[] { core, tools })
+                try { File.Delete(staged); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

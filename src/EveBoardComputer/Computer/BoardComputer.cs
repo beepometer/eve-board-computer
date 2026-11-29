@@ -293,16 +293,12 @@ public sealed class BoardComputer : BackgroundService
         _activated.TrySetResult();
 
         // First run: fetch CCP's static data and the wormhole table (~100 MB) before anything else
-        if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
+        if (!_setup.SdeInstalled)
+            _bus.Raise(1, "status", "Downloading EVE static data.", facts: new AlertFacts("setup.download"));
+        try { await _setup.EnsureRequiredAsync(stop); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
-            if (!_setup.SdeInstalled)
-                _bus.Raise(1, "status", "First start: downloading EVE static data (about 100 MB). Intel features start when it is done.",
-                    "First start. Downloading EVE static data.", facts: new AlertFacts("setup.download"));
-            try { await _setup.EnsureRequiredAsync(stop); }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-            {
-                _bus.Raise(1, "status", $"Static data download failed: {ex.Message}. Retry from the tray menu.", facts: new AlertFacts("setup.failed"));
-            }
+            _bus.Raise(1, "status", $"Static data setup failed: {ex.Message}", facts: new AlertFacts("setup.failed"));
         }
 
         // Retried every minute by the position feature when it fails (e.g. after "Update static data" in the tray)
