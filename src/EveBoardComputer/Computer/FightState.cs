@@ -262,11 +262,7 @@ public sealed partial class FightState
         _anchorShield = shield is { } sh ? sh * s.Shield : armor is < 0.99 ? 0 : now.ShieldLow;
         _anchorArmor = armor is { } a ? a * s.Armor : hull is < 0.99 ? 0 : now.ArmorLow;
         _anchorHull = hull is { } hu ? hu * s.Hull : now.HullLow;
-        _anchorTime = time;
-        _anchorSource = source;
-        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-        _repairHistory = default;
-        _repStateSince = time;
+        ResetHpAnchor(time, source);
         if (_anchorShield > 0) ShieldBack();
     }
 
@@ -279,9 +275,7 @@ public sealed partial class FightState
         {
             var e = Estimate(time);
             _anchorShield = e.ShieldMid; _anchorArmor = e.ArmorMid; _anchorHull = e.HullMid;
-            _anchorTime = time; _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
-            _anchorSource = running ? "repairer on (pilot)" : "repairer off (pilot)";
-            _repairHistory = default;
+            ResetHpAnchor(time, running ? "repairer on (pilot)" : "repairer off (pilot)");
         }
         else if (Started is { } start)
         {
@@ -291,6 +285,15 @@ public sealed partial class FightState
             if (_repRunning is null) _repairHistory.Unknown += elapsed;
         }
         _repRunning = running;
+        _repStateSince = time;
+    }
+
+    private void ResetHpAnchor(DateTime time, string source)
+    {
+        _anchorTime = time;
+        _anchorSource = source;
+        _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
+        _repairHistory = default;
         _repStateSince = time;
     }
 

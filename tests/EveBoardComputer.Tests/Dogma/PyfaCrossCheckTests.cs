@@ -56,11 +56,14 @@ public sealed class PyfaCrossCheckTests
     [SdeFact]
     public void CapBoosters_UseTheirClipAndReload()
     {
-        // A small cap booster holds one charge: the Hawk runs dry at 3m33s, as in Pyfa
+        // Two Navy 200 charges cycle for 12 s each before a 10 s reload.
+        // At 3m33s the shield booster needs 54 GJ and the capacitor holds about 48 GJ.
+        // The injector is ready at the same timestamp and covers that activation.
         var s = Stats("[Hawk, T]\nBallistic Control System II\nDamage Control II\n\n1MN Afterburner II\nMedium Shield Booster II\nMultispectrum Shield Hardener II\nSmall Capacitor Booster II, Navy Cap Booster 200\n\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\nRocket Launcher II, Caldari Navy Scourge Rocket\n\nSmall Capacitor Control Circuit I\nSmall Core Defense Field Purger I") ?? throw TestData.NoData();
         var cap = s.GetProperty("capacitor");
         Assert.False(cap.GetProperty("stable").GetBoolean());
-        Assert.Equal("3m 33s", cap.GetProperty("lasts").GetString());
+        Assert.Equal(11.8, cap.GetProperty("booster_per_s").GetDouble());
+        Assert.Equal("4m 40s", cap.GetProperty("lasts").GetString());
     }
 
     [SdeFact]

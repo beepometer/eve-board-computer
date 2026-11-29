@@ -31,8 +31,9 @@ public static class CapSim
         var queue = new PriorityQueue<(int Index, int Shot), double>();
         for (var i = 0; i < active.Count; i++) queue.Enqueue((i, 0), 0);
         var waiting = new List<(int Index, int Shot)>();
+        var readyThisCycle = new List<(int Index, int Shot)>();
+        double? batchTime = null;
 
-        var drains = new List<(int Index, int Shot)>();
         double cap = capacity, lowestAfter = capacity, lowestBefore = capacity, tLast = 0;
 
         void Schedule(int index, int shot, double now)
@@ -66,36 +67,52 @@ public static class CapSim
                 lowestBefore = Math.Min(lowestBefore, cap);
                 tLast = now;
             }
-            // Every injector ready at this timestamp can cover a drain in the same batch.
-            drains.Clear();
-            while (true)
+            if (batchTime != now)
             {
-                if (active[item.Index].Injector) waiting.Add(item);
-                else drains.Add(item);
-                if (!queue.TryPeek(out _, out var next) || next != now) break;
-                item = queue.Dequeue();
+                batchTime = now;
+                readyThisCycle.Clear();
+                if (queue.TryPeek(out _, out var next) && next == now)
+                    foreach (var (cycle, at) in queue.UnorderedItems)
+                        if (at == now && active[cycle.Index].Injector)
+                            readyThisCycle.Add(cycle);
+            }
+            var m = active[item.Index];
+            if (m.Injector) readyThisCycle.Remove(item);
+
+            if (m.Injector && cap - m.Need > capacity)
+            {
+                waiting.Add(item); // would overflow: hold it until the capacitor has room
+                continue;
             }
 
-            foreach (var drain in drains)
+            // Keep normal cycle and top-up timing. Before declaring depletion, also offer
+            // any booster already ready at this timestamp that the queue has yet to process.
+            while (!m.Injector && m.Need > cap && cap < capacity)
             {
-                var need = active[drain.Index].Need;
-                while (need > cap && cap < capacity && waiting.Count > 0)
+                if (waiting.Count == 0)
                 {
-                    var needed = Math.Min(need - cap, capacity - cap);
-                    var enough = waiting.Where(w => -active[w.Index].Need >= needed).ToList();
-                    var pick = enough.Count > 0
-                        ? enough.MinBy(w => -active[w.Index].Need)
-                        : waiting.MaxBy(w => -active[w.Index].Need);
-                    Inject(pick, now);
+                    if (readyThisCycle.Count == 0) break;
+                    foreach (var injector in readyThisCycle)
+                        queue.Remove(injector, out _, out _);
+                    waiting.AddRange(readyThisCycle);
+                    readyThisCycle.Clear();
                 }
-                cap -= need;
-                if (cap < 0)
-                    return new Result(false, 0, now);
-                lowestAfter = Math.Min(lowestAfter, cap);
-                Schedule(drain.Index, drain.Shot, now);
+
+                var needed = Math.Min(m.Need - cap, capacity - cap);
+                var enough = waiting.Where(w => -active[w.Index].Need >= needed).ToList();
+                var pick = enough.Count > 0
+                    ? enough.MinBy(w => -active[w.Index].Need)
+                    : waiting.MaxBy(w => -active[w.Index].Need);
+                Inject(pick, now);
             }
 
-            // Top up with ready boosters that fit without overflowing
+            cap = Math.Min(capacity, cap - m.Need);
+            if (cap < 0)
+                return new Result(false, 0, now);
+            lowestAfter = Math.Min(lowestAfter, cap);
+            Schedule(item.Index, item.Shot, now);
+
+            // Top up with waiting boosters that fit without overflowing
             while (waiting.Count > 0 && cap < capacity)
             {
                 var room = capacity - cap;

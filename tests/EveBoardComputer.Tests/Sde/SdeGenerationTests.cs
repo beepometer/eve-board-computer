@@ -133,9 +133,12 @@ public sealed class SdeGenerationTests : IDisposable
             if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
                 throw new TimeoutException("The other cold builder did not start.");
         }));
-        var first = Builder();
-        var second = Builder();
-        var built = await Task.WhenAll(Task.Run(() => first.GetAsync(core, default)), Task.Run(() => second.GetAsync(core, default)));
+        // Each builder blocks at the barrier until the other has also missed the disk cache.
+        Task<DogmaData> StartBuilder(DogmaService builder)
+            => Task.Factory.StartNew(() => builder.GetAsync(core, default), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+        var built = await Task.WhenAll(StartBuilder(Builder()), StartBuilder(Builder()));
         Assert.All(built, dogma => Assert.Equal(100, dogma.TypeAttributes[587][263]));
         Assert.Empty(Directory.GetFiles(_folder, "*.tmp"));
 
