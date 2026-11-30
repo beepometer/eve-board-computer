@@ -4,8 +4,12 @@ using System.Text.Json;
 
 namespace EveBoardComputer.Tools;
 
-/// <summary>One type's hub prices from Fuzzwork: buy = 95th percentile of buy orders, sell = 5th percentile of sell orders, with their volumes.</summary>
-public sealed record FuzzworkQuote(double BuyPrice, double BuyVolume, double SellPrice, double SellVolume);
+/// <summary>One type's hub prices from Fuzzwork. Percentile prices average the best 5% by volume.</summary>
+public sealed record FuzzworkQuote(double BuyPrice, double BuyVolume, double SellPrice, double SellVolume)
+{
+    public double HighestBid { get; init; }
+    public double LowestAsk { get; init; }
+}
 
 /// <summary>
 /// Fuzzwork's market aggregates (market.fuzzwork.co.uk), a free community service: requests in
@@ -81,7 +85,11 @@ public static class FuzzworkClient
         foreach (var p in doc.RootElement.EnumerateObject())
             if (long.TryParse(p.Name, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
                 list.Add((id, new FuzzworkQuote(D(p.Value, "buy", "percentile"), D(p.Value, "buy", "volume"),
-                    D(p.Value, "sell", "percentile"), D(p.Value, "sell", "volume"))));
+                    D(p.Value, "sell", "percentile"), D(p.Value, "sell", "volume"))
+                {
+                    HighestBid = D(p.Value, "buy", "max"),
+                    LowestAsk = D(p.Value, "sell", "min")
+                }));
         return list;
     }
 

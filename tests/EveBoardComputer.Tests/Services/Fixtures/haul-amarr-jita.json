@@ -1,0 +1,126 @@
+{
+  "recorded_on": "2026-11-30",
+  "types": {
+    "36912": {
+      "name": "Antipharmakon Aeolis",
+      "volume": 1.0,
+      "amarr_aggregate": {"sell": {"percentile": "7965217.391304349", "volume": "92.0", "min": "7891000.0"}},
+      "amarr_orders": [
+        {"order_id": 7482494750, "location_id": 60008494, "is_buy_order": false, "price": 5891000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482437698, "location_id": 60008494, "is_buy_order": false, "price": 7891000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482243198, "location_id": 60008494, "is_buy_order": false, "price": 7950000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482422953, "location_id": 60008494, "is_buy_order": false, "price": 7999000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7481466363, "location_id": 60008494, "is_buy_order": false, "price": 8000000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7481666417, "location_id": 60008494, "is_buy_order": false, "price": 8000000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482023333, "location_id": 60008494, "is_buy_order": false, "price": 8000000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7481693743, "location_id": 60008494, "is_buy_order": false, "price": 8970000.0, "volume_remain": 1, "min_volume": 1}
+      ],
+      "jita_aggregate": {"buy": {"percentile": "8610056.737588653", "volume": "705.0", "max": "8611000.0"}},
+      "jita_orders": [
+        {"order_id": 7481365662, "location_id": 60003760, "is_buy_order": true, "price": 8610000.0, "volume_remain": 77, "min_volume": 1},
+        {"order_id": 7477337234, "location_id": 60003760, "is_buy_order": true, "price": 8604000.0, "volume_remain": 13, "min_volume": 1},
+        {"order_id": 7480746152, "location_id": 60003760, "is_buy_order": true, "price": 7058000.0, "volume_remain": 4, "min_volume": 1},
+        {"order_id": 7480006147, "location_id": 60003760, "is_buy_order": true, "price": 7041000.0, "volume_remain": 25, "min_volume": 1},
+        {"order_id": 7479813602, "location_id": 60003760, "is_buy_order": true, "price": 7039000.0, "volume_remain": 8, "min_volume": 1},
+        {"order_id": 7479549952, "location_id": 60003760, "is_buy_order": true, "price": 7027000.0, "volume_remain": 15, "min_volume": 1},
+        {"order_id": 7479306343, "location_id": 60003760, "is_buy_order": true, "price": 7019000.0, "volume_remain": 15, "min_volume": 1},
+        {"order_id": 7478875510, "location_id": 60003760, "is_buy_order": true, "price": 7003000.0, "volume_remain": 5, "min_volume": 1}
+      ]
+    },
+    "97545": {
+      "name": "Shield Failover Report",
+      "volume": 0.01,
+      "amarr_aggregate": {"sell": {"percentile": "74915.34613147179", "volume": "8595.0", "min": "74910.0"}},
+      "amarr_orders": [
+        {"order_id": 7482503799, "location_id": 60008494, "is_buy_order": false, "price": 74900.0, "volume_remain": 190, "min_volume": 1},
+        {"order_id": 7482461938, "location_id": 60008494, "is_buy_order": false, "price": 74910.0, "volume_remain": 200, "min_volume": 1},
+        {"order_id": 7482492804, "location_id": 60008494, "is_buy_order": false, "price": 74910.0, "volume_remain": 618, "min_volume": 1},
+        {"order_id": 7482417089, "location_id": 60008494, "is_buy_order": false, "price": 74920.0, "volume_remain": 2421, "min_volume": 1},
+        {"order_id": 7482465696, "location_id": 60008494, "is_buy_order": false, "price": 74930.0, "volume_remain": 1435, "min_volume": 1},
+        {"order_id": 7482460995, "location_id": 60008494, "is_buy_order": false, "price": 74950.0, "volume_remain": 251, "min_volume": 1},
+        {"order_id": 7482438743, "location_id": 60008494, "is_buy_order": false, "price": 74960.0, "volume_remain": 248, "min_volume": 1},
+        {"order_id": 7482422479, "location_id": 60008494, "is_buy_order": false, "price": 74970.0, "volume_remain": 10, "min_volume": 1}
+      ],
+      "jita_aggregate": {"buy": {"percentile": "82523.45015054008", "volume": "70081.0", "max": "82530.0"}},
+      "jita_orders": [
+        {"order_id": 7482420253, "location_id": 60003760, "is_buy_order": true, "price": 82540.0, "volume_remain": 1176, "min_volume": 1},
+        {"order_id": 7482481790, "location_id": 60003760, "is_buy_order": true, "price": 82530.0, "volume_remain": 598, "min_volume": 1},
+        {"order_id": 7482433717, "location_id": 60003760, "is_buy_order": true, "price": 82520.0, "volume_remain": 745, "min_volume": 1},
+        {"order_id": 7480882803, "location_id": 60003760, "is_buy_order": true, "price": 82350.0, "volume_remain": 5012, "min_volume": 1},
+        {"order_id": 7481960536, "location_id": 60003760, "is_buy_order": true, "price": 82030.0, "volume_remain": 6741, "min_volume": 1},
+        {"order_id": 7480482727, "location_id": 60003760, "is_buy_order": true, "price": 81550.0, "volume_remain": 7408, "min_volume": 1},
+        {"order_id": 7481293925, "location_id": 60003760, "is_buy_order": true, "price": 80000.0, "volume_remain": 5000, "min_volume": 1},
+        {"order_id": 7477816718, "location_id": 60003760, "is_buy_order": true, "price": 74750.0, "volume_remain": 8624, "min_volume": 1}
+      ]
+    },
+    "98137": {
+      "name": "SARO Enforcement Booster",
+      "volume": 1.0,
+      "amarr_aggregate": {"sell": {"percentile": "16710000.0", "volume": "32.0", "min": "16710000.0"}},
+      "amarr_orders": [
+        {"order_id": 7482465479, "location_id": 60008494, "is_buy_order": false, "price": 16710000.0, "volume_remain": 4, "min_volume": 1},
+        {"order_id": 7478054717, "location_id": 60008494, "is_buy_order": false, "price": 16720000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7477740484, "location_id": 60008494, "is_buy_order": false, "price": 16730000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7477600805, "location_id": 60008494, "is_buy_order": false, "price": 16750000.0, "volume_remain": 2, "min_volume": 1},
+        {"order_id": 7477733045, "location_id": 60008494, "is_buy_order": false, "price": 16750000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7477478341, "location_id": 60008494, "is_buy_order": false, "price": 16800000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7477204351, "location_id": 60008494, "is_buy_order": false, "price": 16900000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7476964845, "location_id": 60008494, "is_buy_order": false, "price": 19270000.0, "volume_remain": 1, "min_volume": 1}
+      ],
+      "jita_aggregate": {"buy": {"percentile": "13520000.0", "volume": "216.0", "max": "13520000.0"}},
+      "jita_orders": [
+        {"order_id": 7482485696, "location_id": 60003760, "is_buy_order": true, "price": 13520000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482490844, "location_id": 60003760, "is_buy_order": true, "price": 13520000.0, "volume_remain": 20, "min_volume": 1},
+        {"order_id": 7481827235, "location_id": 60003760, "is_buy_order": true, "price": 13500000.0, "volume_remain": 43, "min_volume": 1},
+        {"order_id": 7481616651, "location_id": 60003760, "is_buy_order": true, "price": 12560000.0, "volume_remain": 2, "min_volume": 1},
+        {"order_id": 7480456145, "location_id": 60003760, "is_buy_order": true, "price": 12440000.0, "volume_remain": 8, "min_volume": 1},
+        {"order_id": 7481039186, "location_id": 60003760, "is_buy_order": true, "price": 12010000.0, "volume_remain": 9, "min_volume": 1},
+        {"order_id": 7478821102, "location_id": 60003760, "is_buy_order": true, "price": 9100000.0, "volume_remain": 5, "min_volume": 1},
+        {"order_id": 7480396795, "location_id": 60003760, "is_buy_order": true, "price": 8141000.0, "volume_remain": 7, "min_volume": 1}
+      ]
+    },
+    "17497": {
+      "name": "Caldari Navy Thermal Shield Hardener",
+      "volume": 5.0,
+      "amarr_aggregate": {"sell": {"percentile": "15000000.0", "volume": "1.0", "min": "15000000.0"}},
+      "amarr_orders": [
+        {"order_id": 7457039429, "location_id": 60008494, "is_buy_order": true, "price": 7590000.0, "volume_remain": 5, "min_volume": 1},
+        {"order_id": 7462806465, "location_id": 60008494, "is_buy_order": true, "price": 7500000.0, "volume_remain": 10, "min_volume": 1},
+        {"order_id": 7465262909, "location_id": 60008494, "is_buy_order": true, "price": 7581000.0, "volume_remain": 1, "min_volume": 1}
+      ],
+      "jita_aggregate": {"buy": {"percentile": "23080000.0", "volume": "30.0", "max": "23080000.0"}},
+      "jita_orders": [
+        {"order_id": 7479087753, "location_id": 60003760, "is_buy_order": true, "price": 23080000.0, "volume_remain": 3, "min_volume": 1},
+        {"order_id": 7479116448, "location_id": 60003760, "is_buy_order": true, "price": 22790000.0, "volume_remain": 2, "min_volume": 1},
+        {"order_id": 7384003799, "location_id": 60003760, "is_buy_order": true, "price": 9660000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7459756612, "location_id": 60003760, "is_buy_order": true, "price": 9500000.0, "volume_remain": 4, "min_volume": 1},
+        {"order_id": 7458280302, "location_id": 60003760, "is_buy_order": true, "price": 9402000.0, "volume_remain": 5, "min_volume": 1},
+        {"order_id": 7438225880, "location_id": 60003760, "is_buy_order": true, "price": 9401000.0, "volume_remain": 8, "min_volume": 1},
+        {"order_id": 7399209045, "location_id": 60003760, "is_buy_order": true, "price": 9394000.0, "volume_remain": 2, "min_volume": 1},
+        {"order_id": 7414369402, "location_id": 60003760, "is_buy_order": true, "price": 1150000.0, "volume_remain": 5, "min_volume": 1}
+      ]
+    },
+    "18845": {
+      "name": "Corpum C-Type Thermal Energized Membrane",
+      "volume": 5.0,
+      "amarr_aggregate": {"sell": {"percentile": "9970000.0", "volume": "2.0", "min": "9970000.0"}},
+      "amarr_orders": [
+        {"order_id": 7385143916, "location_id": 60008494, "is_buy_order": true, "price": 3140000.0, "volume_remain": 6, "min_volume": 1},
+        {"order_id": 7409405940, "location_id": 60008494, "is_buy_order": true, "price": 2773000.0, "volume_remain": 10, "min_volume": 1},
+        {"order_id": 7418225022, "location_id": 60008494, "is_buy_order": true, "price": 3150000.0, "volume_remain": 5, "min_volume": 1},
+        {"order_id": 7428403325, "location_id": 60008494, "is_buy_order": true, "price": 2885000.0, "volume_remain": 2, "min_volume": 1}
+      ],
+      "jita_aggregate": {"buy": {"percentile": "12336821.19205298", "volume": "302.0", "max": "12630000.0"}},
+      "jita_orders": [
+        {"order_id": 7482145689, "location_id": 60003760, "is_buy_order": true, "price": 12640000.0, "volume_remain": 2, "min_volume": 1},
+        {"order_id": 7482341548, "location_id": 60003760, "is_buy_order": true, "price": 12630000.0, "volume_remain": 4, "min_volume": 1},
+        {"order_id": 7482356668, "location_id": 60003760, "is_buy_order": true, "price": 12610000.0, "volume_remain": 5, "min_volume": 1},
+        {"order_id": 7481768304, "location_id": 60003760, "is_buy_order": true, "price": 12170000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7482182836, "location_id": 60003760, "is_buy_order": true, "price": 11390000.0, "volume_remain": 3, "min_volume": 1},
+        {"order_id": 7473921774, "location_id": 60003760, "is_buy_order": true, "price": 11360000.0, "volume_remain": 6, "min_volume": 1},
+        {"order_id": 7480306840, "location_id": 60003760, "is_buy_order": true, "price": 11300000.0, "volume_remain": 1, "min_volume": 1},
+        {"order_id": 7476876091, "location_id": 60003760, "is_buy_order": true, "price": 11120000.0, "volume_remain": 2, "min_volume": 1}
+      ]
+    }
+  }
+}

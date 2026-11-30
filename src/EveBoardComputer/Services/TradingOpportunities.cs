@@ -90,7 +90,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         var tax = await TaxAsync(pilot, ct);
         var discover = string.IsNullOrWhiteSpace(item);
         var ids = discover
-            ? (await WorldTools.ShortlistHaulsAsync(sde, market, http, origin, destination, cargo, budget, tax ?? 0, 24, ct)).Ids
+            ? (await WorldTools.ShortlistHaulsAsync(sde, market, http, origin, destination, cargo, budget, tax ?? 0, 0, freight, 24, ct)).Ids
             : Items(item!, sde, 1).Select(i => i.TypeId).ToList();
         if (ids.Any(MarketService.TradesGlobally)) throw new ArgumentException("Global market · PLEX");
         var asks = await QuoteAsync(market, origin, ids, ct);
