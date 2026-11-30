@@ -42,8 +42,42 @@ public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? C
 /// </summary>
 public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sdeService, CharacterDataService me)
 {
+    internal sealed record PreparedFit(SdeLite Sde, DogmaData Dogma, FitParser.ParsedFit Fit,
+        string SkillSource, string SkillNote, IReadOnlyDictionary<string, long> Modes,
+        string? Mode, Func<FitParser.ParsedFit, long?, FitEngine> Build,
+        List<string> Unknown, List<FitItemResolution> Resolutions, string? Listener = null)
+    {
+        public FitEngine BuildChosen(FitParser.ParsedFit fit) => Build(fit, Mode is null ? null : Modes[Mode]);
+    }
+
     /// <exception cref="ArgumentException">An unreadable fit, environment, booster or mode (the pilot's mistake).</exception>
     public async Task<FitAnalysis> AnalyzeAsync(FitAnalysisRequest request, CancellationToken ct)
+    {
+        var prepare = await PrepareAsync(request, requireLogin: false, ct);
+        FitVariant Report(PreparedFit prepared)
+        {
+            var engine = prepared.BuildChosen(prepared.Fit);
+            var options = new FitSimulationOptions(engine.Modules.Any(m => m.State == ModuleState.Overload),
+                request.Environment, engine.Boosters.Select(b => prepared.Sde.TypeName(b.TypeId)).ToList(),
+                engine.Boosters.Count > 0 ? request.BoosterSideEffects : null,
+                (request.Profile?.Sum() ?? 4) > 0 && engine.Modules.Any(m =>
+                    m.State >= ModuleState.Active && engine.HasEffect(m, "adaptiveArmorHardener")));
+            var summaries = prepared.Modes.Count == 0 ? null : prepared.Modes.OrderBy(m => m.Key).ToDictionary(m => m.Key, m =>
+            {
+                var s = FitStats.Compute(prepared.Build(prepared.Fit, m.Value), request.Profile);
+                return new ModeSummary(s.Damage.Dps, s.Damage.Weapons.Select(w => w.Range).FirstOrDefault(), s.Tank.Ehp,
+                    s.Navigation.Speed(), s.Navigation.AlignTimeSeconds, s.Navigation.SignatureM, s.Targeting.LockRangeKm);
+            });
+            return new FitVariant(prepared.Fit.Name, prepared.Unknown, prepared.Mode, summaries,
+                FitStats.Compute(engine, request.Profile), options) { Resolutions = prepared.Resolutions };
+        }
+        var first = await prepare(request.Fit);
+        return new FitAnalysis(first.SkillNote, Report(first),
+            request.CompareWith is { } other ? Report(await prepare(other)) : null);
+    }
+
+    internal async Task<Func<string, Task<PreparedFit>>> PrepareAsync(FitAnalysisRequest request, bool requireLogin,
+        CancellationToken ct)
     {
         SdeLite sde;
         DogmaData dogma;
@@ -81,7 +115,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
                 levels = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
                 implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
             }
-            catch (NotLoggedInException)
+            catch (NotLoggedInException) when (!requireLogin)
             {
                 mode = "all5";
             }
@@ -134,41 +168,19 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             return engine;
         }
 
-        async Task<FitVariant> Run(string eft)
+        return async eft =>
         {
             var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
-                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct)
+                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct, requireComplete: requireLogin)
                 : FitParser.Parse(eft, sde, dogma);
             var unknown = parsed.Unknown.Concat(boosterInputs.Where(b => b.Item is null).Select(b => b.Name)).ToList();
             var resolutions = parsed.Resolutions.Concat(boosterInputs.Select(b => b.Item?.Describe(b.Name)).OfType<FitItemResolution>()).ToList();
-            FitVariant Report(long? modeType, string? modeName, IReadOnlyDictionary<string, ModeSummary>? otherModes)
-            {
-                var engine = Build(parsed, modeType);
-                var options = new FitSimulationOptions(engine.Modules.Any(m => m.State == ModuleState.Overload),
-                    request.Environment, engine.Boosters.Select(b => sde.TypeName(b.TypeId)).ToList(), engine.Boosters.Count > 0 ? request.BoosterSideEffects : null,
-                    adaptationProfile.Sum() > 0 && engine.Modules.Any(m => m.State >= ModuleState.Active && engine.HasEffect(m, "adaptiveArmorHardener")));
-                return new FitVariant(parsed.Name, unknown, modeName, otherModes, FitStats.Compute(engine, profile), options) { Resolutions = resolutions };
-            }
-
             var modes = ModesFor(parsed.ShipTypeId);
-            if (modes.Count == 0)
-                return Report(null, null, null);
-
-            var chosen = request.TacticalMode?.Trim().ToLowerInvariant() ?? "defense";
-            if (!modes.TryGetValue(chosen, out var chosenType))
+            var chosen = modes.Count == 0 ? null : request.TacticalMode?.Trim().ToLowerInvariant() ?? "defense";
+            if (chosen is not null && !modes.ContainsKey(chosen))
                 throw new ArgumentException($"mode must be one of: {string.Join(", ", modes.Keys)}.");
-            var summary = modes.OrderBy(m => m.Key).ToDictionary(m => m.Key, m =>
-            {
-                var s = FitStats.Compute(Build(parsed, m.Value), profile);
-                return new ModeSummary(s.Damage.Dps, s.Damage.Weapons.Select(w => w.Range).FirstOrDefault(), s.Tank.Ehp,
-                    s.Navigation.Speed(), s.Navigation.AlignTimeSeconds, s.Navigation.SignatureM, s.Targeting.LockRangeKm);
-            });
-            return Report(chosenType, chosen, summary);
-        }
-
-        var a = await Run(request.Fit);
-        var b = request.CompareWith is null ? null : await Run(request.CompareWith);
-        return new FitAnalysis(skillNote, a, b);
+            return new PreparedFit(sde, dogma, parsed, mode, skillNote, modes, chosen, Build, unknown, resolutions, who?.Name);
+        };
     }
 
     /// <summary>The ship being flown with the character's active skills (and implants).</summary>

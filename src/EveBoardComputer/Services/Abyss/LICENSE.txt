@@ -1,0 +1,11 @@
+Abyssal encounter data (rooms.json)
+
+Adapted from “Possible rooms in Abyssal Deadspace”, by EVE University Wiki contributors.
+Revision 232812: https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812
+History: https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&action=history
+Changes: selected encounter variants, normalized counts, resolved CCP type IDs and recorded gaps.
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+CCP type IDs and separately downloaded SDE data are subject to CCP’s Developer License Agreement.
+https://developers.eveonline.com/license-agreement

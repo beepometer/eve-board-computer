@@ -2,6 +2,8 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+using EveBoardComputer.Dogma;
+
 namespace EveBoardComputer.Sde;
 
 /// <summary>What an NPC does, from CCP's static data (flight assistant phase C).</summary>
@@ -18,6 +20,10 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
     double TurretCycle = 0, double MissileCycle = 0, string? MissileName = null, double CruiseSpeed = 0, double[]? MissileDamage = null)
 {
     public double Dps => Damage.Sum();
+    public double SpoolPerCycle { get; init; }
+    public double SpoolMaximum { get; init; }
+    public double TurretMultiplierAtCycle(int previousCycles) =>
+        new WeaponSpool(SpoolPerCycle, SpoolMaximum).Multiplier(previousCycles);
 
     /// <summary>
     /// Paper damage of a group (the mission planner's per-wave line and the fight's wave call): each NPC's
@@ -72,7 +78,7 @@ public sealed record NpcInfo(long TypeId, string Name, string Group, double[] Da
 public sealed partial class NpcCatalog
 {
     /// <summary>Bumped whenever <see cref="NpcInfo"/> gains data: older cached catalogs are rebuilt.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
     public int CatalogVersion { get; set; }
     public DateTime Built { get; set; }
     public Dictionary<string, NpcInfo> ByName { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -244,11 +250,11 @@ public sealed partial class NpcCatalog
             double turretCycle = 0, missileCycle = 0;
             double[]? missileDamage = null;
             // Turrets: damage × multiplier per cycle
-            if (fx.Contains("targetAttack") && A(RateOfFire) > 0)
+            if ((fx.Contains("targetAttack") || fx.Contains("targetDisintegratorAttack")) && A(RateOfFire) > 0)
             {
                 turretCycle = A(RateOfFire) / 1000;
                 for (var i = 0; i < 4; i++)
-                    damage[i] += A(DamageAttrs[i]) * Math.Max(1, A(DamageMultiplier)) / turretCycle;
+                    damage[i] += A(DamageAttrs[i]) * a.GetValueOrDefault(DamageMultiplier, 1) / turretCycle;
             }
             // Missiles: the launched missile's damage × the NPC's missile multiplier per launch
             if (fx.Contains("missileLaunchingForEntity") && A(MissileType) > 0 && A(MissileLaunchDuration) > 0
@@ -258,12 +264,13 @@ public sealed partial class NpcCatalog
                 missileDamage = new double[4];
                 for (var i = 0; i < 4; i++)
                 {
-                    var d = missile.GetValueOrDefault(DamageAttrs[i]) * Math.Max(1, A(MissileDamageMultiplier)) / missileCycle;
+                    var d = missile.GetValueOrDefault(DamageAttrs[i]) * a.GetValueOrDefault(MissileDamageMultiplier, 1) / missileCycle;
                     damage[i] += d;
                     missileDamage[i] = Math.Round(d, 2);
                 }
             }
             var reso = ResonanceAttrs.Select(layer => layer.Select(k => a.TryGetValue(k, out var v) ? v : 1.0).ToArray()).ToArray();
+            var spool = fx.Contains("targetDisintegratorAttack") ? WeaponSpool.Read(A) : default;
             catalog.ByName.TryAdd(name, new NpcInfo(id, name, group, damage.Select(d => Math.Round(d, 2)).ToArray(),
                 Math.Max(A(MaxRange), A(EntityAttackRange)), A(EntityFlyRange), A(MaxVelocity), A(Signature),
                 [A(ShieldCapacity), A(ArmorHp), A(Hp)], reso,
@@ -272,7 +279,7 @@ public sealed partial class NpcCatalog
                 Neut: fx.Any(e => e.Contains("EnergyNeutralizer", StringComparison.OrdinalIgnoreCase)),
                 Jam: A(TargetJam) > 0 || fx.Any(e => e.Contains("ECM", StringComparison.Ordinal)),
                 A(Bounty), Math.Round(turretCycle, 3), Math.Round(missileCycle, 3),
-                missileCycle > 0 ? names.GetValueOrDefault((long)A(MissileType)) : null, A(CruiseSpeed), missileDamage));
+                missileCycle > 0 ? names.GetValueOrDefault((long)A(MissileType)) : null, A(CruiseSpeed), missileDamage) { SpoolPerCycle = spool.PerCycle, SpoolMaximum = spool.Maximum });
         }
         return catalog;
     }

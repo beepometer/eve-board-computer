@@ -22,7 +22,7 @@ public sealed record DogmaAttribute(string Name, double Default, bool Stackable,
 /// </summary>
 public sealed class DogmaData
 {
-    public const int CurrentVersion = 6; // 6: stamp the source archive
+    public const int CurrentVersion = 7; // 7: include Abyssal combat and weather data
 
     public int Version { get; set; }
     public string? Source { get; set; }
@@ -58,7 +58,7 @@ public sealed class DogmaData
 
         // Group 1306: tactical destroyer modes; group 920: system-wide effects (wormholes, incursions, storms)
         bool Wanted(long typeId) => typeId == CharacterTypeId
-            || (sde.Types.TryGetValue(typeId, out var t) && (t.GroupId is 1306 or 920
+            || (sde.Types.TryGetValue(typeId, out var t) && (t.GroupId is 1306 or 920 or 1982 or 1997 or 1975 or 1882 or 1979
                 || (sde.Groups.TryGetValue(t.GroupId, out var g) && Categories.Contains(g.CategoryId))));
 
         foreach (var r in Rows("dogmaAttributes.jsonl"))

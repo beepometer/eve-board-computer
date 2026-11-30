@@ -1,0 +1,99 @@
+using System.IO.Compression;
+using System.Text.Json;
+using EveBoardComputer.Dogma;
+using EveBoardComputer.Sde;
+
+namespace EveBoardComputer.Services.Abyss;
+
+internal sealed record AbyssMember(long TypeId, int Count, double[]? Start = null, bool NonBlocking = false);
+internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, AbyssMember[] Members);
+internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason);
+internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, string ClassScope, string WeatherScope,
+    AbyssRoom[] Rooms, AbyssGap[] Pending, string? HazardScope = null, string? SequenceScope = null)
+{
+    private static readonly Lazy<AbyssRoomPack> Pack = new(() =>
+    {
+        using var stream = typeof(AbyssRoomPack).Assembly.GetManifestResourceStream("abyss-rooms.json")
+            ?? throw new InvalidDataException("Abyss room pack is missing.");
+        return JsonSerializer.Deserialize<AbyssRoomPack>(stream, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+        }) is { Schema: 1 } pack ? pack : throw new InvalidDataException("Unsupported Abyss room pack.");
+    });
+
+    public static AbyssRoomPack Current => Pack.Value;
+}
+
+internal sealed record AbyssWeather(int Roll, IReadOnlyDictionary<int, double> Ship, double TurretRange)
+{
+    internal static readonly string[] Names = ["dark", "electrical", "exotic", "firestorm", "gamma"];
+    private static readonly long[] Environments = [47863, 47865, 47862, 47864, 47866];
+    private static readonly int[] Penalties = [97, 90, 99, 95, 93];
+
+    public static int[] Rolls(int tier) => tier <= 3 ? [30, 50] : [50, 70];
+    public double Apply(int attr, double value) => Ship.GetValueOrDefault(attr, 1) * value;
+
+    internal static AbyssWeather Resolve(string weather, int tier, int roll, SdeLite sde, DogmaData dogma, ZipArchive zip)
+    {
+        var index = Array.IndexOf(Names, weather);
+        if (index < 0) throw new ArgumentOutOfRangeException(nameof(weather));
+        if (!dogma.TypeAttributes.Any(t => sde.Types.GetValueOrDefault(t.Key) is { GroupId: 1979, Published: true }
+                && t.Value.GetValueOrDefault(2760) == Environments[index] && t.Value.GetValueOrDefault(2761, -1) == tier))
+            throw new InvalidDataException("Filament dogma is missing.");
+        var beacon = Enumerable.Range(47378, 15).Select(id => dogma.TypeAttributes.GetValueOrDefault(id))
+            .SingleOrDefault(a => a?.GetValueOrDefault(2468) == Penalties[index] && Math.Abs(a[2469]) == roll)
+            ?? throw new InvalidDataException("Abyss weather beacon is missing.");
+        var ship = new Dictionary<int, double>();
+        double turret = 1;
+        var buffs = AbyssData.Rows(zip, "dbuffCollections").Where(b =>
+            b.GetProperty("_key").GetInt32() == beacon[2468] || b.GetProperty("_key").GetInt32() == beacon[2470]).ToArray();
+        if (buffs.Length != 2) throw new InvalidDataException("Abyss weather modifiers are missing.");
+        foreach (var buff in buffs)
+        {
+            if (buff.GetProperty("operationName").GetString() != "PostPercent")
+                throw new InvalidDataException("Abyss weather operation changed.");
+            var id = buff.GetProperty("_key").GetInt32();
+            var factor = 1 + (id == beacon[2468] ? beacon[2469] : beacon[2471]) / 100;
+            if (id == 97)
+            {
+                var modifiers = buff.GetProperty("locationRequiredSkillModifiers").EnumerateArray().ToArray();
+                if (modifiers.Length != 2 || modifiers.Any(m => m.GetProperty("skillID").GetInt32() != 3300)
+                    || !modifiers.Select(m => m.GetProperty("dogmaAttributeID").GetInt32()).ToHashSet().SetEquals([54, 158]))
+                    throw new InvalidDataException("Dark turret modifiers changed.");
+                turret = factor;
+                continue;
+            }
+            foreach (var mod in buff.GetProperty("itemModifiers").EnumerateArray())
+                ship.Add(mod.GetProperty("dogmaAttributeID").GetInt32(), factor);
+        }
+        return new(roll, ship, turret);
+    }
+}
+
+internal static class AbyssData
+{
+    internal static IEnumerable<JsonElement> Rows(ZipArchive zip, string table)
+    {
+        using var reader = new StreamReader((zip.GetEntry(table + ".jsonl") ??
+            throw new InvalidDataException($"Missing SDE table {table}.")).Open());
+        while (reader.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            using var doc = JsonDocument.Parse(line);
+            yield return doc.RootElement.Clone();
+        }
+    }
+
+    internal static IReadOnlyList<string> AllowedTraces(ZipArchive zip, long typeId, long groupId)
+    {
+        var lists = Rows(zip, "typeLists").Where(x => x.GetProperty("_key").GetInt32() is 57 or 92 or 233).ToArray();
+        if (lists.Length != 3) throw new InvalidDataException("Abyss hull lists are missing.");
+        static bool Contains(JsonElement row, string property, long id) =>
+            row.TryGetProperty(property, out var ids) && ids.EnumerateArray().Any(i => i.GetInt64() == id);
+        return lists.Where(row =>
+            (Contains(row, "includedTypeIDs", typeId) || Contains(row, "includedGroupIDs", groupId)) &&
+            !Contains(row, "excludedTypeIDs", typeId) && !Contains(row, "excludedGroupIDs", groupId))
+            .Select(row => row.GetProperty("_key").GetInt32() switch { 57 => "cruiser", 92 => "frigate", _ => "destroyer" })
+            .ToArray();
+    }
+}
