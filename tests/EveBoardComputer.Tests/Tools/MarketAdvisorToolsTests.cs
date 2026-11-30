@@ -22,6 +22,7 @@ public sealed class MarketAdvisorToolsTests
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
         sde.Types[35] = new("Pyerite", 18, true, 1);
+        sde.Types[90] = new("Rifter Blueprint", 105, true, 0.01, MarketGroupId: 264);
         sde.ManufacturedBy[587] = new SdeBlueprint(90, [new(34, 1), new(35, 1)], 1, 60);
         sde.Index();
         var (esi, handler) = TestEsiClientFactory.Create();
@@ -54,6 +55,86 @@ public sealed class MarketAdvisorToolsTests
                 Assert.False(row.TryGetProperty(field, out _), field);
         Assert.False(prices.RootElement.TryGetProperty("total_buy_now", out _));
         Assert.False(prices.RootElement.TryGetProperty("total_instant_sell", out _));
+    }
+
+    [SdeFact]
+    public void BuildCost_DistinguishesPlaceholderAndUsableOffMarketBlueprints()
+    {
+        var sde = SdeService.BuildFromZip(TestData.SdeZip, default);
+        bool NeedsOwnedBlueprint(long productId)
+        {
+            var bp = sde.ManufacturedBy[productId];
+            return EconomyTools.NeedsOwnedBlueprint(bp, sde.Types[bp.BlueprintId]);
+        }
+
+        Assert.True(NeedsOwnedBlueprint(3756)); // Gnosis
+        Assert.Empty(sde.ManufacturedBy[29266].Materials); // Apotheosis
+        Assert.False(NeedsOwnedBlueprint(2456)); // Invented Hobgoblin II
+        Assert.False(NeedsOwnedBlueprint(33470)); // Stratios blueprint copy
+        Assert.NotNull(sde.Types[sde.ManufacturedBy[587].BlueprintId].MarketGroupId);
+    }
+
+    [Theory]
+    [InlineData(false, 264, 1)]
+    [InlineData(true, 0, 1)]
+    [InlineData(true, 0, 0)]
+    public async Task BuildCost_PlaceholdersAndUnpublishedBlueprintsReturnStatusWithoutMarketReads(
+        bool published, long marketGroup, long quantity)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[90] = new("Rifter Blueprint", 105, published, 0.01, MarketGroupId: marketGroup == 0 ? null : marketGroup);
+        sde.ManufacturedBy[587] = new(90, quantity > 0 ? [new(34, quantity)] : [], 1, 60);
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var login = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+
+        using var build = JsonDocument.Parse(await EconomyTools.BuildCost(data.Service, market,
+            new InfrastructureService(esi), me, "Rifter", system: "Jita"));
+
+        Assert.Equal("not_player_buildable", build.RootElement.GetProperty("status").GetString());
+        Assert.False(build.RootElement.TryGetProperty("profit_sell_order", out _));
+        Assert.False(build.RootElement.TryGetProperty("margin_pct", out _));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(10, false, false)]
+    [InlineData(1000, true, false)]
+    [InlineData(1000, true, true)]
+    public async Task BuildCost_FlagsUnusuallyHighMargins(double salePrice, bool warning, bool needsOwnedBlueprint)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[90] = new("Rifter Blueprint", 105, true, 0.01, MarketGroupId: needsOwnedBlueprint ? null : 264);
+        sde.ManufacturedBy[587] = new(90, [new(34, 1)], 1, 60);
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var login = new SsoOptions { ClientId = needsOwnedBlueprint ? "test-client" : "", TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var store = new TokenStore(login);
+        var auth = new EveSsoService(login, store, http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        if (needsOwnedBlueprint)
+        {
+            var pilot = new StoredCharacter(1, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
+            store.Upsert(pilot);
+            auth.SeedAccessToken(pilot.CharacterId, "demo", TimeSpan.FromMinutes(20));
+            handler.QueueJsonResponse(new[] { new { type_id = 90, material_efficiency = 0, time_efficiency = 0 } })
+                .QueueJsonResponse(new CharSkills()).QueueJsonResponse(new CharAttributes());
+        }
+        handler.QueueJsonResponse(new[] { Order(1, 4, 1) }).QueueJsonResponse(new[] { Order(2, salePrice, 1) })
+            .QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(Array.Empty<object>());
+
+        using var build = JsonDocument.Parse(await EconomyTools.BuildCost(data.Service, market,
+            new InfrastructureService(esi), me, "Rifter", system: "Jita"));
+
+        Assert.Equal((salePrice - 4) / 4 * 100, build.RootElement.GetProperty("margin_pct").GetDouble());
+        Assert.Equal(warning, build.RootElement.TryGetProperty("margin_warning", out _));
+        Assert.Equal(needsOwnedBlueprint, build.RootElement.TryGetProperty("own_blueprint", out _));
     }
 
     [Theory]

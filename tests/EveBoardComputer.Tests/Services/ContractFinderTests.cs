@@ -1,6 +1,8 @@
 using System.Net;
+using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Services;
@@ -10,6 +12,59 @@ public sealed class ContractFinderTests : IDisposable
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();
 
     public void Dispose() => _folder.Delete(recursive: true);
+
+    [Theory]
+    [InlineData(null, 88000228L, 88000229L)]
+    [InlineData("Demo commodity", 88000230L, 88000231L)]
+    public async Task ContractDeals_SeparatesUnpricedHandInsFromRankedDeals(string? want, long goodsId, long handInId)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[goodsId] = new("Demo commodity", 18, true, 1);
+        sde.Types[handInId] = new("Demo hand-in", 18, true, 1);
+        sde.Index();
+
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var now = DateTime.UtcNow;
+        handler.QueueJsonResponse(new[]
+        {
+            new PublicContract { ContractId = 1, Type = "item_exchange", StartLocationId = 60003760,
+                DateIssued = now, DateExpired = now.AddDays(1) },
+            new PublicContract { ContractId = 2, Type = "item_exchange", StartLocationId = 60003760,
+                Price = 25_000_000, DateIssued = now.AddMinutes(-1), DateExpired = now.AddDays(1) }
+        });
+        var goods = new ContractItem { TypeId = goodsId, IsIncluded = true, Quantity = 1 };
+        handler.QueueJsonResponse(new[] { goods, new ContractItem { TypeId = handInId, Quantity = 2 } });
+        handler.QueueJsonResponse(new[] { goods });
+        var market = new MockHttpMessageHandler().QueueJsonResponse(new Dictionary<long, object>
+        {
+            [goodsId] = new { sell = new { percentile = "50000000" }, buy = new { percentile = "40000000" } }
+        });
+        using var http = new HttpClient(market);
+        var login = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        var auth = new EveSsoService(login, new TokenStore(login), http, NullLogger<EveSsoService>.Instance);
+        var universe = new UniverseService(esi, data.Tables, data.Service);
+        var me = new CharacterDataService(esi, auth, universe, new SearchService(esi), new MarketService(esi));
+        var service = new ContractService(esi, NullLogger<ContractService>.Instance, data.Folder);
+
+        using var response = JsonDocument.Parse(await ContractTools.ContractDeals(service, data.Service, universe,
+            me, new Factory(http), want: want, hubs: "jita", top: 1));
+
+        var ranked = Assert.Single(response.RootElement.GetProperty("results").EnumerateArray());
+        Assert.Equal(2, ranked.GetProperty("contract_id").GetInt64());
+        Assert.Equal(50, ranked.GetProperty("discount_pct").GetDouble());
+        var unpriced = Assert.Single(response.RootElement.GetProperty("needs_items").EnumerateArray());
+        Assert.Equal(1, unpriced.GetProperty("contract_id").GetInt64());
+        Assert.Equal("required items unpriced", unpriced.GetProperty("verdict").GetString());
+        Assert.Contains("2× Demo hand-in (market value unknown)", unpriced.GetProperty("warnings")[0].GetString());
+        foreach (var field in new[] { "discount_pct", "saving", "instant_resale" })
+            Assert.False(unpriced.TryGetProperty(field, out _), field);
+    }
+
+    private sealed class Factory(HttpClient http) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => http;
+    }
 
     [Fact]
     public async Task StructureLookups_IsolatePilotsAndRetryFailures()
