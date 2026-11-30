@@ -23,11 +23,11 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 ## Libraries
 
 - **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
-- **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (web control center).
+- **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (paired phone dashboard).
 
-## Optional services the pilot configures
+## Optional push
 
-- Away push through the pilot's own **ntfy** topic.
+- Away push sends selected alerts to the pilot's configured **ntfy** topic.
 
 ## Test references (not distributed)
 
