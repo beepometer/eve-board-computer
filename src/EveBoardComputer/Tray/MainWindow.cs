@@ -338,47 +338,58 @@ internal sealed partial class MainWindow : Form
         _notice.Visible = !string.IsNullOrEmpty(text);
     }
 
-    private Task? _signIn;
+    private bool _signInPending;
 
-    private Task LoginAsync()
+    private async Task LoginAsync()
     {
-        if (_signIn is { IsCompleted: false }) return _signIn;
-        return _signIn = SignInAsync();
+        if (!await SignInAsync()) return;
+        if (_page is "Home" or "Route") ShowPage(_page);
+        else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
+    }
 
-        async Task SignInAsync()
+    private Task<bool> GrantAsync(StoredCharacter pilot, params string[] scopes)
+    {
+        var current = _sso.Characters.FirstOrDefault(c => c.CharacterId == pilot.CharacterId);
+        if (current is null)
         {
-            if (_computer.IsDemo) return;
-            string message;
-            bool success = false;
-            try
-            {
-                var (url, completion, opened) = _sso.BeginLogin();
-                if (opened || (CanOpen(url) && Launch(url)))
-                    Feedback("CCP sign-in pending");
-                else
-                {
-                    Clipboard.SetText(url);
-                    Feedback("Sign-in link copied");
-                }
-
-                var result = await completion;
-                success = result.Success;
-                message = success && result.Character is { } pilot ? pilot.Name : result.Message;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Net.HttpListenerException)
-            {
-                message = ex.Message;
-            }
-
-            if (IsDisposed) return;
-            if (success)
-            {
-                _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
-                if (_page == "Home") ShowPage("Home");
-                else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
-            }
-            else Feedback(message, Theme.Bad);
+            Feedback("Pilot signed out", Theme.Warn);
+            return Task.FromResult(false);
         }
+        return scopes.All(current.Scopes.Contains) ? Task.FromResult(true)
+            : SignInAsync(current, current.Scopes.Concat(scopes));
+    }
+
+    private async Task<bool> SignInAsync(StoredCharacter? pilot = null, IEnumerable<string>? scopes = null)
+    {
+        if (_computer.IsDemo || _signInPending) return false;
+        _signInPending = true;
+        try
+        {
+            var (url, completion, opened) = pilot is null ? _sso.BeginLogin()
+                : _sso.BeginLogin(pilot.CharacterId, scopes!);
+            if (opened || (CanOpen(url) && Launch(url))) Feedback("CCP sign-in pending");
+            else
+            {
+                Clipboard.SetText(url);
+                Feedback("Sign-in link copied");
+            }
+            var result = await completion;
+            if (IsDisposed) return false;
+            if (!result.Success)
+            {
+                Feedback(result.Message, Theme.Bad);
+                return false;
+            }
+            _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
+            Feedback(null);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Net.HttpListenerException)
+        {
+            Feedback(ex.Message, Theme.Bad);
+            return false;
+        }
+        finally { _signInPending = false; }
     }
 
     private void Open(string target)

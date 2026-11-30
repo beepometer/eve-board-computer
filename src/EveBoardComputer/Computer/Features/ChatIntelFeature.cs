@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
@@ -14,6 +13,19 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly EveClientProbe _client;
+    private readonly Dictionary<(long System, long Other), GateIntel> _gates = [];
+    internal sealed record GateIntel(long System, long Other, long? Pilot, bool Hostile, string Channel,
+        DateTime At, DateTime Observed, string Message);
+    internal event Action<GateIntel, Alert>? GateWarning;
+
+    internal List<GateIntel> Gates(long? character, DateTime now)
+    {
+        var config = _settings.Current;
+        if (!config.Enabled || !config.ChatIntel || config.Events.GetValueOrDefault("intel")?.Enabled == false) return [];
+        lock (_gates)
+            return _gates.Values.Where(g => g.Pilot == character && g.At <= now
+                && g.At.AddMinutes(config.IntelExpiryMinutes) > now && MatchesChannel(g.Channel, config.IntelChannels)).ToList();
+    }
 
     private readonly TimeProvider _time;
     private readonly object _linesLock = new();
@@ -24,6 +36,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     internal enum IntelStatus { Raw, Clear, Hostile }
     internal sealed record IntelTrigger(long SystemId, int Jumps, IntelStatus Status)
     {
+        internal long? GateDestination { get; init; }
         internal int Priority => Status == IntelStatus.Clear ? 0 : Jumps == 0 ? 2 : Jumps <= 2 ? 1 : 0;
         internal string Rule => Status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" };
     }
@@ -122,14 +135,34 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var preview = Evaluate(parsed, config, fix.Sde?.SystemByName, fix.Near, now);
         if (fix.Sde is not { } sde) return;
         foreach (var trigger in preview.Triggers)
-            RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now);
+        {
+            var alert = RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now);
+            if (trigger.GateDestination is not { } other || parsed.Observed > now
+                || sde.Gates.GetValueOrDefault(trigger.SystemId)?.Contains(other) != true)
+                continue;
+
+            var evidence = new GateIntel(trigger.SystemId, other, fix.Who?.CharacterId,
+                trigger.Status == IntelStatus.Hostile, channel, parsed.Observed, now, Snippet(parsed.Message));
+            var key = (evidence.System, evidence.Other);
+            lock (_gates)
+            {
+                foreach (var expired in _gates.Where(kv => kv.Value.At.AddMinutes(config.IntelExpiryMinutes) <= now)
+                             .Select(kv => kv.Key).ToList())
+                    _gates.Remove(expired);
+                if (_gates.TryGetValue(key, out var old) && old.Pilot == evidence.Pilot && old.At > evidence.At)
+                    continue;
+                _gates[key] = evidence;
+            }
+            if (evidence.Hostile && alert is not null) GateWarning?.Invoke(evidence, alert);
+        }
     }
+
+    private static string Snippet(string message) => message.Length > 140 ? message[..140] + "…" : message;
 
     private static ChannelLine? Parse(string channel, string line)
     {
         var m = ChatLine().Match(line.Trim());
-        if (!m.Success || !DateTime.TryParseExact(m.Groups[1].Value.Trim(), "yyyy.MM.dd HH:mm:ss",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var observed))
+        if (!m.Success || EveLogService.ParseTime(m.Groups[1].Value) is not { } observed)
             return null;
         var speaker = m.Groups[2].Value.Trim();
         return new(channel, observed, speaker, EveLogService.StripTags(m.Groups[3].Value));
@@ -176,13 +209,14 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         // A gate destination in "Nourvukaiken gate in Tama" is not the sighting's system.
         var reports = new Dictionary<long, IntelStatus>();
         var reportSystems = new HashSet<long>();
+        var namedGates = new Dictionary<long, (long Other, IntelStatus Status)>();
         var ambiguous = false;
         foreach (var part in message.Split([',', ';', '|', '.']))
         {
             var clause = part.Trim();
             var gate = GateIn().Match(clause);
-            if (gate.Success && Resolve(gate.Groups[1].Value) is not null)
-                clause = clause[gate.Length..];
+            var other = gate.Success ? Resolve(gate.Groups[1].Value) : null;
+            if (other is not null) clause = clause[gate.Length..];
             var systems = FindSystems(clause, Resolve).Distinct().ToList();
             reportSystems.UnionWith(systems);
             if (systems.Count != 1)
@@ -197,6 +231,11 @@ public sealed partial class ChatIntelFeature : IBoardFeature
                 : !hasClear && mentions.Count == 1 ? IntelStatus.Hostile
                 : IntelStatus.Raw;
             var id = systems[0];
+            if (other is { } destination && status != IntelStatus.Raw)
+            {
+                var named = (destination, status);
+                namedGates[id] = namedGates.TryGetValue(id, out var previous) && previous != named ? default : named;
+            }
             if ((int)status > (int)reports.GetValueOrDefault(id)) reports[id] = status;
         }
         var nearby = reportSystems.Where(near.ContainsKey).OrderBy(id => near[id]).ToList();
@@ -207,22 +246,30 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             foreach (var id in reports.Where(kv => kv.Value == IntelStatus.Clear).Select(kv => kv.Key).ToList())
                 reports.Remove(id);
 
-        var triggers = nearby.Where(reports.ContainsKey).Select(id => new IntelTrigger(id, near[id], reports[id])).ToList();
+        var triggers = nearby.Where(reports.ContainsKey).Select(id =>
+        {
+            var status = reports[id];
+            var gate = namedGates.GetValueOrDefault(id);
+            return new IntelTrigger(id, near[id], status)
+            {
+                GateDestination = nearby.Count == 1 && !ambiguous && gate.Other > 0 && gate.Status == status ? gate.Other : null
+            };
+        }).ToList();
         if (!reports.ContainsKey(nearby[0]))
             triggers.Add(new(nearby[0], near[nearby[0]], IntelStatus.Raw));
         return triggers;
     }
 
-    private void RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now)
+    private Alert? RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now)
     {
         var (systemId, jumps, status) = trigger;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
-        var message = line.Message.Length > 140 ? line.Message[..140] + "…" : line.Message;
+        var message = Snippet(line.Message);
         var text = $"{line.Channel}: {name} ({where}) — {line.Speaker}: {message}";
         var speech = status == IntelStatus.Clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         if (status == IntelStatus.Hostile)
             _reporters?.Report(line.Speaker, systemId, now, config.Killfeed);
-        _alerts.Raise(trigger.Priority, "intel", text, speech, key: $"intel:{systemId}:{status}", cooldown: TimeSpan.FromSeconds(45),
+        return _alerts.Raise(trigger.Priority, "intel", text, speech, key: $"intel:{systemId}:{status}", cooldown: TimeSpan.FromSeconds(45),
             facts: new AlertFacts(trigger.Rule, null, systemId, name, new
             {
                 channel = line.Channel, speaker = line.Speaker, jumps, observed = line.Observed,

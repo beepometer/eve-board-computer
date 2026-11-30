@@ -78,7 +78,7 @@ public sealed class AuthTests : IDisposable
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1b", ["a"], DateTimeOffset.UtcNow));
 
         var all = store.Load();
-        Assert.Equal(2, all.Count);
+        Assert.Equal([1L, 2L], all.Select(c => c.CharacterId));
         Assert.Equal("refresh-secret-1b", all.Single(c => c.CharacterId == 1).RefreshToken);
 
         // Not readable as plain text on disk
@@ -88,6 +88,28 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(2L, "publicData", false, "Different pilot selected.")]
+    [InlineData(1L, "esi-ui.write_waypoint.v1", false, "EVE permission missing.")]
+    [InlineData(1L, "publicData", true, "Pilot login changed.")]
+    public async Task AdditionalConsentStaysBoundToTheOriginalPilotGrant(long selected, string scope, bool logout, string error)
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Alpha", "old", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("new", selected))));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        if (logout) sso.Logout(original.CharacterId);
+
+        var ex = await Assert.ThrowsAsync<SsoException>(() => sso.ExchangeCodeAsync("code", "verifier",
+            CancellationToken.None, original.CharacterId, [scope], original.GrantId));
+
+        Assert.Equal(error, ex.Message);
+        if (logout) Assert.Empty(store.Load());
+        else Assert.Equal("old", Assert.Single(store.Load()).RefreshToken);
     }
 
     [Fact]
@@ -405,8 +427,9 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void DefaultScopes_IncludeActionScopes()
-        => Assert.Contains("esi-ui.write_waypoint.v1", SsoOptions.DefaultScopes);
+    public void DefaultScopes_OnlyFollowPilot()
+        => Assert.Equal(["publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1",
+            "esi-location.read_online.v1"], SsoOptions.DefaultScopes);
 
     [Fact]
     public void AssistantScopesFollowTheCurrentOptIn()
@@ -418,8 +441,8 @@ public sealed class AuthTests : IDisposable
             allowAssistantWrites: () => optedIn);
 
         Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
-        Assert.Contains("esi-ui.open_window.v1", sso.RequestedScopes);
-        Assert.Contains("esi-fittings.write_fittings.v1", sso.RequestedScopes);
+        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.ActionScopes));
+        Assert.Equal(["esi-ui.open_window.v1"], sso.AllowedScopes(["esi-ui.open_window.v1", "esi-fleets.write_fleet.v1"]));
         optedIn = true;
         Assert.All(SsoOptions.AssistantWriteScopes, scope => Assert.Contains(scope, sso.RequestedScopes));
 
@@ -427,6 +450,21 @@ public sealed class AuthTests : IDisposable
         Assert.Equal(["publicData", "esi-fleets.write_fleet.v1"], sso.RequestedScopes);
         optedIn = false;
         Assert.Equal(["publicData"], sso.RequestedScopes);
+    }
+
+    [Fact]
+    public async Task IncrementalAssistantConsentRequiresOptIn()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(new StoredCharacter(1, "Pilot", "token", ["publicData"], DateTimeOffset.UtcNow));
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+
+        var result = await AuthTools.Login(sso, character: "Pilot", scope: "esi-fleets.write_fleet.v1");
+
+        Assert.Equal("Enable writes in Settings → AI assistants.", result);
+        Assert.Equal(["publicData"], Assert.Single(sso.Characters).Scopes);
     }
 
     [Fact]

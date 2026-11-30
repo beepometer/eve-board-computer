@@ -91,6 +91,8 @@ public static class TrayApp
             Capture("first-run");
             window.ShowFirstRunDemo(failed: true);
             Capture("first-run-retry");
+            window.ShowFirstRunDemo(failed: false, ready: true);
+            Capture("first-run-ready");
             window.ShowConnectedDemo();
             foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
             {
@@ -123,6 +125,10 @@ public static class TrayApp
             Capture("trading-contract-match");
             window.ShowRouteDemo();
             Capture("route");
+            window.ShowRouteDemo("public");
+            Capture("route-public");
+            window.ShowRouteDemo("detour");
+            Capture("route-detour");
             window.ShowRouteDemo("confirm");
             Capture("route-confirm");
             window.ShowRouteDemo("watching");

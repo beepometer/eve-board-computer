@@ -8,7 +8,7 @@ namespace EveBoardComputer.Computer;
 /// <param name="DestinationSystemId">The destination's solar system (a station's or structure's system).</param>
 /// <param name="Systems">The planned systems, origin first, when the caller has them; else the engine plans over the stargate map.</param>
 /// <param name="Clear">Forget the route.</param>
-public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null, bool Clear = false, string? DestinationName = null);
+public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null, bool Clear = false, string? DestinationName = null, bool WatchOnly = false);
 
 /// <summary>
 /// Route checks on autopilot (flight assistant phase B): while the pilot's jumps follow the route
@@ -20,7 +20,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 /// </summary>
 public sealed class RouteFeature : IBoardFeature
 {
-    public const string Limit = "Live warnings cover destinations set by the board computer while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
+    public const string Limit = "Live warnings cover routes watched by the board computer while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
 
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
@@ -29,6 +29,10 @@ public sealed class RouteFeature : IBoardFeature
     private readonly HazardPriorFeature? _hazardFeature;
     private readonly HazardPriorStore? _hazard;
     private readonly TimeProvider _time;
+    private readonly ChatIntelFeature? _chat;
+    private readonly WarningLeadTime? _leadTime;
+    private PilotTracker.Movement? _lastCrossing;
+    private bool _watchOnly;
     private readonly ChannelReader<PilotTracker.Movement> _moves;
     private readonly object _routeGate = new();
     private string? _destination;
@@ -38,7 +42,8 @@ public sealed class RouteFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
-        HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null)
+        HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
+        ChatIntelFeature? chat = null, ComputerOptions? options = null)
     {
         _settings = settings;
         _alerts = alerts;
@@ -48,11 +53,19 @@ public sealed class RouteFeature : IBoardFeature
         _hazardFeature = hazardFeature;
         _hazard = hazard;
         _time = time ?? TimeProvider.System;
+        _chat = chat;
+        if (chat is not null) chat.GateWarning += RecordChatWarning;
+        _leadTime = options is null ? null : new(options.Folder);
         killfeed.WarnRouteCamp = WarnCampOnRoute;
         pilot.CharacterChanged += Reset;
     }
 
     public string Name => "route";
+
+    internal WarningLeadTime.Summary LeadTimeSummary()
+    {
+        lock (_routeGate) return _leadTime?.ReadSummary() ?? new(0, 0, Available: false);
+    }
 
     public RouteWatch Watch { get; } = new();
 
@@ -65,18 +78,21 @@ public sealed class RouteFeature : IBoardFeature
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
-        List<GateReport> Reports, string? Issue);
+        List<GateReport> Reports, string? Issue, bool WatchOnly);
 
     private void Reset()
     {
         lock (_routeGate)
         {
             Watch.Clear();
+            _leadTime?.Reset();
+            _lastCrossing = null;
+            _watchOnly = false;
             _destination = _failure = _ended = null;
         }
     }
 
-    /// <summary>Remember (or forget) the route after the waypoint request succeeds.</summary>
+    /// <summary>Arm or clear a local watch. For EVE waypoints, arm after the write succeeds.</summary>
     public object Apply(RouteRequest request)
     {
         lock (_routeGate)
@@ -95,8 +111,15 @@ public sealed class RouteFeature : IBoardFeature
                 var issue = request.DestinationSystemId == 0 || fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId)
                     ? "Destination system unknown" : null;
                 var previous = Watch.Current;
+                if (request.WatchOnly && (fix.SystemId == 0 || path is not { Count: > 1 }
+                    || path[0] != fix.SystemId || path[^1] != request.DestinationSystemId
+                    || fix.Sde is not { } map || path.Zip(path.Skip(1)).Any(jump =>
+                        map.Gates.GetValueOrDefault(jump.First)?.Contains(jump.Second) != true)))
+                    throw new ArgumentException("Pilot location or route changed.");
+                _leadTime?.Reset();
+                _watchOnly = request.WatchOnly;
                 if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
-                    request.First, path, Plan, now) is null)
+                    request.First, path, Plan, now, request.WatchOnly) is null)
                     issue = "No stargate route";
 
                 if (issue is not null)
@@ -104,7 +127,7 @@ public sealed class RouteFeature : IBoardFeature
                     Watch.Clear();
                     _destination = name;
                 }
-                else if (!request.AddWaypoint || !request.First || previous is null)
+                else if (!request.AddWaypoint || !request.First || previous is null or { WatchOnly: true })
                     _destination = name;
                 _failure = issue;
                 _ended = null;
@@ -150,6 +173,7 @@ public sealed class RouteFeature : IBoardFeature
                     jumps_left = s.Following && s.Here == fix.SystemId && s.Systems.Count > 0 ? (int?)s.JumpsLeft : null,
                     following = s.Following,
                     planned = s.Source,
+                    watch_only = s.WatchOnly,
                     preference = s.Secure ? "safer" : "shorter",
                     set_at = s.SetAt,
                     ahead = Watch.Ahead(5).Select(l => new { jumps = l.Jumps, system = Sys(l.System), usually = _hazard?.Get(l.System)?.Usually(now) }).ToList()
@@ -175,14 +199,59 @@ public sealed class RouteFeature : IBoardFeature
             var route = Watch.Current;
             var state = State(fix, route);
             if (route is null)
-                return state == "idle" || _destination is null ? null : new(_destination, state, null, [], [], _failure);
+                return state == "idle" || _destination is null ? null : new(_destination, state, null, [], [], _failure, _watchOnly);
             var sde = fix.Sde;
             var watching = state == "watching" && sde is not null;
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? _killfeed.GateReports(RouteWatch.TravelLegs(route.Systems, route.Index, 3), sde!, Now) : [], null);
+                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly);
         }
+    }
+
+    private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now)
+    {
+        var legs = RouteWatch.TravelLegs(route.Systems, route.Index, 3).ToList();
+        var reports = _killfeed.GateReports(legs, sde, now);
+        if (_settings.Current.ChatIntel && _chat is not null)
+            foreach (var chat in _chat.Gates(fix.Who?.CharacterId, now))
+                foreach (var leg in legs.Where(l => l.System == chat.System && (l.Prev == chat.Other || l.Next == chat.Other)))
+                    reports.Add(new(SystemName(fix, chat.System), $"{SystemName(fix, chat.Other)} gate", leg.Jumps,
+                        leg.Prev == chat.Other ? "arrival" : "departure", chat.Hostile ? "intel_report" : "intel_clear",
+                        chat.At, chat.Observed, chat.Channel, "Partial", chat.Message));
+
+        if (_lastCrossing is { At: { } at } crossing && crossing.To == fix.SystemId
+            && route.Index > 0 && route.Systems[route.Index - 1] == crossing.From
+            && now - at < TimeSpan.FromMinutes(20))
+            reports.Add(new(SystemName(fix, crossing.To), $"{SystemName(fix, crossing.From)} gate", 0,
+                "arrival", "crossing", at, crossing.Observed, "Own log", "Position only", ""));
+        return reports;
+    }
+
+    private void RecordChatWarning(ChatIntelFeature.GateIntel report, Alert alert)
+    {
+        if (!_settings.Current.WarningLeadTime) return;
+        _pilot.ForCharacter(null, fix =>
+        {
+            if (fix.Who?.CharacterId != report.Pilot) return false;
+            lock (_routeGate)
+            {
+                FollowMoves(Now, fix);
+                if (Watch.Current is { } route && State(fix, route) == "watching"
+                    && RouteWatch.TravelLegs(route.Systems, route.Index, 3)
+                        .FirstOrDefault(l => l.System == report.System && (l.Prev == report.Other || l.Next == report.Other)) is { } leg)
+                    RecordWarning(fix, leg, leg.Prev == report.Other ? "arrival" : "departure",
+                        report.Channel, report.At, report.Observed, alert);
+            }
+            return true;
+        });
+    }
+
+    private void RecordWarning(PilotFix fix, RouteWatch.Leg leg, string side, string source, DateTime at,
+        DateTime? received, Alert? alert)
+    {
+        if (alert is not null && _settings.Current.WarningLeadTime)
+            _leadTime?.Record(fix, leg, side, source, at, received, alert.Time, _lastCrossing);
     }
 
     public async Task RunAsync(CancellationToken stop)
@@ -233,12 +302,13 @@ public sealed class RouteFeature : IBoardFeature
                 var side = leg.Side(sde, onGate.Key);
                 var minutes = Math.Max(0, (int)Math.Round((now - last.Time).TotalMinutes));
                 var p = camps.FirstOrDefault(c => c.GateId == last.GateId)?.Probability;
-                _alerts.Raise(1, "intel",
+                var alert = _alerts.Raise(1, "intel",
                     $"Gate kill on {gate} in {system}, {ahead} ahead on your route: {last.Victim} {minutes} minutes ago by {last.Attackers.Count} pilots (your {side} gate).",
                     $"Gate kill on {gate} in {system}, {ahead} ahead.",
                     key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
                     facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
                         new { gate_id = last.GateId, jumps = leg.Jumps, side, kills = onGate.Count(), minutes_ago = minutes, last_kill = last.Time, route = Watch.Current?.Source }, fix.Who?.CharacterId));
+                RecordWarning(fix, leg, side!, "zKill", last.Time, last.Received, alert);
             }
         }
     }
@@ -249,12 +319,19 @@ public sealed class RouteFeature : IBoardFeature
         while (_moves.TryRead(out var move))
         {
             if (move.CharacterId != fix.Who?.CharacterId || fix.Sde is null) continue;
+            if (move.GateCrossing)
+            {
+                _lastCrossing = move;
+                if (_settings.Current.WarningLeadTime) _leadTime?.Move(move);
+            }
             var change = Watch.Moved(move.To, Plan, move.At ?? now);
             if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
             if (change == RouteWatch.Change.Left) _ended = "off_route";
             if (change == RouteWatch.Change.Arrived) _ended = "arrived";
             if (change is not RouteWatch.Change.None) _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
+        if (!_settings.Current.WarningLeadTime) _leadTime?.Reset();
+        else _leadTime?.Prune(now, Watch.Current);
         if (fix.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
     }
@@ -282,7 +359,7 @@ public sealed class RouteFeature : IBoardFeature
 
         var next = route.Systems[route.Index + 1];
         var side = leg.Side(sde, camp.GateId);
-        if (!(leg.Jumps == 0 && leg.System == fix.SystemId && leg.Next == next && side == "exit"
+        if (!(leg.Jumps == 0 && leg.System == fix.SystemId && leg.Next == next && side == "departure"
             || leg.Jumps == 1 && leg.System == next && leg.Prev == fix.SystemId && side == "arrival"))
             return null;
 
@@ -305,12 +382,14 @@ public sealed class RouteFeature : IBoardFeature
         var ahead = leg.Jumps switch { 0 => "before the jump", 1 => "one jump ahead", 2 => "two jumps ahead", _ => "three jumps ahead" };
         var stage = leg.Jumps <= 1 ? "next" : "ahead";
         var warning = delivery?.Stage == 2 ? "Smartbombs" : camp.Probability >= 0.7 ? "Camp likely" : "Possible camp";
-        return _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
+        var alert = _alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
             $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
             $"{warning} on {gate} in {system}, {ahead}.",
             key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
             facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                 new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
-                    last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source }, fix.Who?.CharacterId), delivery: delivery) is not null;
+                    last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source }, fix.Who?.CharacterId), delivery: delivery);
+        RecordWarning(fix, leg, side!, "zKill", camp.LastKill, camp.Received, alert);
+        return alert is not null;
     }
 }

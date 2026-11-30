@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Modules;
@@ -52,7 +53,7 @@ internal sealed partial class MainWindow
         foreach (var pilot in characters)
         {
             var active = pilot.CharacterId == followed?.CharacterId;
-            var name = Field(pilot.Name, 205);
+            var name = Field(pilot.Name, 170);
             name.ForeColor = Theme.Text;
             Control follow = active ? Field("Following", 118).Also(l => l.ForeColor = Theme.Good)
                 : Action("Follow", () =>
@@ -74,7 +75,12 @@ internal sealed partial class MainWindow
             trading.Enabled = pilot.Scopes.Contains(TradingOrderService.OrdersScope);
             trading.MinimumSize = new Size(105, 0);
             trading.AccessibleName = $"Trading alt · {pilot.Name}";
-            card.Controls.Add(Row(name, follow, trading, Action("Remove", () =>
+            var access = Action("Data access", async () =>
+            {
+                if (await GrantAsync(pilot, SsoOptions.DefaultReadScopes.ToArray())) ShowSetting("Characters");
+            });
+            access.Enabled = !SsoOptions.DefaultReadScopes.All(pilot.Scopes.Contains);
+            card.Controls.Add(Row(name, follow, trading, access, Action("Remove", () =>
             {
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
@@ -91,7 +97,7 @@ internal sealed partial class MainWindow
                 ShowSetting("Characters");
             })));
         }
-        card.Controls.Add(Action(characters.Count == 0 ? "Connect EVE" : "Add character", LoginAsync, primary: true));
+        card.Controls.Add(Action(characters.Count == 0 ? "Follow pilot" : "Add character", LoginAsync, primary: true));
         return card;
     }
 
@@ -488,9 +494,19 @@ internal sealed partial class MainWindow
             ShowSetting("AI assistants");
             return true;
         }));
-        if (allowed && (_computer.IsDemo || _sso.Characters.Count == 0
-            || _sso.Characters.Any(pilot => _sso.RequestedScopes.Intersect(Auth.SsoOptions.AssistantWriteScopes).Except(pilot.Scopes).Any())))
-            writes.Controls.Add(Action("Grant EVE access", LoginAsync));
+        if (allowed)
+        {
+            IReadOnlyList<StoredCharacter> pilots = _computer.IsDemo ? [] : _sso.Characters;
+            var scopes = _sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes).ToArray();
+            if (_computer.IsDemo || pilots.Count == 0)
+                writes.Controls.Add(Action("Grant EVE access", LoginAsync));
+            else
+                foreach (var pilot in pilots.Where(p => scopes.Except(p.Scopes).Any()))
+                    writes.Controls.Add(Row(Field(pilot.Name, 170), Action("Grant EVE access", async () =>
+                    {
+                        if (await GrantAsync(pilot, scopes)) ShowSetting("AI assistants");
+                    })));
+        }
         body.Controls.Add(writes);
         return body;
 
@@ -541,6 +557,21 @@ internal sealed partial class MainWindow
             Action("Alerts", () => Open(_computer.AlertLogPath)),
             Action("App log", () => Open(Path.Combine(Path.GetDirectoryName(_computer.AlertLogPath)!, "app.log")))));
         body.Controls.Add(logs);
+
+        var lead = Column(card: true);
+        lead.Controls.Add(Section("Gate warning lead time"));
+        var summary = _computer.IsDemo ? new WarningLeadTime.Summary(9, 12)
+            : _computer.Feature<RouteFeature>()?.LeadTimeSummary();
+        var count = summary switch
+        {
+            { Available: true, Matched: > 0 } => $"{summary.Before / (double)summary.Matched:P0} · {summary.Before}/{summary.Matched} matched",
+            { Available: true } => "No matched arrivals",
+            _ => "Unavailable"
+        };
+        lead.Controls.Add(Row(Field("Before logged jump", 132), Field(count, 190)));
+        lead.Controls.Add(Toggle("Record locally", _computer.IsDemo || _computer.Config.WarningLeadTime,
+            value => Set(c => c.WarningLeadTime = value)));
+        body.Controls.Add(lead);
 
         var data = Column(card: true);
         data.Controls.Add(Section("Static data"));

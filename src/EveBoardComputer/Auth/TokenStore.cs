@@ -85,11 +85,15 @@ public sealed class TokenStore
 
     public void Upsert(StoredCharacter character) => SaveLogin(character, () => { });
 
-    internal void SaveLogin(StoredCharacter character, Action cacheAccess) => Locked(() =>
+    internal bool SaveLogin(StoredCharacter character, Action cacheAccess, Guid? expectedGrant = null) => Locked(() =>
     {
         var snapshot = ReadUnlocked();
-        Write(snapshot.Characters.Where(c => c.CharacterId != character.CharacterId).Append(character).ToList(),
-            preserveUnreadable: snapshot.Recovery is not null);
+        var index = snapshot.Characters.FindIndex(c => c.CharacterId == character.CharacterId);
+        if (expectedGrant is { } grant && (index < 0 || snapshot.Characters[index].GrantId != grant))
+            return false;
+        if (index < 0) snapshot.Characters.Add(character);
+        else snapshot.Characters[index] = character;
+        Write(snapshot.Characters, preserveUnreadable: snapshot.Recovery is not null);
         cacheAccess();
         return true;
     });

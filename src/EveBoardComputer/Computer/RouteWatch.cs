@@ -3,22 +3,20 @@ using EveBoardComputer.Sde;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// The route the pilot is flying, as far as the board computer can know it. ESI does not expose
-/// the in-game autopilot route, so the only routes known are the ones set through the board computer:
-/// the destination and waypoints, and the system
-/// list planned for them. While the pilot's jumps follow the list it stays as it is; a jump off it
+/// A planned route, tracked against the pilot's jumps. Plans come from a route check or a waypoint
+/// set through the board computer. While the pilot's jumps follow the list it stays as it is; a jump off it
 /// is explained when possible (the client prefers safer routes: the other preference's plan from
 /// the last system went this way) and the rest is planned again from there; three unexplained
 /// jumps off it in a row and it is dropped. Pure: fed jumps, asked what lies ahead.
 /// </summary>
 public sealed class RouteWatch
 {
-    /// <summary>A system ahead: how many jumps away, the system before it (its arrival gate leads back there) and after it (its exit gate).</summary>
+    /// <summary>A system ahead: how many jumps away, the system before it (its arrival gate leads back there) and after it (its departure gate).</summary>
     public sealed record Leg(int Jumps, long? Prev, long System, long? Next)
     {
         internal string? Side(SdeLite sde, long gate)
             => !sde.GateDestinations.TryGetValue(gate, out var to) ? null
-                : to == Prev ? "arrival" : to == Next ? "exit" : null;
+                : to == Prev ? "arrival" : to == Next ? "departure" : null;
     }
 
     /// <param name="Destinations">The destination and waypoints still to reach, in order (the last is the destination).</param>
@@ -28,7 +26,7 @@ public sealed class RouteWatch
     /// <param name="Source">"set" (the system list from setting the destination), "planned" (planned here), "inferred" (re-planned to match the pilot's jumps).</param>
     /// <param name="Following">The pilot's last jump was on the plan (warnings only then).</param>
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
-        bool Following, DateTime SetAt, DateTime LastMove)
+        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false)
     {
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
@@ -54,19 +52,19 @@ public sealed class RouteWatch
     /// </summary>
     /// <param name="plan">From, to, secure → the systems (null: no path).</param>
     public State? Set(long origin, long destination, bool addWaypoint, bool first, IReadOnlyList<long>? systems,
-        Func<long, long, bool, List<long>?> plan, DateTime now)
+        Func<long, long, bool, List<long>?> plan, DateTime now, bool watchOnly = false)
     {
         lock (_lock)
         {
-            var dests = addWaypoint && _state is { } s ? s.Destinations.ToList() : [];
+            var dests = addWaypoint && _state is { WatchOnly: false } s ? s.Destinations.ToList() : [];
             if (addWaypoint && first) dests.Insert(0, destination);
             else dests.Add(destination);
-            var secure = addWaypoint && _state?.Secure == true;
+            var secure = addWaypoint && _state is { WatchOnly: false, Secure: true };
             var given = !addWaypoint && systems is { Count: > 0 } && systems[0] == origin && systems[^1] == destination;
             var path = given ? systems!.ToList() : origin == 0 ? [] : Build(origin, dests, secure, plan);
             if (path is null) return null;
             _off = 0;
-            return _state = new State(dests, path ?? [], 0, secure, given ? "set" : "planned", true, now, now);
+            return _state = new State(dests, path ?? [], 0, secure, given && !watchOnly ? "set" : "planned", true, now, now, watchOnly);
         }
     }
 

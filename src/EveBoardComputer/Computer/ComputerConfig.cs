@@ -99,6 +99,7 @@ public sealed class ComputerConfig
     public Dictionary<string, string> IntelAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int IntelExpiryMinutes { get; set; } = 15;
     public bool Killfeed { get; set; } = true;
+    public bool WarningLeadTime { get; set; }
     public bool ChatIntel { get; set; } = true;
     public bool CombatAlerts { get; set; } = true;
     public bool SystemReports { get; set; }

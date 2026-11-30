@@ -40,7 +40,8 @@ public static class Galaxy
     /// Zarzakh can be an endpoint.
     /// Equal-cost routes may differ from the client's choice.
     /// </summary>
-    public static List<long>? Route(SdeLite sde, long origin, long destination, bool secure = false, long? zarzakhExitSystem = null)
+    public static List<long>? Route(SdeLite sde, long origin, long destination, bool secure = false, long? zarzakhExitSystem = null,
+        IReadOnlySet<(long, long)>? avoidJumps = null)
     {
         if (origin == destination) return [origin];
         if (!sde.Systems.ContainsKey(origin) || !sde.Systems.ContainsKey(destination)) return null;
@@ -54,6 +55,7 @@ public static class Galaxy
             if (cur == destination) break;
             foreach (var next in Exits(sde, origin, cur, zarzakhExitSystem))
             {
+                if (avoidJumps?.Contains((cur, next)) == true) continue;
                 var security = sde.Systems.GetValueOrDefault(next)?.Security ?? 0;
                 var step = secure ? SaferCost(security) : 1;
                 if (cost.TryGetValue(next, out var known) && known <= c + step) continue;

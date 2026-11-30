@@ -144,7 +144,7 @@ summary {
 summary::-webkit-details-marker { display: none; }
 summary::after { content: ""; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; padding: 3px; margin-inline-end: 3px; rotate: 45deg; flex: none; }
 details[open] > summary::after { rotate: 225deg; }
-summary > .row { flex: 1; }
+summary > .row, .gate-report { flex: 1; min-width: 0; }
 summary small { display: block; font-weight: 400; }
 .expanded, .evidence { color: var(--muted); font-size: .85rem; }
 .expanded { padding-bottom: 5px; }

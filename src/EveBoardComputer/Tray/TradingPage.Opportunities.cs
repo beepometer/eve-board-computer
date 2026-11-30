@@ -446,7 +446,9 @@ internal sealed partial class MainWindow
                 UpdateAction();
                 try
                 {
-                    await ActionTools.OpenContractAsync(_services.GetRequiredService<CharacterDataService>(), _sso, who, id, ct);
+                    if (!await GrantAsync(who, ActionTools.OpenWindowScope) || pane.IsDisposed || ct.IsCancellationRequested || expires <= DateTimeOffset.UtcNow) return;
+                    var me = _services.GetRequiredService<CharacterDataService>();
+                    await ActionTools.OpenContractAsync(me, _sso, me.RequireCharacter(who.CharacterId), id, ct);
                     if (!pane.IsDisposed) Feedback("Request sent", Theme.Good);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
