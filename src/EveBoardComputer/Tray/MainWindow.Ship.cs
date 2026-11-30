@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -104,6 +103,7 @@ internal sealed partial class MainWindow
             }));
         }
         string? observedShip = null;
+        var shipConfirmed = false;
         var nextCheck = DateTime.MinValue;
         var pending = false;
         _refreshPage += () =>
@@ -133,18 +133,16 @@ internal sealed partial class MainWindow
                 system, security is { } sec ? sec.ToString("0.0") : null, online ? null : "Last known"
             }.OfType<string>());
 
-            if (!online)
-            {
-                observedShip = null;
-                nextCheck = DateTime.MinValue;
-            }
-            ship.Text = demo ? (_demoDockedShip ? "Confessor" : "Vexor") : observedShip ?? (online && pending ? "Checking…" : "—");
+            var shipName = demo ? (_demoDockedShip ? "Confessor" : "Vexor") : matches ? observedShip : null;
+            ship.Text = shipName is null ? (matches && pending ? "Checking…" : "—")
+                : online && (demo || shipConfirmed) ? shipName : $"{shipName} · Last known";
 
             var receipt = matches && HasAssistant() ? LatestAssistantReceipt(pilot.CharacterId) : null;
             lastAction.Text = receipt?.Text ?? "";
             lastAction.Visible = receipt is not null;
 
-            if (demo || !canReadShip || !online || pending || _computer.UtcNow < nextCheck) return;
+            if (!active || !matches) nextCheck = DateTime.MinValue;
+            if (demo || !canReadShip || !active || !matches || pending || _computer.UtcNow < nextCheck) return;
             _ = ReadShipAsync();
         };
         return page;
@@ -161,8 +159,11 @@ internal sealed partial class MainWindow
             {
                 var me = _services.GetRequiredService<CharacterDataService>();
                 var name = await me.CurrentShipAsync(pilot, _computer.FollowedPilot.Sde, stop);
-                var current = _computer.FollowedPilot;
-                if (current.Online && current.Who?.CharacterId == pilot.CharacterId) observedShip = name;
+                if (!stop.IsCancellationRequested && _computer.FollowedPilot.Who?.CharacterId == pilot.CharacterId)
+                {
+                    shipConfirmed = name is not null;
+                    observedShip = name ?? observedShip;
+                }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             finally { pending = false; }

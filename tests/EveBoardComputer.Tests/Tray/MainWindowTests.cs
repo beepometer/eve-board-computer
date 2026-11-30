@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows.Forms;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -11,6 +12,85 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public async Task ShipShowsTheNamedHullFromEsiWhenThePilotStartsOffline()
+    {
+        var now = DateTime.UtcNow;
+        var (esi, http) = TestEsiClientFactory.Create();
+        http.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "Deas Mumhain" },
+            expiresIn: TimeSpan.FromMinutes(-1));
+        http.Queue404();
+        using var replay = new ReplayEngine(now, new ComputerConfig(), esi, configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.AddSingleton(new SsoOptions { ClientId = "ship-test", TokenFile = b.Configuration["EveSso:TokenFile"] });
+        });
+        var pilot = new StoredCharacter(42, "Pilot", "refresh", ["esi-location.read_ship_type.v1"], now);
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var map = ReplayEngine.Sde();
+        map.Types[34317] = new("Confessor", 0, true, null);
+        replay.Pilot.SetSde(map);
+        replay.Pilot.SetWho(pilot);
+        Assert.False(replay.Pilot.Now.Online);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var engineReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopEngine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = replay.Get<SettingsStore>().Ownership.RunAsync($"ship-test-{Guid.NewGuid():N}",
+            TimeSpan.FromSeconds(5), () => { }, _ =>
+            {
+                engineReady.SetResult();
+                return stopEngine.Task;
+            }, timeout.Token);
+        try
+        {
+            await engineReady.Task.WaitAsync(timeout.Token);
+            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ui = new Thread(() =>
+            {
+                try
+                {
+                    using var window = new MainWindow(replay.Services)
+                    {
+                        ShowInTaskbar = false,
+                        StartPosition = FormStartPosition.Manual,
+                        Location = new System.Drawing.Point(-20_000, -20_000)
+                    };
+                    window.Shown += async (_, _) =>
+                    {
+                        try
+                        {
+                            var label = Descendants(window).OfType<Label>().Single(l => l.AccessibleName == "Ship");
+                            const string ship = "Confessor · Deas Mumhain";
+                            var lastKnown = $"{ship} · Last known";
+                            await Until(() => label.Text == lastKnown, timeout.Token);
+                            Assert.EndsWith("/characters/42/ship", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
+                            replay.Pilot.SetOnline(true);
+                            await Until(() => label.Text == ship, timeout.Token);
+                            replay.Time.Advance(TimeSpan.FromSeconds(31));
+                            await Until(() => label.Text == lastKnown, timeout.Token);
+                            Assert.Equal(2, http.Requests.Count);
+                            finished.SetResult();
+                        }
+                        catch (Exception ex) { finished.TrySetException(ex); }
+                        finally { window.Close(); }
+                    };
+                    Application.Run(window);
+                }
+                catch (Exception ex) { finished.TrySetException(ex); }
+            }) { IsBackground = true };
+            ui.SetApartmentState(ApartmentState.STA);
+            ui.Start();
+            await finished.Task.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            stopEngine.TrySetResult();
+            await engine;
+        }
+    }
+
     [Fact]
     public async Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations()
     {
@@ -272,21 +352,21 @@ public sealed class MainWindowTests
         ui.SetApartmentState(ApartmentState.STA);
         ui.Start();
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
 
-        static IEnumerable<Control> Descendants(Control parent)
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
         {
-            foreach (Control child in parent.Controls)
-            {
-                yield return child;
-                foreach (var nested in Descendants(child))
-                    yield return nested;
-            }
+            yield return child;
+            foreach (var nested in Descendants(child))
+                yield return nested;
         }
+    }
 
-        static async Task Until(Func<bool> ready, CancellationToken ct)
-        {
-            while (!ready()) await Task.Delay(20, ct);
-        }
+    private static async Task Until(Func<bool> ready, CancellationToken ct)
+    {
+        while (!ready()) await Task.Delay(20, ct);
     }
 
     private sealed class RouteClock(DateTime utcNow) : TimeProvider
