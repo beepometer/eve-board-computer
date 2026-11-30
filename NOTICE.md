@@ -36,3 +36,9 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 ## Bundled room data
 
 - **Abyssal encounters** (`src/EveBoardComputer/Services/Abyss/rooms.json`) — adapted from [EVE University Wiki contributors, revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Attribution, supplemental revisions and changes ship in `ABYSS-ROOMS-LICENSE.txt`. Weather-roll ranges come from [Abyssal filaments, revision 180510](https://wiki.eveuniversity.org/index.php?title=Abyssal_filaments&oldid=180510).
+
+## Abyss evidence read at lookup
+
+- **[Abyssal.Space](https://abyssal.space/)** by **ShiVAs** — public Abyssal run telemetry. The app caches normalized NPC observations and capture dates locally. EVE game data is subject to [CCP's Developer License Agreement](https://developers.eveonline.com/license-agreement). The [Abyssal Blackbox recorder](https://github.com/shivas/abyss-blackbox) is MIT-licensed.
+- **[QSNA Abyssal Quick Reference](https://www.qsna.eu/eve/abyss)** — cross-check for Elite Lucifer Dramiel in T0, derived from Abyssal.Space telemetry.
+- **CCP / zKillboard and EVE-KILL** — NPC participation in reported in-pocket losses, from the existing killfeed.

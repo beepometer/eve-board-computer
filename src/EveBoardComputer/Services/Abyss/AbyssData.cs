@@ -14,7 +14,8 @@ internal sealed record AbyssMember(long TypeId, int Count, double[]? Start = nul
         : this;
 }
 internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, AbyssMember[] Members,
-    int? SourceRevision = null, int? SourceTable = null, string[]? DocumentedHazards = null);
+    int? SourceRevision = null, int? SourceTable = null, string[]? DocumentedHazards = null, string? Label = null, string? ObservationSource = null,
+    DateTimeOffset? ObservedAt = null, int? ObservedRoll = null);
 internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason, string? Name = null,
     string? Note = null, int? ConditionalVariants = null);
 internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, string ClassScope, string WeatherScope,
@@ -88,6 +89,29 @@ internal sealed record AbyssWeather(int Roll, IReadOnlyDictionary<int, double> S
 
 internal static class AbyssData
 {
+    internal static readonly string[] Tiers = ["tranquil", "calm", "agitated", "fierce", "raging", "chaotic", "cataclysmic"];
+
+    internal static int? TierNumber(string name)
+    {
+        var index = Array.IndexOf(Tiers, name.ToLowerInvariant());
+        return index >= 0 ? index : null;
+    }
+
+    internal static string Family(string name)
+    {
+        if (name.StartsWith("Lucifer ", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("Elite Lucifer ", StringComparison.OrdinalIgnoreCase)) return "angels";
+        if (name.StartsWith("Devoted ", StringComparison.OrdinalIgnoreCase)) return "sansha";
+        if (name.EndsWith(" Disparu Troop", StringComparison.OrdinalIgnoreCase)) return "edencom";
+        if (name.StartsWith("Ephialtes ", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("Lucid ", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("Drifter ", StringComparison.OrdinalIgnoreCase) ||
+            name is "Scylla Tyrannos" or "Karybdis Tyrannos") return "sleepers";
+        if (name.EndsWith(" Tessella", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(" Tessera", StringComparison.OrdinalIgnoreCase) ||
+            name.EndsWith(" Abyssal Overmind", StringComparison.OrdinalIgnoreCase)) return "drones";
+        return "triglavians";
+    }
     internal static IEnumerable<JsonElement> Rows(ZipArchive zip, string table)
     {
         using var reader = new StreamReader((zip.GetEntry(table + ".jsonl") ??

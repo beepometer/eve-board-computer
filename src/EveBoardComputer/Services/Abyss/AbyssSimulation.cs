@@ -20,7 +20,7 @@ internal static class AbyssSimulation
         double MinCap, double? FirstMissedRep, int Boosters, double[] EndHp, long AmmoSpent, double DeliveredRepair,
         double[] Incoming, string Layer, double RepUncapped, string[] Threats, List<TargetTime> Kills, double EndCap,
         long BoosterChargesLeft, double AppliedDamage, double DamageReceived, double RangeLowM, double RangeHighM,
-        double MinBuffer, double LargestHit, long[] DryCharges);
+        double MinBuffer, double LargestHit, long[] DryCharges, double? FirstCapEmpty, double? FirstArmorGone);
     internal sealed record RunResult(string Outcome, double Elapsed, List<RoomResult> Rooms, bool Adverse)
     {
         public double Margin => Budget - Elapsed;
@@ -99,6 +99,7 @@ internal static class AbyssSimulation
             var incoming = new double[4];
             double minBuffer = hp.Sum(), largestHit = 0;
             var dryCharges = new HashSet<long>();
+            double? firstCapEmpty = null, firstArmorGone = null;
             var primaryLayer = fit.Modules.Any(m => m.RepairLayer == 1) ? 1 : 0;
             var repUncapped = fit.Modules.Where(m => m.RepairLayer == primaryLayer).Sum(m => m.Repair / m.Cycle);
             var outcome = "timeout";
@@ -220,6 +221,7 @@ internal static class AbyssSimulation
                     }
                 }
                 minCap = Math.Min(minCap, cap);
+                if (cap <= 1e-6) firstCapEmpty ??= now - start;
 
                 foreach (var module in modules)
                 {
@@ -328,6 +330,7 @@ internal static class AbyssSimulation
                         for (var d = 0; d < 4; d++) incoming[d] += hit.Damage[d] * resonance[primaryLayer][d];
                         var actual = Damage(hp, resonance, hit.Damage);
                         damageReceived += actual;
+                        if (fit.Hp[1] > 0 && hp[1] <= 1e-6) firstArmorGone ??= now - start;
                         largestHit = Math.Max(largestHit, actual);
                         minBuffer = Math.Min(minBuffer, hp.Sum());
                     }
@@ -342,6 +345,7 @@ internal static class AbyssSimulation
                     }
                 }
                 minCap = Math.Min(minCap, cap);
+                if (cap <= 1e-6) firstCapEmpty ??= now - start;
                 if (hp[2] <= 0) { outcome = "ship_lost"; break; }
                 now += Tick;
             }
@@ -358,7 +362,7 @@ internal static class AbyssSimulation
                 modules.Where(m => m.Spec.Inject > 0).Sum(m => (double)m.Loaded);
             return new(encounter, outcome, now - start, combat, fit.Cap > 0 ? minCap / fit.Cap : 0, missedRep, boosters,
                 (double[])hp.Clone(), ammo, repaired, incoming, FitStats.Layers[primaryLayer].Layer, repUncapped, [.. threats.Order()], kills,
-                cap, (long)Math.Min(boosterLeft, long.MaxValue / 2), appliedDamage, damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()]);
+                cap, (long)Math.Min(boosterLeft, long.MaxValue / 2), appliedDamage, damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()], firstCapEmpty, firstArmorGone);
         }
     }
 

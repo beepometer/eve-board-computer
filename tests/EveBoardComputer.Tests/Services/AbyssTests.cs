@@ -227,7 +227,7 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
-    public async Task ToolReturnsVerdictFirstAndKeepsDocumentedRoomOnAnUnknownTier()
+    public async Task ToolReturnsHazardFirstAndKeepsDocumentedRoomEvidence()
     {
         var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
@@ -239,7 +239,9 @@ public sealed class AbyssTests
         using var document = JsonDocument.Parse(raw);
         var result = document.RootElement;
         Assert.Equal("verdict", result.EnumerateObject().First().Name);
-        Assert.Equal("unknown", result.GetProperty("verdict").GetString());
+        Assert.Equal("hazard", result.GetProperty("verdict").GetString());
+        Assert.Equal(0, result.GetProperty("your_runs").GetInt32());
+        Assert.NotEmpty(result.GetProperty("limiting").GetProperty("room").GetString()!);
         Assert.Equal(2, result.GetProperty("filament_count").GetInt32());
         Assert.Equal(7, result.GetProperty("tier_verdicts").EnumerateObject().Count());
         var sleeper = Assert.Single(result.GetProperty("spawns").EnumerateArray(),

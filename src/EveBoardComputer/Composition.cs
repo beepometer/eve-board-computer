@@ -4,6 +4,7 @@ using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -112,6 +113,10 @@ public static class Composition
             : Path.GetFullPath(computerOptions.DataPath, builder.Environment.ContentRootPath);
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
+        services.AddSingleton<AbyssHistory>();
+        services.AddSingleton(sp => new AbyssTelemetry(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
+            sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
         services.AddSingleton<AssistantActivity>();
         services.AddSingleton<WriteReceipts>();
         services.AddSingleton<HaulQuoteIds>();

@@ -93,3 +93,69 @@ verdict policy.
   The SDE-based NPC reference, fitting datasets and Hoboleaks complements
   contain NPC stats and attributes. The inspected tables contain no server
   composition or selection rules. [CCP static-data guide](https://developers.eveonline.com/docs/guides/staticdata/) · [SDE-derived NPC catalogue](https://pkg.go.dev/eve-cyno.dev/go/data/abyss) · [Hoboleaks complements](https://sde.hoboleaks.space/) · [Pyfa v2.70.1](https://github.com/pyfa-org/Pyfa/tree/v2.70.1)
+
+## Runtime evidence
+
+`eve_abyss_check` reports a modeled hazard before a history-based pass. The
+witness names the room, weather roll, stress sequence and failure time. When
+the tested sequences clear, the limiting room and the smallest tested run
+margin are shown. Coverage counts distinct EVE University family/table keys
+with a modeled variant against all listed keys. Observed extra rosters are
+shown separately. The live server's full room catalogue is unknown.
+
+The engine keeps a local ledger for the followed pilot. It uses confirmed
+entry, exit and transfer messages from the gamelog, plus the SDE-mapped
+in-pocket ESI position as a fallback for a late or missed entry. A filament
+label requires a matching activation message. A lower-class entry needs
+explicit solo evidence to qualify for a pass bound. Each entry records its
+ESI fit when an authorized snapshot can be captured at entry. The matching
+signature includes skills, implants, tactical mode, loaded ammunition, cargo
+and SDE build. A tactical destroyer needs observed mode to count as a
+comparable attempt.
+
+Repeated combat lines establish at least one NPC with that name. Damage
+and timing are recorded for each marked room. Optional HP anchors supply
+per-layer sampled minima. A confirmed ship loss establishes zero hull.
+A missing transfer or exit marker leaves timing or outcome unresolved.
+The history result includes observed first-room family labels and the
+denominator of reached rooms. These are local observations of partial logs.
+
+Pass uses the one-sided exact fixed-sample 95% upper loss-or-timeout bound
+for the matching pilot and loadout. The default risk limit is 5%. Unfinished
+entries and later entries with a plausible but unverified setup count against
+the bound. Run dependence and changing
+conditions limit the interpretation of this fixed-sample statistic. Public
+telemetry and killmail counts do not enter its denominator.
+
+The existing CCP/zKillboard and EVE-KILL feeds supply in-pocket ship losses
+with Abyss NPC attackers. The cache stores the victim hull, attacker type IDs
+and date. Pods and out-of-pocket losses are excluded. NPC participation
+indicates lethal evidence for a hull class. The killmail remains an incomplete
+view of the room, and provides neither a tier nor a weather by itself.
+
+### Abyssal.Space and QSNA
+
+Checked on 2026-12-01. Abyssal.Space's robots file has an empty `Disallow`
+directive for `User-agent: *`. The about, terms and privacy URLs returned
+the same app shell. The published footer reserves CCP's rights and describes
+the site's use as limited permission from CCP. I found no explicit prohibition
+on the public API reads reviewed. The MIT licence on the recorder covers its
+code. The app uses only public roster observations and credits [Abyssal.Space
+by ShiVAs](https://abyssal.space/). [Crawler rules](https://abyssal.space/robots.txt) · [Published footer](https://abyssal.space/telemetry/67f171c23ec1ff86f9065ab7) · [Recorder](https://github.com/shivas/abyss-blackbox)
+
+On lookup, the app requests one public results page and up to three run
+details for the selected tier, weather and entry class. Requests are spaced
+by one second per host. The normal cache lasts 24 hours with a one-hour
+retry delay after a partial or failed request. Results discard test-server
+entries, zero-duration records and ambiguous NPC counts. The cache retains
+normalized NPC types, counts, room position and timing, capture date and
+scope. Raw recordings, combat logs and API snapshots are excluded from the
+repository and the cache.
+
+On 2026-12-01 the QSNA response with SHA-256
+`602d57ed05a411fb0302c3074468c2d71e27d86292ba1b987735acde62437eab`
+listed 47 T0 Angel rooms with one enemy apiece. Elite Lucifer Dramiel
+(type 56347) appeared in two, and the per-NPC occurrence counts summed to
+47. The T0 lookup checks that single-enemy condition before adding the
+roster. Its observed weather and entry class remain unspecified.
+[QSNA statistics](https://www.qsna.eu/api/eve/custom/abyss/stats)
