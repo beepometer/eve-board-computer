@@ -32,6 +32,20 @@ public interface IKillFeed
     Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct);
 }
 
+public interface IEveKillFeed
+{
+    Task<EveKillPage> PollAsync(long after, CancellationToken ct);
+}
+
+public sealed record EveKillEntry(long Sequence, LiveKill Kill);
+public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries);
+
+public interface IKillHistory
+{
+    /// <summary>Returns the whole window for this system, or null when it cannot yet be verified.</summary>
+    Task<IReadOnlyList<LiveKill>?> FetchAsync(long system, DateTime from, DateTime through, CancellationToken ct);
+}
+
 /// <summary>One log file as a reader sees it (chat logs know their channel from the header).</summary>
 public sealed record LogSourceFile(string Name, string? Channel = null, string? Listener = null);
 

@@ -65,6 +65,8 @@ internal sealed partial class MainWindow
     {
         "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
             StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
+        "evidence" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate",
+            $"2 jumps ahead · {RouteFeature.NotRerouted}", NotRerouted: true),
         "security" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead · Detour +3 · 2 low-sec"),
         _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate")
     };
@@ -80,7 +82,7 @@ internal sealed partial class MainWindow
         _routeOrigin = "Vard";
         _routeDestination = "Rens";
         _demoRoute = state is null ? null : new RouteFeature.WatchedRoute("Rens", "watching", 3,
-            state is "security" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
+            state is "security" or "evidence" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
             [], null, WatchOnly: false) { AutoRerouteStopped = state == "stopped", SetBy = "Codex" };
         ShowPage("Ship");
     }

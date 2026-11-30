@@ -6,6 +6,7 @@ namespace EveBoardComputer.Models;
 
 public sealed class LiveKill
 {
+    [JsonIgnore] public bool FromEveKill { get; init; }
     [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
     [JsonPropertyName("esi")] public LiveKillEsi? Esi { get; set; }
     [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }
@@ -13,6 +14,7 @@ public sealed class LiveKill
 
 public sealed class LiveKillEsi
 {
+    [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
     [JsonPropertyName("killmail_time")] public DateTime KillmailTime { get; set; }
     [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
     [JsonPropertyName("victim")] public LiveVictim? Victim { get; set; }
@@ -21,16 +23,23 @@ public sealed class LiveKillEsi
 
 public sealed class LiveVictim
 {
+    [JsonPropertyName("position")] public KillPosition? Position { get; set; }
     [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
     [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
     [JsonPropertyName("ship_type_id")] public long ShipTypeId { get; set; }
 }
+
+public sealed record KillPosition(
+    [property: JsonPropertyName("x")] double X,
+    [property: JsonPropertyName("y")] double Y,
+    [property: JsonPropertyName("z")] double Z);
 
 public sealed class ZkillKill
 {
     [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
     [JsonPropertyName("killmail_time")] public DateTime KillmailTime { get; set; }
     [JsonPropertyName("solar_system_id")] public long SolarSystemId { get; set; }
+    [JsonPropertyName("victim")] public LiveVictim? Victim { get; set; }
     [JsonPropertyName("attackers")] public List<ZkillAttacker> Attackers { get; set; } = [];
     [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }
 }

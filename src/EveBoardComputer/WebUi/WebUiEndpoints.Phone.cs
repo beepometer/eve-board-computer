@@ -7,11 +7,11 @@ namespace EveBoardComputer.WebUi;
 internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        DateTime? At = null, int? ExtraJumps = null);
+        DateTime? At = null, int? ExtraJumps = null, string? Detail = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record Gate(string System, string State, IReadOnlyList<GateReport> Reports);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
-        KillfeedFeature.CoverageStatus? Feed, string? Issue, string? SetBy = null);
+        string? Issue, string? SetBy = null);
     internal sealed record PhoneWatchRule(int MaxJumps, string State, string Actor, string Delivery, DateTime ExpiresAt, WatchMatch? LastMatch);
     internal sealed record Timer(string Kind, string Pilot, string? Subject, DateTime? At)
     {
@@ -52,7 +52,7 @@ internal static partial class WebUiEndpoints
         var reroute = active ? watched?.Reroute : null;
         var live = active && computer.AlertsMutedUntil is null ? computer.LiveAlert?.Delivery : null;
         var route = watched?.View is { State: not "arrived" } view
-            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), watched.Feed, view.Issue, view.SetBy)
+            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), view.Issue, view.SetBy)
             : null;
         var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
         var rules = tripWatches?.Views(fix.Who!.CharacterId) ?? [];
@@ -74,7 +74,7 @@ internal static partial class WebUiEndpoints
         if (live is not null && live.Fresh(now))
             return new("caution", live.Title == "Likely gate camp" ? "Camp ahead" : live.Title, live.Place, live.Source, live.Observed);
         if (reroute?.Warning is { } warning)
-            return new("caution", "Camp ahead", warning.Place);
+            return new("caution", "Camp ahead", warning.Place, Detail: warning.NotRerouted ? RouteFeature.NotRerouted : null);
         if (route?.Gates.FirstOrDefault()?.Reports.FirstOrDefault(FreshCamp) is { } camp)
             return CampCue(camp);
         if (reroute?.Change is { } change)
@@ -100,10 +100,10 @@ internal static partial class WebUiEndpoints
                 (report.Side == "arrival" && report.Jumps == jump || report.Side == "departure" && report.Jumps == jump - 1))
                 .OrderByDescending(report => report.At).ToArray();
             var state = reports.Any(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report") ? "camp"
-                : reports.Any(report => report.Kind == "gate_kill") ? "gap"
+                : reports.Any(report => report.Kind == "gate_kill") ? "kill"
                 : reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
                     && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" }) ? "clear"
-                : "gap";
+                : "unreported";
             return new Gate(system, state, reports);
         }).ToArray();
     }

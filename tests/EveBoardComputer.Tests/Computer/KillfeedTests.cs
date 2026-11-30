@@ -21,9 +21,9 @@ public sealed class KillfeedTests
         await before.StepAsync(default);
         replay.Time.Advance(TimeSpan.FromSeconds(6));
         await before.StepAsync(default);
-        var saved = before.PhoneCoverage();
-        Assert.Equal("live", saved.State);
-        Assert.Equal(Start, saved.From);
+        var saved = before.Diagnostics().R2z2;
+        Assert.Equal("Live", saved.State);
+        Assert.Equal(saved.Through, before.CoveredThrough(ReplayEngine.Tama, Start));
 
         replay.Time.Advance(TimeSpan.FromMinutes(1));
         replay.Feed.Publish(Kill(2, Start.AddMinutes(45)));
@@ -33,13 +33,13 @@ public sealed class KillfeedTests
         after.KillSeen += kill => seen.Add(kill.KillmailId);
 
         Assert.Equal(TimeSpan.Zero, await after.StepAsync(default));
-        Assert.Equal(saved with { State = "late" }, after.PhoneCoverage());
+        Assert.Equal(saved with { State = "Catching up" }, after.Diagnostics().R2z2);
         Assert.Equal([2L], seen);
         Assert.Equal([1L, 2L], after.Threats.Recent(Start).Select(kill => kill.KillmailId));
         Assert.Equal(TimeSpan.Zero, await after.StepAsync(default));
         Assert.Equal(TimeSpan.FromSeconds(30), await after.StepAsync(default));
         Assert.Equal([2L, 3L], seen);
-        Assert.Equal(new("live", Start, replay.Time.GetUtcNow().UtcDateTime), after.PhoneCoverage());
+        Assert.Equal(replay.Time.GetUtcNow().UtcDateTime, after.CoveredThrough(ReplayEngine.Tama, Start));
     }
 
     [Fact]
@@ -57,11 +57,11 @@ public sealed class KillfeedTests
         for (var i = 0; i < 5; i++)
         {
             Assert.Equal(TimeSpan.FromSeconds(30), await resumed.StepAsync(default));
-            Assert.Equal(new("late", Start, Start), resumed.PhoneCoverage());
+            Assert.Equal(new("Catching up", Start), resumed.Diagnostics().R2z2);
             replay.Time.Advance(TimeSpan.FromSeconds(30));
         }
         Assert.Equal(TimeSpan.FromSeconds(30), await resumed.StepAsync(default));
-        Assert.Equal(new("gap", null, Start), resumed.PhoneCoverage());
+        Assert.Equal(new("Catching up", Start), resumed.Diagnostics().R2z2);
         Assert.Equal(0, resumed.KillsSeen);
 
         replay.Time.Advance(TimeSpan.FromSeconds(30));
@@ -70,9 +70,9 @@ public sealed class KillfeedTests
         var after = Restart(replay);
         Assert.Equal(TimeSpan.Zero, await after.StepAsync(default));
         Assert.Equal(3, Assert.Single(after.Threats.Recent(Start)).KillmailId);
-        Assert.Equal("gap", after.PhoneCoverage().State);
+        Assert.Null(after.CoveredThrough(ReplayEngine.Tama, Start));
         Assert.Equal(TimeSpan.FromSeconds(30), await after.StepAsync(default));
-        Assert.Equal(new("live", now, now), after.PhoneCoverage());
+        Assert.Equal(now, after.CoveredThrough(ReplayEngine.Tama, now.AddSeconds(-30)));
     }
 
     [Fact]
@@ -90,13 +90,13 @@ public sealed class KillfeedTests
         replay.Feed.Publish(Kill(1, Start));
         replay.Feed.ExpiredEntries = 1;
         await feature.StepAsync(default);
-        Assert.Equal(new("late", Start, Start.AddMinutes(2)), feature.PhoneCoverage());
+        Assert.Equal(new("Catching up", Start.AddMinutes(2)), feature.Diagnostics().R2z2);
         replay.Time.Advance(TimeSpan.FromSeconds(30));
         replay.Feed.ExpiredEntries = 0;
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
         Assert.Equal(1, feature.KillsSeen);
         await feature.StepAsync(default);
-        Assert.Equal(new("live", Start, Start.AddMinutes(3)), feature.PhoneCoverage());
+        Assert.Equal(Start.AddMinutes(3), feature.CoveredThrough(ReplayEngine.Tama, Start));
     }
 
     [Fact]
@@ -108,16 +108,127 @@ public sealed class KillfeedTests
         await feed.StepAsync(default);
         replay.Get<SettingsStore>().Update(c => c.Killfeed = false);
         await feed.StepAsync(default);
-        Assert.Equal("off", feed.PhoneCoverage().State);
+        Assert.Equal("Off", feed.Diagnostics().R2z2.State);
 
         replay.Time.Advance(TimeSpan.FromMinutes(2));
         var now = replay.Time.GetUtcNow().UtcDateTime;
         replay.Feed.Publish(Kill(1, now));
         replay.Get<SettingsStore>().Update(c => c.Killfeed = true);
         Assert.Equal(TimeSpan.Zero, await feed.StepAsync(default));
-        Assert.Equal(new("late", Start, Start), feed.PhoneCoverage());
+        Assert.Equal(new("Catching up", Start), feed.Diagnostics().R2z2);
         await feed.StepAsync(default);
-        Assert.Equal(new("live", Start, now), feed.PhoneCoverage());
+        Assert.Equal(now, feed.CoveredThrough(ReplayEngine.Tama, Start));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneSourceCanCarryContinuousCoverageWithoutBackfill(bool r2z2Down)
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var feed = replay.Killfeed;
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        replay.Feed.BackingOff = r2z2Down;
+        replay.EveKill.BackingOff = !r2z2Down;
+        var now = Start.AddMinutes(15);
+        replay.Time.SetUtcNow(now);
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        await feed.StepBackfillAsync(default);
+
+        Assert.True(feed.Covers([ReplayEngine.Tama, ReplayEngine.Jita], Start, now));
+        Assert.Empty(replay.History.Requests);
+    }
+
+    [Fact]
+    public async Task MissedWindowBackfillsRouteDetourAndNearbySystemsIndependently()
+    {
+        const long route = ReplayEngine.Jita, detour = ReplayEngine.Okkamon, nearby = ReplayEngine.Tama;
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(nearby, 1);
+        var feed = replay.Killfeed;
+        feed.BackfillRouteSystems = () => [route, detour];
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        replay.Feed.BackingOff = replay.EveKill.BackingOff = true;
+        replay.Time.SetUtcNow(Start.AddMinutes(1));
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        Assert.False(feed.Covers([nearby], Start, Start.AddMinutes(1)));
+
+        // R2Z2 has an unreadable entry and EVE-KILL has lost a sequence.
+        replay.Feed.BackingOff = replay.EveKill.BackingOff = false;
+        replay.Feed.Publish(new LiveKill { KillmailId = 99 });
+        replay.EveKill.Publish(Kill(100, Start.AddSeconds(90)));
+        replay.EveKill.Publish(Kill(101, Start.AddMinutes(2)));
+        replay.EveKill.ExpiredEntries = 1;
+        var recovered = Start.AddMinutes(3);
+        replay.Time.SetUtcNow(recovered);
+        await feed.StepAsync(default);
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        Assert.False(feed.Covers([route, detour, nearby], Start, recovered));
+        await feed.StepBackfillAsync(default);
+        Assert.Empty(replay.History.Requests);
+
+        var caughtUp = recovered.AddMinutes(5);
+        replay.Time.SetUtcNow(caughtUp);
+        await feed.StepEveKillAsync(default);
+        replay.History.Kills = system => system == detour ? null : system == nearby
+            ? [Kill(100, Start.AddSeconds(90)), Kill(101, Start.AddMinutes(2))] : [];
+        await feed.StepBackfillAsync(default);
+        Assert.True(feed.Covers([route], Start, caughtUp));
+        Assert.False(feed.Covers([detour, nearby], Start, caughtUp));
+        await feed.StepBackfillAsync(default);
+        await feed.StepBackfillAsync(default);
+        Assert.True(feed.Covers([route, nearby], Start, caughtUp));
+        Assert.False(feed.Covers([detour], Start, caughtUp));
+        Assert.All(replay.History.Requests, request => Assert.Equal((Start, recovered), (request.From, request.Through)));
+        Assert.Equal([route, detour, nearby], replay.History.Requests.Select(request => request.System));
+        Assert.Equal([100L, 101L], feed.Threats.Recent(Start).Select(kill => kill.KillmailId));
+
+        var restarted = Restart(replay);
+        restarted.BackfillRouteSystems = () => [route, detour];
+        replay.History.Kills = _ => [];
+        await restarted.StepEveKillAsync(default);
+        Assert.Equal(3, replay.EveKill.LastCursor);
+        await restarted.StepBackfillAsync(default);
+        Assert.True(restarted.Covers([route, detour, nearby], Start, caughtUp));
+        Assert.Equal((detour, Start, recovered), replay.History.Requests.Last());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DuplicateAcrossSourcesKeepsEarliestObservationAndCombinesGateEvidence(bool hasPosition)
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var feed = replay.Killfeed;
+        var seen = new List<long>();
+        feed.KillSeen += kill => seen.Add(kill.KillmailId);
+        await feed.StepAsync(default);
+        await feed.StepEveKillAsync(default);
+        var first = Kill(42, Start);
+        first.Zkb = null;
+        if (hasPosition)
+            first.Esi!.Victim = new() { Position = new(100_010_000, 200_000_000, 300_000_000) };
+        replay.EveKill.Publish(first);
+        replay.Feed.Publish(Kill(42, Start));
+        replay.Time.SetUtcNow(Start.AddSeconds(6));
+        await feed.StepEveKillAsync(default);
+        Assert.Equal(hasPosition ? (long?)ReplayEngine.TamaNourvukaikenGate : null,
+            Assert.Single(feed.Threats.Recent(Start)).GateId);
+        replay.Time.SetUtcNow(Start.AddSeconds(12));
+        await feed.StepAsync(default);
+
+        var evidence = Assert.Single(feed.Threats.Recent(Start));
+        Assert.Equal(ReplayEngine.TamaNourvukaikenGate, evidence.GateId);
+        Assert.Equal(Start.AddSeconds(6), evidence.Received);
+        Assert.Equal([42L], seen);
+        Assert.Equal(1, feed.KillsSeen);
     }
 
     private static LiveKill Kill(long id, DateTime at) => new()
@@ -129,5 +240,5 @@ public sealed class KillfeedTests
 
     private static KillfeedFeature Restart(ReplayEngine replay) =>
         new(replay.Feed, replay.Get<SettingsStore>(), replay.Get<AlertBus>(), replay.Pilot,
-            NullLogger<KillfeedFeature>.Instance, replay.Time, options: replay.Get<ComputerOptions>());
+            NullLogger<KillfeedFeature>.Instance, replay.Time, options: replay.Get<ComputerOptions>(), eveKill: replay.EveKill, history: replay.History);
 }

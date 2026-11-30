@@ -59,6 +59,8 @@ public sealed class SdeToolsPart
     public Dictionary<long, string> AgentTypes { get; set; } = [];
 }
 
+public sealed record SdeGatePosition(long Id, double X, double Y, double Z);
+
 /// <summary>
 /// The slice of the SDE the strategy tools need, small enough to load in a moment. Two parts: the
 /// core (types, groups, categories, skills, map, stations, corporations, wormholes) loads with
@@ -68,7 +70,7 @@ public sealed class SdeToolsPart
 public sealed class SdeLite
 {
     /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
-    public const int CurrentVersion = 11;
+    public const int CurrentVersion = 12;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -141,6 +143,7 @@ public sealed class SdeLite
     public Dictionary<long, List<long>> Gates { get; set; } = [];
     /// <summary>Stargate → the system it leads to (gate names such as "the Amamake gate").</summary>
     public Dictionary<long, long> GateDestinations { get; set; } = [];
+    public Dictionary<long, List<SdeGatePosition>> GatePositions { get; set; } = [];
     public Dictionary<long, long> StationSystem { get; set; } = [];
     public Dictionary<long, string> CorpNames { get; set; } = [];
     public Dictionary<long, long> CorpFaction { get; set; } = [];
@@ -576,7 +579,15 @@ public sealed class SdeService
         {
             var from = L(r, "solarSystemID");
             var to = r.GetProperty("destination").GetProperty("solarSystemID").GetInt64();
-            d.GateDestinations[Key(r)] = to;
+            var id = Key(r);
+            d.GateDestinations[id] = to;
+            if (r.TryGetProperty("position", out var position))
+            {
+                if (!d.GatePositions.TryGetValue(from, out var positions))
+                    d.GatePositions[from] = positions = [];
+                positions.Add(new(id, position.GetProperty("x").GetDouble(),
+                    position.GetProperty("y").GetDouble(), position.GetProperty("z").GetDouble()));
+            }
             if (!d.Gates.TryGetValue(from, out var list))
                 d.Gates[from] = list = [];
             if (!list.Contains(to))

@@ -182,7 +182,7 @@ public sealed class FightEvidenceTests
     }
 
     [Fact]
-    public async Task FightShowsAGapFromWhenTheFeedIsTurnedOff()
+    public async Task TurningOffTheFeedDoesNotAddAMarkerToCombatEvidence()
     {
         using var replay = Create(feed: true);
         await StartFight(replay, feed: true);
@@ -194,8 +194,7 @@ public sealed class FightEvidenceTests
         await At(replay, 66);
 
         var evidence = Assert.Single(replay.Trust.Debriefs.All()).Evidence!;
-        Assert.Equal(new(T0.AddSeconds(15), FightMarker.FeedGap, T0.AddSeconds(20)),
-            Assert.Single(evidence.Markers, m => m.Kind == FightMarker.FeedGap));
+        Assert.Equal([FightMarker.Contact], evidence.Markers.Select(marker => marker.Kind));
     }
 
     [Fact]
@@ -217,7 +216,7 @@ public sealed class FightEvidenceTests
         var evidence = review.Evidence!;
         Assert.Equal([new(T0, 165, 0), new(T0.AddSeconds(4), 0, 50)], evidence.Damage);
         Assert.Equal([new(T0, "contact"), new(T0.AddSeconds(4), "tackle"), new(T0.AddSeconds(6), "tackle"),
-            new(T0.AddSeconds(12), "exit")], evidence.Markers.Where(m => m.Kind != FightMarker.FeedGap));
+            new(T0.AddSeconds(12), "exit")], evidence.Markers);
         Assert.Equal((165L, 50L), (review.DamageTaken, review.DamageDealt));
         Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "fight.tackle"));
         Assert.Null(review.Estimate?.TimeToHull);
@@ -328,7 +327,7 @@ public sealed class FightEvidenceTests
         if (skip) replay.Feed.Publish(new LiveKill { KillmailId = 1 });
         else replay.Feed.BackingOff = true;
         await At(replay, 60, feed: true);
-        Assert.Equal(skip ? "gap" : "late", replay.Killfeed.PhoneCoverage().State);
+        Assert.Equal(skip ? "Catching up" : "Retrying", replay.Killfeed.Diagnostics().R2z2.State);
         replay.Feed.BackingOff = false;
         for (var second = 120; second < 385; second += 30) await At(replay, second, feed: true);
         await At(replay, 385, feed: true);

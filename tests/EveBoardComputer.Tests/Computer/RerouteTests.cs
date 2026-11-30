@@ -293,7 +293,10 @@ public sealed class RerouteTests
         await test.Set(Station, End);
         await test.CampAt(Camp, ArrivalGate, catchUp: false);
         await test.Check();
-        Assert.Null(Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning).StopRouteId);
+        var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
+        Assert.True(warning.NotRerouted);
+        Assert.Contains("Not rerouted", warning.Detail);
+        Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
         Assert.Single(test.Writes());
     }

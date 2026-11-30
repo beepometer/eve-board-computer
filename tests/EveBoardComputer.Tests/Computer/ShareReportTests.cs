@@ -17,7 +17,7 @@ public sealed class ShareReportTests
         Assert.StartsWith("Fight · 2026-11-29 19:42 UTC\nJumped out", redacted);
         Assert.Contains("Logged damage: 1,840 in / 1,260 out", redacted);
         Assert.Contains("Tackle attempt", redacted);
-        Assert.Contains("Killfeed gap", redacted);
+        Assert.DoesNotContain("Killfeed gap", redacted);
         Assert.Equal(1, redacted.Split("UTC").Length - 1);
         foreach (var text in new[] { review.Pilot!, review.Ship!, review.System!, review.Id, "Free-form attackers", "Private notes", "Win chance" })
             Assert.DoesNotContain(text, redacted);

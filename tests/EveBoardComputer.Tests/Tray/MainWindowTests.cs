@@ -255,7 +255,7 @@ public sealed class MainWindowTests
 
         Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option, now));
         Assert.Equal("Oldest check · just now", MainWindow.RouteCoverageLabel(option, oldest));
-        Assert.Equal("Partial · oldest check 4 min ago", MainWindow.RouteCoverageLabel(option with { Complete = false }, now));
+        Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option with { Complete = false }, now));
     }
 
     [Fact]

@@ -104,7 +104,7 @@ const position = { docked: "Docked", space: "In space", offline: "Pilot offline"
 const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
 const evidenceKind = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill",
   intel_report: "Hostiles reported", intel_clear: "Clear report" };
-const feedState = { live: "Live", late: "Late", gap: "Gap", unavailable: "Unavailable", off: "Off" };
+const gateState = { camp: "Camp", kill: "Kill", clear: "Clear report" };
 const watchState = { armed: "Armed", paused: "Paused", waiting: "Waiting" };
 const watchDelivery = { both: "Desktop + Phone", desktop: "Desktop", phone: "Phone" };
 
@@ -141,7 +141,7 @@ function render() {
     return [h("section", { class: "flight " + (cue?.Tone || "idle") },
       h("div", { class: "flight-content" },
         h("h1", {}, title),
-        cue?.Source || cue?.Place ? h("p", { class: "flight-source" }, cue.Source || cue.Place) : null,
+        cue?.Source || cue?.Place ? h("p", { class: "flight-source" }, join(cue.Source || cue.Place, cue.Detail)) : null,
         h("p", { class: "muted flight-meta" },
           current ? join(current.Character, cue && (cue.Source ? cue.Place : current.System))
             : snapshot ? h("span", { "data-updated": true }, "") : null,
@@ -176,7 +176,7 @@ function render() {
     watched?.Issue ? h("p", { class: "muted issue" }, watched.Issue) : null,
     watched?.Gates.length ? h("div", { class: "gates" }, watched.Gates.map((gate, index) => {
       const key = [current.CharacterId, current.System, watched.Destination, index, gate.System].join("/");
-      return gateRow(gate, watched.Feed, key, openKeys.has(key));
+      return gateRow(gate, key, openKeys.has(key));
     })) : null,
     !stopHere && stopId ? h("div", { class: "route-stop" }, stopButton(current)) : null
   ]);
@@ -217,30 +217,25 @@ function render() {
   for (const item of document.querySelectorAll("[data-due]")) updateTimer(item, now);
 }
 
-function gateRow(gate, feed, key, open) {
-  const state = gate.State === "gap" && feed?.State === "late" ? "late" : gate.State;
-  const feedBadge = ["gap", "late"].includes(feed?.State) ? "Feed " + feed.State : null;
+function gateRow(gate, key, open) {
+  const state = gateState[gate.State];
   return h("details", { class: "gate", "data-gate": key, open },
     h("summary", {},
       h("span", { class: "gate-node", "aria-hidden": "true" }),
       h("strong", {}, gate.System),
-      h("span", { class: "gate-state " + state }, state),
+      h("span", { class: "gate-state " + gate.State }, state),
       h("span", { class: "chevron", "aria-hidden": "true" })),
     h("div", { class: "evidence" },
       gate.Reports.map(report => h("div", { class: "report" },
         h("div", { class: "report-head" },
           h("strong", {}, evidenceKind[report.Kind]),
           report.At ? h("time", { class: "muted", datetime: report.At, "data-age": report.At }) : null),
-        h("p", { class: "muted" }, join(report.System, report.Gate, report.Side)),
-        h("p", { class: "muted" }, join(report.Source,
-          report.Coverage === feedBadge ? null : report.Coverage)),
+        h("p", { class: "muted" }, join(report.System, report.Gate, report.Side, report.Source)),
         report.Evidence ? h("p", { class: "report-detail" }, report.Evidence) : null,
         report.Elsewhere && report.ElsewhereAt ? h("p", { class: "muted" },
           "Attacker sighting · " + report.Elsewhere + " · ",
           h("time", { datetime: report.ElsewhereAt, "data-age": report.ElsewhereAt })) : null)),
-      gate.Reports.length ? null : h("p", { class: "muted" }, "No gate reports"),
-      feed ? h("p", { class: "feed muted " + feed.State }, join("Killfeed", feedState[feed.State]),
-        feed.Through ? [" · ", h("time", { datetime: feed.Through, "data-age": feed.Through })] : null) : null));
+      gate.Reports.length ? null : h("p", { class: "muted" }, "No gate reports")));
 }
 
 function updateTimer(item, now) {

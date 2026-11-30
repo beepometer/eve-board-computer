@@ -60,6 +60,7 @@ public sealed partial class RouteFeature : IBoardFeature
         _leadTime = options is null ? null : new(options.Folder);
         _routeFolder = options?.Folder;
         killfeed.WarnRouteCamp = WarnCampOnRoute;
+        killfeed.BackfillRouteSystems = BackfillRouteSystems;
         pilot.CharacterChanged += FollowNewPilot;
     }
 
@@ -224,12 +225,12 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, KillfeedFeature.CoverageStatus Feed);
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute);
 
     internal PhoneWatch PhoneRoute(PilotFix fix)
     {
         lock (_routeGate)
-            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage());
+            return new(View(fix), RerouteViewLocked(fix));
     }
 
     internal WatchedRoute? View(PilotFix fix)
@@ -266,13 +267,13 @@ public sealed partial class RouteFeature : IBoardFeature
                 foreach (var leg in legs.Where(l => l.System == chat.System && (l.Prev == chat.Other || l.Next == chat.Other)))
                     reports.Add(new(SystemName(fix, chat.System), $"{SystemName(fix, chat.Other)} gate", leg.Jumps,
                         leg.Prev == chat.Other ? "arrival" : "departure", chat.Hostile ? "intel_report" : "intel_clear",
-                        chat.At, chat.Observed, chat.Channel, "Partial", chat.Message));
+                        chat.At, chat.Observed, chat.Channel, chat.Message));
 
         if (_lastCrossing is { At: { } at } crossing && crossing.To == fix.SystemId
             && route.Index > 0 && route.Systems[route.Index - 1] == crossing.From
             && now - at < TimeSpan.FromMinutes(20))
             reports.Add(new(SystemName(fix, crossing.To), $"{SystemName(fix, crossing.From)} gate", 0,
-                "arrival", "crossing", at, crossing.Observed, "Own log", "Position only", ""));
+                "arrival", "crossing", at, crossing.Observed, "Own log", ""));
         return reports;
     }
 
@@ -357,7 +358,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     key: $"route-kill:{last.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(15),
                     facts: new AlertFacts("route.gate_kill_ahead", p, leg.System, gate,
                         new { gate_id = last.GateId, jumps = leg.Jumps, side, kills = onGate.Count(), minutes_ago = minutes, last_kill = last.Time, route = Watch.Current?.Source }, fix.Who?.CharacterId));
-                RecordWarning(fix, leg, side!, "zKill", last.Time, last.Received, alert);
+                RecordWarning(fix, leg, side!, "Killmails", last.Time, last.Received, alert);
             }
         }
     }
@@ -453,7 +454,7 @@ public sealed partial class RouteFeature : IBoardFeature
             facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                 new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
                     last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source }, fix.Who?.CharacterId), delivery: delivery);
-        RecordWarning(fix, leg, side!, "zKill", camp.LastKill, camp.Received, alert);
+        RecordWarning(fix, leg, side!, "Killmails", camp.LastKill, camp.Received, alert);
         return alert is not null;
     }
 }

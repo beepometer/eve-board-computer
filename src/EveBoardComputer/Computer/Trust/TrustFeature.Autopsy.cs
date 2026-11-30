@@ -56,10 +56,10 @@ public sealed partial class TrustFeature
         var state = _gamelog.Fight;
         lock (state)
         {
-            if (track is not null) return track.Recording.At(track.Start, at, track.FeedGaps, FightMarker.Loss);
+            if (track is not null) return track.Recording.At(track.Start, at, FightMarker.Loss);
             if (encounter is null || CurrentEncounter(state.Recording) != encounter)
                 return null;
-            return state.Recording.At(encounter.Start, at, new FightGaps(), FightMarker.Loss);
+            return state.Recording.At(encounter.Start, at, FightMarker.Loss);
         }
     }
 

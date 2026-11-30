@@ -214,8 +214,6 @@ public static class TrayApp
             Capture("route-confirm-low-sec");
             window.ShowRouteDemo("watching");
             Capture("route-watching");
-            window.ShowRouteDemo("watching", late: true);
-            Capture("route-feed-late");
             window.ShowRouteDemo("watching", setBy: "Codex");
             Capture("route-assistant");
             foreach (var state in new[] { "proposed", "armed", "paused" })
@@ -226,8 +224,8 @@ public static class TrayApp
             window.ShowRouteDemo("off_route");
             Capture("route-off-route");
             window.ShowRouteDemo("unavailable");
-            Capture("route-partial");
-            foreach (var state in new[] { "auto", "stopped", "security" })
+            Capture("route-unavailable");
+            foreach (var state in new[] { "auto", "stopped", "security", "evidence" })
             {
                 window.ShowRerouteDemo(state);
                 Capture($"ship-reroute-{state}");
