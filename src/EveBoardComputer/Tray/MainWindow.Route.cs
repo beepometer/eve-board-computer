@@ -90,6 +90,7 @@ internal sealed partial class MainWindow
             launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), pilotControl, check));
         }
         page.Controls.Add(launch);
+        if (pilot is not null) page.Controls.Add(AssistantWatchCards(pilot.CharacterId));
         Control? haulCard = null;
         if (haul is not null)
         {
@@ -562,7 +563,7 @@ internal sealed partial class MainWindow
         return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview", string? setBy = null)
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -572,6 +573,7 @@ internal sealed partial class MainWindow
         _routeResult = _routeConfirmation = null;
         _routeUseDetour = state == "detour";
         _demoRoute = null;
+        ShowAssistantWatchDemo(assistantWatch);
         RouteService.Preview? progress = null;
         var now = DateTime.UtcNow;
         var coverage = now.AddSeconds(-20);

@@ -535,6 +535,7 @@ public sealed class RerouteTests
 
         var detour = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
         Assert.Equal("Rerouted", test.View()?.Change?.Title);
+        Assert.Equal(initial.TripId, detour.TripId);
         Assert.Equal(sarum, detour.Systems[1]);
         Assert.Equal(19, detour.JumpsLeft);
         Assert.DoesNotContain((sarum, alkabsi), detour.Systems.Zip(detour.Systems.Skip(1)));

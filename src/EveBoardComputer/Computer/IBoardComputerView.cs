@@ -32,6 +32,7 @@ public interface IBoardComputerView
     /// <summary>Intel reporter observations (<see cref="ReporterReliability"/>).</summary>
     Task<object> IntelAsync(CancellationToken ct);
     Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct);
+    Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct);
     /// <summary>The Trust page (flight assistant phase E): <paramref name="part"/> is trust (calibration, proposals), debriefs, autopsies or all.</summary>
     Task<object> TrustAsync(string part, int count, CancellationToken ct)
         => throw new InvalidOperationException("This board computer keeps no trust ledger (an older engine host?).");
@@ -141,6 +142,13 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
             else if (!computer.KnowsPilot(result.PilotId))
                 throw new ArgumentException("The pilot is not linked.");
         }));
+    }
+
+    public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var watches = computer.Feature<AssistantWatches>() ?? throw new InvalidOperationException("Assistant watches unavailable.");
+        return Task.FromResult(watches.Propose(draft, actor));
     }
 
     public Task<object> TrustAsync(string part, int count, CancellationToken ct)

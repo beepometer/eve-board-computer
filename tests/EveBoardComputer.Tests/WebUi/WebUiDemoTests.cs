@@ -28,7 +28,8 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverFlightEvidenceAndPairing()
     {
-        Assert.Equal(["web-docked", "web-flight", "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
+        Assert.Equal(["web-docked", "web-flight", "web-assistant-watch-armed", "web-assistant-watch-match",
+            "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
             "web-gate-gap", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
             "web-off-route", "web-offline", "web-pair"],
             WebUiDemo.Shots.Select(s => s.Name));

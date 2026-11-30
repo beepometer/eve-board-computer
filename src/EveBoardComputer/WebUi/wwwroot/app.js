@@ -105,6 +105,8 @@ const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaitin
 const evidenceKind = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill",
   intel_report: "Hostiles reported", intel_clear: "Clear report" };
 const feedState = { live: "Live", gap: "Gap", unavailable: "Unavailable", off: "Off" };
+const watchState = { armed: "Armed", paused: "Paused", waiting: "Waiting" };
+const watchDelivery = { both: "Desktop + Phone", desktop: "Desktop", phone: "Phone" };
 
 function fill(id, value, draw) {
   const slot = $(id);
@@ -180,6 +182,20 @@ function render() {
   ]);
   if (focused && document.activeElement === document.body)
     [...routeSlot.querySelectorAll("details")].find(gate => gate.dataset.gate === focused)?.firstElementChild.focus({ preventScroll: true });
+
+  const tripWatches = current?.TripWatches ?? [];
+  $("#trip-watches").hidden = tripWatches.length === 0;
+  fill("#trip-watches", tripWatches, () => [
+    h("h2", {}, "Trip watches"),
+    h("ul", { class: "trip-watch-list" }, tripWatches.map(rule => h("li", {},
+      h("div", { class: "route-head" },
+        h("strong", {}, "Fresh camp · ≤ " + jumps(rule.MaxJumps)),
+        h("span", { class: "route-state " + rule.State }, watchState[rule.State])),
+      h("p", { class: "muted" }, join(rule.Actor, watchDelivery[rule.Delivery]), " · Trip end or ",
+        h("time", { datetime: rule.ExpiresAt, "data-due": rule.ExpiresAt })),
+      rule.LastMatch ? h("p", { class: "muted watch-match" }, join(rule.LastMatch.Place, rule.LastMatch.Source), " · ",
+        h("time", { datetime: rule.LastMatch.EvidenceAt, "data-age": rule.LastMatch.EvidenceAt })) : null)))
+  ]);
 
   $("#soon").hidden = !current?.Soon.length;
   fill("#soon", current?.Soon ?? [], () => [

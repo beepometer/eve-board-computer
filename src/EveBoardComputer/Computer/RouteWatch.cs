@@ -28,6 +28,7 @@ public sealed class RouteWatch
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
         bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false, bool Pinned = false)
     {
+        public Guid TripId { get; init; }
         public string? SetBy { get; init; }
         public WriteSource AttributionSource { get; init; }
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
@@ -76,6 +77,7 @@ public sealed class RouteWatch
             _positionArrival = null;
             return _state = new State(dests, path ?? [], 0, secure, given && !watchOnly ? "set" : "planned", true, now, now, watchOnly)
             {
+                TripId = Guid.NewGuid(),
                 SetBy = !watchOnly && addWaypoint && first && _state is { WatchOnly: false } existing ? existing.SetBy : setBy,
                 AttributionSource = !watchOnly && addWaypoint && first && _state is { WatchOnly: false } prior ? prior.AttributionSource : source
             };

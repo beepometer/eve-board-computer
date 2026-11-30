@@ -169,7 +169,8 @@ public sealed partial class RouteFeature
                 var actor = request.AddWaypoint && request.First ? Watch.Current?.SetBy : request.Actor;
                 var source = request.AddWaypoint && request.First
                     ? Watch.Current?.AttributionSource ?? WriteSource.Unknown : request.AttributionSource;
-                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints, actor, source);
+                var tripId = request.AddWaypoint && request.First ? Watch.Current?.TripId : null;
+                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints, actor, source, tripId);
                 if (Watch.Current is not null) _managedRouteId ??= Guid.NewGuid();
                 SaveRoute(characterId);
                 RecordWatch(request.Actor, request.AttributionSource, characterId, waypoint, destination,
@@ -446,7 +447,8 @@ public sealed partial class RouteFeature
                     if (success)
                     {
                         FollowMoves(Now, fix);
-                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy, write.Route.AttributionSource);
+                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy,
+                            write.Route.AttributionSource, write.Route.TripId);
                         if (_managedRouteId == write.RouteId)
                             _avoidedCamp = write.Warning with { Detail = write.Signal.Demo ? "Demo" : null };
                         _routeWarning = null;
@@ -486,7 +488,8 @@ public sealed partial class RouteFeature
         string Count(int count) => signed ? $"{count:+0;-0}" : count.ToString();
     }
 
-    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints, string? actor, WriteSource source)
+    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints, string? actor,
+        WriteSource source, Guid? tripId)
     {
         var offset = path.IndexOf(fix.SystemId);
         var destination = waypoints[^1].Name;
@@ -518,7 +521,8 @@ public sealed partial class RouteFeature
 
         var now = Now;
         Watch.Restore(new(targets.Select(w => w.SystemId!.Value).ToList(), path.Skip(offset).ToList(),
-            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true) { SetBy = actor, AttributionSource = source });
+            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true)
+            { TripId = tripId ?? Guid.NewGuid(), SetBy = actor, AttributionSource = source });
         _waypoints = queueKnown ? targets : null;
         _evaluation = null;
         _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
