@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
@@ -169,18 +170,22 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
     public List<Call> Feed(string line, DateTime now) => Feed(line, now, null);
 
-    internal List<Call> Feed(string line, DateTime now, PilotFix? site)
+    internal List<Call> Feed(string line, DateTime now, PilotFix? site, string? listener = null)
     {
         var m = Stamp().Match(line);
         if (!m.Success || !m.Groups[2].Value.Equals("combat", StringComparison.OrdinalIgnoreCase)) return [];
         var time = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
-        var lag = (now - time).TotalSeconds;
-        if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
-        return FeedCombat(time, m.Groups[3].Value.Trim(), now, site);
+        return FeedCombat(time, m.Groups[3].Value.Trim(), now, site, listener);
     }
 
-    internal List<Call> FeedCombat(DateTime time, string text, DateTime now, PilotFix? site = null)
+    internal List<Call> FeedCombat(DateTime time, string text, DateTime now, PilotFix? site = null, string? listener = null)
     {
+        var effect = CombatLogEffect.Parse(text);
+        // The client also logs effects between other ships in view.
+        if (effect is not null && !effect.IsIncoming(listener ?? site?.Who?.Name)) return [];
+
+        var lag = (now - time).TotalSeconds;
+        if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
         var calls = new List<Call>();
         if (Started is null || time - LastEvent >= FightGap || site is not null &&
             (Recording.Site?.SystemId != site.SystemId || Recording.Site?.Who?.CharacterId != site.Who?.CharacterId))
@@ -228,14 +233,10 @@ public sealed partial class FightState
             _shots.Add((time, false, true));
             RecordShot(time, Who(ym.Groups[2].Value).Name, ym.Groups[1].Value.Trim(), null);
         }
-        else if (TackleLine().Match(text) is { Success: true } t)
+        else if (effect is not null)
         {
-            var kind = t.Groups[1].Value.ToLowerInvariant() switch
-            {
-                var k when k.Contains("scramble") => "scram", var k when k.Contains("disruption") => "point",
-                var k when k.Contains("webifier") => "web", _ => "neut"
-            };
-            var (who, ship, player) = Who(t.Groups[2].Value);
+            var kind = effect.Kind;
+            var (who, ship, player) = Who(effect.Source);
             var fresh = !_tackle.TryGetValue((kind, who), out var seen) || time - seen > TackleHold;
             _tackle[(kind, who)] = time;
             if (kind is "scram" or "point") Recording.Mark(time, FightMarker.Tackle);
@@ -303,6 +304,7 @@ public sealed partial class FightState
             ? Decide(now) : null;
         var calls = _adviceOwed && AdviceDue(_lastAdviceAt, now) ? RunAdvice(now) : [];
         if (decision is not null) calls.Insert(0, decision);
+        if (Wave(now) is { } wave) calls.Insert(0, wave);
         return calls;
     }
 
@@ -425,7 +427,7 @@ public sealed partial class FightState
         }
         if (isNew && player)
             yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
-                $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.")
+                $"Player. {(ship ?? Short(who))}.", "The combat log identifies the pilot and ship.")
             {
                 Rule = "fight.player",
                 Cue = counts ? new("contact", who, ship, time, time + ContactHold, true) : null
@@ -909,7 +911,8 @@ public sealed partial class FightState
     {
         var text = raw.Trim();
         var p = PlayerName().Match(text);
-        return p.Success ? (p.Groups[1].Value.Trim(), p.Groups[3].Value.Trim(), true) : (text, null, false);
+        if (p.Success) return (p.Groups[1].Value.Trim(), p.Groups[3].Value.Trim(), true);
+        return CombatLogEffect.Player(text) is { } player ? (player.Name, player.Ship, true) : (text, null, false);
     }
 
     private static string Short(string name) => name.Length > 24 ? name[..24] : name;
@@ -928,9 +931,6 @@ public sealed partial class FightState
     // "Your Small Focused Pulse Laser II misses Pithum Nullifier completely"
     [GeneratedRegex(@"^Your (.+?) misses (.+?) completely", RegexOptions.IgnoreCase)]
     private static partial Regex YouMiss();
-
-    [GeneratedRegex(@"(Warp scramble attempt|Warp disruption attempt|Stasis webifier|Energy neutralizer)\s+from\s+(.+?)\s+to\s+you", RegexOptions.IgnoreCase)]
-    private static partial Regex TackleLine();
 
     // "42 GJ energy neutralized Corpii Herald - Small Energy Neutralizer II"
     [GeneratedRegex(@"^(\d+)\s*GJ energy neutralized\s+(.+?)(?:\s+-\s+.*)?$", RegexOptions.IgnoreCase)]

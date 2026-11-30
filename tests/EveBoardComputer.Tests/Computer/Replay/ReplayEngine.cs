@@ -163,7 +163,9 @@ internal sealed class ReplayEngine : IDisposable
     }
 
     /// <summary>Something else at a time (a fit, a jump by ESI…).</summary>
-    public void At(DateTime at, Action action) => _script.Add((at, 3, () => { action(); return Task.CompletedTask; }));
+    public void At(DateTime at, Action action) => At(at, () => { action(); return Task.CompletedTask; });
+
+    public void At(DateTime at, Func<Task> deliver) => _script.Add((at, 3, deliver));
 
     /// <summary>Plays arrivals in time order up to <paramref name="until"/> with the loops' idle rounds.</summary>
     public async Task RunAsync(DateTime until)
