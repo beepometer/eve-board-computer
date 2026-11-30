@@ -5,7 +5,6 @@ namespace EveBoardComputer.Computer;
 /// <summary>Local observations matched to logged jumps on their arrival side. Departure-side gate approach has no log timestamp.</summary>
 internal sealed class WarningLeadTime(string folder)
 {
-    private static readonly TimeSpan LogArrivalWindow = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan WarningLifetime = TimeSpan.FromMinutes(30);
     private readonly List<Warning> _pending = [];
     private PilotTracker.Movement? _completed;
@@ -35,11 +34,12 @@ internal sealed class WarningLeadTime(string folder)
     internal void Move(PilotTracker.Movement move)
     {
         if (!move.GateCrossing || move.At is not { } at) return;
-        if (_completed is { } completed && (move.Observed > completed.Observed + LogArrivalWindow
-            || at < completed.Observed - LogArrivalWindow || at > completed.Observed)) return;
-
         foreach (var row in _pending.Where(w => Matches(w, move) && move.Observed - w.Cue <= WarningLifetime).ToList())
         {
+            if (_completed is { } completed && Matches(row, completed)
+                && (move.Observed > completed.Observed + RouteWatch.LogArrivalWindow
+                    || at < completed.Observed - RouteWatch.LogArrivalWindow || at > completed.Observed))
+                continue;
             Resolve(row, at);
             _pending.Remove(row);
         }
@@ -59,14 +59,13 @@ internal sealed class WarningLeadTime(string folder)
     {
         if (position.At is not null) return;
         _completed = position;
-        _pending.RemoveAll(w => !Matches(w, position));
     }
 
     internal void Prune(DateTime now, RouteWatch.State? route)
     {
         var remaining = route is { Following: true } ? route.Systems.Skip(Math.Max(0, route.Index - 1)).ToList() : [];
         var edges = remaining.Zip(remaining.Skip(1)).ToHashSet();
-        if (_completed is { } position && now - position.Observed > LogArrivalWindow) _completed = null;
+        if (_completed is { } position && now - position.Observed > RouteWatch.LogArrivalWindow) _completed = null;
         _pending.RemoveAll(w => now - w.Cue > WarningLifetime ||
             !edges.Contains((w.From, w.To)) && (_completed is not { } completed || !Matches(w, completed)));
     }

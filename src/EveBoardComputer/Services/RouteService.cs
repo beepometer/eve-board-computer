@@ -13,12 +13,14 @@ internal static class RouteService
     internal sealed record Destination(long Id, long? SystemId, string Name);
     internal sealed record Stop(string Name, double Security, bool Checked, DateTime? Observed = null, bool Pending = false);
     private sealed record Observation(bool Complete, DateTime? Cutoff, List<ThreatField.Kill> Kills, List<long> Untimed);
+    private const int SystemCheckLimit = 20;
+    private const int DetourCandidateLimit = 20;
     private static readonly Observation Missing = new(false, null, [], []);
     private static readonly ConditionalWeakTable<SdeLite, Dictionary<(long From, long To, long? Exit), List<long>?>> Paths = new();
     internal sealed record Option(List<long> Path, List<Stop> Stops, List<GateReport> Reports, bool Complete)
     {
         internal GateReport? Worst => Reports.FirstOrDefault();
-        internal DateTime? ObservedThrough => Stops.Min(stop => stop.Observed);
+        internal DateTime? OldestCheck => Stops.Min(stop => stop.Observed);
     }
 
     internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option? Detour,
@@ -75,7 +77,7 @@ internal static class RouteService
 
         var checks = new Dictionary<long, Observation>();
         var field = new ThreatField();
-        var requestsLeft = 20;
+        var requestsLeft = SystemCheckLimit;
         var detailsLeft = 18;
         int? detourExtraJumps = null;
 
@@ -84,11 +86,12 @@ internal static class RouteService
         var shortest = Build(path);
         Option? detour = null;
         var attempted = new List<List<long>>();
-        while (requestsLeft > 0 && Detour(sde, path, KnownGates(), exit) is { } alternative
-            && !attempted.Any(previous => previous.SequenceEqual(alternative)))
+        while (attempted.Count < DetourCandidateLimit && Detour(sde, path, KnownGates(), exit, attempted) is { } alternative)
         {
             attempted.Add(alternative);
             detourExtraJumps ??= alternative.Count - path.Count;
+            if (!shortest.Complete) break;
+            if (alternative.Count(system => !checks.ContainsKey(system)) > requestsLeft) continue;
             await ObserveAsync(alternative);
             shortest = Build(path);
             var candidate = Build(alternative);
@@ -194,8 +197,8 @@ internal static class RouteService
 
         bool Comparable(Option baseline, Option candidate)
         {
-            if (!baseline.Complete || !candidate.Complete || baseline.ObservedThrough is not { } through
-                || candidate.ObservedThrough is not { } other) return false;
+            if (!baseline.Complete || !candidate.Complete || baseline.OldestCheck is not { } through
+                || candidate.OldestCheck is not { } other) return false;
             if (other < through) through = other;
             var latest = baseline.Stops.Concat(candidate.Stops).Max(stop => stop.Observed)!.Value;
             if (latest - through > TimeSpan.FromMinutes(1)) return false;
@@ -246,7 +249,8 @@ internal static class RouteService
     private static int Rank(string kind) => kind == "likely_camp" ? 3 : kind == "possible_camp" ? 2 : 1;
 
     internal static List<long>? Detour(SdeLite sde, IReadOnlyList<long> shortest,
-        IReadOnlyDictionary<(long System, long Other), int> gates, long? zarzakhExit)
+        IReadOnlyDictionary<(long System, long Other), int> gates, long? zarzakhExit,
+        IReadOnlyList<List<long>>? attempted = null)
     {
         var edges = shortest.Zip(shortest.Skip(1)).ToList();
         var worst = edges.Select(edge => Math.Max(gates.GetValueOrDefault(edge), gates.GetValueOrDefault((edge.Second, edge.First))))
@@ -254,7 +258,35 @@ internal static class RouteService
         if (worst == 0) return null;
         var avoid = gates.Where(g => g.Value >= worst)
             .SelectMany(g => new[] { g.Key, (g.Key.Other, g.Key.System) }).ToHashSet();
-        return Galaxy.Route(sde, shortest[0], shortest[^1], zarzakhExitSystem: zarzakhExit, avoidJumps: avoid);
+        var first = Galaxy.Route(sde, shortest[0], shortest[^1], zarzakhExitSystem: zarzakhExit, avoidJumps: avoid);
+        if (first is null || attempted is not { Count: > 0 } || !attempted.Any(path => path.SequenceEqual(first)))
+            return first;
+
+        // Retain each tried prefix and find the shortest untried suffix from it.
+        List<long>? best = null;
+        foreach (var path in attempted)
+        {
+            for (var split = 0; split < path.Count - 1; split++)
+            {
+                var fork = path[split];
+                if (split > 0 && avoid.Contains((path[split - 1], fork))) break;
+                var prefix = path.Take(split + 1).ToArray();
+                var blocked = new HashSet<(long, long)>(avoid);
+                foreach (var tried in attempted)
+                    if (tried.Count > prefix.Length && tried.Take(prefix.Length).SequenceEqual(prefix))
+                        blocked.Add((fork, tried[split + 1]));
+
+                // Prevent a spur from returning through its prefix and forming a loop.
+                foreach (var system in prefix.Take(split))
+                    foreach (var next in sde.Gates.GetValueOrDefault(system) ?? [])
+                        blocked.Add((system, next));
+
+                if (Galaxy.Route(sde, fork, shortest[^1], zarzakhExitSystem: split == 0 ? zarzakhExit : null,
+                        avoidJumps: blocked) is { } suffix && (best is null || split + suffix.Count < best.Count))
+                    best = [.. prefix.Take(split), .. suffix];
+            }
+        }
+        return best;
     }
 
     internal static async Task<object> WatchAsync(IBoardComputerView computer, long characterId, Destination target,

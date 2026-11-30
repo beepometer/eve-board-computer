@@ -156,11 +156,9 @@ public sealed partial class TrustFeature : IBoardFeature
 
     partial void OnEvidence(Evidence e);
 
-    // ---- the pilot: jumps, docking ----
+    // ---- the pilot: jumps ----
 
     private long? _observedCharacter;
-    private PilotSession.Where _where = PilotSession.Where.Unknown;
-    private DateTime? _dockedAt;
     private readonly List<PilotTracker.Movement> _loggedExits = [];
     private static readonly TimeSpan ExitLogWait = TimeSpan.FromSeconds(15);
     internal const string UnconfirmedExit = "exit unconfirmed";
@@ -168,14 +166,11 @@ public sealed partial class TrustFeature : IBoardFeature
     private void WatchPilot(DateTime now, PilotFix fix)
     {
         var character = fix.Who?.CharacterId;
-        var session = _gamelog.SessionFor(character);
         if (_observedCharacter != character)
         {
             if (_track is { } running) running.FeedInterrupted = true;
             foreach (var track in _finishedFights) track.FeedInterrupted = true;
             _observedCharacter = character;
-            _where = PilotSession.Where.Unknown;
-            _dockedAt = null;
         }
 
         _loggedExits.RemoveAll(move => now - move.Observed > ExitLogWait);
@@ -185,13 +180,6 @@ public sealed partial class TrustFeature : IBoardFeature
             _loggedExits.Add(move);
             if (move.CharacterId == character)
                 Feed(new Evidence.Arrived(jump, move.From, move.To));
-        }
-        // Prefer the docking log's timestamp when the last line is fresh.
-        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
-        if (session is { } snap && snap.State != _where)
-        {
-            if (snap.State == PilotSession.Where.Docked && _where != PilotSession.Where.Unknown) _dockedAt = at;
-            _where = snap.State;
         }
     }
 
@@ -269,7 +257,7 @@ public sealed partial class TrustFeature : IBoardFeature
             var jump = _loggedExits.Where(move => move.CharacterId == encounter.CharacterId && move.From == encounter.SystemId
                     && move.At >= lastEvent && move.At >= encounter.Start)
                 .MinBy(move => move.At);
-            var docked = sameCharacter && _dockedAt >= lastEvent && _dockedAt >= encounter.Start ? _dockedAt : null;
+            var docked = frame.DockedAt >= lastEvent ? frame.DockedAt : null;
             track.LastEvent = lastEvent;
             if (live is not null)
             {
@@ -283,10 +271,7 @@ public sealed partial class TrustFeature : IBoardFeature
                     RecordSample(track, live, track.SampledEvent != lastEvent ? logged : null, now);
             }
             if (docked is { } dock && (jump is null || dock < jump.At))
-            {
-                _dockedAt = null;
                 EndFight(track, "docked", dock, now);
-            }
             else if (jump?.At is { } jumped)
             {
                 _loggedExits.Remove(jump);

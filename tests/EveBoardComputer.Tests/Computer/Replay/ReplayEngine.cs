@@ -38,13 +38,15 @@ internal sealed class ReplayEngine : IDisposable
     public TrustFeature Trust => _services.GetRequiredService<TrustFeature>();
     public ScriptedKillmails PilotKillmails { get; } = new();
     public T Get<T>() where T : notnull => _services.GetRequiredService<T>();
+    internal IServiceProvider Services => _services;
     public string GameLogs => Path.Combine(_root, "logs", "Gamelogs");
     public string ChatLogs => Path.Combine(_root, "logs", "Chatlogs");
 
     /// <summary>How long after its timestamp a line is read (the client writes, the engine polls).</summary>
     public TimeSpan ReadLag { get; init; } = TimeSpan.FromSeconds(1);
 
-    public ReplayEngine(DateTime start, ComputerConfig config, EveBoardComputer.Esi.EsiClient? esi = null)
+    public ReplayEngine(DateTime start, ComputerConfig config, EveBoardComputer.Esi.EsiClient? esi = null,
+        Action<IHostApplicationBuilder>? configure = null)
     {
         Directory.CreateDirectory(GameLogs);
         Directory.CreateDirectory(ChatLogs);
@@ -66,6 +68,7 @@ internal sealed class ReplayEngine : IDisposable
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
         b.Services.AddSingleton<IAlertSink>(Alerts);
         b.Services.Replace(ServiceDescriptor.Singleton<IPilotKillmails>(PilotKillmails));
+        configure?.Invoke(b);
         _services = b.Services.BuildServiceProvider();
         _services.GetRequiredService<SettingsStore>().Freeze(config);
         Pilot.SetSde(Sde());

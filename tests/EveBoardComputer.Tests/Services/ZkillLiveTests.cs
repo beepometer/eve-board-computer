@@ -37,6 +37,72 @@ public sealed class ZkillLiveTests
     }
 
     [Fact]
+    public async Task SameRecentUrlSharesTheFetchWhenOneCallerCancels()
+    {
+        var time = new FakeTimeProvider(Now);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new RecentHandler(ct => response.Task.WaitAsync(ct));
+        using var http = new HttpClient(handler);
+        using var cancel = new CancellationTokenSource();
+        var zkill = new ZkillClient(http, time);
+
+        var first = zkill.RecentKillsAsync(ReplayEngine.Tama, 3600, cancel.Token);
+        var second = zkill.RecentKillsAsync(ReplayEngine.Tama, 3601, default);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        response.SetResult(RecentPage(Now, 1));
+
+        var page = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Assert.Single(page.Kills).KillmailId);
+        Assert.Equal(Now, page.Observed);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task OlderRecentResponseCannotReplaceTheExpiredSnapshotOrRenewItsLifetime()
+    {
+        var time = new FakeTimeProvider(Now);
+        var responses = new Queue<HttpResponseMessage>(
+            [RecentPage(Now, 1), RecentPage(Now.AddMinutes(6), 2), RecentPage(Now.AddMinutes(-1), 3), RecentPage(Now.AddMinutes(6), 4)]);
+        var handler = new RecentHandler(_ => Task.FromResult(responses.Dequeue()));
+        using var http = new HttpClient(handler);
+        var zkill = new ZkillClient(http, time);
+
+        var original = await zkill.RecentKillsAsync(ReplayEngine.Tama, 3600, default);
+        time.Advance(TimeSpan.FromMinutes(6));
+        await zkill.RecentKillsAsync(ReplayEngine.Kedama, 3600, default);
+        time.Advance(TimeSpan.FromSeconds(1));
+        var staleRefresh = await zkill.RecentKillsAsync(ReplayEngine.Tama, 3600, default);
+        Assert.Same(original, staleRefresh);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        var newer = await zkill.RecentKillsAsync(ReplayEngine.Tama, 3600, default);
+        Assert.Equal(Now.AddMinutes(6), newer.Observed);
+        Assert.Equal(4, Assert.Single(newer.Kills).KillmailId);
+        Assert.Equal(4, handler.Calls);
+    }
+
+    private static HttpResponseMessage RecentPage(DateTime at, long id)
+    {
+        var response = Json(JsonSerializer.Serialize(new[] { new ZkillKill { KillmailId = id } }));
+        response.Headers.Date = at;
+        return response;
+    }
+
+    private sealed class RecentHandler(Func<CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        private int _calls;
+        internal int Calls => Volatile.Read(ref _calls);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            return respond(ct);
+        }
+    }
+
+    [Fact]
     public async Task FastBacklogAndSequenceRequestsShareTheFeedPacing()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(Now));

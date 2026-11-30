@@ -153,7 +153,9 @@ internal sealed partial class MainWindow : Form
         }
     }
 
-    internal void ShowPage(string page)
+    internal void ShowPage(string page) => ShowPage(page, routeProgress: null);
+
+    private void ShowPage(string page, Services.RouteService.Preview? routeProgress)
     {
         _page = page;
         _refreshPage = null;
@@ -169,7 +171,7 @@ internal sealed partial class MainWindow : Form
                 "Home" => HomePage(),
                 "Trading" => TradingPage(),
                 "Settings" => SettingsPage(),
-                "Route" => RoutePage(),
+                "Route" => RoutePage(routeProgress),
                 "Scans" => ScansPage(),
                 "Mission" => MissionPage(),
                 "Inbox" => InboxPage(),

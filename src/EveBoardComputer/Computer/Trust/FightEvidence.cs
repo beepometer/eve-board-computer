@@ -42,6 +42,7 @@ internal sealed class FightRecording
     internal PilotFix? Site { get; init; }
     internal DateTime Start { get; init; }
     internal string? Ship { get; init; }
+    internal DateTime? DockedAt { get; set; }
     internal readonly FightGaps LogGaps = new();
     internal DateTime LastCombat { get; private set; }
 

@@ -17,7 +17,10 @@ public sealed partial class PilotSession
 
     public sealed record Travel(string? From, string To, DateTime At);
 
-    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null);
+    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null)
+    {
+        internal DateTime? DockedAt { get; init; }
+    }
 
     /// <summary>One finished (or running) session.</summary>
     public sealed record Report(
@@ -127,6 +130,7 @@ public sealed partial class PilotSession
             Station = d.Groups[1].Value.Trim();
             Autopilot = false;
             events.AddRange(End(time));
+            events.Add(new("docked", $"Docked at {Station}.") { DockedAt = time });
         }
         else if (text.StartsWith("Autopilot engaged", StringComparison.OrdinalIgnoreCase))
             Autopilot = true;

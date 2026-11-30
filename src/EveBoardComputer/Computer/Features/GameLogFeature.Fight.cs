@@ -27,12 +27,14 @@ public sealed partial class GameLogFeature
         if (_completedRecordings.Count > 64) _completedRecordings.Dequeue();
     }
 
-    private void EndLogFight()
+    private void SealFight(DateTime? dockedAt)
     {
         lock (_fight)
         {
-            QueueRecording(_fight.Recording);
-            _fight.EndAtJump();
+            var recording = _fight.Recording;
+            recording.DockedAt = dockedAt;
+            QueueRecording(recording);
+            _fight.ResetCombat();
         }
     }
 

@@ -1,3 +1,7 @@
+using System.Windows.Forms;
+using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tray;
@@ -6,6 +10,122 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public void RouteCoverageLabelsTheOldestCheckAcrossDifferentSystemWindows()
+    {
+        var oldest = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = oldest.AddMinutes(4);
+        var option = new RouteService.Option([1, 2], [new("Alpha", .9, true, oldest), new("Bravo", .8, true, now)], [], true);
+
+        Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option, now));
+        Assert.Equal("Oldest check · just now", MainWindow.RouteCoverageLabel(option, oldest));
+        Assert.Equal("Partial · oldest check 4 min ago", MainWindow.RouteCoverageLabel(option with { Complete = false }, now));
+    }
+
+    [Fact]
+    public async Task LeavingRouteDuringARecheckPreservesOnlyTheCompletedPreview()
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ui = new Thread(() =>
+        {
+            try
+            {
+                var now = DateTime.UtcNow;
+                var clock = new RouteClock(now);
+                var handler = new RouteKills();
+                using var http = new HttpClient(handler);
+                using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
+                {
+                    b.AddWebUi();
+                    b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
+                });
+                using var window = new MainWindow(replay.Services)
+                {
+                    ShowInTaskbar = false,
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new System.Drawing.Point(-20_000, -20_000)
+                };
+                window.Shown += async (_, _) =>
+                {
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        window.ShowPage("Route");
+                        Input("Origin").Text = "Tama";
+                        Input("Destination").Text = "Kedama";
+                        Check().PerformClick();
+                        await Until(() => TextIs("0 observed gate kills"), timeout.Token);
+
+                        handler.Block = true;
+                        clock.UtcNow = now.AddMinutes(6);
+                        Check().PerformClick();
+                        await Until(() => ControlsOf<Label>().Any(label => label.Text == "Kills · 0/2 systems checked"), timeout.Token);
+                        await handler.Started.Task.WaitAsync(timeout.Token);
+
+                        window.ShowPage("Home");
+                        window.ShowPage("Route");
+                        Assert.True(TextIs("0 observed gate kills"));
+                        Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
+                        Assert.True(Check().Enabled);
+                        await handler.Cancelled.Task.WaitAsync(timeout.Token);
+                        finished.TrySetResult();
+                    }
+                    catch (Exception ex) { finished.TrySetException(ex); }
+                    finally { window.Close(); }
+                };
+                Application.Run(window);
+
+                TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
+                Button Check() => ControlsOf<Button>().Single(button => button.Text == "Check");
+                bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
+                IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
+            }
+            catch (Exception ex) { finished.TrySetException(ex); }
+        }) { IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        static IEnumerable<Control> Descendants(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                yield return child;
+                foreach (var nested in Descendants(child))
+                    yield return nested;
+            }
+        }
+
+        static async Task Until(Func<bool> ready, CancellationToken ct)
+        {
+            while (!ready()) await Task.Delay(20, ct);
+        }
+    }
+
+    private sealed class RouteClock(DateTime utcNow) : TimeProvider
+    {
+        internal DateTimeOffset UtcNow { get; set; } = utcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+
+    private sealed class RouteKills : HttpMessageHandler
+    {
+        internal volatile bool Block;
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (Block)
+            {
+                Started.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                finally { Cancelled.TrySetResult(); }
+            }
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent("[]") };
+        }
+    }
+
     [Fact]
     public void ReturningFromHaulKeepsTheQuoteBoundToTheTaxPilot()
     {

@@ -371,7 +371,7 @@ public sealed partial class FightState
         _repairHistory = default;
     }
 
-    internal void EndAtJump()
+    internal void ResetCombat()
     {
         StartFight(default);
         Started = null;

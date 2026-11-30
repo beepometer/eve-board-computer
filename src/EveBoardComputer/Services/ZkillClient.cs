@@ -15,6 +15,14 @@ public sealed class ZkillClient
     private readonly SemaphoreSlim _restSpacing = new(1);
     private readonly object _restState = new();
     private readonly Dictionary<string, (DateTimeOffset At, ZkillRecentKills Page)> _recent = new();
+    private readonly Dictionary<string, RecentFetch> _recentFetches = new();
+
+    private sealed class RecentFetch
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly TaskCompletionSource<ZkillRecentKills> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Waiters;
+    }
     private DateTimeOffset _last = DateTimeOffset.MinValue;
     private DateTimeOffset _restRetryAt;
     private int _restBusyStatus;
@@ -52,11 +60,15 @@ public sealed class ZkillClient
         }
     }
 
-    /// <summary>Drop entries older than <paramref name="age"/>, and keep at most 200 (newest first).</summary>
-    private void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan age) where TKey : notnull
+    /// <summary>Keep at most 200 entries (newest first), with an optional age limit.</summary>
+    private void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan? age = null) where TKey : notnull
     {
-        foreach (var old in cache.Where(kv => kv.Value.At < _time.GetUtcNow() - age).Select(kv => kv.Key).ToList())
-            cache.Remove(old);
+        if (age is { } limit)
+        {
+            var cutoff = _time.GetUtcNow() - limit;
+            foreach (var old in cache.Where(kv => kv.Value.At < cutoff).Select(kv => kv.Key).ToList())
+                cache.Remove(old);
+        }
         if (cache.Count > 200)
             foreach (var extra in cache.OrderBy(kv => kv.Value.At).Take(cache.Count - 200).Select(kv => kv.Key).ToList())
                 cache.Remove(extra);
@@ -186,14 +198,79 @@ public sealed class ZkillClient
         // zKillboard requires pastSeconds to be a multiple of 3600
         var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
         var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
-        lock (_recent)
-            if (Cached() is { } page) return page;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            RecentFetch fetch;
+            bool start;
+            lock (_recent)
+            {
+                if (_recent.TryGetValue(url, out var cached) && cached.At > _time.GetUtcNow().AddMinutes(-5))
+                    return cached.Page;
+
+                start = !_recentFetches.TryGetValue(url, out var current);
+                fetch = current ?? (_recentFetches[url] = new RecentFetch());
+                fetch.Waiters++;
+            }
+
+            if (start) _ = FetchRecentAsync(url, fetch);
+            var result = fetch.Result.Task;
+            try { return await result.WaitAsync(ct); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && result.IsCanceled)
+            {
+                // This caller joined a fetch after its last waiter had already cancelled.
+            }
+            finally
+            {
+                lock (_recent)
+                    if (--fetch.Waiters == 0 && !result.IsCompleted)
+                        fetch.Stop.Cancel();
+            }
+        }
+    }
+
+    private async Task FetchRecentAsync(string url, RecentFetch fetch)
+    {
+        try
+        {
+            var (received, page) = await LoadRecentAsync(url, fetch.Stop.Token);
+            lock (_recent)
+            {
+                // An expired snapshot still guards against a refresh served from an older upstream cache.
+                if (_recent.TryGetValue(url, out var prior) && prior.Page.Observed > page.Observed)
+                    page = prior.Page;
+                else
+                {
+                    _recent[url] = (received, page);
+                    Prune(_recent);
+                }
+                _recentFetches.Remove(url);
+                fetch.Result.SetResult(page);
+                fetch.Stop.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_recent)
+            {
+                _recentFetches.Remove(url);
+                if (fetch.Stop.IsCancellationRequested)
+                    fetch.Result.SetCanceled(fetch.Stop.Token);
+                else
+                {
+                    fetch.Result.SetException(ex);
+                    _ = fetch.Result.Task.Exception;
+                }
+                fetch.Stop.Dispose();
+            }
+        }
+    }
+
+    private async Task<(DateTimeOffset Received, ZkillRecentKills Page)> LoadRecentAsync(string url, CancellationToken ct)
+    {
         await _recentGate.WaitAsync(ct);
         try
         {
-            lock (_recent)
-                if (Cached() is { } pending) return pending;
-
             using var response = await GetRestAsync(url, 500, ct);
             response.EnsureSuccessStatusCode();
             var received = _time.GetUtcNow();
@@ -201,21 +278,12 @@ public sealed class ZkillClient
             if (response.Headers.Date is { } date && date < observed) observed = date;
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
                 ?? throw new JsonException("Missing zKillboard kill list.");
-            var result = new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed.UtcDateTime);
-            lock (_recent)
-            {
-                _recent[url] = (received, result);
-                Prune(_recent, TimeSpan.FromMinutes(5));
-            }
-            return result;
+            return (received, new(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed.UtcDateTime));
         }
         finally
         {
             _recentGate.Release();
         }
-
-        ZkillRecentKills? Cached() => _recent.TryGetValue(url, out var entry)
-            && entry.At > _time.GetUtcNow().AddMinutes(-5) ? entry.Page : null;
     }
 
     // Space request starts while allowing slow responses to overlap.

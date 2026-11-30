@@ -146,7 +146,8 @@ public sealed class RouteFeature : IBoardFeature
         if (route is null) return _ended ?? "idle";
         if (!config.Enabled || !config.Killfeed) return "paused";
         if (route.Systems.Count == 0 || fix.SystemId == 0 || fix.Sde is null) return "pending";
-        if (!route.Following || route.Here != fix.SystemId) return "off_route";
+        if (!route.Following) return "off_route";
+        if (route.Here != fix.SystemId) return Watch.PositionPending(fix.SystemId) ? "pending" : "off_route";
         return route.JumpsLeft == 0 ? "arrived" : "watching";
     }
 
@@ -325,7 +326,7 @@ public sealed class RouteFeature : IBoardFeature
                 if (_settings.Current.WarningLeadTime) _leadTime?.Move(move);
             }
             var previous = Watch.Current;
-            var change = Watch.Moved(move.To, Plan, move.At ?? now);
+            var change = Watch.Moved(move, Plan);
             if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
             if (change == RouteWatch.Change.Left) _ended = "off_route";
             if (change == RouteWatch.Change.Arrived)

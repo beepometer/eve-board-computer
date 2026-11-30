@@ -160,9 +160,10 @@ public sealed partial class GameLogFeature : IBoardFeature
                     if (_settings.Current.CombatAlerts && followed)
                     {
                         HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem);
-                        if (lineEvents.Any(e => e.Kind == "jumped")) EndLogFight();
                         if (session.LastCombat > lastCombat) _combatLog = file.File.Name;
                     }
+                    if (followed && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
+                        SealFight(boundary.DockedAt);
                 }
                 if (events.Count > 0)
                     HandleSessionEvents(characterId, events, stop);

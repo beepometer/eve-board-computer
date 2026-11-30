@@ -112,6 +112,47 @@ public sealed class FightEvidenceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task LoggedDockingSeparatesFightsAcrossAQuickSameSystemUndock(bool inOneRead)
+    {
+        using var replay = Create();
+        var log = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(log, "Gamelog" + Environment.NewLine);
+        await replay.GameLog.StepAsync(true, default);
+
+        async Task ReadAt(int second, params string[] lines)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(second));
+            File.AppendAllLines(log, lines);
+            await replay.GameLog.StepAsync(true, default);
+            await At(replay, second);
+        }
+
+        const string first = "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits";
+        const string dock = "[ 2026.11.29 20:00:05 ] (notify) Docked at Tama Station";
+        const string undock = "[ 2026.11.29 20:00:08 ] (notify) Undocking from Tama Station to Tama solar system.";
+        const string second = "[ 2026.11.29 20:00:10 ] (combat) 350 from Second Pilot[RDLN](Sabre) - Hits";
+        if (inOneRead)
+            await ReadAt(11, first, dock, undock, second);
+        else
+        {
+            await ReadAt(2, first);
+            await ReadAt(6, dock);
+            await ReadAt(11, undock, second);
+        }
+
+        var before = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal(("Tama", 250L, "docked", T0.AddSeconds(5)), (before.System, before.DamageIn, before.Ending, before.LeftAt));
+        Assert.Contains(before.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit && marker.At == T0.AddSeconds(5));
+
+        await At(replay, 56);
+        var after = replay.Trust.Debriefs.All().Single(d => d.Start == T0.AddSeconds(10));
+        Assert.Equal(("Tama", 350L, "combat ended"), (after.System, after.DamageIn, after.Ending));
+        Assert.DoesNotContain(after.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PositionPollWaitsForAnOwnLogExit(bool logArrives)
     {
         using var replay = Create();
