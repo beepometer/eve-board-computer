@@ -67,8 +67,8 @@ public sealed class SdeToolsPart
 /// </summary>
 public sealed class SdeLite
 {
-    /// <summary>Bump when the cached shape changes, so old caches rebuild. 9: split into core and tools files.</summary>
-    public const int CurrentVersion = 10;
+    /// <summary>Bump when the cached shape changes, so old caches rebuild.</summary>
+    public const int CurrentVersion = 11;
 
     public int Version { get; set; }
     public int Build { get; set; }
@@ -136,6 +136,7 @@ public sealed class SdeLite
     public Dictionary<long, List<SdeReq>> Requirements { get; set; } = [];
     public Dictionary<long, SdeSkill> Skills { get; set; } = [];
     public Dictionary<long, int> AlphaCaps { get; set; } = [];
+    public Dictionary<string, List<SdeReq>> StartingSkills { get; set; } = [];
     public Dictionary<long, SdeSystem> Systems { get; set; } = [];
     public Dictionary<long, List<long>> Gates { get; set; } = [];
     /// <summary>Stargate → the system it leads to (gate names such as "the Amamake gate").</summary>
@@ -202,7 +203,7 @@ public sealed class SdeService
 
     private static readonly string[] RequiredTables =
     [
-        "_sde", "categories", "groups", "types", "typeDogma", "dogmaAttributes", "dogmaEffects", "cloneGrades",
+        "_sde", "categories", "groups", "types", "typeDogma", "dogmaAttributes", "dogmaEffects", "cloneGrades", "races",
         "mapRegions", "mapConstellations", "mapSolarSystems", "mapStargates", "npcStations", "npcCorporations",
         "npcCorporationDivisions", "agentTypes", "typeLists", "dungeons", "missions", "typeMaterials",
         "blueprints", "certificates", "masteries", "npcCharacters", "epicArcs"
@@ -520,7 +521,9 @@ public sealed class SdeService
                 .Select(p => new SdeReq((long)values[p.Skill], (int)values.GetValueOrDefault(p.Level, 1)))
                 .ToList();
             var id = Key(r);
-            if (reqs.Count > 0)
+            // An empty row for usable equipment records that its dogma has no skill requirements.
+            var category = d.Types.TryGetValue(id, out var type) && type.Published ? d.Groups.GetValueOrDefault(type.GroupId)?.CategoryId : null;
+            if (reqs.Count > 0 || category is 6 or 7 or 8 or 18 or 20)
                 d.Requirements[id] = reqs;
             // Wormhole types (group 988): destination class 1381, lifetime 1382 (min), mass 1383, regen 1384, jump mass 1385
             if (d.Types.TryGetValue(id, out var wt) && wt.GroupId == 988)
@@ -550,6 +553,12 @@ public sealed class SdeService
                 var level = s.GetProperty("level").GetInt32();
                 d.AlphaCaps[skill] = Math.Max(level, d.AlphaCaps.GetValueOrDefault(skill));
             }
+
+        foreach (var r in Rows("races.jsonl"))
+            if (r.TryGetProperty("skills", out var skills))
+                d.StartingSkills.Add(En(r, "name"), skills.EnumerateArray()
+                    .Select(s => new SdeReq(Key(s), s.GetProperty("_value").GetInt32()))
+                    .ToList());
 
         foreach (var r in Rows("mapRegions.jsonl"))
         {
