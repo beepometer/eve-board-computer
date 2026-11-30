@@ -1,0 +1,93 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text.Json;
+using EveBoardComputer.Dogma;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using EveBoardComputer.Services.Abyss;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit.Abstractions;
+
+namespace EveBoardComputer.Tests.Services;
+
+public sealed class AbyssCalibrationTests(ITestOutputHelper output)
+{
+    private sealed record Tolerance(double AbsoluteSeconds, double RelativeFraction);
+    private sealed record Cohort(string Hull, string Weather, int Tier, string FitId, string[] Eft,
+        int Starts, int Survived, int Timed, double? MedianSeconds, string[] PagesSha256);
+    private sealed record Benchmark(Tolerance Tolerance, Cohort[] Cohorts);
+
+    [SdeFact]
+    public async Task CompareModelWithPublicSoloRuns()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Services", "Fixtures", "abyss-calibration.json");
+        var fixture = JsonSerializer.Deserialize<Benchmark>(await File.ReadAllTextAsync(path),
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower })!;
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var pack = AbyssRoomPack.Current;
+        var outside = new List<string>();
+        Assert.Equal(19, fixture.Cohorts.Length);
+        foreach (var cohort in fixture.Cohorts)
+        {
+            Assert.True(Guid.TryParse(cohort.FitId, out _));
+            Assert.InRange(cohort.Timed, 3, cohort.Survived);
+            Assert.InRange(cohort.Survived, 1, cohort.Starts);
+            Assert.All(cohort.PagesSha256, digest => Assert.Equal(64, digest.Length));
+            var label = $"{cohort.Hull} T{cohort.Tier} {cohort.Weather}";
+            var observed = string.Create(CultureInfo.InvariantCulture,
+                $"{cohort.Survived}/{cohort.Starts} {cohort.MedianSeconds:F1}s n={cohort.Timed}");
+            var eft = string.Join('\n', cohort.Eft);
+            var prepare = await analyzer.PrepareAsync(new(eft, "all5"), requireLogin: false, default);
+            var context = await prepare(eft);
+            if (context.Unknown.Count > 0)
+            {
+                outside.Add(label);
+                output.WriteLine($"BENCH | {label} | unknown | {observed} | unknown | False False | {string.Join(", ", context.Unknown)}");
+                continue;
+            }
+            var engine = context.BuildChosen(context.Fit);
+            Assert.Equal(cohort.Hull, engine.Ship.Name);
+            var trace = Assert.Single(AbyssData.AllowedTraces(zip, context.Fit.ShipTypeId, engine.Ship.GroupId));
+            var runs = new List<AbyssSimulation.RunResult>();
+            foreach (var roll in AbyssWeather.Rolls(cohort.Tier))
+            {
+                var weather = AbyssWeather.Resolve(cohort.Weather, cohort.Tier, roll, context.Sde, context.Dogma, zip);
+                var fit = AbyssFit.Project(context, engine, context.Fit, weather, null);
+                Assert.True(fit.Modules.Any(m => m.Weapon is not null) || fit.Drones.Length > 0, cohort.Hull);
+                var families = pack.Rooms.Where(r => r.Tier == cohort.Tier).OrderBy(r => r.Id, StringComparer.Ordinal)
+                    .GroupBy(r => r.Family).Select(group => group.Select(room => new AbyssEncounter(room,
+                        room.Members.Select(member => (AbyssNpc.Read(member.TypeId, context.Sde, context.Dogma, weather),
+                            member.InWeather(cohort.Weather))).ToArray())).ToArray()).ToArray();
+                // Equal family weights are a sensitivity sample. The source has no encounter sequence or roll.
+                for (var sample = 0; sample < 12; sample++)
+                {
+                    var sequence = Enumerable.Range(0, 3).Select(pocket =>
+                    {
+                        var index = sample + pocket;
+                        var family = families[index % families.Length];
+                        return family[(sample / families.Length + pocket) % family.Length];
+                    }).ToArray();
+                    var distance = 35_000 + (sample % 3) * 17_500;
+                    var policy = AbyssSimulation.Policies[0] with { EntryM = distance, GateM = distance };
+                    runs.Add(AbyssSimulation.Run(fit, sequence, policy));
+                }
+            }
+            var clear = runs.Where(r => r.Outcome == "cleared").Select(r => r.Elapsed).Order().ToArray();
+            double? median = clear.Length == 0 ? null : (clear[(clear.Length - 1) / 2] + clear[clear.Length / 2]) / 2;
+            var outcome = (clear.Length * 2 > runs.Count) == (cohort.Survived * 2 > cohort.Starts);
+            var tolerance = Math.Max(fixture.Tolerance.AbsoluteSeconds, cohort.MedianSeconds!.Value * fixture.Tolerance.RelativeFraction);
+            var timing = median is { } predicted && Math.Abs(predicted - cohort.MedianSeconds.Value) <= tolerance;
+            if (!outcome || !timing) outside.Add(label);
+            var failures = string.Join(", ", runs.Where(r => r.Outcome != "cleared").GroupBy(r => r.Outcome)
+                .Select(g => $"{g.Key}={g.Count()}"));
+            output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"BENCH | {label} | {trace} | {observed} | {clear.Length}/{runs.Count} {median:F1}s | {outcome} {timing} | {failures}"));
+        }
+        output.WriteLine($"CALIBRATION | {fixture.Cohorts.Length - outside.Count}/{fixture.Cohorts.Length} within both outcome and timing tolerance");
+        if (Environment.GetEnvironmentVariable("ABYSS_REQUIRE_CALIBRATION") == "1")
+            Assert.True(outside.Count == 0, $"Outside calibration tolerance: {string.Join(", ", outside)}");
+    }
+}

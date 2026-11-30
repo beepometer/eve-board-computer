@@ -41,11 +41,18 @@ internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, str
     public static AbyssRoomPack Current => Pack.Value;
 }
 
+internal sealed record AbyssTrace(string Name, int HullList, int Filaments, int MaxShips)
+{
+    internal static readonly AbyssTrace[] All = [new("frigate", 92, 3, 3), new("destroyer", 233, 2, 2), new("cruiser", 57, 1, 1)];
+    internal bool RequiresFleet => MaxShips > 1;
+}
+
 internal sealed record AbyssWeather(int Roll, IReadOnlyDictionary<int, double> Ship, double TurretRange)
 {
     internal static readonly string[] Names = ["dark", "electrical", "exotic", "firestorm", "gamma"];
     private static readonly long[] Environments = [47863, 47865, 47862, 47864, 47866];
     private static readonly int[] Penalties = [97, 90, 99, 95, 93];
+    public long FilamentTypeId { get; private init; }
 
     public static int[] Rolls(int tier) => tier <= 3 ? [30, 50] : [50, 70];
     public double Apply(int attr, double value) => Ship.GetValueOrDefault(attr, 1) * value;
@@ -54,9 +61,9 @@ internal sealed record AbyssWeather(int Roll, IReadOnlyDictionary<int, double> S
     {
         var index = Array.IndexOf(Names, weather);
         if (index < 0) throw new ArgumentOutOfRangeException(nameof(weather));
-        if (!dogma.TypeAttributes.Any(t => sde.Types.GetValueOrDefault(t.Key) is { GroupId: 1979, Published: true }
-                && t.Value.GetValueOrDefault(2760) == Environments[index] && t.Value.GetValueOrDefault(2761, -1) == tier))
-            throw new InvalidDataException("Filament dogma is missing.");
+        var filament = dogma.TypeAttributes.SingleOrDefault(t => sde.Types.GetValueOrDefault(t.Key) is { GroupId: 1979, Published: true }
+                && t.Value.GetValueOrDefault(2760) == Environments[index] && t.Value.GetValueOrDefault(2761, -1) == tier).Key;
+        if (filament == 0) throw new InvalidDataException("Filament dogma is missing.");
         var beacon = Enumerable.Range(47378, 15).Select(id => dogma.TypeAttributes.GetValueOrDefault(id))
             .SingleOrDefault(a => a?.GetValueOrDefault(2468) == Penalties[index] && Math.Abs(a[2469]) == roll)
             ?? throw new InvalidDataException("Abyss weather beacon is missing.");
@@ -83,7 +90,7 @@ internal sealed record AbyssWeather(int Roll, IReadOnlyDictionary<int, double> S
             foreach (var mod in buff.GetProperty("itemModifiers").EnumerateArray())
                 ship.Add(mod.GetProperty("dogmaAttributeID").GetInt32(), factor);
         }
-        return new(roll, ship, turret);
+        return new(roll, ship, turret) { FilamentTypeId = filament };
     }
 }
 
@@ -126,14 +133,16 @@ internal static class AbyssData
 
     internal static IReadOnlyList<string> AllowedTraces(ZipArchive zip, long typeId, long groupId)
     {
-        var lists = Rows(zip, "typeLists").Where(x => x.GetProperty("_key").GetInt32() is 57 or 92 or 233).ToArray();
-        if (lists.Length != 3) throw new InvalidDataException("Abyss hull lists are missing.");
+        var lists = Rows(zip, "typeLists").Where(x => AbyssTrace.All.Any(t => t.HullList == x.GetProperty("_key").GetInt32()))
+            .ToDictionary(x => x.GetProperty("_key").GetInt32());
+        if (lists.Count != AbyssTrace.All.Length) throw new InvalidDataException("Abyss hull lists are missing.");
         static bool Contains(JsonElement row, string property, long id) =>
             row.TryGetProperty(property, out var ids) && ids.EnumerateArray().Any(i => i.GetInt64() == id);
-        return lists.Where(row =>
-            (Contains(row, "includedTypeIDs", typeId) || Contains(row, "includedGroupIDs", groupId)) &&
-            !Contains(row, "excludedTypeIDs", typeId) && !Contains(row, "excludedGroupIDs", groupId))
-            .Select(row => row.GetProperty("_key").GetInt32() switch { 57 => "cruiser", 92 => "frigate", _ => "destroyer" })
-            .ToArray();
+        return AbyssTrace.All.Where(trace =>
+        {
+            var row = lists[trace.HullList];
+            return (Contains(row, "includedTypeIDs", typeId) || Contains(row, "includedGroupIDs", groupId)) &&
+                !Contains(row, "excludedTypeIDs", typeId) && !Contains(row, "excludedGroupIDs", groupId);
+        }).Select(trace => trace.Name).ToArray();
     }
 }

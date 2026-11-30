@@ -29,7 +29,9 @@ public static class FitStats
     ];
 
     /// <summary>Damage profile weights in the order em, thermal, kinetic, explosive.</summary>
-    public static FitReport Compute(FitEngine e, double[]? profile = null)
+    public static FitReport Compute(FitEngine e, double[]? profile = null) => Compute(e, profile, simulateCap: true);
+
+    internal static FitReport Compute(FitEngine e, double[]? profile, bool simulateCap)
     {
         // (tactical mode effects are applied by the engine like any other modifier source)
         var ship = e.Ship;
@@ -121,7 +123,7 @@ public static class FitStats
         var usage = capModules.Where(c => !c.Injector).Sum(c => c.Need / c.Duration);
         var boosters = capModules.Where(c => c.Injector).Sum(c => -c.Need * Math.Max(c.Clip, 1) / (c.Duration * Math.Max(c.Clip, 1) + c.Reload));
         var peak = tau > 0 ? 2.5 * capacity / tau : 0;
-        var sim = CapSim.Run(capacity, tau, capModules);
+        var sim = simulateCap ? CapSim.Run(capacity, tau, capModules) : new CapSim.Result(false, 0, 0);
         var cap = new CapacitorReport(Math.Round(capacity), Math.Round(tau, 1), Math.Round(peak, 1), Math.Round(usage, 1), boosters > 0 ? Math.Round(boosters, 1) : null,
             sim.Stable, sim.Stable ? sim.StablePct : 0.0, sim.Stable ? null : Clock(sim.LastsSeconds));
 

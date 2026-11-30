@@ -73,7 +73,7 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
         if (hp.Sum() <= 0 || A(552) <= 0) gaps.Add("npc_defense_dogma");
         return new(id, sde.TypeName(id), hp, FitStats.Layers.Select(l =>
                 l.Res.Select(r => weather.Apply(r, A(r, 1))).ToArray()).ToArray(), A(479) / 1000,
-            A(552), W(37), weather.Apply(37, A(508, A(37))), A(2786, A(665, A(54))),
+            A(552), W(37), A(508, A(37)), A(2786, A(665, A(54))),
             A(76), W(564), [.. weapons], [.. effects], [.. gaps]);
 
         void AddWeapon(AbyssWeapon weapon)

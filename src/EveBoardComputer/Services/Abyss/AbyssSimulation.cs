@@ -1,3 +1,4 @@
+using System.Numerics;
 using EveBoardComputer.Dogma;
 
 namespace EveBoardComputer.Services.Abyss;
@@ -12,15 +13,19 @@ internal static class AbyssSimulation
 {
     public const int Budget = 1200, Reserve = 120;
     private const double Tick = 0.5;
-    internal sealed record Policy(double EntryM, double GateM, double Transversal, double GateSeconds, bool Adverse);
-    internal static readonly Policy[] Policies = [new(35_000, 35_000, .1, 4, false), new(70_000, 70_000, .6, 8, true)];
+    internal sealed record Policy(double EntryM, double GateM, double Transversal, double GateSeconds, bool Adverse, bool Maneuver = true);
+    internal static readonly Policy[] Policies = [new(35_000, 35_000, .1, 4, false), new(60_000, 60_000, .6, 8, true)];
 
     internal sealed record TargetTime(long TypeId, double Seconds);
     internal sealed record RoomResult(AbyssEncounter Encounter, string Outcome, double Elapsed, double? Combat,
         double MinCap, double? FirstMissedRep, int Boosters, double[] EndHp, long AmmoSpent, double DeliveredRepair,
         double[] Incoming, string Layer, double RepUncapped, string[] Threats, List<TargetTime> Kills, double EndCap,
         long BoosterChargesLeft, double AppliedDamage, double DamageReceived, double RangeLowM, double RangeHighM,
-        double MinBuffer, double LargestHit, long[] DryCharges, double? FirstCapEmpty, double? FirstArmorGone);
+        double MinBuffer, double LargestHit, long[] DryCharges, double? FirstCapEmpty, double? FirstArmorGone, int HeatedCycles = 0)
+    {
+        public List<ModeChange> Modes { get; init; } = [];
+    }
+    internal sealed record ModeChange(string Mode, double Seconds);
     internal sealed record RunResult(string Outcome, double Elapsed, List<RoomResult> Rooms, bool Adverse)
     {
         public double Margin => Budget - Elapsed;
@@ -35,13 +40,18 @@ internal static class AbyssSimulation
         public bool Alive => Hp[2] > 0;
         public double Range = entry;
         public double Speed;
+        public Vector2 Position, Velocity;
+        public double WakeAt, Angular;
+        public int OrbitDirection;
         public double? LockedAt;
         public double[] NextShot { get; } = new double[npc.Weapons.Length];
         public int[] Shots { get; } = new int[npc.Weapons.Length];
         public double[] NextEffect { get; } = new double[npc.Effects.Length];
-        public double Priority => Npc.NeutCeiling > 0 ? 4 : Npc.Effects.Any(e => e.Kind.StartsWith("remote_")) ? 3
-            : Npc.Effects.Any(e => e.Kind is "web" or "damp" or "tracking_disrupt" or "guidance_disrupt") ? 2 : 1;
+        public double Priority => Npc.NeutCeiling > 0 ? 4 : Npc.Effects.Any(e => e.Kind is "web" or "scram") ? 3
+            : Npc.Effects.Any(e => e.Kind.StartsWith("remote_")) ? 2 : 1;
     }
+
+    private readonly record struct Impact(double[] Damage, Target? Target, WeaponApplication? Missile = null);
 
     private sealed class Module(AbyssModule spec)
     {
@@ -52,6 +62,11 @@ internal static class AbyssSimulation
         public int Spool;
         public Target? LastTarget;
         public double ActiveUntil;
+        public long? Charge = spec.Charge;
+        public double HeatDamage;
+        public double PropSpeed;
+        public double Web;
+        public Dictionary<long, double> CrystalWear { get; } = [];
     }
 
     private sealed class Drone(DroneWeaponReport model)
@@ -69,32 +84,42 @@ internal static class AbyssSimulation
         var modules = fit.Modules.Select(m => new Module(m)).OrderBy(m => m.Spec.Inject > 0 ? 0 :
             m.Spec.RepairLayer >= 0 ? 1 : m.Spec.Hardener ? 2 : m.Spec.Prop ? 3 : 4).ToArray();
         var drones = fit.Drones.Select(d => new Drone(d)).ToArray();
-        var hostiles = new PriorityQueue<(double[] Damage, Target? Target), double>();
+        var hostiles = new PriorityQueue<Impact, double>();
         var repairs = new PriorityQueue<(int Layer, double Amount), double>();
         var results = new List<RoomResult>(rooms.Count);
-        double now = 0, cap = fit.Cap;
-        foreach (var room in rooms)
+        double now = 0, cap = fit.Cap, canSwitchAt = 0;
+        var profile = fit;
+        for (var i = 0; i < rooms.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
-            var result = RunRoom(room);
+            var result = RunRoom(rooms[i], i == rooms.Count - 1);
             results.Add(result);
             if (result.Outcome != "cleared")
                 return new(result.Outcome, now, results, policy.Adverse);
         }
         return new("cleared", now, results, policy.Adverse);
 
-        RoomResult RunRoom(AbyssEncounter encounter)
+        RoomResult RunRoom(AbyssEncounter encounter, bool last)
         {
             var targets = encounter.Members.SelectMany(m =>
                 Enumerable.Range(0, m.Member.Count).Select(_ => new Target(m.Npc, m.Member, policy.EntryM))).ToArray();
+            for (var i = 0; i < targets.Length; i++)
+            {
+                targets[i].Position = AbyssMovement.Spawn(policy.EntryM, i, policy.Adverse);
+                targets[i].WakeAt = now + AbyssMovement.AggroDelay(i, policy.Adverse);
+                targets[i].OrbitDirection = i % 2 == 0 ? 1 : -1;
+            }
+            var ship = Vector2.Zero;
+            var gatePosition = new Vector2((float)policy.GateM, 0);
             var threats = encounter.Members.SelectMany(m => m.Npc.Gaps.Concat(m.Npc.Effects.Select(e => e.Kind))).ToHashSet();
             var kills = new List<TargetTime>();
+            var modeChanges = new List<ModeChange>();
             var start = now;
             var gate = policy.GateM;
             double? exitAt = null, combat = null, missedRep = null;
             double minCap = cap, repaired = 0, previousKill = start, appliedDamage = 0;
             double rangeLow = policy.EntryM, rangeHigh = policy.EntryM, damageReceived = 0;
-            int boosters = 0;
+            int boosters = 0, heatedCycles = 0;
             long ammo = 0;
             var incoming = new double[4];
             double minBuffer = hp.Sum(), largestHit = 0;
@@ -104,6 +129,7 @@ internal static class AbyssSimulation
             var repUncapped = fit.Modules.Where(m => m.RepairLayer == primaryLayer).Sum(m => m.Repair / m.Cycle);
             var outcome = "timeout";
             var armament = modules.Where(m => m.Spec.Weapon is not null).ToArray();
+            var freeTracking = armament.All(m => m.Spec.Weapon!.Application.Missile);
             var ideal = armament.Select(m => m.Spec.Weapon!.Application)
                 .Select(w => w.Missile ? w.FlightRangeM * .65 : w.OptimalM + .2 * w.FalloffM).DefaultIfEmpty(6000).Max();
             var heldRange = Math.Clamp(ideal, 1800, 65_000);
@@ -127,10 +153,14 @@ internal static class AbyssSimulation
                 if ((int)now % 30 == 0) ct.ThrowIfCancellationRequested();
                 var anyBlocks = targets.Any(t => t.Alive && t.Blocks);
                 if (!anyBlocks) combat ??= now - start;
-                if (!anyBlocks && gate <= 0 && drones.All(d => !d.Deployed))
+                var recovering = policy.Maneuver && !last && combat is { } clearedAt && now - start - clearedAt < 60 &&
+                    Budget - now > Reserve && (cap < profile.Cap * .58 ||
+                        hp[primaryLayer] < fit.Hp[primaryLayer] * .9 && repUncapped > 0);
+                if (!anyBlocks && !recovering && gate <= (policy.Maneuver ? AbyssMovement.GateActivationRange : 0) &&
+                    drones.All(d => !d.Deployed))
                     exitAt ??= now + policy.GateSeconds;
 
-                cap = Recharge(cap, fit.Cap, fit.CapRecharge, Tick);
+                cap = Recharge(cap, profile.Cap, profile.CapRecharge, Tick);
                 hp[0] = Recharge(hp[0], fit.Hp[0], fit.ShieldRecharge, Tick);
                 foreach (var t in targets)
                     if (t.Alive)
@@ -141,7 +171,7 @@ internal static class AbyssSimulation
                     repaired += Repair(hp, fit.Hp, rep.Layer, rep.Amount);
                 }
 
-                var effects = targets.Where(t => t.Alive).SelectMany(t => t.Npc.Effects
+                var effects = targets.Where(t => t.Alive && (!policy.Maneuver || t.LockedAt <= now)).SelectMany(t => t.Npc.Effects
                     .Select(e => (Effect: e, Factor: EffectFactor(e, t.Range, policy.Adverse))))
                     .Where(x => x.Factor > 0).ToArray();
                 double Modifier(string kind, Func<AbyssEffect, double> attr, double resistance = 1) =>
@@ -150,21 +180,75 @@ internal static class AbyssSimulation
                             (kind == "web" ? 1 : Math.Exp(-Math.Pow(i / 2.67, 2)))))
                         .Aggregate(1.0, (a, b) => a * b);
 
-                var scrammed = fit.Mwd && effects.Any(x => x.Effect.Kind == "scram");
-                var prop = !scrammed && modules.Any(m => m.Spec.Prop && m.ActiveUntil > now);
-                double speed = (prop ? fit.PropSpeed : fit.Speed) * Modifier("web", e => e.Amount, fit.WebResonance);
-                double sig = (prop ? fit.PropSignature : fit.Signature) * Modifier("paint", e => e.Amount);
-                double lockRange = fit.LockRange * Modifier("damp", e => e.Amount);
-                double scan = fit.Scan * Modifier("damp", e => e.Secondary);
-                gate = Math.Max(0, gate - speed * Tick);
+                var navigation = target is { Alive: true } ? target : targets.Where(t => t.Alive && t.Blocks)
+                    .MinBy(t => t.Range);
+                var safeRange = heldRange;
+                if (policy.Maneuver)
+                {
+                    if (navigation is not null) safeRange = PreferredRange(profile, navigation, heldRange);
+                    if (now >= canSwitchAt && fit.Modes.Count > 0)
+                    {
+                        var reposition = navigation is null || navigation.Range > safeRange * 1.45 ||
+                            navigation.Range < safeRange * .7 && navigation.Priority > 2;
+                        var contested = hp[primaryLayer] < fit.Hp[primaryLayer] * .9 && damageReceived > 0;
+                        var mode = reposition && (safeRange < 4000 || !contested || navigation is null) ? "propulsion" :
+                            contested ? "defense" : "sharpshooter";
+                        if (fit.Modes.TryGetValue(mode, out var next) && next.Mode != profile.Mode)
+                        {
+                            profile = next;
+                            canSwitchAt = now + AbyssMovement.ModeCooldown;
+                            modeChanges.Add(new(mode, now));
+                            if (navigation is not null) safeRange = PreferredRange(profile, navigation, heldRange);
+                        }
+                    }
+                }
+                var scrammed = profile.Mwd && effects.Any(x => x.Effect.Kind == "scram");
+                var evading = policy.Maneuver && (safeRange < 4000 || targets.Any(t => t.Alive && t.LockedAt <= now && t.Npc.Weapons.Any(w =>
+                    w.Application.Missile ? t.Range <= w.Application.FlightRangeM : (freeTracking || w.Spool.PerCycle > 0) &&
+                    t.Range <= w.Application.OptimalM + w.Application.FalloffM)));
+                var propulsion = modules.FirstOrDefault(m => m.Spec.Prop && m.ActiveUntil > now);
+                var prop = !scrammed && propulsion is not null;
+                double speed = (prop ? propulsion!.PropSpeed : profile.Speed) * Modifier("web", e => e.Amount, profile.WebResonance);
+                double sig = (prop ? profile.PropSignature : profile.Signature) * Modifier("paint", e => e.Amount);
+                double lockRange = profile.LockRange * Modifier("damp", e => e.Amount);
+                double scan = profile.Scan * Modifier("damp", e => e.Secondary);
+                var escaping = navigation is not null && navigation.Range < safeRange * .88;
+                var traveling = !anyBlocks ? gate > AbyssMovement.GateActivationRange : navigation is not null && navigation.Range > safeRange * 1.16;
+                var propMitigates = profile.PropSpeed * profile.Signature > profile.Speed * profile.PropSignature * 1.05;
+                var pilotVelocity = Vector2.Zero;
+                if (policy.Maneuver)
+                {
+                    var leaving = !anyBlocks || navigation is null;
+                    var destination = leaving ? gatePosition : navigation!.Position;
+                    if (!leaving || gate > AbyssMovement.GateActivationRange)
+                        pilotVelocity = AbyssMovement.Pilot(destination - ship, speed, safeRange, leaving, evading);
+                    ship += pilotVelocity * (float)Tick;
+                    gate = Vector2.Distance(ship, gatePosition);
+                }
+                else gate = Math.Max(0, gate - speed * Tick);
                 foreach (var t in targets.Where(t => t.Alive))
                 {
-                    var orbit = Math.Max(500, t.Npc.Orbit);
-                    t.Speed = t.Range > orbit ? t.Npc.Chase : t.Npc.Cruise;
-                    if (t.Range > orbit)
-                        t.Range = Math.Max(orbit, t.Range - (t.Speed + (t.Range > heldRange ? speed : 0)) * Tick);
-                    else if (t.Range < heldRange && speed > t.Speed)
-                        t.Range = Math.Min(heldRange, t.Range + (speed - t.Speed) * Tick);
+                    if (policy.Maneuver)
+                    {
+                        t.Velocity = now >= t.WakeAt ? AbyssMovement.Npc(ship - t.Position, t.Npc, t.OrbitDirection) : Vector2.Zero;
+                        foreach (var web in modules)
+                            if (web.Web != 0 && web.LastTarget == t && web.ActiveUntil > now)
+                                t.Velocity *= (float)Math.Max(.01, 1 + web.Web / 100);
+                        t.Position += t.Velocity * (float)Tick;
+                        t.Speed = t.Velocity.Length();
+                        t.Range = Vector2.Distance(t.Position, ship);
+                        t.Angular = AbyssMovement.Angular(t.Position - ship, t.Velocity - pilotVelocity);
+                        if (now < t.WakeAt) continue;
+                    }
+                    else
+                    {
+                        var orbit = Math.Max(500, t.Npc.Orbit);
+                        t.Speed = t.Range > orbit ? t.Npc.Chase : t.Npc.Cruise;
+                        if (t.Range > orbit)
+                            t.Range = Math.Max(orbit, t.Range - (t.Speed + (t.Range > heldRange ? speed : 0)) * Tick);
+                        else if (t.Range < heldRange && speed > t.Speed)
+                            t.Range = Math.Min(heldRange, t.Range + (speed - t.Speed) * Tick);
+                    }
                     if (t.Range <= t.Npc.LockRange)
                         t.LockedAt ??= now + LockSeconds(t.Npc.Scan, sig);
                     else
@@ -187,13 +271,13 @@ internal static class AbyssSimulation
                         if (e.Kind == "neut" && t.LockedAt <= now && EffectFactor(e, t.Range, policy.Adverse) is > 0 and var factor)
                         {
                             t.NextEffect[i] = now + e.Cycle;
-                            cap = Math.Max(0, cap - e.Amount * factor * fit.NeutResonance);
+                            cap = Math.Max(0, cap - e.Amount * factor * profile.NeutResonance);
                         }
                         else if (e.Kind is "armor_rep" or "shield_rep" or "remote_armor" or "remote_shield")
                         {
                             var layer = e.Kind.EndsWith("armor") || e.Kind == "armor_rep" ? 1 : 0;
                             var receiver = e.Kind.StartsWith("remote_") ? targets.Where(other =>
-                                    other != t && other.Alive && Math.Abs(other.Range - t.Range) <= e.Range
+                                    other != t && other.Alive && Separation(other, t) <= e.Range
                                     && other.Hp[layer] < other.Npc.Hp[layer])
                                 .MaxBy(other => other.Npc.Hp[layer] - other.Hp[layer]) : t;
                             if (receiver is not null && receiver.Hp[layer] < receiver.Npc.Hp[layer])
@@ -208,15 +292,17 @@ internal static class AbyssSimulation
                     {
                         var weapon = t.Npc.Weapons[i];
                         if (t.NextShot[i] > now) continue;
-                        var factor = Apply(weapon.Application, t.Range, t.Speed, speed, sig, policy.Transversal);
+                        var factor = Apply(weapon.Application, t.Range, t.Speed,
+                            policy.Maneuver ? pilotVelocity.Length() : speed, sig, policy.Transversal, policy.Maneuver ? t.Angular : null);
                         if (factor < 1e-9)
                         {
                             t.Shots[i] = 0;
                             continue;
                         }
-                        var damage = Scale(weapon.Volley, factor * weapon.Spool.Multiplier(t.Shots[i]++));
                         var flight = weapon.FlightSpeed > 0 ? t.Range / weapon.FlightSpeed : 0;
-                        hostiles.Enqueue((damage, null), now + flight);
+                        var missile = policy.Maneuver && flight > 0 ? weapon.Application : null;
+                        var damage = Scale(weapon.Volley, (missile is null ? factor : 1) * weapon.Spool.Multiplier(t.Shots[i]++));
+                        hostiles.Enqueue(new(damage, null, missile), now + flight);
                         t.NextShot[i] = Next(t.NextShot[i], now, weapon.Cycle);
                     }
                 }
@@ -225,12 +311,50 @@ internal static class AbyssSimulation
 
                 foreach (var module in modules)
                 {
-                    var m = module.Spec;
                     if (module.Ready > now) continue;
-                    if (m.Prop && scrammed) continue;
+                    var m = profile.Module(module.Spec.Slot) ?? module.Spec;
+                    if (m.Prop && (scrammed || policy.Maneuver && !traveling && !escaping && (!evading || !propMitigates || cap < profile.Cap * .16))) continue;
                     if (m.Inject > 0 && fit.Cap - cap < Math.Min(m.Inject, fit.Cap * .6)) continue;
                     if (m.RepairLayer >= 0 && hp[m.RepairLayer] >= fit.Hp[m.RepairLayer] - Math.Max(1, m.Repair * .5)) continue;
                     if (m.Weapon is not null && (target is null || !(lockedAt <= now))) continue;
+                    if (m.Web != 0 && (target is null || !(lockedAt <= now) || target.Range > m.WebRange)) continue;
+                    if (m.AreaVolley is not null && !targets.Any(t => t.Alive && t.Range <= m.AreaRange)) continue;
+                    if (policy.Maneuver && m.Weapon is not null && target is not null)
+                    {
+                        var alternate = profile.Ammo.GetValueOrDefault(m.Slot);
+                        var current = module.Charge == m.Charge ? m : alternate?.FirstOrDefault(a => a.Charge == module.Charge) ?? m;
+                        var layer = Array.FindIndex(target.Hp, hp => hp > 0);
+                        double Score(AbyssModule candidate) => candidate.Weapon is { } weapon && layer >= 0
+                            ? Apply(Disrupted(weapon), target.Range, speed, target.Speed, target.Npc.Signature, policy.Transversal, target.Angular)
+                                * RawDamage(weapon.Volley, target.Npc.Resonance[layer]) / candidate.Cycle : 0;
+                        var best = alternate is null ? null : alternate.Append(m).Where(candidate => candidate.Charge is { } id
+                            && id != module.Charge && cargo.GetValueOrDefault(id) >= candidate.ChargesPerCycle).MaxBy(Score);
+                        if (best?.Charge is { } newCharge && Score(best) > Math.Max(.01,
+                            module.Loaded > 0 || module.Charge is null || cargo.GetValueOrDefault(module.Charge.Value) > 0 ? Score(current) * 1.20 : 0))
+                        {
+                            if (module.Charge is { } oldCharge && module.Loaded > 0)
+                            {
+                                cargo[oldCharge] = cargo.GetValueOrDefault(oldCharge) + module.Loaded;
+                                if (current.Crystal && module.Wear > 0)
+                                    module.CrystalWear[oldCharge] = module.Wear;
+                            }
+                            module.Charge = newCharge;
+                            module.Wear = module.CrystalWear.GetValueOrDefault(newCharge);
+                            module.CrystalWear.Remove(newCharge);
+                            module.Loaded = (int)Math.Min(best.Clip, cargo[newCharge]);
+                            cargo[newCharge] -= module.Loaded;
+                            module.Ready = now + Math.Max(Tick, best.Reload);
+                            module.Spool = 0;
+                            continue;
+                        }
+                        m = current;
+                        if (Score(m) < .01) continue;
+                    }
+                    var hot = policy.Maneuver ? profile.Hot.GetValueOrDefault(m.Slot) : null;
+                    var heat = hot is { HeatDamage: > 0 } && module.HeatDamage + hot.HeatDamage <= hot.ModuleHp * .60 &&
+                        (m.Prop && escaping || m.RepairLayer >= 0 && hp[m.RepairLayer] < fit.Hp[m.RepairLayer] * .55 ||
+                            m.Weapon is not null && hp[primaryLayer] < fit.Hp[primaryLayer] * .85);
+                    if (heat) m = AbyssFit.Overloaded(m, profile.Module(m.Slot)!, hot!);
                     var consumes = m.Charge is not null && (m.Weapon is not null || m.Inject > 0 || m.LoadedRepair > 0);
                     if (consumes && module.Loaded < m.ChargesPerCycle && m.Charge is { } id && cargo.GetValueOrDefault(id) >= m.ChargesPerCycle)
                     {
@@ -260,6 +384,8 @@ internal static class AbyssSimulation
                     }
 
                     cap -= need;
+                    if (heat) { module.HeatDamage += m.HeatDamage; heatedCycles++; }
+                    if (m.Prop) module.PropSpeed = heat ? profile.HotPropSpeed ?? profile.PropSpeed : profile.PropSpeed;
                     if (m.Inject > 0)
                     {
                         cap = Math.Min(fit.Cap, cap + m.Inject);
@@ -278,32 +404,43 @@ internal static class AbyssSimulation
                     module.Ready = Next(module.Ready, now, m.Cycle);
                     if (m.RepairLayer == 0) repaired += Repair(hp, fit.Hp, 0, loaded ? m.LoadedRepair > 0 ? m.LoadedRepair : m.Repair : m.Repair);
                     if (m.RepairLayer > 0) repairs.Enqueue((m.RepairLayer, loaded && m.LoadedRepair > 0 ? m.LoadedRepair : m.Repair), module.Ready);
+                    if (m.Web != 0) { module.LastTarget = target; module.Web = m.Web; }
+                    if (m.AreaVolley is { } area)
+                        foreach (var nearby in targets.Where(t => t.Alive && t.Range <= m.AreaRange))
+                            hostiles.Enqueue(new(area, nearby), now);
                     if (m.Weapon is not { } gun || target is null) continue;
                     if (module.LastTarget != target) { module.LastTarget = target; module.Spool = 0; }
 
-                    var app = gun.Application;
-                    app = gun.ChainTargets > 0 ? app : app.Missile
+                    var app = Disrupted(gun);
+                    var application = Apply(app, target.Range, speed, target.Speed, target.Npc.Signature,
+                        policy.Transversal, policy.Maneuver ? target.Angular : null);
+                    var flightTime = gun.FlightSpeed > 0 ? target.Range / gun.FlightSpeed : 0;
+                    var missile = policy.Maneuver && flightTime > 0 && application > 0 ? app : null;
+                    var payload = Scale(gun.Volley, (missile is null ? application : 1) * gun.Spool.Multiplier(module.Spool++));
+                    hostiles.Enqueue(new(payload, target, missile), now + flightTime);
+                    // Relative ranges bound the nominal chain. The adverse case uses primary only.
+                    if (!policy.Adverse && gun.ChainTargets > 0 && application > 0)
+                        foreach (var chained in targets.Where(t => t != target && t.Alive &&
+                            Separation(t, target) <= gun.ChainRangeM)
+                            .OrderBy(t => Separation(t, target)).Take(gun.ChainTargets))
+                        {
+                            var factor = DuelModel.Missile(app, 0, chained.Npc.Signature, chained.Speed);
+                            hostiles.Enqueue(new(Scale(gun.Volley, factor), chained), now);
+                        }
+                    rangeLow = Math.Min(rangeLow, target.Range);
+                    rangeHigh = Math.Max(rangeHigh, target.Range);
+                }
+
+                WeaponApplication Disrupted(AbyssWeapon weapon)
+                {
+                    var app = weapon.Application;
+                    return effects.Length == 0 || weapon.ChainTargets > 0 ? app : app.Missile
                         ? app with { FlightRangeM = app.FlightRangeM * Modifier("guidance_disrupt", e => e.Amount),
                             ExplosionVelocity = app.ExplosionVelocity * Modifier("guidance_disrupt", e => e.Secondary),
                             ExplosionRadiusM = app.ExplosionRadiusM * Modifier("guidance_disrupt", e => e.Tertiary) }
                         : app with { OptimalM = app.OptimalM * Modifier("tracking_disrupt", e => e.Amount),
                             FalloffM = app.FalloffM * Modifier("tracking_disrupt", e => e.Secondary),
                             Tracking = app.Tracking * Modifier("tracking_disrupt", e => e.Tertiary) };
-                    var application = Apply(app, target.Range, speed, target.Speed, target.Npc.Signature, policy.Transversal);
-                    var payload = Scale(gun.Volley, application * gun.Spool.Multiplier(module.Spool++));
-                    var flightTime = gun.FlightSpeed > 0 ? target.Range / gun.FlightSpeed : 0;
-                    hostiles.Enqueue((payload, target), now + flightTime);
-                    // Relative ranges bound the nominal chain. The adverse case uses primary only.
-                    if (!policy.Adverse && gun.ChainTargets > 0 && application > 0)
-                        foreach (var chained in targets.Where(t => t != target && t.Alive &&
-                            Math.Abs(t.Range - target.Range) <= gun.ChainRangeM)
-                            .OrderBy(t => Math.Abs(t.Range - target.Range)).Take(gun.ChainTargets))
-                        {
-                            var factor = DuelModel.Missile(app, 0, chained.Npc.Signature, chained.Speed);
-                            hostiles.Enqueue((Scale(gun.Volley, factor), chained), now);
-                        }
-                    rangeLow = Math.Min(rangeLow, target.Range);
-                    rangeHigh = Math.Max(rangeHigh, target.Range);
                 }
 
                 foreach (var drone in drones)
@@ -317,18 +454,20 @@ internal static class AbyssSimulation
                     if (!reach || drone.Ready > now || Math.Abs(destination - drone.Position) > 1) continue;
                     var factor = Apply(model.Application, Math.Max(500, model.OrbitM), model.OrbitSpeed,
                         target!.Speed, target.Npc.Signature, policy.Transversal);
-                    hostiles.Enqueue((Scale(model.Volley, factor * model.Count), target), now);
+                    hostiles.Enqueue(new(Scale(model.Volley, factor * model.Count), target), now);
                     drone.Ready = Next(drone.Ready, now, model.Cycle);
                 }
 
-                var resonance = modules.Any(m => m.Spec.Hardener && m.ActiveUntil <= now) ? fit.PassiveResonance : fit.Resonance;
+                var resonance = modules.Any(m => m.Spec.Hardener && m.ActiveUntil <= now) ? profile.PassiveResonance : profile.Resonance;
                 while (hostiles.TryPeek(out var hit, out var impact) && impact <= now)
                 {
                     hostiles.Dequeue();
                     if (hit.Target is null)
                     {
-                        for (var d = 0; d < 4; d++) incoming[d] += hit.Damage[d] * resonance[primaryLayer][d];
-                        var actual = Damage(hp, resonance, hit.Damage);
+                        var damage = hit.Missile is { } missile
+                            ? Scale(hit.Damage, DuelModel.Missile(missile, 0, sig, pilotVelocity.Length())) : hit.Damage;
+                        for (var d = 0; d < 4; d++) incoming[d] += damage[d] * resonance[primaryLayer][d];
+                        var actual = Damage(hp, resonance, damage);
                         damageReceived += actual;
                         if (fit.Hp[1] > 0 && hp[1] <= 1e-6) firstArmorGone ??= now - start;
                         largestHit = Math.Max(largestHit, actual);
@@ -336,7 +475,9 @@ internal static class AbyssSimulation
                     }
                     else if (hit.Target.Alive)
                     {
-                        appliedDamage += Damage(hit.Target.Hp, hit.Target.Npc.Resonance, hit.Damage);
+                        var damage = hit.Missile is { } missile
+                            ? Scale(hit.Damage, DuelModel.Missile(missile, 0, hit.Target.Npc.Signature, hit.Target.Speed)) : hit.Damage;
+                        appliedDamage += Damage(hit.Target.Hp, hit.Target.Npc.Resonance, damage);
                         if (!hit.Target.Alive)
                         {
                             kills.Add(new(hit.Target.Npc.Id, now - previousKill));
@@ -362,9 +503,53 @@ internal static class AbyssSimulation
                 modules.Where(m => m.Spec.Inject > 0).Sum(m => (double)m.Loaded);
             return new(encounter, outcome, now - start, combat, fit.Cap > 0 ? minCap / fit.Cap : 0, missedRep, boosters,
                 (double[])hp.Clone(), ammo, repaired, incoming, FitStats.Layers[primaryLayer].Layer, repUncapped, [.. threats.Order()], kills,
-                cap, (long)Math.Min(boosterLeft, long.MaxValue / 2), appliedDamage, damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()], firstCapEmpty, firstArmorGone);
+                cap, (long)Math.Min(boosterLeft, long.MaxValue / 2), appliedDamage, damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()], firstCapEmpty, firstArmorGone, heatedCycles) { Modes = modeChanges };
         }
+
+        double Separation(Target a, Target b) => policy.Maneuver ? Vector2.Distance(a.Position, b.Position) : Math.Abs(a.Range - b.Range);
     }
+
+    private static double PreferredRange(AbyssFit profile, Target target, double fallback)
+    {
+        var weapons = profile.Modules.Where(m => m.Weapon is not null).ToArray();
+        var normal = weapons.Select(m => Reach(m.Weapon!.Application))
+            .DefaultIfEmpty(profile.Drones.Length > 0 ? profile.DroneControl * .65 : fallback).Max();
+        if (profile.Drones.Length == 0 && weapons.Length > 0)
+        {
+            var web = target.Npc.Effects.Where(e => e.Kind == "web").Aggregate(1.0, (factor, e) =>
+                factor * Math.Max(.05, 1 + e.Amount * profile.WebResonance / 100));
+            var speed = profile.PropSpeed * web;
+            const double tightOrbit = 1800;
+            // Slow-tracking guns can be defeated by spiraling in, even when their optimal exceeds ours.
+            var canOrbit = target.Npc.Weapons.Length > 0 && target.Npc.Weapons.All(w => !w.Application.Missile &&
+                w.Application.OptimalM + w.Application.FalloffM >= normal &&
+                DuelModel.Turret(w.Application, tightOrbit, speed * .72 / tightOrbit, profile.PropSignature) < .15);
+            if (canOrbit && speed > target.Npc.Cruise * 1.15) return tightOrbit;
+
+            var hostile = target.Npc.Effects.Where(e => e.Kind is "neut" or "web" or "scram")
+                .Select(e => e.Range + e.Falloff * .5).DefaultIfEmpty().Max();
+            var longRange = weapons.SelectMany(m => profile.Ammo.GetValueOrDefault(m.Slot) ?? [])
+                .Select(m => Reach(m.Weapon!.Application)).DefaultIfEmpty(normal).Max();
+            if (profile.PropSpeed > target.Npc.Chase && hostile > 0)
+            {
+                if (longRange >= hostile + 1000) normal = Math.Max(normal, hostile + 1000);
+                else if (hostile < normal * 1.35) normal = Math.Max(normal, hostile + 1000);
+            }
+            if (target.Npc.Orbit < normal && target.Npc.Chase > profile.PropSpeed * 1.15 && hostile == 0)
+                normal = Math.Max(normal * .42, target.Npc.Orbit);
+            // Application fits can close to use their own webs when enemies would orbit beyond them.
+            var webRange = profile.Modules.Where(m => m.Web < 0).Select(m => m.WebRange).DefaultIfEmpty().Min();
+            if (webRange > hostile && normal > webRange && profile.PropSpeed > target.Npc.Cruise &&
+                weapons.All(m => m.Weapon!.Application.Missile))
+                normal = webRange * .85;
+        }
+        return Math.Clamp(normal, 1800, Math.Max(1800, profile.LockRange * .9));
+
+        static double Reach(WeaponApplication w) => w.Missile ? w.FlightRangeM * .72 : w.OptimalM + .15 * w.FalloffM;
+    }
+
+    private static double RawDamage(double[] volley, double[] resonance) =>
+        volley[0] * resonance[0] + volley[1] * resonance[1] + volley[2] * resonance[2] + volley[3] * resonance[3];
 
     internal static bool BeforeDeadline(double seconds) => seconds < Budget;
 
@@ -382,9 +567,9 @@ internal static class AbyssSimulation
     private static double EffectFactor(AbyssEffect effect, double range, bool adverse) => range <= effect.Range ? 1 :
         effect.Falloff > 0 && adverse ? Math.Pow(.5, Math.Pow((range - effect.Range) / effect.Falloff, 2)) : 0;
 
-    private static double Apply(WeaponApplication w, double range, double sourceSpeed, double targetSpeed, double sig, double transversal)
+    private static double Apply(WeaponApplication w, double range, double sourceSpeed, double targetSpeed, double sig, double transversal, double? angular = null)
         => w.Missile ? DuelModel.Missile(w, range, sig, targetSpeed)
-            : DuelModel.Turret(w, range, transversal * Math.Max(sourceSpeed, targetSpeed) / Math.Max(500, range), sig);
+            : DuelModel.Turret(w, range, angular ?? transversal * Math.Max(sourceSpeed, targetSpeed) / Math.Max(500, range), sig);
 
     private static double Repair(double[] hp, double[] max, int layer, double amount)
     {
@@ -399,7 +584,7 @@ internal static class AbyssSimulation
         for (var i = 0; i < hp.Length && remaining > 0; i++)
         {
             if (hp[i] <= 0) continue;
-            var damage = volley.Zip(resonance[i], (d, r) => d * r).Sum() * remaining;
+            var damage = RawDamage(volley, resonance[i]) * remaining;
             if (damage <= 0) break;
             var taken = Math.Min(damage, hp[i]);
             hp[i] -= taken;

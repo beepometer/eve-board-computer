@@ -15,9 +15,9 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AbyssTools
 {
-    private const string Policy = "gate_direct_stress_v2";
+    private const string Policy = "tactical_engagement_v3";
     private static readonly string[] Tiers = AbyssData.Tiers;
-    private static readonly string[] Sizes = ["frigate", "destroyer", "cruiser"];
+    private static readonly string[] Sizes = AbyssTrace.All.Select(t => t.Name).ToArray();
     private static readonly string[] ReplacementModules =
         ["Small Compact Pb-Acid Cap Battery", "Small Cap Battery II", "Medium Cap Battery II", "Cap Recharger II",
          "Small Armor Repairer II", "Small Ancillary Armor Repairer", "Medium Armor Repairer II",
@@ -34,7 +34,7 @@ public static class AbyssTools
         [Description("frigate, destroyer, or cruiser")] string filament_size,
         [Description("mine, trained, or all5 for an explicit EFT fit")] string skills = "mine",
         [Description("Optional logged-in character ID or name")] string? character = null,
-        [Description("defense, sharpshooter, or propulsion")] string? tactical_mode = null,
+        [Description("Initial tactical destroyer mode: defense, sharpshooter, or propulsion")] string? tactical_mode = null,
         [Description("Additional pilot fits")] string[]? fleet = null,
         [Description("Spare cargo overrides by type ID, excluding loaded quantities")] Dictionary<long, int>? supplies = null,
         string hub = "jita",
@@ -51,6 +51,7 @@ public static class AbyssTools
             _ => ""
         });
         var size = EnumOf(filament_size, "filament_size", Sizes);
+        var trace = AbyssTrace.All.Single(t => t.Name == size);
         var w = EnumOf(weather, "weather", AbyssWeather.Names);
         var skillMode = EnumOf(skills, "skills", ["mine", "trained", "all5"]);
         var selection = EnumOf(detail, "detail", ["limiting", "all"]);
@@ -61,7 +62,7 @@ public static class AbyssTools
         if (string.IsNullOrWhiteSpace(fit)) throw new AbyssInputException("invalid_input", "fit");
         var current = fit.Trim().Equals("current", StringComparison.OrdinalIgnoreCase);
         if (current && skillMode == "all5") throw new AbyssInputException("invalid_input", "skills", allowed: new[] { "mine", "trained" });
-        if (fleet?.Length >= (size switch { "frigate" => 3, "destroyer" => 2, _ => 1 }))
+        if (fleet?.Length >= trace.MaxShips)
             throw new AbyssInputException("invalid_input", "fleet");
         if (supplies?.Any(kv => kv.Key <= 0 || kv.Value < 0) == true)
             throw new AbyssInputException("invalid_input", "supplies");
@@ -154,7 +155,7 @@ public static class AbyssTools
             if (!pack.Rooms.Any(r => r.Tier == t)) return AbyssAssessment.OutOfScope(t, "room_coverage");
             if (scope is not null) return AbyssAssessment.OutOfScope(t, scope);
             return AbyssAssessment.Assess(t, pack, Encounters(t).Select(@case =>
-                (@case.Weather, AbyssFit.Read(candidate, input, @case.Weather, supplies), @case.Encounters)), ct);
+                (@case.Weather, AbyssFit.Project(context, candidate, input, @case.Weather, supplies), @case.Encounters)), ct);
         }
 
         var all = Enumerable.Range(0, 7).Select(t => RunTier(t, engine, parsed)).ToArray();
@@ -182,9 +183,6 @@ public static class AbyssTools
             }
             if (selected.Verdict != "unknown" && next.Verdict != "unknown")
             {
-                foreach (var (modeName, modeId) in context.Modes)
-                    if (modeName != context.Mode)
-                        Compare(modeName, 0, 0, parsed, context.Build(parsed, modeId), supplies);
                 foreach (var replacement in ReplacementModules)
                 {
                     if (!sde.TypeByName.TryGetValue(replacement, out var id) || FitParser.SlotOf(dogma, id) is not { } slot)
@@ -209,7 +207,7 @@ public static class AbyssTools
             try { AbyssFit.Validate(context, model, edit, candidateSupplies); }
             catch (AbyssInputException) { return; }
             AbyssTier Rerun(int t) => AbyssAssessment.Assess(t, pack, Encounters(t).Select(c =>
-                (c.Weather, AbyssFit.Read(model, edit, c.Weather, candidateSupplies), c.Encounters)), ct);
+                (c.Weather, AbyssFit.Project(context, model, edit, c.Weather, candidateSupplies), c.Encounters)), ct);
             candidates.Add(new(change, id, buy, Rerun(n), Rerun(n + 1)));
         }
 
@@ -299,8 +297,10 @@ public static class AbyssTools
             upgrade = AbyssUpgrade.Choose(n, selected, next, candidates, prices, hub, candidates.Count),
             crystal_trial = alternative is null ? null : new { crystal = alternative.Change, tier = next.Tier,
                 covered_verdict = alternative.After.CoveredVerdict, seconds = alternative.After.Limiting?.Run.Elapsed },
-            filament_size = size, filament_count = size switch { "frigate" => 3, "destroyer" => 2, _ => 1 },
-            skills = skillMode, mode = context.Mode, prediction_id = fingerprint,
+            filament_size = size, filament_count = trace.Filaments, max_ships = trace.MaxShips,
+            fleet_required = trace.RequiresFleet, filament_type_id = scope is null ? Encounters(n)[0].Weather.FilamentTypeId : (long?)null,
+            skills = skillMode, mode = context.Mode,
+            mode_policy = context.Modes.Count > 0 ? "adaptive_10s" : null, prediction_id = fingerprint,
             data = selection == "all" ? new { sde = sde.Build, rooms_rev = pack.Revision, rooms_hash = pack.ContentHash[..12] } : null,
             pending = selection == "all" ? selected.Pending.Select(p => new { name = p.Name, family = p.Family,
                 table = p.Table, reason = p.Reason, note = p.Note, conditional_variants = p.ConditionalVariants }) : null,
@@ -329,6 +329,8 @@ public static class AbyssTools
             first_missed_rep_s = r.FirstMissedRep, booster_charges_used = r.Boosters, booster_charges_left = r.BoosterChargesLeft,
             applied_out_hp_s = R(r.AppliedDamage / seconds), combat_s = r.Combat, exit_s = r.Outcome == "cleared" ? r.Elapsed : (double?)null,
             range_km = new[] { R(r.RangeLowM / 1000), R(r.RangeHighM / 1000) }, threats = r.Threats,
+            mode_switches = r.Modes.Count, overheated_cycles = r.HeatedCycles,
+            mode_changes = detailed ? r.Modes : null,
             target_ttk_s = detailed ? r.Kills.Select(k => new { type_id = k.TypeId, ttk_s = k.Seconds }) : null,
             carry = detailed ? scenario.Run.Rooms.Select(room => new { hp = room.EndHp.Select(R), cap_gj = R(room.EndCap),
                 ammo_used = room.AmmoSpent, depleted_charge_types = room.DryCharges, boosters_left = room.BoosterChargesLeft, elapsed_s = room.Elapsed }) : null

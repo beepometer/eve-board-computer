@@ -159,3 +159,58 @@ listed 47 T0 Angel rooms with one enemy apiece. Elite Lucifer Dramiel
 47. The T0 lookup checks that single-enemy condition before adding the
 roster. Its observed weather and entry class remain unspecified.
 [QSNA statistics](https://www.qsna.eu/api/eve/custom/abyss/stats)
+
+## Tactical simulation and public-run calibration
+
+The trace rules use CCP SDE type lists 92, 233, and 57, including their type and
+ship-group exclusions. A solo frigate or destroyer still creates a fleet and
+opens its trace with three or two identical filaments respectively. One ship
+can enter. Cruisers use one filament and have one seat. A Gnosis is a
+battlecruiser and has no eligible trace. The filament type comes from SDE
+weather and tier attributes 2760 and 2761. [CCP support](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace) · [CCP frigate patch notes](https://www.eveonline.com/news/view/patch-notes-for-eve-online-onslaught) · [CCP destroyer patch notes](https://www.eveonline.com/news/view/patch-notes-for-version-18-09)
+
+The simulation steers the fit and the NPCs independently, applies relative
+angular velocity, and uses NPC dogma for approach speed, orbit speed, weapon
+range and EWAR range. The initial NPC positions and short aggro delays are
+scenario assumptions. Roster data does not establish per-NPC activation or
+respawn schedules. The fit kites where its weapon range and speed allow,
+spirals into a close orbit against suitable slow-tracking weapons and
+prioritizes capacitor and propulsion threats. It can switch to compatible
+ammo from the supplied cargo, pulse the prop module and reserve heat for
+pressure. T3D mode bonuses come from dogma with a 10-second switch cooldown.
+New module attributes apply on the next cycle. Remaining heat, consumables,
+HP and capacitor carry over. The model allows a bounded recovery pause before
+an intermediate gate. [Tactical Destroyers](https://wiki.eveuniversity.org/Tactical_Destroyers) · [Pocket geometry](https://wiki.eveuniversity.org/Abyssal_Deadspace)
+
+The [calibration fixture](../tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json)
+contains 19 fit, tier and weather cohorts from the first two public Abyss
+Tracker pages for each sampled cell. It includes deduplicated submissions with
+a public fit ID and a reported ship count of one. The fixture retains
+normalized fitting selections and derived counts and medians with source page
+hashes, submission dates and reported loot categories. Fit labels, character names, raw run records and
+Abyssal.Space rosters are excluded. A fitting's equipment and ammunition are
+reported facts. The public API does not publish a data licence. [Abyss Tracker](https://developers.eveonline.com/docs/community/abyss-tracker/) · [EVE Workbench API](https://api.eveworkbench.com/swagger/v1/swagger.json)
+
+The harness evaluates 24 equally sampled documented three-room sequences
+across both permitted weather strengths and initial distances from 35 to 70
+km. It models all-V skills and the
+published EFT's fitted implants. Timing uses the median of simulated clears
+and compares it with the reported median for survives with durations in
+1–1,200 seconds. The acceptance band is the greater of 90 seconds and 25%
+of the source median. A cohort also requires agreement on majority survival.
+The samples cannot establish population loss rates. The source records do
+not pair skills, piloting, loot travel, room sequence or weather strength
+with the fit and outcome. The two high-tier Retribution exports carry remote
+armor repairers and lack local repairs. Their one-ship labels do not establish
+that those runs received no fleet repairs. The public Abyssal.Space sample
+returned no paired solo Firestorm Confessor fit and outcome. The T1
+public listing independently showed frigate hulls in results with cruiser and
+destroyer trace labels, so those labels alone cannot establish solo evidence.
+
+On a Windows test host with the pinned SDE, run the report with
+`dotnet test --filter FullyQualifiedName~AbyssCalibrationTests --logger "console;verbosity=detailed"`.
+Set `ABYSS_REQUIRE_CALIBRATION=1` to require every cohort to meet the acceptance
+band. Run `python3 tools/import-abyss-calibration.py
+ tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json` to
+refresh the same cohort IDs from the current public pages. Pass
+`--snapshots` and `--captured` to regenerate from retained source responses.

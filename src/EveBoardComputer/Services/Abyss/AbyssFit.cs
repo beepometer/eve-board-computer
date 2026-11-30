@@ -7,7 +7,8 @@ namespace EveBoardComputer.Services.Abyss;
 internal sealed record AbyssModule(string Slot, double Cycle, double Cap, int Clip = 0, double Reload = 0,
     long? Charge = null, int? Loaded = null, int ChargesPerCycle = 1, double CrystalWear = 0, bool Crystal = false,
     AbyssWeapon? Weapon = null, int RepairLayer = -1, double Repair = 0, double LoadedRepair = 0,
-    double Inject = 0, bool Prop = false, bool Hardener = false, bool ChargeReplacesCap = false);
+    double Inject = 0, bool Prop = false, bool Hardener = false, bool ChargeReplacesCap = false, double HeatDamage = 0,
+    double ModuleHp = 40, double Web = 0, double WebRange = 0, double[]? AreaVolley = null, double AreaRange = 0);
 
 internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] PassiveResonance,
     double ShieldRecharge, double Cap, double CapRecharge, double NeutResonance, double WebResonance,
@@ -16,6 +17,111 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
 {
     public DroneWeaponReport[] Drones { get; init; } = [];
     public double DroneControl { get; init; }
+    public string? Mode { get; init; }
+
+    // Indexed by mode name. Each projection is evaluated with the same fit, skills and weather.
+    public IReadOnlyDictionary<string, AbyssFit> Modes { get; init; } = new Dictionary<string, AbyssFit>();
+    public IReadOnlyDictionary<string, AbyssModule> Hot { get; init; } = new Dictionary<string, AbyssModule>();
+    public IReadOnlyDictionary<string, AbyssModule[]> Ammo { get; init; } = new Dictionary<string, AbyssModule[]>();
+    public double? HotPropSpeed { get; init; }
+
+    internal AbyssModule? Module(string slot) => Modules.FirstOrDefault(m => m.Slot == slot);
+
+    internal static AbyssFit Project(FitAnalysisService.PreparedFit prepared, FitEngine chosen, FitParser.ParsedFit parsed,
+        AbyssWeather weather, IReadOnlyDictionary<long, int>? supplies)
+    {
+        var cargo = CargoFor(parsed, supplies);
+        var initial = chosen.Modules.Where(m => m.State >= ModuleState.Active && m.Charge is null &&
+            (chosen.HasEffect(m, "turretFitted") || chosen.HasEffect(m, "launcherFitted") || chosen.HasEffect(m, "powerBooster") ||
+                chosen.HasEffect(m, "fueledArmorRepair") || chosen.HasEffect(m, "fueledShieldBoosting")))
+            .Select(m => (m.Flag, Charge: cargo.Keys.Where(id => cargo[id] > 0 && prepared.Sde.Types.GetValueOrDefault(id) is { } t &&
+                    prepared.Sde.Groups.GetValueOrDefault(t.GroupId)?.CategoryId == 8)
+                .Select(id => chosen.Make(id, ItemKind.Charge)).FirstOrDefault(c => Compatible(chosen, m, c))?.TypeId))
+            .Where(x => x.Charge.HasValue).ToDictionary(x => x.Flag, x => x.Charge);
+        if (initial.Count > 0)
+        {
+            parsed = parsed with { Modules = parsed.Modules.Select(m => initial.TryGetValue(m.Flag, out var id)
+                ? m with { ChargeTypeId = id, LoadedQuantity = 0 } : m).ToList() };
+            chosen = prepared.Build(parsed, chosen.Mode?.TypeId);
+        }
+        var selected = Profile(chosen, prepared.Modes.FirstOrDefault(m => m.Value == chosen.Mode?.TypeId).Key);
+        if (prepared.Modes.Count == 0) return selected;
+        var modes = prepared.Modes.ToDictionary(m => m.Key,
+            m => m.Value == chosen.Mode?.TypeId ? selected : Profile(prepared.Build(parsed, m.Value), m.Key));
+        return selected with { Modes = modes };
+
+        AbyssFit Profile(FitEngine engine, string? mode)
+        {
+            var cold = Read(engine, parsed, weather, supplies);
+            var alternate = new Dictionary<string, List<AbyssModule>>();
+            var weapons = cold.Modules.Where(m => m.Weapon is not null).ToDictionary(m => m.Slot);
+            var candidates = cargo.Where(c => c.Value > 0 && prepared.Sde.Types.TryGetValue(c.Key, out var type)
+                && prepared.Sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 8).Select(c => c.Key)
+                .Concat(weapons.Values.Select(w => w.Charge).OfType<long>()).Distinct().Take(12);
+            foreach (var id in candidates)
+            {
+                var charge = engine.Make(id, ItemKind.Charge);
+                var selectedSlots = engine.Modules.Where(m => weapons.TryGetValue(m.Flag, out var weapon)
+                    && weapon.Charge != id && Compatible(engine, m, charge)).Select(m => m.Flag).ToHashSet();
+                if (selectedSlots.Count == 0) continue;
+                var changed = parsed with
+                {
+                    Modules = parsed.Modules.Select(m => selectedSlots.Contains(m.Flag)
+                        ? m with { ChargeTypeId = id, LoadedQuantity = null } : m).ToList()
+                };
+                var projection = Read(prepared.Build(changed, engine.Mode?.TypeId), changed, weather, supplies);
+                foreach (var m in projection.Modules.Where(m => selectedSlots.Contains(m.Slot) && m.Weapon is not null && m.Clip > 0))
+                {
+                    if (!alternate.TryGetValue(m.Slot, out var list)) alternate[m.Slot] = list = [];
+                    list.Add(m);
+                }
+            }
+
+            var heated = engine.Modules.Where(m => m.State == ModuleState.Active &&
+                engine.Get(m, 1211) > 0 && cold.Module(m.Flag) is { } spec &&
+                (spec.Weapon is not null || spec.RepairLayer >= 0 || spec.Prop || spec.Web != 0)).ToArray();
+            foreach (var m in heated) m.State = ModuleState.Overload;
+            if (heated.Length > 0) engine.Wire();
+            var hot = heated.Length > 0 ? Read(engine, parsed, weather, supplies) : cold;
+            foreach (var m in heated) m.State = ModuleState.Active;
+            if (heated.Length > 0) engine.Wire();
+            return cold with
+            {
+                Mode = mode, HotPropSpeed = hot.PropSpeed,
+                Hot = hot.Modules.Where(m => heated.Any(h => h.Flag == m.Slot)).ToDictionary(m => m.Slot),
+                Ammo = alternate.ToDictionary(a => a.Key, a => a.Value.ToArray())
+            };
+        }
+    }
+
+    internal static AbyssModule Overloaded(AbyssModule selected, AbyssModule cold, AbyssModule hot)
+    {
+        if (selected.Charge == hot.Charge) return hot;
+        if (selected.Weapon is not { } active || cold.Weapon is not { } baseWeapon || hot.Weapon is not { } hotWeapon)
+            return selected;
+        // Charge multipliers are already in the selected weapon. Apply the module's heat ratios to it.
+        var cycle = ApplyRatio(selected.Cycle, baseWeapon.Cycle, hotWeapon.Cycle);
+        var app = active.Application;
+        var normal = baseWeapon.Application;
+        var heated = hotWeapon.Application;
+        return selected with
+        {
+            Cycle = cycle, HeatDamage = hot.HeatDamage,
+            Weapon = active with
+            {
+                Cycle = cycle,
+                Volley = active.Volley.Select(d => ApplyRatio(d, baseWeapon.Volley.Sum(), hotWeapon.Volley.Sum())).ToArray(),
+                Application = app with
+                {
+                    OptimalM = ApplyRatio(app.OptimalM, normal.OptimalM, heated.OptimalM),
+                    FalloffM = ApplyRatio(app.FalloffM, normal.FalloffM, heated.FalloffM),
+                    Tracking = ApplyRatio(app.Tracking, normal.Tracking, heated.Tracking)
+                }
+            }
+        };
+
+        static double ApplyRatio(double value, double normal, double heated) => normal > 0 ? value * heated / normal : value;
+    }
 
     private static readonly int[] ChargeGroups = [604, 605, 606, 609, 610];
     private static readonly int[] FitGroups =
@@ -87,7 +193,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         double S(int attr) => weather.Apply(attr, G(ship, attr));
         var cargo = CargoFor(parsed, supplies);
 
-        var stats = FitStats.Compute(engine);
+        var stats = FitStats.Compute(engine, null, simulateCap: false);
         var weapons = stats.Damage.Weapons.ToDictionary(w => w.Slot);
         var modules = new List<AbyssModule>();
         var gaps = new HashSet<string>();
@@ -166,10 +272,16 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             }
             if (Has("structureRepair")) (repairLayer, repair) = (2, M(83));
 
-            if (cycle > 0 && (weapon is not null || repair > 0 || inject > 0 || prop || cap > 0))
+            var web = Has("remoteWebifierFalloff") ? M(20) : 0;
+            double[]? area = Has("empWave") ? [M(114), M(118), M(117), M(116)] : null;
+            var targeted = engine.HasActiveTargetEffect(m);
+            var supportedTarget = weapon is not null || web != 0;
+            if (targeted && !supportedTarget) gaps.Add("targeted_module_unassessed");
+            if (cycle > 0 && (supportedTarget || area is not null || repair > 0 || inject > 0 || prop || cap > 0 && !targeted))
                 modules.Add(new(m.Flag, cycle, cap, clip, reload, chargeId,
                     p.LoadedQuantity is { } loaded ? (int)Math.Min(loaded, clip) : clip,
-                    perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, Has("fueledShieldBoosting")));
+                    perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, Has("fueledShieldBoosting"), M(1211), M(9),
+                    web, web != 0 ? M(54) : 0, area, area is not null ? M(99) : 0));
         }
 
         var hp = FitStats.Layers.Select(l => S(l.Hp)).ToArray();
@@ -177,10 +289,11 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         var resonance = Resonance();
         // Fit a separate online state before evaluating any cap-dependent tank dropout.
         var hardeners = engine.Modules.Where(m => modules.Any(a => a.Slot == m.Flag && a.Hardener)).ToArray();
+        var states = hardeners.Select(m => m.State).ToArray();
         foreach (var m in hardeners) m.State = ModuleState.Online;
         if (hardeners.Length > 0) engine.Wire();
         var passive = Resonance();
-        foreach (var m in hardeners) m.State = ModuleState.Active;
+        for (var i = 0; i < hardeners.Length; i++) hardeners[i].State = states[i];
         if (hardeners.Length > 0) engine.Wire();
 
         var speed = S(37);

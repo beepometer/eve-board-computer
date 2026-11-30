@@ -73,6 +73,9 @@ public sealed class AbyssTests
         Assert.Equal(new[] { 50, 70 }, AbyssWeather.Rolls(4));
         Assert.Equal(new[] { "destroyer" }, AbyssData.AllowedTraces(zip, 34317, 1305));
         Assert.Empty(AbyssData.AllowedTraces(zip, 29984, 963));
+        Assert.Empty(AbyssData.AllowedTraces(zip, 3756, sde.Types[3756].GroupId));
+        Assert.Equal(new[] { ("frigate", 3, 3, true), ("destroyer", 2, 2, true), ("cruiser", 1, 1, false) },
+            AbyssTrace.All.Select(t => (t.Name, t.Filaments, t.MaxShips, t.RequiresFleet)));
         Assert.Contains(AbyssRoomPack.Current.Pending, g => g.Tier == 2 && g.Family == "sansha" && g.Reason == "empty_family");
     }
 
@@ -211,6 +214,33 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
+    public async Task ConfessorKitesTesseraAndCarriesTacticalModeCooldownAcrossGates()
+    {
+        var (sde, dogma) = Data.Value;
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        var prepare = await analyzer.PrepareAsync(new(Confessor, "all5", TacticalMode: "defense"), requireLogin: false, default);
+        var context = await prepare(Confessor);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 50, sde, dogma, zip);
+        var fit = AbyssFit.Project(context, context.BuildChosen(context.Fit), context.Fit, weather, null);
+        Assert.Equal(new[] { "defense", "propulsion", "sharpshooter" }, fit.Modes.Keys.Order());
+        Assert.True(fit.Modes["propulsion"].PropSpeed > fit.PropSpeed);
+        Assert.Contains(fit.Ammo.Values.SelectMany(m => m), m => m.Charge == sde.TypeByName["Imperial Navy Multifrequency S"]);
+        Assert.NotEmpty(fit.Hot);
+        var source = AbyssRoomPack.Current.Rooms.First(r => r.Tier == 1 && r.Members.Length == 1 && r.Members[0].TypeId == 48263);
+        var encounter = new AbyssEncounter(source, source.Members.Select(m => (AbyssNpc.Read(m.TypeId, sde, dogma, weather), m)).ToArray());
+        var run = AbyssSimulation.Run(fit, [encounter, encounter, encounter], AbyssSimulation.Policies[0]);
+        Assert.Equal("cleared", run.Outcome);
+        Assert.All(run.Rooms, r => Assert.True(r.RangeLowM >= 5000));
+        var switches = run.Rooms.SelectMany(r => r.Modes).ToArray();
+        Assert.Contains(switches, m => m.Mode == "sharpshooter");
+        Assert.Contains(switches, m => m.Mode == "propulsion");
+        Assert.All(switches.Zip(switches.Skip(1)), x => Assert.True(x.Second.Seconds - x.First.Seconds >= 10));
+    }
+
+    [SdeFact]
     public void FilamentGridAndHigherTierExamplesResolveFromInstalledDogma()
     {
         var (sde, dogma) = Data.Value;
@@ -285,7 +315,7 @@ public sealed class AbyssTests
             [new([2, 0, 0, 0], 1, app)], [], []);
         var member = new AbyssMember(1, 1);
         var room = new AbyssEncounter(new("fixture", 2, "fixture", 1, [member]), [(npc, member)]);
-        var policy = new AbyssSimulation.Policy(1000, 1000, 0, 2, false);
+        var policy = new AbyssSimulation.Policy(1000, 1000, 0, 2, false, Maneuver: false);
         var result = AbyssSimulation.Run(ship, [room, room, room], policy);
         Assert.Equal("cleared", result.Outcome);
         Assert.Equal(3, result.Rooms.Count);
