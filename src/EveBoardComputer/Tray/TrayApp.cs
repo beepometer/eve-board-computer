@@ -214,6 +214,8 @@ public static class TrayApp
             Capture("route-confirm-low-sec");
             window.ShowRouteDemo("watching");
             Capture("route-watching");
+            window.ShowRouteDemo("watching", late: true);
+            Capture("route-feed-late");
             window.ShowRouteDemo("watching", setBy: "Codex");
             Capture("route-assistant");
             foreach (var state in new[] { "proposed", "armed", "paused" })

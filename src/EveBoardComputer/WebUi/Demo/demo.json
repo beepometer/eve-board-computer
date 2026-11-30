@@ -108,6 +108,40 @@
     }
   },
   "phone-states": {
+    "gate-late": {
+      "Cue": {
+        "Tone": "caution",
+        "Title": "Camp ahead",
+        "Place": "Kari · Sarum Prime gate",
+        "At": "@-90"
+      },
+      "Route": {
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 9,
+        "Gates": [{
+          "System": "Kari",
+          "State": "camp",
+          "Reports": [{
+            "System": "Kari",
+            "Gate": "Sarum Prime gate",
+            "Jumps": 1,
+            "Side": "arrival",
+            "Kind": "likely_camp",
+            "At": "@-90",
+            "Source": "zKill",
+            "Coverage": "Feed late",
+            "Evidence": "4 observed kills · same attackers"
+          }]
+        }, {
+          "System": "Kamela",
+          "State": "gap",
+          "Reports": []
+        }],
+        "Feed": { "State": "late", "From": "@-3000", "Through": "@-125" }
+      }
+    },
     "assistant-watch-armed": {
       "TripWatches": [{
         "MaxJumps": 2,

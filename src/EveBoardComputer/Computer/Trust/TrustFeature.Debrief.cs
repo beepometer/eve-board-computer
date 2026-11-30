@@ -122,7 +122,7 @@ public sealed partial class TrustFeature
     private void ObserveFightFeed(Track track, DateTime at)
     {
         var state = _killfeed.PhoneCoverage().State;
-        track.FeedGaps.Observe(at, state != "live");
+        track.FeedGaps.Observe(at, state is "gap" or "off" or "unavailable");
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now)

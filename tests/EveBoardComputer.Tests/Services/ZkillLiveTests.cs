@@ -188,4 +188,60 @@ public sealed class ZkillLiveTests
         Assert.Equal([101L, 102, 103], seen);
         Assert.Equal(["sequence", "sequence", "101", "101", "102", "103"], handler.Requests.Select(r => r.Path));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFeedPauseRetainsTheVerifiedWindowUntilTheSameSequenceIsRead(bool throttled)
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        var time = replay.Time;
+        var published = 100;
+        var pause = false;
+        var handler = new Handler(time, file =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            if (file == "sequence") return Json("""{"sequence":100}""");
+            if (pause)
+            {
+                if (throttled) return Throttle(new RetryConditionHeaderValue(TimeSpan.FromMinutes(1)));
+                throw new HttpRequestException("Network unavailable");
+            }
+            var sequence = int.Parse(file);
+            return sequence > published ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : Json(JsonSerializer.Serialize(new LiveKill
+                {
+                    KillmailId = sequence,
+                    Esi = new() { KillmailTime = Now, SolarSystemId = ReplayEngine.Tama }
+                }));
+        });
+        using var http = new HttpClient(handler);
+        var feature = new KillfeedFeature(new ZkillKillFeed(new ZkillClient(http, time)), replay.Get<SettingsStore>(),
+            replay.Get<AlertBus>(), replay.Pilot, NullLogger<KillfeedFeature>.Instance, time);
+        var seen = new List<long>();
+        feature.KillSeen += kill => seen.Add(kill.KillmailId);
+        Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
+        var before = feature.PhoneCoverage();
+        Assert.Equal("live", before.State);
+
+        pause = true;
+        time.Advance(TimeSpan.FromSeconds(6));
+        Assert.Equal(TimeSpan.FromMinutes(1), await feature.StepAsync(default));
+        Assert.Equal(before with { State = "late" }, feature.PhoneCoverage());
+        time.Advance(TimeSpan.FromMinutes(1));
+        pause = false;
+        published = 102;
+
+        Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
+        Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
+        Assert.Equal(before with { State = "late" }, feature.PhoneCoverage());
+        Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
+        Assert.Equal([101L, 102L], seen);
+        Assert.Equal(["sequence", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
+        Assert.Equal("live", feature.PhoneCoverage().State);
+        Assert.Equal(before.From, feature.PhoneCoverage().From);
+        Assert.True(feature.PhoneCoverage().Through > before.Through);
+    }
 }

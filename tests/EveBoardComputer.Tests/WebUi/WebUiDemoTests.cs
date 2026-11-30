@@ -30,7 +30,7 @@ public sealed class WebUiDemoTests
     {
         Assert.Equal(["web-docked", "web-flight", "web-assistant-watch-armed", "web-assistant-watch-match",
             "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
-            "web-gate-gap", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
+            "web-gate-gap", "web-gate-late", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
             "web-off-route", "web-offline", "web-pair"],
             WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);

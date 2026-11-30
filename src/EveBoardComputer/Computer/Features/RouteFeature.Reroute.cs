@@ -406,10 +406,10 @@ public sealed partial class RouteFeature
     }
 
     private bool HasCoverage(Signal signal, DateTime now)
-        => signal.Demo || _killfeed.Coverage is { } live
-            && live.From <= now.AddMinutes(-45) && live.Through >= now.AddSeconds(-45) && live.Through <= now
-            && signal.At >= live.From && signal.At <= live.Through
-            && signal.Observed >= signal.At && signal.Observed <= live.Through;
+        => signal.Demo || _killfeed.PhoneCoverage() is { State: "live", From: { } from, Through: { } through }
+            && from <= now.AddMinutes(-45) && through >= now.AddSeconds(-45) && through <= now
+            && signal.At >= from && signal.At <= through
+            && signal.Observed >= signal.At && signal.Observed <= through;
 
     private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
         List<Signal> signals, int crossing, long? lockedExit)

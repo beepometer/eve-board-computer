@@ -48,6 +48,7 @@ internal static class WebUiDemo
         new("web-camp", "camp"),
         new("web-gate-evidence", "gate-evidence"),
         new("web-gate-gap", "gate-gap"),
+        new("web-gate-late", "gate-late"),
         new("web-reroute", "reroute"),
         new("web-reroute-stopped", "reroute-stopped"),
         new("web-gate-after-reroute", "gate-after-reroute"),
@@ -115,11 +116,11 @@ internal static class WebUiDemo
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
-            if (scenario is "gate-evidence" or "gate-gap" or "reroute-stopped")
+            if (scenario is "gate-evidence" or "gate-gap" or "gate-late" or "reroute-stopped")
             {
                 var selector = scenario switch
                 {
-                    "gate-evidence" => ".gate:nth-child(1) summary",
+                    "gate-evidence" or "gate-late" => ".gate:nth-child(1) summary",
                     "gate-gap" => ".gate:nth-child(2) summary",
                     _ => ".stop"
                 };

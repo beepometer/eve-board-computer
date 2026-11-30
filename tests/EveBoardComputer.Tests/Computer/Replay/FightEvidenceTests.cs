@@ -182,7 +182,7 @@ public sealed class FightEvidenceTests
     }
 
     [Fact]
-    public async Task TurningOffTheKillfeedKeepsAnExistingGapOpen()
+    public async Task FightShowsAGapFromWhenTheFeedIsTurnedOff()
     {
         using var replay = Create(feed: true);
         await StartFight(replay, feed: true);
@@ -194,7 +194,7 @@ public sealed class FightEvidenceTests
         await At(replay, 66);
 
         var evidence = Assert.Single(replay.Trust.Debriefs.All()).Evidence!;
-        Assert.Equal(new(T0.AddSeconds(12), FightMarker.FeedGap, T0.AddSeconds(20)),
+        Assert.Equal(new(T0.AddSeconds(15), FightMarker.FeedGap, T0.AddSeconds(20)),
             Assert.Single(evidence.Markers, m => m.Kind == FightMarker.FeedGap));
     }
 
@@ -319,20 +319,18 @@ public sealed class FightEvidenceTests
     [Theory]
     [InlineData(false, PredictionOutcome.Wrong)]
     [InlineData(true, PredictionOutcome.Unresolved)]
-    public async Task SurvivalNeedsContinuousFeedCoverage(bool interrupted, string outcome)
+    public async Task SurvivalNeedsContinuousFeedCoverage(bool skip, string outcome)
     {
         using var replay = Create(esi: false, feed: true);
         await StartFight(replay, feed: true);
         await At(replay, 40, feed: true);
         await At(replay, 55, feed: true);
-        if (interrupted)
-        {
-            replay.Feed.BackingOff = true;
-            await At(replay, 60, feed: true);
-            Assert.Null(replay.Killfeed.Coverage);
-            replay.Feed.BackingOff = false;
-        }
-        for (var second = interrupted ? 120 : 90; second < 385; second += 30) await At(replay, second, feed: true);
+        if (skip) replay.Feed.Publish(new LiveKill { KillmailId = 1 });
+        else replay.Feed.BackingOff = true;
+        await At(replay, 60, feed: true);
+        Assert.Equal(skip ? "gap" : "late", replay.Killfeed.PhoneCoverage().State);
+        replay.Feed.BackingOff = false;
+        for (var second = 120; second < 385; second += 30) await At(replay, second, feed: true);
         await At(replay, 385, feed: true);
 
         Assert.Equal(0, replay.PilotKillmails.Calls);

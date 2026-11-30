@@ -315,6 +315,26 @@ public sealed class RerouteTests
     }
 
     [Fact]
+    public async Task AShortPauseBlocksReroutingUntilCaughtUpThenKeepsTheWarmWindow()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.Engine.Feed.BackingOff = true;
+        await test.Engine.Killfeed.StepAsync(default);
+        await test.Check();
+        Assert.Single(test.Writes());
+
+        test.Engine.Feed.BackingOff = false;
+        test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+        await test.Engine.Killfeed.StepAsync(default);
+        test.Accept(2);
+        await test.Check();
+        Assert.Equal([Station, Bypass, Station], test.Writes());
+    }
+
+    [Fact]
     public async Task APartialWriteRestoresThePreviousWaypoints()
     {
         using var test = new Flight();

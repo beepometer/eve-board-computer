@@ -249,6 +249,7 @@ internal sealed class ScriptedKillFeed : IKillFeed
     private readonly List<LiveKill> _kills = [];
 
     public bool BackingOff { get; set; }
+    public int ExpiredEntries { get; set; }
 
     public void Publish(LiveKill kill) { lock (_kills) _kills.Add(kill); }
 
@@ -263,7 +264,7 @@ internal sealed class ScriptedKillFeed : IKillFeed
         {
             if (BackingOff) throw new EveBoardComputer.Services.ZkillBusyException(429, TimeSpan.FromMinutes(1));
             var i = sequence - First - 1;
-            return Task.FromResult(i >= 0 && i < _kills.Count ? _kills[(int)i] : null);
+            return Task.FromResult(i >= ExpiredEntries && i < _kills.Count ? _kills[(int)i] : null);
         }
     }
 }
