@@ -117,15 +117,19 @@ Pending entries can include partially filled tables that also contribute to
 the known count. Runtime roster observations are counted separately.
 Unmodeled hazards and simulation limitations appear in coverage, even when
 there are no warnings. A newer SDE generation without a matching room pack
-still supplies fit stats and entry rules. Fits with active Assault Damage
-Controls receive passive-module stats and an explicit encounter-coverage gap.
+still supplies fit stats and entry rules. Fit stats show sustained tank with
+the Assault Damage Control burst inactive. In the encounter model each
+hardener has its own paid cycle, and Assault Damage Control uses its dogma
+duration and reactivation delay.
 
 The engine keeps a local ledger for the followed pilot. It uses confirmed
 entry, exit and transfer messages from the gamelog, plus the SDE-mapped
 in-pocket ESI position as a fallback for a late or missed entry. A filament
-label requires a matching activation message. A lower-class entry needs
-explicit solo evidence to count as a confirmed matching solo run. Each entry records its
-ESI fit when an authorized snapshot can be captured at entry. The matching
+label requires a matching activation message. Fleet activation and
+occupancy are separate. A one-seat cruiser trace establishes one entrant.
+Lower-class entries stay unknown without occupancy evidence. This also
+applies to old lower-class records labeled from activation wording. Each
+entry records its ESI fit when an authorized snapshot can be captured. The matching
 signature includes skills, implants, tactical mode, loaded ammunition, cargo
 and SDE build. A tactical destroyer needs observed mode to count as a
 comparable attempt.
@@ -228,3 +232,52 @@ band. Run `python3 tools/import-abyss-calibration.py
  tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json` to
 refresh the same cohort IDs from the current public pages. Pass
 `--snapshots` and `--captured` to regenerate from retained source responses.
+
+## Solo verdict release gate
+
+The held-out check requires at least 80% correct on verified clears and at
+least 80% correct on verified losses, separately for frigates, destroyers and
+cruisers. Each hull class needs at least five verified examples of each
+outcome, from distinct pilots per outcome. An abstention counts as incorrect
+for a verified case. Insufficient sample size blocks verdicts. The benchmark
+uses the same simulation model as the tool. A loss requires a modeled loss
+or timeout under the recorded encounter conditions. Disagreement among the
+applicable modeled scenarios counts as an abstention.
+
+Use attempts outside the earlier 19-cohort benchmark's pilots and fits.
+Score only attempts with verified actual solo occupancy, tier, weather,
+a starting fit and supplies, and enough ordered room evidence to reconstruct
+the relevant fight. A one-seat trace can establish occupancy. A lower-class
+filament activation or one upload cannot establish occupancy. A killmail
+gives fitted items at destruction and NPC damage contributors. Unverified
+weather, missing prior pockets, skills, implants or starting ammunition are
+evidence gaps. Source rows with those gaps count toward the audit, outside
+the score. Fresh-entry simulations and fixed-roster checks remain diagnostics.
+
+The [source audit](../tests/EveBoardComputer.Tests/Services/Fixtures/abyss-holdout-audit.json)
+covers 24–27 November 2026 EVE Ref archives of CCP ESI killmails sourced
+through zKillboard, six Abyss Tracker public run pages, and selected public
+Abyssal.Space run detail responses. The audit records source URLs and SHA-256
+hashes. It retains fitted item IDs and NPC damage contributors from selected
+killmails, normalized public fits, and the timing coverage of selected
+telemetry. It publishes no pilot names or raw telemetry. A listed tier
+candidate comes from the intersection of documented NPC appearances.
+Incomplete room tables mean even a single candidate needs corroboration.
+Filaments carried in the loss inventory are recorded separately.
+
+The loss archive supplies NPC participants and the items at destruction.
+It lacks earlier pockets, starting consumables and exact weather. The app's
+local killfeed added one frigate record with the same limitations. Abyss
+Tracker supplies outcomes and linked EFTs but lacks ordered rooms and
+in-space state. The sampled Abyssal.Space records supply room clocks and timed events.
+Some include a fitting hash alongside the hull, with no paired EFT and skill
+sheet. None of those sources established a replay with all required inputs.
+The T5 Dark Sacrilege published fit remains a diagnostic comparison against
+documented room sequences. The Firestorm Marshal and Kikimora rosters remain
+SDE checks. This evidence leaves the discrimination gate blocked.
+[EVE Ref killmail archive](https://docs.everef.net/datasets/killmails.html) · [Abyss Tracker API](https://api.eveworkbench.com/swagger/v1/swagger.json) · [Abyssal.Space](https://abyssal.space/)
+
+Rebuild the audit with `tools/audit-abyss-holdout.py`, the captured public
+responses, the pinned SDE and the original benchmark pages supplied through
+`--prior-pages`. Run `dotnet test --filter FullyQualifiedName~AbyssHoldoutTests --logger "console;verbosity=detailed"`
+to report the sample. Set `ABYSS_REQUIRE_HOLDOUT=1` to enforce the release gate.

@@ -8,7 +8,7 @@ internal sealed record AbyssModule(string Slot, double Cycle, double Cap, int Cl
     long? Charge = null, int? Loaded = null, int ChargesPerCycle = 1, double CrystalWear = 0, bool Crystal = false,
     AbyssWeapon? Weapon = null, int RepairLayer = -1, double Repair = 0, double LoadedRepair = 0,
     double Inject = 0, bool Prop = false, bool Hardener = false, bool ChargeReplacesCap = false, double HeatDamage = 0,
-    double ModuleHp = 40, double Web = 0, double WebRange = 0, double[]? AreaVolley = null, double AreaRange = 0);
+    double ModuleHp = 40, double Web = 0, double WebRange = 0, double[]? AreaVolley = null, double AreaRange = 0, double Reactivation = 0, bool Assault = false, double WebFalloff = 0);
 
 internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] PassiveResonance,
     double ShieldRecharge, double Cap, double CapRecharge, double NeutResonance, double WebResonance,
@@ -24,6 +24,22 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
     public IReadOnlyDictionary<string, AbyssModule> Hot { get; init; } = new Dictionary<string, AbyssModule>();
     public IReadOnlyDictionary<string, AbyssModule[]> Ammo { get; init; } = new Dictionary<string, AbyssModule[]>();
     public double? HotPropSpeed { get; init; }
+    public double DampResonance { get; init; } = 1;
+    public double DisruptionResonance { get; init; } = 1;
+    public double VelocityTime { get; init; } = 1;
+    public double PropVelocityTime { get; init; } = 1;
+    public int LockSlots { get; init; } = 1;
+    public string[] TankSlots { get; init; } = [];
+    public Func<int, double[][]>? TankResonance { get; init; }
+
+    internal double[][] Defenses(Func<string, bool> active)
+    {
+        if (TankSlots.Length == 0) return Resonance;
+        var mask = 0;
+        for (var i = 0; i < TankSlots.Length; i++)
+            if (active(TankSlots[i])) mask |= 1 << i;
+        return TankResonance!(mask);
+    }
 
     internal AbyssModule? Module(string slot) => Modules.FirstOrDefault(m => m.Slot == slot);
 
@@ -92,6 +108,34 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
                 Ammo = alternate.ToDictionary(a => a.Key, a => a.Value.ToArray())
             };
         }
+    }
+
+    private static Func<int, double[][]> ResistanceStates(FitEngine engine, AbyssWeather weather, AbyssFit fit)
+    {
+        var switches = fit.Modules.Where(m => m.Hardener).Select(m => engine.Modules.Single(e => e.Flag == m.Slot)).ToArray();
+        var states = switches.Select(m => m.State).ToArray();
+        var cache = new Dictionary<int, double[][]> { [0] = fit.PassiveResonance };
+        cache[(1 << switches.Length) - 1] = fit.Resonance;
+        return mask =>
+        {
+            lock (engine)
+            {
+                if (cache.TryGetValue(mask, out var known)) return known;
+                for (var i = 0; i < switches.Length; i++)
+                    switches[i].State = (mask & (1 << i)) != 0 ? states[i] : ModuleState.Online;
+                try
+                {
+                    engine.Wire();
+                    return cache[mask] = FitStats.Layers.Select(l =>
+                        l.Res.Select(a => weather.Apply(a, engine.Get(engine.Ship, a))).ToArray()).ToArray();
+                }
+                finally
+                {
+                    for (var i = 0; i < switches.Length; i++) switches[i].State = states[i];
+                    engine.Wire();
+                }
+            }
+        };
     }
 
     internal static AbyssModule Overloaded(AbyssModule selected, AbyssModule cold, AbyssModule hot)
@@ -223,8 +267,9 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             double repair = 0, loadedRepair = 0, inject = 0;
             int repairLayer = -1;
             bool prop = Has("moduleBonusAfterburner") || Has("moduleBonusMicrowarpdrive");
-            var hardener = Has("modifyActiveShieldResonancePostPercent") || Has("modifyActiveArmorResonancePostPercent") ||
-                Has("adaptiveArmorHardener");
+            var assault = Has("moduleBonusAssaultDamageControl");
+            var hardener = assault || Has("modifyActiveShieldResonancePostPercent") ||
+                Has("modifyActiveArmorResonancePostPercent") || Has("adaptiveArmorHardener");
             if (Has("adaptiveArmorHardener")) gaps.Add("reactive_adaptation");
             if (m.Charge is not null)
             {
@@ -281,7 +326,8 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
                 modules.Add(new(m.Flag, cycle, cap, clip, reload, chargeId,
                     p.LoadedQuantity is { } loaded ? (int)Math.Min(loaded, clip) : clip,
                     perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, Has("fueledShieldBoosting"), M(1211), M(9),
-                    web, web != 0 ? M(54) : 0, area, area is not null ? M(99) : 0));
+                    web, web != 0 ? M(54) : 0, area, area is not null ? M(99) : 0,
+                    Math.Max(0, M(669) / 1000), assault, web != 0 ? M(158) : 0));
         }
 
         var hp = FitStats.Layers.Select(l => S(l.Hp)).ToArray();
@@ -297,18 +343,32 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         if (hardeners.Length > 0) engine.Wire();
 
         var speed = S(37);
-        return new(hp, resonance, passive, G(ship, 479) / 1000, G(ship, 482), S(55) / 1000,
+        double ResonanceOrUnity(int attribute) => ship.Base.ContainsKey(attribute) || G(ship, attribute) > 0
+            ? G(ship, attribute) : 1;
+        var velocityTime = Math.Max(.25, stats.Navigation.AlignTimeSeconds / -Math.Log(.25));
+        var propVelocityTime = Math.Max(.25, (stats.Navigation.AlignWithPropSeconds ?? stats.Navigation.AlignTimeSeconds) / -Math.Log(.25));
+        var projection = new AbyssFit(hp, resonance, passive, G(ship, 479) / 1000, G(ship, 482), S(55) / 1000,
             G(ship, 2045), G(ship, 2115), speed, weather.Apply(37, stats.Navigation.Speed()),
             G(ship, 552), stats.Navigation.SignatureWithPropM ?? G(ship, 552),
             stats.Navigation.PropModule?.Contains("Microwarpdrive", StringComparison.OrdinalIgnoreCase) == true,
             G(ship, 76), S(564), [.. modules], cargo, [.. gaps.Order()])
         {
+            DampResonance = ResonanceOrUnity(2112), DisruptionResonance = ResonanceOrUnity(2113),
+            VelocityTime = velocityTime, PropVelocityTime = propVelocityTime,
+            LockSlots = Math.Clamp((int)G(ship, 192), 1, 8),
             DroneControl = G(engine.Character, 458),
             Drones = stats.Damage.DroneWeapons.Select(d => d with
             {
                 TravelSpeed = weather.Apply(37, d.TravelSpeed),
-                OrbitSpeed = weather.Apply(37, d.OrbitSpeed)
+                OrbitSpeed = weather.Apply(37, d.OrbitSpeed),
+                Application = d.Application with { OptimalM = d.Application.OptimalM * weather.TurretRange,
+                    FalloffM = d.Application.FalloffM * weather.TurretRange }
             }).ToArray()
+        };
+        return projection with
+        {
+            TankSlots = hardeners.Select(m => m.Flag).ToArray(),
+            TankResonance = hardeners.Length > 0 ? ResistanceStates(engine, weather, projection) : null
         };
     }
 

@@ -18,6 +18,53 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
     private sealed record Benchmark(Tolerance Tolerance, Cohort[] Cohorts);
 
     [SdeFact]
+    public async Task FirestormMarshalAndKikimoraDogmaDiagnosticsCompareTacticsAndRosterOrder()
+    {
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        var prepare = await analyzer.PrepareAsync(new(AbyssTests.Confessor, "all5"), requireLogin: false, default);
+        var context = await prepare(AbyssTests.Confessor);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        const long marshal = 56176;
+        for (var tier = 1; tier <= 2; tier++)
+        {
+            var weather = AbyssWeather.Resolve("firestorm", tier, 50, context.Sde, context.Dogma, zip);
+            var fit = AbyssFit.Project(context, context.BuildChosen(context.Fit), context.Fit, weather, null);
+            Assert.Equal(1.0 / 3, fit.Modes["sharpshooter"].DampResonance, 5);
+            Assert.Equal(1.0 / 3, fit.Modes["sharpshooter"].DisruptionResonance, 5);
+            Assert.True(fit.Modes["propulsion"].PropVelocityTime < fit.Modes["defense"].PropVelocityTime);
+            var source = tier == 1
+                ? Assert.Single(AbyssRoomPack.Current.Rooms, r => r.Tier == 1 && r.Members.Length == 1 && r.Members[0].TypeId == marshal)
+                : Assert.Single(AbyssRoomPack.Current.Rooms, r => r.Tier == 2 && r.Members.Any(m =>
+                    m.Count == 3 && context.Sde.Types.GetValueOrDefault(m.TypeId)?.Name == "Striking Kikimora"));
+            var room = new AbyssEncounter(source, source.Members.Select(member =>
+                (AbyssNpc.Read(member.TypeId, context.Sde, context.Dogma, weather), member.InWeather("firestorm"))).ToArray());
+            if (tier == 1)
+            {
+                var weapon = Assert.Single(room.Members[0].Npc.Weapons);
+                Assert.Equal(2565, weapon.Volley.Sum(), 4);
+                Assert.Equal(6, weapon.Cycle);
+            }
+            else
+            {
+                Assert.Equal(322, room.Paper.Sum(), 4);
+                Assert.Equal(25, room.Neut, 4);
+            }
+            var policy = AbyssSimulation.Policies[0];
+            var cold = AbyssSimulation.Run(fit, [room], policy);
+            var permuted = AbyssSimulation.Run(fit, [room with { Members = room.Members.Reverse().ToArray() }], policy);
+            Assert.Equal((cold.Outcome, cold.Elapsed), (permuted.Outcome, permuted.Elapsed));
+            Assert.Equal(cold.Rooms[0].DamageReceived, permuted.Rooms[0].DamageReceived, 8);
+            var burst = AbyssSimulation.Run(fit, [room], policy with { BurstHeat = true });
+            var fixedMode = AbyssSimulation.Run(fit.Modes["sharpshooter"], [room], policy);
+            Assert.Empty(fixedMode.Rooms[0].Modes);
+            output.WriteLine($"DIAGNOSTIC T{tier} {room.Room.Id} | cold {cold.Outcome} {cold.Elapsed}s"
+                + $" | burst {burst.Outcome} {burst.Elapsed}s | fixed sharpshooter {fixedMode.Outcome} {fixedMode.Elapsed}s");
+        }
+    }
+
+    [SdeFact]
     public async Task CompareModelWithPublicSoloRuns()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Services", "Fixtures", "abyss-calibration.json");

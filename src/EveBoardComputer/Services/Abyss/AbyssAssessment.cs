@@ -17,7 +17,9 @@ internal static class AbyssAssessment
         CancellationToken ct)
     {
         var scenarios = new List<AbyssScenario>();
-        foreach (var policy in AbyssSimulation.Policies)
+        var policies = AbyssSimulation.Policies.Append(AbyssSimulation.Policies[0] with { DamageFirst = true });
+        if (fit.Hot.Count > 0) policies = policies.Append(AbyssSimulation.Policies[0] with { BurstHeat = true });
+        foreach (var policy in policies)
         {
             foreach (var encounter in encounters)
                 scenarios.Add(Simulate(AbyssPlan.Fresh, policy, [encounter]));

@@ -75,16 +75,7 @@ public static class AbyssTools
         var pack = AbyssRoomPack.Current;
         var documented = pack.Rooms.Where(r => r.Tier == n).ToArray();
         var pending = pack.Pending.Where(r => r.Tier == n).ToArray();
-        var adc = engine.Modules.Where(m => m.State >= ModuleState.Active && engine.HasEffect(m, "moduleBonusAssaultDamageControl"))
-            .ToArray();
-        if (adc.Length > 0)
-        {
-            // Report the fitted module's passive state. Its temporary activation is outside the encounter model.
-            foreach (var module in adc) module.State = ModuleState.Online;
-            engine.Wire();
-        }
-        var scope = sde.Build != pack.SdeBuild ? "sde_generation" :
-            adc.Length > 0 ? "assault_damage_control_activation" : null;
+        var scope = sde.Build != pack.SdeBuild ? "sde_generation" : null;
         var observed = telemetry is not null && scope is null
             ? await telemetry.LookupAsync(n, w, size, sde, ct) : null;
         var extra = new List<AbyssRoom>();
@@ -118,11 +109,11 @@ public static class AbyssTools
 
         var gaps = new SortedSet<string>(StringComparer.Ordinal)
         {
-            "approximate_npc_aggro_and_movement", "ewar_cycles", "missile_intercept", "rack_heat", "volley_variance"
+            "approximate_npc_aggro_and_movement", "ewar_falloff_expectation", "missile_lead_approximation",
+            "npc_repair_capacitor", "rack_heat_and_paste", "volley_variance", "loot_time"
         };
         if (pack.HazardScope != "verified") gaps.Add("pylons_clouds_boundary");
         if (pack.SequenceScope != "verified") gaps.Add("room_sequence");
-        if (adc.Length > 0) gaps.Add("assault_damage_control_activation");
 
         var scenarios = new List<AbyssScenario>();
         var stats = new List<object>();
@@ -135,7 +126,6 @@ public static class AbyssTools
                 : AbyssFit.Read(engine, parsed, model, supplies);
             stats.Add(Stats(model, ship));
             gaps.UnionWith(ship.Gaps);
-            if (ship.Modules.Count(m => m.Hardener) > 1) gaps.Add("independent_hardener_dropout");
             if (scope is not null) continue;
 
             var npcs = new Dictionary<long, AbyssNpc>();
@@ -166,7 +156,7 @@ public static class AbyssTools
         var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
-            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll }), stress, model = "known_rooms_v1"
+            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll }), stress, model = "known_rooms_v2"
         })))[..24].ToLowerInvariant();
 
         return new
@@ -185,7 +175,7 @@ public static class AbyssTools
                 fresh_entry = "full_hp_and_cap",
                 mode_cooldown_s = context.Mode is null ? (double?)null : AbyssMovement.ModeCooldown,
                 spare_cargo = supplies is null ? "fit" : "fit_with_overrides", implants = engine.Implants.Count,
-                tank = adc.Length > 0 ? "assault_damage_control_passive" : "fitted_tank_modules_active"
+                tank = "sustained_modules_active_burst_inactive"
             },
             weather_fit = stats,
             coverage = new
@@ -202,6 +192,7 @@ public static class AbyssTools
             your_runs = new
             {
                 recorded = local.Runs, outcomes = local.Outcomes, matching_solo = local.Comparable,
+                occupancy_unknown = local.OccupancyUnknown,
                 reached_rooms = local.ReachedRooms, identified_rooms = local.IdentifiedRooms,
                 first_room_families = local.FirstRoomTypes
             },
@@ -224,13 +215,14 @@ public static class AbyssTools
     private static object Stats(AbyssWeather weather, AbyssFit ship)
     {
         var guns = ship.Modules.Select(m => m.Weapon).OfType<AbyssWeapon>().ToArray();
+        var protection = ship.Defenses(slot => ship.Module(slot)?.Assault != true);
         return new
         {
             roll_pct = weather.Roll,
             hp = Hitpoints(ship.Hp),
             resist_pct = new
             {
-                shield = Resist(ship.Resonance[0]), armor = Resist(ship.Resonance[1]), hull = Resist(ship.Resonance[2])
+                shield = Resist(protection[0]), armor = Resist(protection[1]), hull = Resist(protection[2])
             },
             cap_gj = R(ship.Cap), peak_cap_recharge_gj_s = ship.CapRecharge > 0 ? R(2.5 * ship.Cap / ship.CapRecharge) : 0,
             speed_m_s = R(ship.Speed), prop_speed_m_s = R(ship.PropSpeed), signature_m = R(ship.Signature),
@@ -248,12 +240,15 @@ public static class AbyssTools
         var r = warning.Room;
         var e = r.Encounter;
         var room = e.Room;
+        var combatSeconds = Math.Max(.5, r.Combat ?? r.Elapsed);
         return new
         {
             room_id = room.Id, room = room.Label ?? room.Id, room.Family,
             failure = r.Outcome == "timeout" ? "timer_exceeded" : r.Outcome,
             pocket = warning.Pocket, pocket_elapsed_s = r.Elapsed, run_elapsed_s = scenario.Run.Elapsed,
             roll_pct = scenario.Roll, adverse = scenario.Policy.Adverse, entry_km = R(scenario.Policy.EntryM / 1000),
+            heat = scenario.Policy.BurstHeat ? "bounded_burst" : "cold",
+            targeting = scenario.Policy.DamageFirst ? "damage_first" : "ewar_priority",
             failed_cases = warning.FailedCases, tested_cases = warning.TestedCases,
             stress = scenario.Plan switch { AbyssPlan.Repeat => "repeat", AbyssPlan.Mixed => "mixed", _ => null },
             sequence = scenario.Plan == AbyssPlan.Fresh ? null : scenario.Sequence.Select(p => p.Room.Id),
@@ -276,7 +271,9 @@ public static class AbyssTools
                 damage_received_hp = Hitpoints(r.DamageByLayer),
                 damage_by_npc = r.DamageByNpc.Select(p => new { type_id = p.Key, hp = R(p.Value) }),
                 largest_modeled_hit_hp = R(r.LargestHit), repair_delivered_hp = R(r.DeliveredRepair),
-                targets_clear_s = r.Combat, gate_reached_s = r.GateReached,
+                targets_clear_s = r.Combat, gate_reached_s = r.GateReached, gate_activation_s = r.GateActivated,
+                combat_incoming_hp_s = R(r.CombatDamage / combatSeconds), combat_repair_hp_s = R(r.CombatRepair / combatSeconds),
+                abandoned_drones = r.AbandonedDrones > 0 ? r.AbandonedDrones : (int?)null,
                 tank_repair_hp_s = R(r.RepUncapped),
                 kills = r.Kills.Count, last_kill_intervals = r.Kills.Count == 0 ? null : r.Kills.TakeLast(3).Select(k => new
                     { type_id = k.TypeId, since_entry_or_previous_kill_s = k.Seconds }),
@@ -285,7 +282,9 @@ public static class AbyssTools
                     range_km = r.LastRangeM is { } range ? R(range / 1000) : (double?)null },
                 mode_switches = r.Modes.Count,
                 last_mode_changes = r.Modes.Count == 0 ? null : r.Modes.TakeLast(3).Select(m => new { m.Mode, at_run_s = m.Seconds }),
-                overheated_cycles = r.HeatedCycles, ammo_used = r.AmmoSpent,
+                overheated_cycles = r.HeatedCycles,
+                assault_activations_at_run_s = r.AssaultActivations.Count == 0 ? null : r.AssaultActivations,
+                ammo_used = r.AmmoSpent,
                 threats = r.Threats
             }
         };

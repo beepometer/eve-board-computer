@@ -46,7 +46,7 @@ public sealed class AbyssEvidenceTests : IDisposable
         history.RememberFollowed(Pilot);
         var time = history.Observe(Pilot, "a", [
             Log(0, "Switched to Defense Mode"),
-            Log(1, "You activated an Agitated Firestorm Filament for solo entry"),
+            Log(1, "You activated an Agitated Firestorm Filament for fleet entry"),
             Log(2, "Jumping from Normal to AD001"),
             Log(3, "20 from Ephialtes Lancer - Hits", "combat"),
             Log(3, "20 from Ephialtes Lancer - Hits", "combat"),
@@ -66,7 +66,9 @@ public sealed class AbyssEvidenceTests : IDisposable
         var run = Assert.Single(history.Runs(Pilot));
         Assert.Equal("completed", run.Outcome);
         Assert.Equal((2, "firestorm"), (run.Tier, run.Weather));
-        Assert.True(run.Solo);
+        Assert.True(run.FleetActivation);
+        Assert.Null(run.Entrants);
+        Assert.Null(run.Solo);
         Assert.Equal(3, run.Rooms.Count);
         Assert.Equal(1, run.Rooms[0].MinimumCounts["Ephialtes Lancer"]);
         Assert.Equal(40, run.Rooms[0].DamageTaken);
@@ -77,7 +79,8 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Empty(history.Runs(Other));
 
         var local = AbyssHistory.Summarize([run], 2, "firestorm", Loadout, AbyssData.Family);
-        Assert.Equal(1, local.Comparable);
+        Assert.Equal(0, local.Comparable);
+        Assert.Equal(1, local.OccupancyUnknown);
         Assert.Equal(1, local.Outcomes["completed"]);
         Assert.Equal(1, local.FirstRoomTypes["sleepers"]);
         Assert.Equal(0, AbyssHistory.Summarize([run], 2, "firestorm", Loadout with { Key = "changed" },
@@ -121,10 +124,12 @@ public sealed class AbyssEvidenceTests : IDisposable
     {
         var run = new AbyssLogRun(Start, 2, "firestorm", Abyss, true, true, "defense", "unfinished",
             Start.AddSeconds(20), null, [], Loadout);
-        var summary = AbyssHistory.Summarize([run, run with { Solo = null, Outcome = "completed" },
-            run with { Mode = null, Outcome = "lost" }], 2, "firestorm", Loadout, AbyssData.Family);
+        var summary = AbyssHistory.Summarize([run with { Entrants = 1, FleetActivation = true },
+            run with { Solo = false, Outcome = "completed" }, run with { Entrants = 2, Mode = null, Outcome = "lost" }],
+            2, "firestorm", Loadout, AbyssData.Family);
         Assert.Equal(3, summary.Runs);
         Assert.Equal(1, summary.Comparable);
+        Assert.Equal(1, summary.OccupancyUnknown);
         Assert.Equal(1, summary.Outcomes["unfinished"]);
         Assert.Equal(1, summary.Outcomes["completed"]);
         Assert.Equal(1, summary.Outcomes["lost"]);

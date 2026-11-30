@@ -16,7 +16,7 @@ internal static class AbyssMovement
         if (leaving) return heading * (float)speed;
         var radial = (float)Math.Clamp((offset.Length() - desired) / Math.Max(2000, desired * .24), -1, 1);
         if (evade && radial > 0) radial *= .82f;
-        return (heading * radial + Tangent(heading) * ((evade ? .92f : .35f) * MathF.Sqrt(1 - radial * radial))) * (float)speed;
+        return (heading * radial + Tangent(heading) * ((evade ? .98f : .72f) * MathF.Sqrt(1 - radial * radial))) * (float)speed;
     }
 
     internal static Vector2 Npc(Vector2 offset, AbyssNpc npc, int direction)
@@ -24,10 +24,16 @@ internal static class AbyssMovement
         var heading = Direction(offset);
         var orbit = Math.Max(500, npc.Orbit);
         var distance = offset.Length();
-        if (distance > orbit * 1.12) return heading * (float)Math.Max(npc.Chase, npc.Cruise);
-        var correction = (float)Math.Clamp((distance - orbit) / Math.Max(500, orbit * .25), -1, 1);
-        return (heading * correction + Tangent(heading) * (direction * (1 - Math.Abs(correction)))) * (float)npc.Cruise;
+        var width = Math.Max(500, orbit * .25);
+        var correction = (float)Math.Clamp((distance - orbit) / width, -1, 1);
+        var chase = Math.Max(npc.Chase, npc.Cruise);
+        var speed = npc.Cruise + Math.Max(0, correction) * (chase - npc.Cruise);
+        return heading * (correction * (float)speed) +
+            Tangent(heading) * (direction * MathF.Sqrt(1 - correction * correction) * (float)npc.Cruise);
     }
+
+    internal static Vector2 Accelerate(Vector2 velocity, Vector2 desired, double seconds, double timeConstant) =>
+        Vector2.Lerp(velocity, desired, (float)(1 - Math.Exp(-seconds / Math.Max(.25, timeConstant))));
 
     internal static double Angular(Vector2 offset, Vector2 relativeVelocity) =>
         Math.Abs(offset.X * relativeVelocity.Y - offset.Y * relativeVelocity.X) / Math.Max(250_000, offset.LengthSquared());

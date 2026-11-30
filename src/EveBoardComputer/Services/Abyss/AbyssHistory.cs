@@ -37,11 +37,12 @@ internal sealed record AbyssLoadout(string Key, long Hull, int Build, string Tra
 }
 
 internal sealed record AbyssLogRun(DateTime Start, int? Tier, string? Weather, long? SystemId, bool EntryMarked, bool? Solo,
-    string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null);
+    string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null,
+    bool? FleetActivation = null, int? Entrants = null);
 
 internal sealed record AbyssLoss(long KillId, DateTime At, long Hull, string Trace, long[] Npcs, string Source);
 internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictionary<string, int> Outcomes,
-    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes);
+    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes, int OccupancyUnknown);
 
 /// <summary>Local-only evidence shared by the engine writer and the read-only MCP process.</summary>
 public sealed partial class AbyssHistory(ComputerOptions options)
@@ -51,7 +52,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
     private readonly Dictionary<long, string> _lastFile = [];
     private readonly Dictionary<long, long> _lastSystem = [];
     private static readonly ConditionalWeakTable<SdeLite, HashSet<string>> NpcNames = new();
-    private readonly Dictionary<long, (DateTime At, int Tier, string Weather, bool? Solo)> _filaments = [];
+    private readonly Dictionary<long, (DateTime At, int Tier, string Weather, bool? Fleet)> _filaments = [];
     private readonly Dictionary<long, string> _modes = [];
     private List<AbyssLoss>? _losses;
     private long? _followed;
@@ -134,9 +135,9 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     var tier = AbyssData.TierNumber(filament.Groups[1].Value);
                     if (tier.HasValue)
                     {
-                        bool? solo = text.Contains("fleet", StringComparison.OrdinalIgnoreCase) ? false
-                            : text.Contains("solo", StringComparison.OrdinalIgnoreCase) ? true : null;
-                        _filaments[pilot] = (line.Time, tier.Value, filament.Groups[2].Value.ToLowerInvariant(), solo);
+                        bool? fleet = text.Contains("fleet", StringComparison.OrdinalIgnoreCase) ? true
+                            : text.Contains("solo", StringComparison.OrdinalIgnoreCase) ? false : null;
+                        _filaments[pilot] = (line.Time, tier.Value, filament.Groups[2].Value.ToLowerInvariant(), fleet);
                     }
                 }
                 if (line.Category != "combat" && TacticalMode().Match(text) is { Success: true } tactical)
@@ -224,8 +225,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                 var label = hasLabel ? _filaments[pilot] : default;
                 _filaments.Remove(pilot);
                 run = new(at, hasLabel ? label.Tier : null, hasLabel ? label.Weather : null, location, marked,
-                    hasLabel ? label.Solo : null, _modes.GetValueOrDefault(pilot), "unfinished", at, null,
-                    [new(marked ? 1 : 0, at, null, [])]);
+                    null, _modes.GetValueOrDefault(pilot), "unfinished", at, null,
+                    [new(marked ? 1 : 0, at, null, [])], FleetActivation: hasLabel ? label.Fleet : null);
                 opened = at;
                 changed = true;
             }
@@ -257,7 +258,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             var rows = RunsForWrite(pilot);
             var i = rows.FindLastIndex(r => r.Start == start);
             if (i < 0 || rows[i].End is not null) return;
-            rows[i] = rows[i] with { Fit = fit, Solo = fit.Trace == "cruiser" ? true : rows[i].Solo };
+            rows[i] = rows[i] with { Fit = fit, Solo = fit.Trace == "cruiser" ? true : null,
+                Entrants = fit.Trace == "cruiser" ? 1 : rows[i].Entrants };
             Save(RunPath(pilot), rows);
         }
     }
@@ -336,13 +338,15 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         AbyssLoadout fit, Func<string, string?> family)
     {
         var cell = runs.Where(r => r.Tier == tier && r.Weather == weather).ToArray();
-        var comparable = cell.Where(r => r.EntryMarked && r.Solo == true && r.Fit?.Key == fit.Key &&
+        // Old Solo flags on multi-seat traces were inferred from activation wording.
+        static int? Occupancy(AbyssLogRun run) => run.Entrants ?? (run.Fit?.Trace == "cruiser" ? 1 : null);
+        var comparable = cell.Where(r => r.EntryMarked && Occupancy(r) == 1 && r.Fit?.Key == fit.Key &&
             (fit.Mode is null || r.Mode == fit.Mode)).ToArray();
         var outcomes = cell.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
         var rooms = cell.SelectMany(r => r.Rooms).Where(r => r.Index > 0).ToArray();
         var first = rooms.Where(r => r.Index == 1).Select(RoomType).OfType<string>()
             .GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count());
-        return new(cell.Length, comparable.Length, outcomes, rooms.Count(r => RoomType(r) is not null), rooms.Length, first);
+        return new(cell.Length, comparable.Length, outcomes, rooms.Count(r => RoomType(r) is not null), rooms.Length, first, cell.Count(r => Occupancy(r) is null));
 
         string? RoomType(AbyssLogRoom room)
         {

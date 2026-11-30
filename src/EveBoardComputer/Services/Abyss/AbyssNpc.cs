@@ -12,7 +12,7 @@ internal sealed record AbyssEffect(string Kind, double Amount, double Range, dou
 
 internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Resonance, double Recharge,
     double Signature, double Chase, double Cruise, double Orbit, double LockRange, double Scan,
-    AbyssWeapon[] Weapons, AbyssEffect[] Effects, string[] Gaps)
+    AbyssWeapon[] Weapons, AbyssEffect[] Effects, string[] Gaps, double VelocityTime = 1)
 {
     private static readonly int[] DamageAttrs = [114, 118, 117, 116];
 
@@ -54,12 +54,12 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
 
                     break;
                 case "npcBehaviorEnergyNeutralizer": Add("neut", 97, 2520, 2521, 2519); break;
-                case "npcBehaviorWebifier": Add("web", 20, 2500, 2501); break;
-                case "behaviorWarpScramble": Add("scram", 2509, 2507); break;
-                case "npcBehaviorTrackingDisruptor": Add("tracking_disrupt", 351, 2516, 2517, secondary: 349, tertiary: 767); break;
-                case "npcBehaviorGuidanceDisruptor": Add("guidance_disrupt", 547, 2512, 2513, secondary: 847, tertiary: 848); break;
-                case "behaviorSensorDampener": Add("damp", 309, 2528, 2529, secondary: 566); break;
-                case "behaviorTargetPainter": Add("paint", 554, 2524, 2525); break;
+                case "npcBehaviorWebifier": Add("web", 20, 2500, 2501, 2499); break;
+                case "behaviorWarpScramble": Add("scram", 2509, 2507, cycle: 2506); break;
+                case "npcBehaviorTrackingDisruptor": Add("tracking_disrupt", 351, 2516, 2517, 2515, secondary: 349, tertiary: 767); break;
+                case "npcBehaviorGuidanceDisruptor": Add("guidance_disrupt", 547, 2512, 2513, 2511, secondary: 847, tertiary: 848); break;
+                case "behaviorSensorDampener": Add("damp", 309, 2528, 2529, 2527, secondary: 566); break;
+                case "behaviorTargetPainter": Add("paint", 554, 2524, 2525, 2523); break;
                 case "npcBehaviorArmorRepairer": Add("armor_rep", 2635, cycle: 2633); break;
                 case "npcBehaviorShieldBooster": Add("shield_rep", 2723, cycle: 2725); break;
                 case "npcBehaviorRemoteArmorRepairer": Add("remote_armor", 84, 2492, 2493, 2491); break;
@@ -71,10 +71,15 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
             gaps.Add("summon_timing");
         var hp = FitStats.Layers.Select(l => W(l.Hp)).ToArray();
         if (hp.Sum() <= 0 || A(552) <= 0) gaps.Add("npc_defense_dogma");
+        var orbitLimit = A(2786, A(665, A(54)));
+        // Dogma supplies an orbit ceiling. Use the turret envelope to choose a working radius.
+        var attackRange = A(54);
+        var orbit = Math.Min(orbitLimit, attackRange > 0 ? attackRange : orbitLimit * .8);
+        var motionTime = A(4) * A(70) / 1_000_000;
         return new(id, sde.TypeName(id), hp, FitStats.Layers.Select(l =>
                 l.Res.Select(r => weather.Apply(r, A(r, 1))).ToArray()).ToArray(), A(479) / 1000,
-            A(552), W(37), A(508, A(37)), A(2786, A(665, A(54))),
-            A(76), W(564), [.. weapons], [.. effects], [.. gaps]);
+            A(552), W(37), A(508, A(37)), orbit,
+            A(76), W(564), [.. weapons], [.. effects], [.. gaps], motionTime > 0 ? motionTime : 1);
 
         void AddWeapon(AbyssWeapon weapon)
         {
