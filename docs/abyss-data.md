@@ -125,14 +125,23 @@ duration and reactivation delay.
 The engine keeps a local ledger for the followed pilot. It uses confirmed
 entry, exit and transfer messages from the gamelog, plus the SDE-mapped
 in-pocket ESI position as a fallback for a late or missed entry. A filament
-label requires a matching activation message. Fleet activation and
+label can come from a matching activation message or an unambiguous cargo delta
+on a ship loss. Fleet activation and
 occupancy are separate. A one-seat cruiser trace establishes one entrant.
 Lower-class entries stay unknown without occupancy evidence. This also
 applies to old lower-class records labeled from activation wording. Each
-entry records its ESI fit when an authorized snapshot can be captured. The matching
-signature includes skills, implants, tactical mode, loaded ammunition, cargo
-and SDE build. A tactical destroyer needs observed mode to count as a
-comparable attempt.
+entry records its ESI asset snapshot when authorized. Loaded charge rows are
+matched to each module by slot, with cargo kept separate. A comparable attempt
+requires a complete, timestamped ship and asset snapshot newer than the entry
+marker. Older snapshots can supply inventory context. The matching signature
+includes skills, implants, tactical mode, loaded ammunition, cargo and SDE build.
+A tactical destroyer also needs observed mode.
+
+The undock warning uses the same slot and cargo read. It requires coherent
+ESI pages and a ship and asset generation newer than the logged undock, which
+bounds the preceding station refit. Missing or stale generation timestamps
+leave the warning silent. Optional scripts are kept in the fit. An unscripted
+module can still operate. [CCP ESI caching guidance](https://developers.eveonline.com/docs/services/esi/best-practices/)
 
 Repeated combat lines establish at least one NPC with that name. Damage
 and timing are recorded for each marked room. Optional HP anchors supply
@@ -150,6 +159,26 @@ with Abyss NPC attackers. The cache stores the victim hull, attacker type IDs
 and date. Pods and out-of-pocket losses are excluded. NPC participation
 indicates lethal evidence for a hull class. The killmail remains an incomplete
 view of the room, and provides neither a tier nor a weather by itself.
+
+### Local Devoted Knight observation
+
+A T1 Firestorm destroyer log in AD025 on 2026-11-30 records at least one
+Devoted Knight from 22:32:49 through 22:35:38 UTC. Incoming damage was 7,665,
+with 39.2 DPS before the first capacitor warning and 63.5 DPS from that
+warning through the final hit. The largest hit was 827 at 22:34:59 UTC
+(Wrecks). SDE type 56148 has a 312 EM and 208 thermal base volley every 3.5 s,
+a 160 GJ neutralizer every 10 s at 10 km with 3 km falloff, and a 50% web.
+
+Killmail 140272151 records two Navy Cap Booster 200 charges in the Small
+Capacitor Booster II slot and none in cargo. The entry asset capture omitted
+that loaded stack. The killmail establishes the load at loss. The initial
+charge count, injector use and observed tactical mode remain unknown.
+
+The read-only T1 Firestorm model with those two charges loaded and no spares
+still fails all eight fresh-entry cases against the Knight. In the earliest
+ship loss, the model uses both charges, first misses a repair due to
+capacitor at 67 s and loses the ship at 103 s. Those are modeled times. The logged
+capacitor warning came 126 s after first contact.
 
 ### Abyssal.Space and QSNA
 

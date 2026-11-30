@@ -69,6 +69,32 @@
       "wikitext_sha256": "ebb93cb8393d29331cf3e5f8656db00342bd99a2fe0bc2a76f7a3ea001561947"
     }
   ],
+  "local_observations": [
+    {
+      "id": "t1-sansha-devoted-knight-local",
+      "tier": 1,
+      "family": "sansha",
+      "table": -1,
+      "label": "Devoted Knight",
+      "members": [{ "type_id": 56148, "count": 1 }],
+      "observation_source": "Local observation · combat log",
+      "observed_at": "2026-11-30T22:32:49Z",
+      "observed_weather": "firestorm",
+      "observed_trace": "destroyer",
+      "local_evidence": {
+        "damage_taken": 7665,
+        "damage_dealt": 5041,
+        "combat_seconds": 169,
+        "largest_hit": 827,
+        "largest_hit_quality": "Wrecks",
+        "largest_hit_at": "22:34:59Z",
+        "incoming_dps_before_cap_warning": 39.2,
+        "incoming_dps_from_cap_warning": 63.5,
+        "incoming_hit_quality": { "Glances Off": 3, "Grazes": 14, "Hits": 8, "Penetrates": 4, "Smashes": 2, "Wrecks": 1 },
+        "loadout_evidence": "CCP killmail 140272151 shows two Navy Cap Booster 200 charges in MedSlot1 and none in cargo at loss. Entry quantity and injector activations are unknown."
+      }
+    }
+  ],
   "starting_hp_sources": [
     {
       "id": "drifter_cruiser",

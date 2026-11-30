@@ -41,8 +41,9 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
         }
         else if (loss is { RecordedAt: null })
             timeline = [new(loss.At, "Ship destroyed")];
-        var evidence = fight?.Evidence ?? loss?.Evidence;
-        if (loss is not null && evidence is not null) evidence = evidence.Through(loss.At, FightMarker.Loss);
+        var evidence = loss?.Evidence ?? fight?.Evidence;
+        if (loss is not null && evidence is not null && !evidence.Markers.Any(m => m.Kind == FightMarker.Loss))
+            evidence = evidence.Through(loss.At, FightMarker.Loss);
         if (evidence is not null)
             timeline.AddRange(evidence.Markers.Where(m => m.Until is not null)
                 .Select(m => new AutopsyEvent(m.At, m.Until is { } until && EveTime.Clock(until) != EveTime.Clock(m.At)
@@ -51,7 +52,7 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
             fight?.Ship ?? loss?.Ship, fight?.System ?? loss?.System, fight?.Start ?? loss?.RecordedAt,
             loss?.At ?? fight!.LeftAt ?? fight.End, loss is not null || fight?.Lost == true ? "Ship lost" : fight!.Ending,
             loss?.Id ?? fight?.AutopsyId, loss?.Attackers, evidence?.DamageIn, evidence?.DamageOut,
-            timeline.Where(e => loss is null || e.At <= loss.At).OrderBy(e => e.At).TakeLast(30).ToList(),
+            timeline.Where(e => loss is null || e.At <= (evidence?.End ?? loss.At)).OrderBy(e => e.At).TakeLast(30).ToList(),
             evidence?.HasLogGap == true ? null : loss is null ? fight?.Estimate : loss.Estimate ?? (fight?.Estimate is { } e && e.At <= loss.At ? e : null),
             evidence?.HasLogGap == true ? null : loss?.Counterfactual, loss is null ? fight?.Change.FirstOrDefault() : null)
         {

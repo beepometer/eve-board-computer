@@ -1,3 +1,6 @@
+using EveBoardComputer.Logs;
+using Microsoft.Extensions.Logging;
+
 namespace EveBoardComputer.Computer;
 
 /// <summary>Loss autopsy: when the pilot's ship dies (killfeed or ESI killmails), the timeline and a counterfactual.</summary>
@@ -12,10 +15,12 @@ public sealed partial class TrustFeature
     {
         if (e is not Evidence.Kill { PilotVictim: true, Pod: false } loss) return;
         var id = loss.KillmailId.ToString();
-        if (Autopsies.Find(id) is not null) return;
+        var prior = Autopsies.Find(id);
+        if (prior is not null && (prior.Evidence is not null || loss.AbyssNpcs is not { Count: > 0 })) return;
 
         var track = TrackFor(loss);
-        var debrief = Debriefs.All().LastOrDefault(d => d.Encounter is { } encounter
+        var recorded = Debriefs.All();
+        var debrief = recorded.LastOrDefault(d => d.Encounter is { } encounter
             && (loss.Encounter is { } matched ? matched == encounter : encounter.Contains(loss, d.End, d.LeftAt)));
         var encounterId = track?.Encounter ?? loss.Encounter ?? debrief?.Encounter;
         var alerts = _bus.Recent(AlertJournal.Keep, loss.Time - AutopsyBuilder.Lookback - TimeSpan.FromSeconds(10))
@@ -24,8 +29,32 @@ public sealed partial class TrustFeature
         var fix = _pilot.FixFor(loss.CharacterId);
         var system = fix.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
         var evidence = LossEvidence(loss.Time, track, debrief, encounterId);
+        var recovered = loss.AbyssNpcs is { Count: > 0 } ? RecoverAbyssFight(loss) : null;
+        if (recovered is not null && (evidence is null || evidence.HasLogGap || evidence.Start > recovered.Evidence.Start ||
+            evidence.End < recovered.Evidence.Damage.LastOrDefault()?.At))
+        {
+            evidence = recovered.Evidence;
+            encounterId = new(loss.CharacterId, loss.SystemId, evidence.Start);
+            if (debrief is null)
+            {
+                // The stale location can leave a truncated debrief with the same first combat line.
+                var previous = recorded.Where(d => d.Encounter?.CharacterId == loss.CharacterId && d.Start == evidence.Start
+                    && d.LeftAt is null && d.AutopsyId is null).Take(2).ToArray();
+                if (previous.Length == 1)
+                    debrief = previous[0] with
+                    {
+                        Encounter = encounterId, End = evidence.End, Ship = loss.VictimShip, System = system,
+                        DamageIn = evidence.DamageIn, DamageOut = evidence.DamageOut,
+                        Timeline = recovered.Timeline.ToList(), Evidence = evidence,
+                        Estimate = null, Calls = [], Change = [], LowestPct = null, ClosestCall = null, ClosestAt = null
+                    };
+            }
+        }
+        else recovered = null;
+
         var analysis = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system,
-            track is null || evidence?.HasLogGap == true ? [] : track.Samples, alerts, debrief?.Id);
+            track is null || evidence?.HasLogGap == true || recovered is not null ? [] : track.Samples, alerts, debrief?.Id,
+            evidence?.Start, recovered?.Timeline);
         var autopsy = analysis with
         {
             Pilot = track?.Who?.Name ?? debrief?.Pilot ?? (fix.Who?.CharacterId == loss.CharacterId ? fix.Who?.Name : null),
@@ -39,7 +68,7 @@ public sealed partial class TrustFeature
         if (debrief is not null) Debriefs.Put(debrief with { Lost = true, AutopsyId = id });
 
         var age = Now - loss.Time;
-        if (loss.CharacterId != fix.Who?.CharacterId
+        if (prior is not null || loss.CharacterId != fix.Who?.CharacterId
             || age < TimeSpan.Zero || age > PredictionRules.LossGrace + TimeSpan.FromMinutes(2))
             return;
         _bus.Raise(1, "debrief", $"{autopsy.Ship ?? "Ship"} lost{(system is null ? "" : $" in {system}")}.",
@@ -48,6 +77,25 @@ public sealed partial class TrustFeature
             {
                 killmail_id = loss.KillmailId, debrief = debrief?.Id, fight_recorded = evidence is not null
             }, loss.CharacterId));
+    }
+
+    private AbyssLossRecording? RecoverAbyssFight(Evidence.Kill loss)
+    {
+        if (_logs is null || loss.CharacterId is not { } pilot) return null;
+        try
+        {
+            return _logs.ListFiles([LogKind.Game], 100)
+                .Where(file => file.CharacterId == pilot && file.SessionStarted <= loss.Time &&
+                    file.LastWriteUtc >= loss.Time - AbyssLossRecording.ClockTolerance)
+                .Select(file => AbyssLossRecording.Replay(loss,
+                    _logs.ReadEntries(_logs.Resolve(LogKind.Game, file.File), LogKind.Game), file.Listener))
+                .OfType<AbyssLossRecording>().MaxBy(recording => recording.Evidence.Damage.LastOrDefault()?.At);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _logger.LogDebug(ex, "Abyss loss recording unavailable");
+            return null;
+        }
     }
 
     private FightEvidence? LossEvidence(DateTime at, Track? track, Debrief? debrief, FightEncounter? encounter)
@@ -71,6 +119,7 @@ public sealed partial class TrustFeature
             ?? losses.LastOrDefault(a => a.Encounter is null && a.DebriefId is null
                 && encounter.Contains(a.PilotId, a.SystemId, a.At, d.End, d.LeftAt));
         if (loss is null) return d;
+        if (loss.DebriefId is { } linked && linked != d.Id) return d;
         Autopsies.Put(loss with { DebriefId = d.Id, Encounter = encounter });
         return d with { Lost = true, AutopsyId = loss.Id };
     }

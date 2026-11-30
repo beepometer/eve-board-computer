@@ -47,12 +47,10 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         AbyssWeather weather, IReadOnlyDictionary<long, int>? supplies)
     {
         var cargo = CargoFor(parsed, supplies);
-        var initial = chosen.Modules.Where(m => m.State >= ModuleState.Active && m.Charge is null &&
-            (chosen.HasEffect(m, "turretFitted") || chosen.HasEffect(m, "launcherFitted") || chosen.HasEffect(m, "powerBooster") ||
-                chosen.HasEffect(m, "fueledArmorRepair") || chosen.HasEffect(m, "fueledShieldBoosting")))
+        var initial = chosen.Modules.Where(m => m.State >= ModuleState.Active && m.Charge is null && FitCharges.UsesCharges(chosen, m))
             .Select(m => (m.Flag, Charge: cargo.Keys.Where(id => cargo[id] > 0 && prepared.Sde.Types.GetValueOrDefault(id) is { } t &&
                     prepared.Sde.Groups.GetValueOrDefault(t.GroupId)?.CategoryId == 8)
-                .Select(id => chosen.Make(id, ItemKind.Charge)).FirstOrDefault(c => Compatible(chosen, m, c))?.TypeId))
+                .Select(id => chosen.Make(id, ItemKind.Charge)).FirstOrDefault(c => FitCharges.Compatible(chosen, m, c))?.TypeId))
             .Where(x => x.Charge.HasValue).ToDictionary(x => x.Flag, x => x.Charge);
         if (initial.Count > 0)
         {
@@ -78,7 +76,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             {
                 var charge = engine.Make(id, ItemKind.Charge);
                 var selectedSlots = engine.Modules.Where(m => weapons.TryGetValue(m.Flag, out var weapon)
-                    && weapon.Charge != id && Compatible(engine, m, charge)).Select(m => m.Flag).ToHashSet();
+                    && weapon.Charge != id && FitCharges.Compatible(engine, m, charge)).Select(m => m.Flag).ToHashSet();
                 if (selectedSlots.Count == 0) continue;
                 var changed = parsed with
                 {
@@ -167,19 +165,10 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         static double ApplyRatio(double value, double normal, double heated) => normal > 0 ? value * heated / normal : value;
     }
 
-    private static readonly int[] ChargeGroups = [604, 605, 606, 609, 610];
     private static readonly int[] FitGroups =
         [1298, 1299, 1300, 1301, 1872, 1879, 1880, 1881, 2065, 2396, 2476, 2477, 2478, 2479, 2480, 2481, 2482, 2483, 2484, 2485];
     private static readonly int[] FitTypes =
         [1302, 1303, 1304, 1305, 1944, 2103, 2463, 2486, 2487, 2488, 2758, 5948];
-
-    internal static bool Compatible(FitEngine e, DogmaItem module, DogmaItem charge)
-    {
-        var groups = ChargeGroups.Select(a => e.Get(module, a)).Where(g => g > 0).ToArray();
-        var size = e.Get(module, 128);
-        return groups.Contains(charge.GroupId) && (size <= 0 || size == e.Get(charge, 128))
-            && (e.Get(module, 38) <= 0 || e.Get(charge, 161) <= e.Get(module, 38) + 1e-9);
-    }
 
     internal static void Validate(FitAnalysisService.PreparedFit prepared, FitEngine engine, FitParser.ParsedFit fit,
         IReadOnlyDictionary<long, int>? supplies = null)
@@ -205,7 +194,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         Check(!all.Any(m => m.Flag.StartsWith("RigSlot") && M(m, 1547) > 0 && M(m, 1547) != H(1547)), "rig_size");
         foreach (var m in all)
         {
-            if (m.Charge is { } charge && !Compatible(engine, m, charge))
+            if (m.Charge is { } charge && !FitCharges.Compatible(engine, m, charge))
                 throw new AbyssInputException("illegal_fit", "fit", $"{charge.Name} / {m.Name}");
             var groups = FitGroups.Where(m.Base.ContainsKey).Select(a => M(m, a)).Where(g => g > 0).ToArray();
             var types = FitTypes.Where(m.Base.ContainsKey).Select(a => M(m, a)).Where(t => t > 0).ToArray();
@@ -283,7 +272,12 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
                     if (wear > 0) gaps.Add("crystal_wear_variance");
                 }
             }
-            else if (Has("powerBooster")) gaps.Add("injector_unloaded");
+            if (Has("powerBooster") && (inject <= 0 || clip == 0 ||
+                p.LoadedQuantity is <= 0 && cargo.GetValueOrDefault(chargeId!.Value) <= 0))
+            {
+                gaps.Add("injector_unloaded");
+                continue;
+            }
 
             AbyssWeapon? weapon = null;
             if (weapons.TryGetValue(m.Flag, out var w) && w.Application is { } app)
@@ -299,7 +293,11 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
                 if (w.ChainTargets > 0) gaps.Add("vorton_chain_geometry");
                 if (chargeId is not null && clip == 0) gaps.Add("magazine_dogma");
             }
-            else if (Has("turretFitted") || Has("launcherFitted") || Has("chainLightning")) gaps.Add("weapon_unassessed");
+            else if (Has("turretFitted") || Has("launcherFitted") || Has("ChainLightning"))
+            {
+                gaps.Add("weapon_unassessed");
+                continue;
+            }
 
             if (Has("armorRepair") || Has("fueledArmorRepair"))
             {
@@ -372,7 +370,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         };
     }
 
-    private static Dictionary<long, long> CargoFor(FitParser.ParsedFit parsed, IReadOnlyDictionary<long, int>? supplies)
+    internal static Dictionary<long, long> CargoFor(FitParser.ParsedFit parsed, IReadOnlyDictionary<long, int>? supplies)
     {
         var cargo = new Dictionary<long, long>(parsed.Cargo);
         if (supplies is not null)

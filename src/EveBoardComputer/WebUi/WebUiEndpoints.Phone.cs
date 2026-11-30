@@ -61,6 +61,10 @@ internal static partial class WebUiEndpoints
         if (FlightCue(computer.CombatPressure(followed), reroute, route) is { } primary)
             cues.Add(primary);
 
+        if (computer.LiveAlert is { RuleId: GameLogFeature.UndockChargeWarning, Delivery: { } undock }
+            && undock.PilotId == followed.Who?.CharacterId)
+            cues.Add(new("fit-warning", undock.Title));
+
         foreach (var fix in computer.PilotFixes())
         {
             if (fix.Who is not { } pilot || pilot.CharacterId == followed.Who?.CharacterId) continue;

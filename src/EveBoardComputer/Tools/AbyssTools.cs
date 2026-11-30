@@ -18,7 +18,7 @@ public static class AbyssTools
     private static readonly string[] Tiers = AbyssData.Tiers;
     private static readonly string[] Sizes = AbyssTrace.All.Select(t => t.Name).ToArray();
 
-    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats and modeled hazards in known rooms for one tier and weather.")]
+    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats, missing charges and modeled hazards in known rooms for one tier and weather.")]
     public static Task<string> Check(
         DogmaService dogmaService, SdeService sdeService, CharacterDataService me, EveLogService logs,
         [Description("EFT fit including loaded charges and spare cargo, or 'current'")] string fit,
@@ -71,6 +71,7 @@ public static class AbyssTools
         if (!allowed.Contains(size)) throw new AbyssInputException("ineligible_hull", "filament_size", allowed: allowed);
         if (current && parsed.Modules.Count == 0) throw new AbyssInputException("incomplete_current_fit", "fit");
         AbyssFit.Validate(context, engine, parsed, supplies);
+        var missingCharges = FitCharges.Missing(engine, parsed, AbyssFit.CargoFor(parsed, supplies));
         var loadout = AbyssLoadout.Capture(context, engine, size, supplies);
         var pack = AbyssRoomPack.Current;
         var documented = pack.Rooms.Where(r => r.Tier == n).ToArray();
@@ -78,9 +79,11 @@ public static class AbyssTools
         var scope = sde.Build != pack.SdeBuild ? "sde_generation" : null;
         var observed = telemetry is not null && scope is null
             ? await telemetry.LookupAsync(n, w, size, sde, ct) : null;
-        var extra = new List<AbyssRoom>();
+        var localRooms = pack.LocalObservations.Where(r => r.Tier == n && r.ObservedWeather == w
+            && r.ObservedTrace == size).ToArray();
         var knownRosters = documented.Select(r => Signature(r.Members)).ToHashSet();
-        var observedRosters = new HashSet<(string, int?)>();
+        var extra = localRooms.Where(r => !knownRosters.Contains(Signature(r.Members))).ToList();
+        var observedRosters = extra.Select(r => (Signature(r.Members), r.ObservedRoll)).ToHashSet();
         if (observed is not null)
         {
             foreach (var run in observed.Runs)
@@ -89,7 +92,7 @@ public static class AbyssTools
                 {
                     var signature = Signature(room.Members);
                     if (knownRosters.Contains(signature) || !observedRosters.Add((signature, run.Roll))) continue;
-                    var families = room.Members.Select(m => AbyssData.Family(sde.TypeName(m.TypeId))).Distinct().ToArray();
+                    var families = room.Members.Select(m => AbyssData.Family(sde.TypeName(m.TypeId), sde)).Distinct().ToArray();
                     extra.Add(new(room.Id, n, families.Length == 1 ? families[0] : "mixed", -1,
                         room.Members, Label: Label(room.Members), ObservationSource: room.Source, ObservedAt: room.CapturedAt,
                         ObservedRoll: run.Roll));
@@ -151,7 +154,7 @@ public static class AbyssTools
             catch (NotLoggedInException) { }
         }
         var personalRuns = pilot is { } characterId && history is not null ? history.Runs(characterId) : [];
-        var local = AbyssHistory.Summarize(personalRuns, n, w, loadout, AbyssData.Family);
+        var local = AbyssHistory.Summarize(personalRuns, n, w, loadout, name => AbyssData.Family(name, sde));
         var killEvidence = history?.Losses(size, parsed.ShipTypeId);
         var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -161,6 +164,7 @@ public static class AbyssTools
 
         return new
         {
+            missing_charges = missingCharges.Length > 0 ? missingCharges : null,
             dangerous_rooms = warnings.Where(r => r.Scenario.Plan == AbyssPlan.Fresh).Select(Warning),
             stress_dangerous_rooms = stress ? warnings.Where(r => r.Scenario.Plan != AbyssPlan.Fresh).Select(Warning) : null,
             tier = n, weather = w, hull = engine.Ship.Name, solo_viability = "unknown",
@@ -172,6 +176,7 @@ public static class AbyssTools
             assumptions = new
             {
                 fit = current ? "current" : "eft", skills = context.SkillSource, initial_mode = context.Mode,
+                asset_snapshot_at = parsed.AssetSnapshotAt,
                 fresh_entry = "full_hp_and_cap",
                 mode_cooldown_s = context.Mode is null ? (double?)null : AbyssMovement.ModeCooldown,
                 spare_cargo = supplies is null ? "fit" : "fit_with_overrides", implants = engine.Implants.Count,
@@ -200,6 +205,13 @@ public static class AbyssTools
             {
                 hull = sde.TypeName(k.Hull), npc_attackers = k.Npcs.Select(sde.TypeName), source = k.Source, at = k.At.Date
             }) : null,
+            local_room_observations = localRooms.Length == 0 ? null : localRooms.Select(r => new
+            {
+                room = documented.FirstOrDefault(d => Signature(d.Members) == Signature(r.Members))?.Id ?? r.Id,
+                source = r.ObservationSource, observed_at = r.ObservedAt,
+                minimum_npcs = r.Members.Select(m => new { npc = sde.TypeName(m.TypeId), count = m.Count }),
+                combat = r.LocalEvidence
+            }),
             telemetry = observed is null ? null : new
             {
                 source = AbyssTelemetry.Credit, url = AbyssTelemetry.Url, status = observed.Status,

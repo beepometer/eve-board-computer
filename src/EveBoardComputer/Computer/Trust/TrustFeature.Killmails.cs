@@ -8,6 +8,7 @@ public sealed partial class TrustFeature
 {
     private const string KillmailScope = "esi-killmails.read_killmails.v1";
     private readonly HashSet<(long Id, long? Character)> _seenKills = [];
+    private readonly HashSet<(long Id, long Character)> _esiKills = [];
     private volatile string _lossSource = "Not checked yet";
 
     public string LossSource => _lossSource;
@@ -35,7 +36,8 @@ public sealed partial class TrustFeature
                 if (!_seenKills.Add((kill.KillmailId, character))) return;
                 AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true,
                     character is not null && character == esi.Victim?.CharacterId, character is { } id && ids.Contains(id), pod,
-                    ship, ids, distance, kill.KillmailId, attackers, character, esi.Victim?.CharacterId));
+                    ship, ids, distance, kill.KillmailId, attackers, character, esi.Victim?.CharacterId,
+                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(followed.Sde, esi.SolarSystemId, esi.Attackers.Select(a => a.ShipTypeId)) : null));
             }
         }
     }
@@ -61,6 +63,11 @@ public sealed partial class TrustFeature
         if (_tracks.GetValueOrDefault(id) is { } running && running.Encounter.Contains(kill, running.LastEvent, running.LeftAt)) return running;
         return _finishedFights.LastOrDefault(t => t.Encounter.Contains(kill, t.LastEvent, t.LeftAt));
     }
+
+    internal static string[]? AbyssAttackers(Sde.SdeLite? sde, long system, IEnumerable<long?> types)
+        => Services.Abyss.AbyssHistory.IsPocket(sde, system)
+            ? types.OfType<long>().Where(id => Services.Abyss.AbyssHistory.IsNpc(sde, id))
+                .Select(id => sde!.Types[id].Name).Distinct().ToArray() : null;
 
     private static string AttackersText(PilotFix fix, int count, IEnumerable<long?> ships)
     {
@@ -116,7 +123,7 @@ public sealed partial class TrustFeature
     private async Task<PilotKillmailBatch?> ReadKillmailsAsync(StoredCharacter who, CancellationToken stop)
     {
         HashSet<long> known;
-        lock (_reviewLock) known = _seenKills.Where(k => k.Character == who.CharacterId).Select(k => k.Id).ToHashSet();
+        lock (_reviewLock) known = _esiKills.Where(k => k.Character == who.CharacterId).Select(k => k.Id).ToHashSet();
 
         PilotKillmailBatch batch;
         try
@@ -136,15 +143,21 @@ public sealed partial class TrustFeature
             var fix = _pilot.FixFor(who.CharacterId);
             foreach (var k in batch.Mails.OrderBy(k => k.KillmailTime))
             {
-                if (!_seenKills.Add((k.KillmailId, who.CharacterId))) continue;
+                if (!_esiKills.Add((k.KillmailId, who.CharacterId))) continue;
+                try { _abyss?.ObserveKill(k, fix.Sde, who.CharacterId); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
                 var attackers = k.Attackers ?? [];
                 var ids = attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
                 var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
-                AddKill(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, ids.Count == 0,
+                var kill = new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, ids.Count == 0,
                     k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids,
                     fix.Who?.CharacterId == _pilot.Now.Who?.CharacterId ? _pilot.JumpsTo(k.SolarSystemId) : null, k.KillmailId,
                     k.Attackers is null ? null : AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
-                    who.CharacterId, k.Victim?.CharacterId));
+                    who.CharacterId, k.Victim?.CharacterId,
+                    AbyssNpcs: ids.Count == 0 ? AbyssAttackers(fix.Sde, k.SolarSystemId, attackers.Select(a => a.ShipTypeId)) : null);
+                if (_seenKills.Add((k.KillmailId, who.CharacterId))) AddKill(kill);
+                else if (kill.AbyssNpcs is { Count: > 0 }) OnEvidence(kill);
             }
         }
         return batch;

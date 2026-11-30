@@ -97,6 +97,8 @@ public static class TrayApp
             Capture("settings-diagnostics-ready");
             window.ShowConnectedDemo(quiet: true, docked: true);
             Capture("ship-docked-confessor");
+            window.ShowConnectedDemo(undockCharge: true);
+            Capture("ship-undock-no-charges");
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-quiet");
             window.DemoAssistant = MainWindow.AssistantDemo.Saved;
@@ -443,7 +445,10 @@ public static class TrayApp
                 var cue = alert.Delivery!;
                 var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source,
                     cue.Deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(cue.Observed, _computer.UtcNow) }.OfType<string>());
-                Balloon(cue.Title, text, ToolTipIcon.Warning, alert);
+                if (alert.RuleId == GameLogFeature.UndockChargeWarning)
+                    Balloon("EVE Board Computer", cue.Title, ToolTipIcon.Warning, alert);
+                else
+                    Balloon(cue.Title, text, ToolTipIcon.Warning, alert);
             }, null);
         }
 

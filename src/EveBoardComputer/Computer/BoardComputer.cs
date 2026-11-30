@@ -145,6 +145,9 @@ public sealed class BoardComputer : BackgroundService
                 && route.Here == fix.SystemId && route.Systems[route.Index + 1] == next;
 
         var session = _gamelog.SessionFor(delivery.PilotId);
+        if (alert.RuleId == GameLogFeature.UndockChargeWarning)
+            return _pilot.Now.Who?.CharacterId == delivery.PilotId
+                && session is { State: PilotSession.Where.InSpace } && session.UndockedAt == delivery.Observed;
         return Config.CombatAlerts && !fix.ConfirmedDocked(Now) && session?.State != PilotSession.Where.Docked
             && (session?.System is { } logged && delivery.Place is { } place ? logged == place
                 : delivery.FromSystem is null or 0 || delivery.FromSystem == fix.SystemId);

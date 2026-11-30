@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -237,8 +238,24 @@ public sealed partial class GameLogFeature
         lock (fight) return fight.Snapshot(Now);
     }
 
+    internal const string UndockChargeWarning = "fit.undock_no_charges";
+
+    internal static AlertDelivery UndockChargeDelivery(long pilot, string name, DateTime at, IEnumerable<string> modules)
+        => new($"undock:{pilot}:{at.Ticks}", 1,
+            "No charges · " + string.Join(", ", modules.GroupBy(m => m)
+                .Select(g => g.Count() == 1 ? g.Key : $"{g.Count()}× {g.Key}")), pilot, name,
+            null, at, at.AddMinutes(2), at.AddMinutes(2));
+
+    internal static FitCharges.MissingCharge[] UndockMissingCharges(FitEngine engine, FitParser.ParsedFit fit,
+        PilotSession.Snapshot? session, DateTime undockedAt, DateTime now)
+        // The undock bounds the last possible station refit, which the game log does not report.
+        => session is { State: PilotSession.Where.InSpace } && session.UndockedAt == undockedAt &&
+            now - undockedAt < TimeSpan.FromMinutes(2) && fit.HasChargeDataAfter(undockedAt, now)
+            ? FitCharges.Missing(engine, fit, fit.Cargo) : [];
+
     /// <summary>The flown ship through the fitting engine, refreshed every 15 minutes.</summary>
-    public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false, StoredCharacter? character = null)
+    public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false, StoredCharacter? character = null,
+        DateTime? undockedAt = null)
     {
         var fix = character is null ? _pilot.Now : FixFor(character.CharacterId);
         if (_dogma is null || fix.Who is not { } who) return;
@@ -250,8 +267,23 @@ public sealed partial class GameLogFeature
         }
         try
         {
-            var fit = await new FitAnalysisService(_dogma, _sdeService, _me).CurrentShipAsync(who.Name, null, stop);
-            var s = fit.Stats;
+            var analysis = new FitAnalysisService(_dogma, _sdeService, _me);
+            var prepare = await analysis.PrepareAsync(new("current", "mine", Character: who.CharacterId.ToString()),
+                requireLogin: undockedAt.HasValue, stop);
+            var context = await prepare("current");
+            var fit = context.Fit;
+            var engine = context.BuildChosen(fit);
+            if (undockedAt is { } at && IsFollowed(who.CharacterId) && _pilot.Now.Who?.GrantId == who.GrantId)
+            {
+                var missing = UndockMissingCharges(engine, fit, SessionFor(who.CharacterId), at, Now);
+                if (missing.Length > 0)
+                {
+                    var delivery = UndockChargeDelivery(who.CharacterId, who.Name, at, missing.Select(m => m.Module));
+                    _alerts.Raise(2, "briefing", delivery.Title, facts: new AlertFacts(UndockChargeWarning,
+                        CharacterId: who.CharacterId), delivery: delivery);
+                }
+            }
+            var s = FitStats.Compute(engine, null);
             // The main weapon (most damage) and its loaded charge, for the ammunition advice
             var main = s.Damage.Weapons.MaxBy(w => w.Dps);
             var profile = new FightState.ShipProfile(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,

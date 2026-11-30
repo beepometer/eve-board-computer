@@ -18,6 +18,8 @@ public sealed partial class TrustFeature : IBoardFeature
     private readonly KillfeedFeature _killfeed;
     private readonly SettingsStore _settings;
     private readonly IPilotKillmails _killmails;
+    private readonly Services.Abyss.AbyssHistory? _abyss;
+    private readonly Logs.EveLogService? _logs;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly string _folder;
@@ -28,7 +30,8 @@ public sealed partial class TrustFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public TrustFeature(AlertBus bus, GameLogFeature gamelog, KillfeedFeature killfeed, PilotTracker pilot, SettingsStore settings,
-        ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null)
+        ComputerOptions options, IPilotKillmails killmails, ILogger<TrustFeature> logger, TimeProvider? time = null,
+        Services.Abyss.AbyssHistory? abyss = null, Logs.EveLogService? logs = null)
     {
         _bus = bus;
         _gamelog = gamelog;
@@ -37,6 +40,8 @@ public sealed partial class TrustFeature : IBoardFeature
         _killfeed = killfeed;
         _settings = settings;
         _killmails = killmails;
+        _abyss = abyss;
+        _logs = logs;
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;

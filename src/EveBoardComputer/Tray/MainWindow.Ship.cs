@@ -11,6 +11,7 @@ internal sealed partial class MainWindow
     private bool _demoFirstRun;
     private bool _demoQuietShip;
     private bool _demoDockedShip;
+    private bool _demoUndockCharge;
 
     internal void ShowFirstRunDemo(bool failed, bool ready = false)
     {
@@ -21,11 +22,12 @@ internal sealed partial class MainWindow
         else ShowPage("Ship");
     }
 
-    internal void ShowConnectedDemo(bool quiet = false, bool docked = false)
+    internal void ShowConnectedDemo(bool quiet = false, bool docked = false, bool undockCharge = false)
     {
         _demoFirstRun = false;
         _demoQuietShip = quiet;
         _demoDockedShip = docked;
+        _demoUndockCharge = undockCharge;
         ShowPage("Ship");
     }
 
@@ -134,7 +136,7 @@ internal sealed partial class MainWindow
                 system, security is { } sec ? sec.ToString("0.0") : null, online ? null : "Last known"
             }.OfType<string>());
 
-            var shipName = demo ? (_demoDockedShip ? "Confessor" : "Vexor") : matches ? observedShip : null;
+            var shipName = demo ? (_demoDockedShip || _demoUndockCharge ? "Confessor" : "Vexor") : matches ? observedShip : null;
             ship.Text = shipName is null ? (matches && pending ? "Checking…" : "—")
                 : online && (demo || shipConfirmed) ? shipName : $"{shipName} · Last known";
 
@@ -150,6 +152,7 @@ internal sealed partial class MainWindow
 
         Alert? TopWarning()
             => _computer.IsDemo ? _demoMultibox ? DemoTackle()
+                : _demoUndockCharge ? DemoUndockCharge()
                 : _demoReroute is null && !_demoQuietShip ? DemoCamp() : null : _computer.LiveAlert;
 
         async Task ReadShipAsync()
@@ -185,6 +188,13 @@ internal sealed partial class MainWindow
         return new(at, 2, "combat", "Scram attempt from Hostile Pilot (Demo Ship).", RuleId: "fight.tackle",
             Delivery: new("demo-alt-tackle", 3, "Scrambled", 3, "Demo Hauler", "Dal",
                 at, at.AddSeconds(20), at.AddMinutes(5), Source: "Hostile Pilot · Demo Ship"));
+    }
+
+    private static Alert DemoUndockCharge()
+    {
+        var at = DateTime.UtcNow.AddSeconds(-5);
+        var delivery = GameLogFeature.UndockChargeDelivery(1, "Demo Pilot", at, ["Small Capacitor Booster II"]);
+        return new(at, 2, "briefing", delivery.Title, RuleId: GameLogFeature.UndockChargeWarning, Delivery: delivery);
     }
 
     private static Alert DemoCamp()

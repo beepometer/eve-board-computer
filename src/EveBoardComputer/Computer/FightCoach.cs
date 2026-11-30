@@ -1,4 +1,5 @@
 using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
 
@@ -34,8 +35,9 @@ public static class FightCoach
     private static readonly HashSet<string> WeakHits = new(StringComparer.OrdinalIgnoreCase) { "Glances Off", "Grazes", "Barely Scratches", "Lightly Hits" };
     private static readonly HashSet<string> GoodHits = new(StringComparer.OrdinalIgnoreCase) { "Wrecks", "Smashes", "Penetrates", "Hits", "Excellent" };
 
-    public static string? FactionOf(string attacker)
-        => Factions.FirstOrDefault(f => f.Words.Any(w => attacker.Contains(w, StringComparison.OrdinalIgnoreCase))).Faction;
+    public static string? FactionOf(string attacker, SdeLite? sde = null)
+        => sde?.AbyssFactionByName.GetValueOrDefault(attacker)
+            ?? Factions.FirstOrDefault(f => f.Words.Any(w => attacker.Contains(w, StringComparison.OrdinalIgnoreCase))).Faction;
 
     public static string? DamageOf(string faction) => Deals.GetValueOrDefault(faction);
 
@@ -46,10 +48,10 @@ public static class FightCoach
         double? MissShare,
         List<string> Advice);
 
-    public static Review Analyze(GamelogAnalyzer.Summary s)
+    public static Review Analyze(GamelogAnalyzer.Summary s, SdeLite? sde = null)
     {
         var byFaction = s.DamageTaken.ByCounterparty
-            .GroupBy(kv => FactionOf(kv.Key) ?? "players or other")
+            .GroupBy(kv => FactionOf(kv.Key, sde) ?? "players or other")
             .Select(g => (Faction: g.Key, Damage: g.Sum(kv => kv.Value)))
             .OrderByDescending(f => f.Damage).ToList();
         var total = Math.Max(1, byFaction.Sum(f => f.Damage));
