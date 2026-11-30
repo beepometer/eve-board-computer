@@ -179,10 +179,15 @@ function render() {
     const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
       : { Title: current ? "Paused" : label };
     const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
-    const stop = cue.Tone === "reroute" ? current?.StopRouteId : null;
-    fill("#flight", [cue, current?.System, stop, Boolean(stopping), stopError], () => [cueSlab(cue, current, stop)]);
+    const stop = cue.Tone === "reroute" ? cue.StopRouteId ?? current?.StopRouteId : null;
+    const others = current?.OtherCues ?? [];
+    fill("#flight", [cue, others, current?.System, stop, Boolean(stopping), stopError], () =>
+      [cueSlab(cue, current, stop), ...others.map(other => smallCue(other, current))]);
     $("#route").hidden = !route;
-    fill("#route", [route, cue.Crossing, cue.Tone], () => route ? routePanel(route, cue) : []);
+    const crossing = cue.PilotId == null ? cue.Crossing : null;
+    const routePilot = (cue.PilotId != null || others.some(other => other.PilotId != null)) ? current.Character : null;
+    fill("#route", [route, crossing, cue.Tone, routePilot], () =>
+      route ? routePanel(route, cue.Tone, crossing, routePilot) : []);
     const watch = current?.Watch;
     $("#watch").hidden = !watch;
     fill("#watch", watch ?? null, () => watch ? [
@@ -195,7 +200,7 @@ function render() {
 }
 
 function cueSlab(cue, current, stop) {
-  const { Tone, Title, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
+  const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
   const delta = ExtraJumps == null ? null : (ExtraJumps >= 0 ? "+" : "") + ExtraJumps;
   const combat = combatCue(Tone);
   const critical = combat && (Tone !== "fire" || HullSeconds != null);
@@ -206,24 +211,32 @@ function cueSlab(cue, current, stop) {
   ] : {
     dock: [current?.System],
     clear: [join(current?.System, "In space")],
-    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(current) : null],
+    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(cue.PilotId ?? current.CharacterId, stop) : null],
     warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
   }[Tone] ?? [current?.System];
   return h("section", { class: ["cue", Tone, combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
-    h("div", { class: "cue-head" }, mark(Tone), h("h1", {}, Title),
+    h("div", { class: "cue-head" }, mark(Tone),
+      h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot ? h("p", { class: "cue-pilot" }, Pilot) : null),
       delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
       HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),
     foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
 }
 
-function routePanel(route, cue) {
+function smallCue(cue, current) {
+  const delta = cue.ExtraJumps == null ? null : (cue.ExtraJumps >= 0 ? "+" : "") + cue.ExtraJumps;
+  return h("div", { class: "small-cue " + (combatCue(cue.Tone) ? "combat" : cue.Tone) },
+    h("span", {}, h("b", {}, join(cue.Title, cue.Pilot)), delta == null ? null : " · " + delta + " jumps"),
+    cue.StopRouteId ? stopButton(cue.PilotId ?? current.CharacterId, cue.StopRouteId) : null);
+}
+
+function routePanel(route, tone, cueCrossing, pilot) {
   const passed = route.Passed ?? 0;
-  const rows = route.Gates.slice(0, combatCue(cue.Tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
-  const crossing = cue.Crossing ?? route.WatchCrossing;
+  const rows = route.Gates.slice(0, combatCue(tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
+  const crossing = cueCrossing ?? route.WatchCrossing;
   if (crossing > rows.length && route.Gates[crossing - 1]?.State === "camp")
     rows.splice(-1, 1, { gate: route.Gates[crossing - 1], jump: crossing });
   return [
-    h("span", { class: "tab" }, "ROUTE"),
+    h("span", { class: pilot ? "tab route-pilot" : "tab" }, join("ROUTE", pilot)),
     route.SetBy ? h("span", { class: "tab setter", "aria-label": "Route set by " + route.SetBy }, route.SetBy) : null,
     h("div", { class: "summary" }, h("h2", {}, route.Destination),
       route.JumpsLeft == null ? h("span", { class: "unit" }, routeState[route.State])
@@ -255,16 +268,18 @@ function gateRow(gate, jump) {
       metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")));
 }
 
-function stopButton(current) {
-  const stopId = current.StopRouteId;
+function stopButton(pilotId, stopId) {
   const button = h("button", { class: "stop", type: "button", "aria-label": "Stop auto rerouting",
     disabled: Boolean(stopping) }, stopError === stopId ? "RETRY" : "STOP");
-  button.addEventListener("click", () => stopRoute(current.CharacterId, stopId));
+  button.addEventListener("click", () => stopRoute(pilotId, stopId));
   return button;
 }
 
 async function stopRoute(pilotId, routeId) {
-  if (!connected || stopping || snapshot?.CharacterId !== pilotId || snapshot.StopRouteId !== routeId) return;
+  if (!connected || stopping || !snapshot) return;
+  const cues = [snapshot.Cue, ...(snapshot.OtherCues ?? [])];
+  if (!cues.some(cue => cue?.Tone === "reroute" && (cue.PilotId ?? snapshot.CharacterId) === pilotId
+    && (cue.StopRouteId ?? (cue === snapshot.Cue ? snapshot.StopRouteId : null)) === routeId)) return;
   stopping = routeId;
   stopError = null;
   render();

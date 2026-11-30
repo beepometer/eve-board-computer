@@ -238,6 +238,11 @@ public static class TrayApp
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(dir, $"tray-reroute-{state}.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
+            window.ShowMultiboxDemo();
+            Capture("ship-multibox");
+            window.ShowPage("Route");
+            Capture("route-multibox");
+            window.EndMultiboxDemo();
             window.ShowRerouteDemo(null);
             window.ShowTimers();
             Capture("timers");
@@ -455,13 +460,14 @@ public static class TrayApp
             if (alert.RuleId is not (RouteFeature.RerouteWarning or RouteFeature.RerouteResult or RouteFeature.RerouteStopped)) return;
             _ui.Post(_ =>
             {
-                if (_disposed) return;
+                if (_disposed || alert.CharacterId is not { } pilotId) return;
                 if (alert.RuleId == RouteFeature.RerouteStopped)
                 {
-                    if (_rerouteNotification is { IsDisposed: false, CanStop: true }) _rerouteNotification.Close();
+                    if (_rerouteNotification is { IsDisposed: false, CanStop: true } notification
+                        && notification.Notice.PilotId == pilotId) notification.Close();
                 }
                 if (!_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
-                var state = _computer.Feature<RouteFeature>()?.RerouteView(_computer.FollowedPilot);
+                var state = _computer.Feature<RouteFeature>()?.RerouteView(_computer.PilotFixFor(pilotId));
                 var cue = alert.RuleId switch
                 {
                     RouteFeature.RerouteStopped => state?.AvoidedCamp ?? state?.Warning,

@@ -3,9 +3,10 @@ using System.Text.Json;
 namespace EveBoardComputer.Computer;
 
 /// <summary>Local observations matched to logged jumps on their arrival side. Departure-side gate approach has no log timestamp.</summary>
-internal sealed class WarningLeadTime(string folder)
+internal sealed class WarningLeadTime(string folder, object? fileGate = null)
 {
     private static readonly TimeSpan WarningLifetime = TimeSpan.FromMinutes(30);
+    private readonly object _fileGate = fileGate ?? new();
     private readonly List<Warning> _pending = [];
     private PilotTracker.Movement? _completed;
     internal string Path { get; } = System.IO.Path.Combine(folder, "warning-lead-time.jsonl");
@@ -78,6 +79,11 @@ internal sealed class WarningLeadTime(string folder)
 
     internal Summary ReadSummary()
     {
+        lock (_fileGate) return ReadFile();
+    }
+
+    private Summary ReadFile()
+    {
         var before = 0;
         var matched = 0;
         try
@@ -106,7 +112,7 @@ internal sealed class WarningLeadTime(string folder)
         try
         {
             Directory.CreateDirectory(folder);
-            File.AppendAllText(Path, JsonSerializer.Serialize(row) + Environment.NewLine);
+            lock (_fileGate) File.AppendAllText(Path, JsonSerializer.Serialize(row) + Environment.NewLine);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

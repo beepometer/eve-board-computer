@@ -8,6 +8,7 @@ using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.Tools;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -35,6 +36,69 @@ public sealed class RerouteTests
         };
         map.Index();
         return map;
+    }
+
+    [Fact]
+    public async Task SimultaneousRoutesRerouteWithTheirOwnTokensReceiptsAndStop()
+    {
+        const long scoutId = PilotId + 1;
+        using var test = new Flight();
+        var engine = test.Engine;
+        var primary = engine.Pilot.Now.Who!;
+        var scout = new StoredCharacter(scoutId, "Demo Scout", "refresh-scout", [CharacterDataService.WaypointScope], Now);
+        engine.Get<TokenStore>().Upsert(scout);
+        engine.Get<EveSsoService>().SeedAccessToken(scoutId, "scout", TimeSpan.FromHours(2));
+        engine.Pilot.SetRoster([primary, scout], primary);
+        engine.Pilot.SetOnline(true, scoutId);
+        engine.Pilot.MoveTo(Start, () => 5, characterId: scoutId);
+        var board = engine.Get<BoardComputer>();
+        var view = engine.Get<IBoardComputerView>();
+
+        await test.Cover();
+        await test.Set(Station, End);
+        test.Accept(1);
+        await view.RouteAsync(new RouteRequest(End, WaypointId: Station), default, scoutId);
+        var scoutWatch = test.Route.WatchFor(engine.Pilot.FixFor(scoutId));
+        Assert.Equal([Start, Next, Camp, End], scoutWatch.Current!.Systems);
+        var watches = engine.Get<AssistantWatches>();
+        var draft = watches.Propose(new(scoutId, scoutWatch.Current.TripId, AssistantWatches.FreshCamp, 3, "desktop", null), "Assistant");
+        watches.SetState(scoutId, draft.Id, "proposed", "armed");
+        await test.CampAt(Camp, ArrivalGate);
+        watches.Step();
+        Assert.NotNull(watches.CurrentAlert(scoutId, phone: false));
+
+        test.Accept(4);
+        await test.Check();
+
+        Assert.Equal([Bypass, Station], test.Handler.Requests.Where(r => r.Headers.Authorization?.Parameter == "scout")
+            .Skip(1).Select(Waypoint));
+        Assert.Equal([Bypass, Station], test.Handler.Requests.Where(r => r.Headers.Authorization?.Parameter == "test")
+            .Skip(1).Select(Waypoint));
+        var followed = test.View()?.Change;
+        var alt = test.Route.RerouteView(engine.Pilot.FixFor(scoutId))?.Change;
+        Assert.NotNull(followed?.StopRouteId);
+        Assert.NotNull(alt?.StopRouteId);
+        Assert.NotEqual(followed!.StopRouteId, alt!.StopRouteId);
+        var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, test.View(), test.Route);
+        Assert.Contains(cues, cue => cue is { Tone: "reroute", Pilot: "Demo Scout" } && cue.StopRouteId == alt.StopRouteId);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => test.Stop(followed.StopRouteId!.Value, scoutId));
+        await test.Stop(alt.StopRouteId!.Value, scoutId);
+        Assert.True(test.Route.View(engine.Pilot.FixFor(scoutId))?.AutoRerouteStopped);
+        Assert.False(test.Route.View(engine.Pilot.Now)?.AutoRerouteStopped);
+        Assert.Equal(6, test.Handler.Requests.Count);
+        var receipts = engine.Get<WriteReceipts>();
+        Assert.Single(receipts.For(PilotId, "destination"), r => r.Outcome == "Rerouted");
+        Assert.Single(receipts.For(scoutId, "destination"), r => r.Outcome == "Rerouted");
+        Assert.Contains(receipts.For(scoutId, "route_watch"), r => r.Outcome == "Auto reroute stopped");
+        Assert.DoesNotContain(receipts.For(PilotId, "route_watch"), r => r.Outcome == "Auto reroute stopped");
+
+        engine.Pilot.MoveTo(Next, () => 5, characterId: scoutId);
+        test.Route.Step();
+        Assert.Equal(Next, scoutWatch.Current!.Here);
+        Assert.Equal(Start, test.Route.Watch.Current!.Here);
+
+        static long Waypoint(HttpRequestMessage r) => long.Parse(r.RequestUri!.Query.Split("destination_id=")[1].Split('&')[0]);
     }
 
     [Fact]

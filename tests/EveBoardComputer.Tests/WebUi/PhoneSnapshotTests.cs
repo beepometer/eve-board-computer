@@ -78,7 +78,7 @@ public sealed class PhoneSnapshotTests
         var fight = new FightState();
         Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
         var pressure = fight.ReadPlayerPressure(Site, Now);
-        Assert.Equal("Scrambled", WebUiEndpoints.FlightCue(pressure, reroute, route)?.Title);
+        Assert.Equal("Scram attempt", WebUiEndpoints.FlightCue(pressure, reroute, route)?.Title);
         var expired = fight.ReadPlayerPressure(Site, Now.AddSeconds(20));
         Assert.Equal("Not rerouted", WebUiEndpoints.FlightCue(expired, reroute, route)?.Title);
     }
@@ -91,8 +91,8 @@ public sealed class PhoneSnapshotTests
         Feed(fight, 1, "Warp disruption attempt from Nia Vol[STAR](Garmur) to you!");
         Feed(fight, 19, "60 from Varo Jin[ABCD](Comet) - Light Ion Blaster II - Hits");
 
-        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul"), Combat(fight, 19));
-        Assert.Equal(new("point", "Pointed", Source: "Nia Vol · Garmur"), Combat(fight, 20));
+        Assert.Equal(new("scram", "Scram attempt", Source: "Rook Venn · Svipul"), Combat(fight, 19));
+        Assert.Equal(new("point", "Point attempt", Source: "Nia Vol · Garmur"), Combat(fight, 20));
         Assert.Equal(new("fire", "Under fire", Source: "Varo Jin · Comet"), Combat(fight, 21));
         Assert.Null(Combat(fight, 29));
         Assert.Null(fight.ReadPlayerPressure(Site with { SystemId = 11 }, Now.AddSeconds(19)));
@@ -104,11 +104,11 @@ public sealed class PhoneSnapshotTests
         var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
         Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
         Feed(fight, 15, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
-        Assert.Equal("Scrambled", Combat(fight, 20)?.Title);
+        Assert.Equal("Scram attempt", Combat(fight, 20)?.Title);
 
         Feed(fight, 21, "280 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
         Feed(fight, 21, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
-        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul", HullSeconds: 27, Webbed: true), Combat(fight, 21));
+        Assert.Equal(new("scram", "Scram attempt", Source: "Rook Venn · Svipul", HullSeconds: 27, Webbed: true), Combat(fight, 21));
     }
 
     [Fact]

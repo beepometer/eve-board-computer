@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -32,8 +33,7 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
-    private string? _combatLog;
-    private int _prepared;
+
 
     private readonly TimeProvider _time;
 
@@ -63,7 +63,7 @@ public sealed partial class GameLogFeature : IBoardFeature
         _dogma = dogma;
         // Shared with the tools (one NPC catalog for the fight assistant and the mission planner)
         _npcs = npcs ?? NpcCatalogStore.Shared;
-        if (pilot is PilotTracker tracker) tracker.CharacterChanged += ResetFollowedFight;
+        _local.Fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
     }
 
     public string Name => "gamelog";
@@ -79,14 +79,6 @@ public sealed partial class GameLogFeature : IBoardFeature
                 : _sessions.GetValueOrDefault(Interlocked.Read(ref _localLogPilot))?.Latest;
     }
 
-    /// <summary>NPC stats for the fight assistant (built once per static-data version, then a quick load; reloaded after an update; loaded on first combat).</summary>
-    private void PrepareNpcs(CancellationToken stop)
-    {
-        if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
-        lock (_fight) _fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
-        // The catalog itself loads in the background on the first combat line (HandleCombat), so start-up does not pay for it
-    }
-
     private bool ScheduleCatalog(Action load) => _settings.TryStartEngineWork(_ =>
     {
         load();
@@ -95,13 +87,12 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        PrepareNpcs(stop);
         while (!stop.IsCancellationRequested)
         {
             // Four reads a second during a fight (log line → spoken call well under a second), else one;
             // without a client nothing is written: only idle sessions are ended, every few seconds
             var client = _client.Running(Now);
-            await Task.Delay(Cadence.LogPoll(_fight.Active(Now), client), _time, stop);
+            await Task.Delay(Cadence.LogPoll(FightPilots().Any(p => p.Fight.Active(Now)), client), _time, stop);
             await StepAsync(client, stop);
         }
     }
@@ -112,14 +103,19 @@ public sealed partial class GameLogFeature : IBoardFeature
         if (_settings.Current.Enabled && clientRunning)
             ReadGamelogs(stop);
         else
-            _fight.ObserveLogCoverage(Now, gap: true);
+            foreach (var live in FightPilots())
+            {
+                live.LogAvailable = false;
+                live.Fight.ObserveLogCoverage(Now, gap: true);
+            }
         List<(long, List<PilotSession.Event>)> idle;
         lock (_sessions)
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
         foreach (var (id, events) in idle)
             HandleSessionEvents(id, events, stop);
-        if (Session is { } current && current.InCombat(Now))
-            _speech.NoteCombat(current.LastCombat);
+        foreach (var live in FightPilots())
+            if (SessionFor(live.Id) is { } session && session.InCombat(Now))
+                _speech.NoteCombat(session.LastCombat);
         return Task.CompletedTask;
     }
 
@@ -132,47 +128,57 @@ public sealed partial class GameLogFeature : IBoardFeature
         if (read.Opened.Any(o => o.FromStart))
             _position.CheckOnlineSoon();
         if (_pilot is PilotTracker tracker)
-            tracker.ForCharacter(null, fix => { Process(fix); return true; });
+            tracker.ForCharacter(null, fix => { ProcessGamelogs(read, now, stop); return true; });
         else
-            Process(_pilot.Now);
+            ProcessGamelogs(read, now, stop);
+    }
 
-        void Process(PilotFix fix)
+    private void ProcessGamelogs(LogRead read, DateTime now, CancellationToken stop)
+    {
+        foreach (var file in read.Lines.OrderBy(f => f.File.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var gap = !_settings.Current.CombatAlerts || _combatLog is { } previous &&
-                read.Available?.Contains(previous) == false;
-            _fight.ObserveLogCoverage(now, gap);
-            foreach (var file in read.Lines)
+            if (EveLogService.GameLogCharacterId(file.File.Name) is not { } characterId) continue;
+            var session = SessionOf(characterId);
+            if (_pilot.Now.Who is null && _settings.Current.Character is null)
+                Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
+            var fix = FixFor(characterId);
+            var matched = fix.Who is not null;
+            var live = matched ? LiveFor(fix) : IsFollowed(characterId) ? _local : null;
+            if (live?.Log is { } previous && !previous.Equals(file.File.Name, StringComparison.OrdinalIgnoreCase))
             {
-                if (EveLogService.GameLogCharacterId(file.File.Name) is not { } characterId) continue;
-                var session = SessionOf(characterId);
-                if (fix.Who is null && _settings.Current.Character is null)
-                    Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
-                var followed = IsFollowed(characterId);
-                var events = new List<PilotSession.Event>();
-                var initialSystem = followed && session.System is null
-                    ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
-                // Combat lines first so a jump or undock cannot hold up a scramble warning.
-                foreach (var raw in file.Lines)
-                {
-                    var lastCombat = session.LastCombat;
-                    var lineEvents = session.Feed(raw);
-                    events.AddRange(lineEvents);
-                    if (_settings.Current.CombatAlerts && followed)
-                    {
-                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem);
-                        if (session.LastCombat > lastCombat) _combatLog = file.File.Name;
-                    }
-                    if (followed && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
-                        SealFight(boundary.DockedAt);
-                }
-                if (events.Count > 0)
-                    HandleSessionEvents(characterId, events, stop);
+                if (StringComparer.OrdinalIgnoreCase.Compare(previous, file.File.Name) > 0) continue;
+                live.Fight.ObserveLogCoverage(now, gap: true);
+                SealFight(live, null);
+                HandleSessionEvents(characterId, session.Close(), stop);
+                lock (_sessions) _sessions[characterId] = session = new PilotSession();
             }
-            if (gap) _fight.ObserveLogCoverage(now, gap: true);
-            if (_settings.Current.CombatAlerts)
-                TickFight();
+            if (live is not null) live.Log = file.File.Name;
+            var initialSystem = session.System is null
+                ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
+            var events = new List<PilotSession.Event>();
+            foreach (var raw in file.Lines)
+            {
+                var lineEvents = session.Feed(raw);
+                events.AddRange(lineEvents);
+                if (live is not null && _settings.Current.CombatAlerts)
+                    HandleCombat(live, fix, EveLogService.StripTags(raw), session.Latest, initialSystem);
+                if (live is not null && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
+                    SealFight(live, boundary.DockedAt);
+            }
+            if (events.Count > 0) HandleSessionEvents(characterId, events, stop);
+        }
+        foreach (var live in FightPilots())
+        {
+            live.LogAvailable = live.Log is { } name && read.Available?.Contains(name) != false;
+            var gap = !_settings.Current.CombatAlerts || live.Log is not null && !live.LogAvailable;
+            live.Fight.ObserveLogCoverage(now, gap);
+            if (_settings.Current.CombatAlerts) TickFight(live);
         }
     }
+
+    private PilotFix FixFor(long characterId) => _pilot is PilotTracker tracker
+        ? tracker.FixFor(characterId)
+        : _pilot.Now.Who?.CharacterId == characterId ? _pilot.Now : PilotFix.Unknown;
 
     private bool IsFollowed(long characterId)
         => (_pilot.Now.Who?.CharacterId ?? (_settings.Current.Character is null ? Interlocked.Read(ref _localLogPilot) : 0)) == characterId;
@@ -190,8 +196,9 @@ public sealed partial class GameLogFeature : IBoardFeature
     private void HandleSessionEvents(long characterId, List<PilotSession.Event> events, CancellationToken stop)
     {
         var followed = IsFollowed(characterId);
+        var fix = FixFor(characterId);
         foreach (var e in events)
-            try { HandleSessionEvent(characterId, e, followed, stop); }
+            try { HandleSessionEvent(characterId, e, fix, followed); }
             catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
             {
                 // ESI or zKillboard having a bad moment must not stop the log loop (it would drop lines)
@@ -199,29 +206,29 @@ public sealed partial class GameLogFeature : IBoardFeature
             }
     }
 
-    private void HandleSessionEvent(long characterId, PilotSession.Event e, bool followed, CancellationToken stop)
+    private void HandleSessionEvent(long characterId, PilotSession.Event e, PilotFix fix, bool followed)
     {
         switch (e.Kind)
         {
-            case "jumped" or "undocked" when followed && e.Move is { } move && _pilot.Now.Sde is { } sde:
+            case "jumped" or "undocked" when (followed || fix.Who is not null) && e.Move is { } move && fix.Sde is { } sde:
                 if (sde.SystemByName.TryGetValue(move.To, out var systemId))
                 {
                     var from = move.From is { } name && sde.SystemByName.TryGetValue(name, out var source) ? source : (long?)null;
-                    _position.MovedByLog(systemId, from, move.At, undocked: e.Kind == "undocked");
+                    _position.MovedByLog(fix.Who?.CharacterId, systemId, from, move.At, undocked: e.Kind == "undocked");
                 }
                 if (e.Kind == "undocked")
                 {
                     if (!sde.SystemByName.ContainsKey(move.To))
-                        _position.PhaseByLog(characterId, docked: false, move.At);
-                    _briefing.Undocked(characterId);
-                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true), _logger);
+                        _position.PhaseByLog(fix.Who?.CharacterId, docked: false, move.At);
+                    if (followed) _briefing.Undocked(characterId);
+                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true, fix.Who), _logger);
                 }
                 break;
-            case "docked" when followed && e.DockedAt is { } dockedAt:
-                _position.PhaseByLog(characterId, docked: true, dockedAt, SessionOf(characterId).System);
+            case "docked" when (followed || fix.Who is not null) && e.DockedAt is { } dockedAt:
+                _position.PhaseByLog(fix.Who?.CharacterId, docked: true, dockedAt, SessionOf(characterId).System);
                 break;
             case "arrived" when followed:
-                _alerts.Raise(1, "system", e.Text, "Destination reached.", facts: new AlertFacts("nav.arrived", Subject: SessionOf(characterId).System));
+                _alerts.Raise(1, "system", e.Text, "Destination reached.", facts: new AlertFacts("nav.arrived", Subject: SessionOf(characterId).System, CharacterId: fix.Who?.CharacterId));
                 break;
             case "session" when e.Session is { } report:
                 var usual = _history.UsualIskPerHour(characterId);

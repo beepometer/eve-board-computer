@@ -48,7 +48,8 @@ internal sealed partial class MainWindow
         var openEvent = Action("Details", () => { if (TopWarning() is { } alert) OpenEvent(alert); });
         warning.Controls.AddRange([cue, evidence, openEvent]);
         page.Controls.Add(warning);
-        page.Controls.Add(RerouteCards(pilot.CharacterId));
+        foreach (var character in characters)
+            page.Controls.Add(RerouteCards(character.CharacterId));
 
         var profile = Column(card: true);
         var pilotName = Section(pilot.Name);
@@ -110,12 +111,12 @@ internal sealed partial class MainWindow
         {
             var alert = TopWarning();
             var delivery = alert?.Delivery;
-            warning.Visible = delivery is not null || PilotReroute(pilot.CharacterId) is null;
+            warning.Visible = delivery is not null || characters.All(character => PilotReroute(character.CharacterId) is null);
             cue.Text = delivery?.Title ?? "No active alerts";
             cue.ForeColor = delivery is null ? Theme.Dim : Theme.Warn;
             evidence.Text = delivery is null ? "" : string.Join(" · ", new[]
             {
-                delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow)
+                delivery.Pilot, delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow)
             }.OfType<string>());
             evidence.Visible = openEvent.Visible = delivery is not null;
 
@@ -148,8 +149,8 @@ internal sealed partial class MainWindow
         return page;
 
         Alert? TopWarning()
-            => _computer.IsDemo ? _demoReroute is null && !_demoQuietShip ? DemoCamp() : null
-                : _computer.LiveAlert is { Delivery: { } delivery } alert && delivery.PilotId == pilot.CharacterId ? alert : null;
+            => _computer.IsDemo ? _demoMultibox ? DemoTackle()
+                : _demoReroute is null && !_demoQuietShip ? DemoCamp() : null : _computer.LiveAlert;
 
         async Task ReadShipAsync()
         {
@@ -176,6 +177,14 @@ internal sealed partial class MainWindow
             l.MaximumSize = new Size(PageWidth - 170, 0);
             l.Margin = new Padding(0, 9, 8, 4);
         });
+    }
+
+    private static Alert DemoTackle()
+    {
+        var at = DateTime.UtcNow.AddSeconds(-4);
+        return new(at, 2, "combat", "Scram attempt from Rook Venn (Svipul).", RuleId: "fight.tackle",
+            Delivery: new("demo-alt-tackle", 3, "Scram attempt", 3, "Demo Hauler", "Dal",
+                at, at.AddSeconds(20), at.AddMinutes(5), Source: "Rook Venn · Svipul"));
     }
 
     private static Alert DemoCamp()

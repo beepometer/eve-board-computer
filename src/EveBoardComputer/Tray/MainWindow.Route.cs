@@ -38,9 +38,57 @@ internal sealed partial class MainWindow
 
     private RouteFeature.WatchedRoute? WatchedRoute(long characterId)
     {
-        if (_computer.IsDemo) return _demoRoute;
-        try { return _computer.ForCharacter(characterId, fix => _computer.Feature<RouteFeature>()?.View(fix)); }
-        catch (EngineCharacterMismatchException) { return null; }
+        if (_computer.IsDemo) return _demoMultibox && characterId == 2
+            ? new("Hek", "watching", 4, ["Votice", "Arifsdald", "Hek"], [], null, WatchOnly: false)
+            : characterId == 1 ? _demoRoute : null;
+        var fix = _computer.PilotFixFor(characterId);
+        return fix.Who is null ? null : _computer.Feature<RouteFeature>()?.View(fix);
+    }
+
+    private Control AltRouteCard(Auth.StoredCharacter pilot)
+    {
+        var card = Column(card: true);
+        var title = RouteTitle("");
+        var state = Caption("");
+        var path = Caption("");
+        var evidence = Column();
+        var reports = new List<GateEvidenceRow>();
+        var stop = Action("Stop watch", async () =>
+        {
+            if (_computer.IsDemo) return;
+            try
+            {
+                await _services.GetRequiredService<IBoardComputerView>()
+                    .RouteAsync(new RouteRequest(0, Clear: true), _lifetime.Token, pilot.CharacterId);
+                _refreshPage?.Invoke();
+            }
+            catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
+            {
+                Feedback("Watch stop unconfirmed", Theme.Warn);
+            }
+        });
+        card.Visible = false;
+        card.Controls.AddRange([title, state, path, evidence, stop]);
+        _refreshPage += () =>
+        {
+            if (WatchedRoute(pilot.CharacterId) is not { } watch)
+            {
+                card.Visible = false;
+                return;
+            }
+            title.Text = $"{watch.Destination} · {pilot.Name}";
+            state.Text = string.Join(" · ", new[]
+            {
+                WatchLabel(watch.State), watch.JumpsLeft is { } jumps ? $"{jumps} {(jumps == 1 ? "jump" : "jumps")}" : null,
+                watch.AutoRerouteStopped ? "Auto reroute stopped" : null, watch.Issue
+            }.OfType<string>());
+            state.ForeColor = watch.State is "watching" or "arrived" ? Theme.Good : Theme.Warn;
+            path.Text = string.Join(" → ", watch.Ahead);
+            path.Visible = watch.Ahead.Count > 0;
+            RefreshGateEvidence(evidence, reports, watch.Reports);
+            card.Visible = true;
+        };
+        return card;
     }
 
     private static string WatchLabel(string state) => state switch
@@ -65,7 +113,8 @@ internal sealed partial class MainWindow
         _checkRouteOnOpen = false;
         page.Controls.Add(Row(Heading("Route"), Action("Mission", ShowMission)
             .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
-        var pilot = Followed(Characters());
+        var characters = Characters();
+        var pilot = Followed(characters);
         var preference = _computer.IsDemo ? _demoRoutePreference : pilot is null ? _publicRoutePreference
             : RouteService.Preference(_computer.Config, pilot.CharacterId);
         var liveFix = _computer.FollowedPilot;
@@ -112,6 +161,11 @@ internal sealed partial class MainWindow
         var stopWatch = ActionButton("Stop watch");
         watch.Controls.AddRange([watchTitle, watchState, attribution, watchPath, liveEvidence, stopWatch]);
         page.Controls.Add(watch);
+        foreach (var alt in characters.Where(character => character.CharacterId != pilot?.CharacterId))
+        {
+            page.Controls.Add(RerouteCards(alt.CharacterId));
+            page.Controls.Add(AltRouteCard(alt));
+        }
 
         Button? arm = null;
         Button? set = null;
@@ -199,7 +253,7 @@ internal sealed partial class MainWindow
             updateHaul?.Invoke();
             var warning = _routeWarning is { } issue && issue.CharacterId == pilot?.CharacterId ? issue : ((long, string, string)?)null;
             watch.Visible = armed is not null || warning is not null;
-            watchTitle.Text = warning?.Item2 ?? armed?.Destination ?? "";
+            watchTitle.Text = string.Join(" · ", new[] { warning?.Item2 ?? armed?.Destination, pilot?.Name }.OfType<string>());
             var state = warning is not null ? "unavailable" : armed?.State;
             var reports = armed?.Reports ?? [];
             watchState.Text = state is null ? "" : string.Join(" · ", new[]
@@ -217,20 +271,7 @@ internal sealed partial class MainWindow
             stopWatch.Visible = armed is not null;
             stopWatch.Enabled = !_routeSaving;
 
-            if (!liveReports.Select(row => row.Report).SequenceEqual(reports))
-            {
-                foreach (var row in liveReports) row.Control.Dispose();
-                liveReports.Clear();
-                foreach (var report in reports)
-                {
-                    var row = new GateEvidenceRow(report, _computer.UtcNow);
-                    row.Control.Scale(new SizeF(S, S));
-                    Theme.Apply(row.Control);
-                    liveEvidence.Controls.Add(row.Control);
-                    liveReports.Add(row);
-                }
-            }
-            foreach (var row in liveReports) row.RefreshAge(_computer.UtcNow);
+            RefreshGateEvidence(liveEvidence, liveReports, reports);
         }
 
         async Task CheckAsync()
@@ -565,6 +606,25 @@ internal sealed partial class MainWindow
 
     private static string GateName(GateReport report) => report.Gate.StartsWith("the ", StringComparison.Ordinal)
         ? report.Gate[4..] : report.Gate;
+
+    private void RefreshGateEvidence(Control container, List<GateEvidenceRow> rows, IReadOnlyList<GateReport> reports)
+    {
+        var now = _computer.UtcNow;
+        if (!rows.Select(row => row.Report).SequenceEqual(reports))
+        {
+            foreach (var row in rows) row.Control.Dispose();
+            rows.Clear();
+            foreach (var report in reports)
+            {
+                var row = new GateEvidenceRow(report, now);
+                row.Control.Scale(new SizeF(S, S));
+                Theme.Apply(row.Control);
+                container.Controls.Add(row.Control);
+                rows.Add(row);
+            }
+        }
+        foreach (var row in rows) row.RefreshAge(now);
+    }
 
     private sealed class GateEvidenceRow
     {

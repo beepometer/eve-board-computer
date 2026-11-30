@@ -87,6 +87,37 @@
       },
       "StopRouteId": "16700000-0000-0000-0000-000000000011"
     },
+    "alt-tackle": {
+      "Cue": {
+        "Tone": "scram",
+        "Title": "Scram attempt",
+        "Source": "Rook Venn · Svipul",
+        "Pilot": "Demo Hauler",
+        "PilotId": 3
+      },
+      "OtherCues": [
+        {
+          "Tone": "reroute",
+          "Title": "Rerouted",
+          "Pilot": "Demo Scout",
+          "PilotId": 2,
+          "ExtraJumps": 2,
+          "StopRouteId": "16700000-0000-0000-0000-000000000012"
+        }
+      ]
+    },
+    "alt-reroute": {
+      "Cue": {
+        "Tone": "reroute",
+        "Title": "Rerouted",
+        "Place": "Kari",
+        "Detail": "2 ahead",
+        "Pilot": "Demo Scout",
+        "PilotId": 2,
+        "ExtraJumps": 2,
+        "StopRouteId": "16700000-0000-0000-0000-000000000012"
+      }
+    },
     "camp": {
       "At": "2026-11-30T09:58:00Z",
       "System": "Dumkirinur",
@@ -147,7 +178,7 @@
       "Watch": null,
       "Cue": {
         "Tone": "scram",
-        "Title": "Scrambled",
+        "Title": "Scram attempt",
         "Source": "Rook Venn · Svipul"
       }
     },
@@ -191,10 +222,10 @@
   },
   "phone-combat-cues": {
     "pointed": {
-      "Tone": "point", "Title": "Pointed", "Source": "Rook Venn · Svipul"
+      "Tone": "point", "Title": "Point attempt", "Source": "Rook Venn · Svipul"
     },
     "scrambled-fading": {
-      "Tone": "scram", "Title": "Scrambled", "Source": "Rook Venn · Svipul",
+      "Tone": "scram", "Title": "Scram attempt", "Source": "Rook Venn · Svipul",
       "HullSeconds": 28, "Webbed": true
     },
     "under-fire": {
@@ -208,6 +239,29 @@
   "phone-event": {
     "Title": "Smartbomb camp ahead", "Text": "Smartbomb kills at the Sarum Prime gate.",
     "Pilot": "Demo Pilot", "Place": "Kari", "Source": "Killmails", "At": "@-900"
+  },
+  "assistant-watch": {
+    "Id": "16700000-0000-0000-0000-000000000013",
+    "PilotId": 1,
+    "Pilot": "Demo Pilot",
+    "TripId": "16700000-0000-0000-0000-000000000014",
+    "Destination": "Rens",
+    "Trigger": "fresh_camp",
+    "MaxJumps": 2,
+    "Delivery": "both",
+    "ExpiresAt": "@3600",
+    "Actor": "Codex",
+    "State": "armed",
+    "LastMatch": {
+      "Title": "Likely camp",
+      "Place": "Osoggur / Amamake gate",
+      "Source": "Killmails",
+      "Jumps": 2,
+      "EvidenceAt": "@-75",
+      "FiredAt": "@-60",
+      "System": 30002544,
+      "Other": 30002537
+    }
   },
   "assistant-fitting": {
     "Actor": "Claude", "PilotId": 1, "Kind": "fitting", "ObjectId": "77", "ObjectName": "Vexor",

@@ -8,7 +8,7 @@ internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
         int? ExtraJumps = null, string? Detail = null, int? Crossing = null, int? HullSeconds = null,
-        bool Webbed = false, bool Neuted = false);
+        bool Webbed = false, bool Neuted = false, string? Pilot = null, long? PilotId = null, Guid? StopRouteId = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record CampEvidence(int? Kills, int? SpanMinutes, DateTime? At, string Side);
     internal sealed record Gate(string System, string State, bool Checked = false, CampEvidence? Camp = null)
@@ -19,7 +19,7 @@ internal static partial class WebUiEndpoints
         int Passed = 0, string? SetBy = null, int? WatchCrossing = null);
     internal sealed record PhoneWatchRule(int MaxJumps, string Actor);
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
-        string? System, string Position, Cue? Cue, Guid? StopRouteId, Route? Route, PhoneWatchRule? Watch);
+        string? System, string Position, Cue? Cue, Guid? StopRouteId, Route? Route, PhoneWatchRule? Watch, IReadOnlyList<Cue>? OtherCues = null);
 
     internal static PhoneStatus StatusForPage(BoardComputer computer) =>
         computer.ForCharacter(null, fix => StatusForPage(computer, fix));
@@ -29,7 +29,7 @@ internal static partial class WebUiEndpoints
         var now = computer.UtcNow;
         var active = computer.Summary.Active;
         var config = computer.Config;
-        var session = fix.Who is null ? null : computer.Session;
+        var session = fix.Who is null ? null : computer.SessionFor(fix.Who.CharacterId);
         var position = fix.Who is null ? "no_pilot" : !fix.Online ? "offline" : fix.Docked switch
         {
             true when fix.ConfirmedDocked(now) => "docked",
@@ -40,27 +40,49 @@ internal static partial class WebUiEndpoints
         var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
         var match = computer.AlertsMutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
         var watch = match ?? tripWatches?.Views(fix.Who!.CharacterId).FirstOrDefault(rule => rule.Phone && rule.State == "armed");
-        var watched = computer.Feature<RouteFeature>()?.PhoneRoute(fix, match?.LastMatch);
+        var routes = computer.Feature<RouteFeature>();
+        var watched = routes?.PhoneRoute(fix, match?.LastMatch);
         var reroute = active ? watched?.Reroute : null;
-        var pressure = active && config is { Enabled: true, CombatAlerts: true }
-            && config.Events.GetValueOrDefault("combat")?.Enabled != false && computer.AlertsMutedUntil is null
-            && position != "docked" && session?.State != PilotSession.Where.Docked
-                ? computer.Fight.ReadPlayerPressure(fix, now) : null;
         var warning = reroute?.Warning is { Crossing: not null, Reason: not null } decision ? decision : null;
         var route = watched?.View is { State: not "arrived" } view
             ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view, warning), view.Passed, view.SetBy, watched.WatchCrossing)
             : null;
-        var cue = FlightCue(pressure, reroute, route);
+        var cues = active ? PilotCues(computer, fix, route, reroute, routes) : [];
+        var cue = cues.FirstOrDefault();
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.SystemName ?? session?.System, position, cue, reroute?.Change?.StopRouteId, route,
-            watch is null ? null : new(watch.MaxJumps, watch.Actor));
+            fix.SystemName ?? session?.System, position, cue, cue?.StopRouteId, route,
+            watch is null ? null : new(watch.MaxJumps, watch.Actor), cues.Length > 1 ? cues[1..] : null);
+    }
+
+    internal static Cue[] PilotCues(BoardComputer computer, PilotFix followed, Route? route,
+        RouteFeature.RerouteState? reroute, RouteFeature? routes)
+    {
+        var cues = new List<Cue>();
+        if (FlightCue(computer.CombatPressure(followed), reroute, route) is { } primary)
+            cues.Add(primary);
+
+        foreach (var fix in computer.PilotFixes())
+        {
+            if (fix.Who is not { } pilot || pilot.CharacterId == followed.Who?.CharacterId) continue;
+            if (FlightCue(computer.CombatPressure(fix), null, null) is { } combat)
+                cues.Add(combat with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
+            if (routes?.RerouteView(fix) is { Change: not null } state
+                && FlightCue(null, state with { Warning = null }, null) is { } change)
+                cues.Add(change with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
+        }
+
+        // Keep the followed pilot first among equally urgent cues.
+        return cues.OrderByDescending(cue => cue.Tone switch
+        {
+            "scram" => 4, "point" => 3, "fire" => 2, "reroute" => 1, _ => 0
+        }).ToArray();
     }
 
     internal static Cue? FlightCue(FightState.PlayerPressure? pressure, RouteFeature.RerouteState? reroute, Route? route)
     {
         if (pressure is not null)
         {
-            var title = pressure.Kind switch { "scram" => "Scrambled", "point" => "Pointed", _ => "Under fire" };
+            var title = pressure.Kind switch { "scram" => "Scram attempt", "point" => "Point attempt", _ => "Under fire" };
             var source = pressure.Hull is { } hull ? $"{pressure.Attacker} · {hull}" : pressure.Attacker;
             return new(pressure.Kind, title, Source: source, HullSeconds: pressure.HullSeconds,
                 Webbed: pressure.Webbed, Neuted: pressure.Neuted);
@@ -76,7 +98,7 @@ internal static partial class WebUiEndpoints
             return new("warning", RouteFeature.NotRerouted, warnedGate.System, Detail: reason, Crossing: crossing);
         if (reroute?.Change is { Title: "Rerouted" } change)
             return new("reroute", change.Title, change.CampSystem, ExtraJumps: change.ExtraJumps,
-                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null);
+                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null, StopRouteId: change.StopRouteId);
         return null;
     }
 
@@ -135,5 +157,5 @@ internal static partial class WebUiEndpoints
         });
     }
 
-    private sealed record RouteStop(long PilotId, Guid RouteId);
+    internal sealed record RouteStop(long PilotId, Guid RouteId);
 }

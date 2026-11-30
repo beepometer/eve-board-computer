@@ -43,6 +43,8 @@ internal static class WebUiDemo
         new("web-reroute", "reroute"),
         new("web-camp", "camp"),
         new("web-tackle", "tackle"),
+        new("web-alt-tackle", "alt-tackle"),
+        new("web-alt-reroute", "alt-reroute"),
         new("web-pointed", "pointed"),
         new("web-scrambled-fading", "scrambled-fading"),
         new("web-under-fire", "under-fire"),
@@ -106,7 +108,12 @@ internal static class WebUiDemo
         app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
             id == DemoEventId ? Results.Json(Detail<WebUiEndpoints.PhoneEvent>(demo, "phone-event", demo["phone"]!["At"]!.GetValue<DateTime>()),
                 WebUiEndpoints.Json) : Results.NotFound());
-        app.MapPost("/api/route/stop", () => Demo("reroute", stopped: true));
+        app.MapPost("/api/route/stop", IResult (WebUiEndpoints.RouteStop request) => request.PilotId switch
+        {
+            1 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000011") => Demo("reroute", stopped: true),
+            2 when request.RouteId == Guid.Parse("16700000-0000-0000-0000-000000000012") => Demo(null),
+            _ => Results.Conflict()
+        });
 
         // Hold the load event until the status and optional Stop response have drawn.
         app.MapGet("/", async (string? scenario) =>

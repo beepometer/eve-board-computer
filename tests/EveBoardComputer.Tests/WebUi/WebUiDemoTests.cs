@@ -18,10 +18,10 @@ public sealed class WebUiDemoTests
         Assert.Equal("Codex", (string?)phone["Route"]!["SetBy"]);
         Assert.Null(phone["Soon"]);
         Assert.Equal("Codex", (string?)phone["Watch"]!["Actor"]);
-        Assert.Equal("Scrambled", (string?)states["tackle"]!["Cue"]!["Title"]);
+        Assert.Equal("Scram attempt", (string?)states["tackle"]!["Cue"]!["Title"]);
         Assert.Null(states["tackle"]!["Cue"]!["Detail"]);
         var combat = Demo["phone-combat-cues"]!;
-        Assert.Equal("Pointed", (string?)combat["pointed"]!["Title"]);
+        Assert.Equal("Point attempt", (string?)combat["pointed"]!["Title"]);
         Assert.Equal(28, (int?)combat["scrambled-fading"]!["HullSeconds"]);
         Assert.Null(combat["under-fire"]!["HullSeconds"]);
         Assert.Equal(8, (int?)combat["under-fire-critical"]!["HullSeconds"]);
@@ -41,7 +41,7 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverRouteStatesAndPairing()
     {
-        Assert.Equal(["web-docked", "web-flight", "web-reroute", "web-camp", "web-tackle", "web-pointed", "web-scrambled-fading",
+        Assert.Equal(["web-docked", "web-flight", "web-reroute", "web-camp", "web-tackle", "web-alt-tackle", "web-alt-reroute", "web-pointed", "web-scrambled-fading",
             "web-under-fire", "web-under-fire-critical", "web-reroute-failed",
             "web-reroute-stopped", "web-event", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);

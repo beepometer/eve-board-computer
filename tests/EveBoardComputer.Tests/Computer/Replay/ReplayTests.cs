@@ -1,4 +1,6 @@
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.WebUi;
 using Xunit.Abstractions;
 using LiveKill = EveBoardComputer.Models.LiveKill;
 
@@ -78,6 +80,69 @@ public sealed class ReplayTests(ITestOutputHelper output)
         replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000002, "Demo Alt", "", [], DateTimeOffset.UtcNow));
         Assert.False(replay.GameLog.Fight.Active(Start.AddSeconds(5)));
         Assert.Equal("Nourvukaiken", replay.GameLog.Session?.System);
+    }
+
+    [Fact]
+    public async Task SignedInClientsKeepTheirMissionFightAndCueAcrossFollowChanges()
+    {
+        using var replay = new ReplayEngine(Start, Config());
+        var primary = new StoredCharacter(1, "Demo Pilot", "", [], Start);
+        var scout = new StoredCharacter(2, "Demo Scout", "", [], Start);
+        StoredCharacter[] pilots = [primary, scout];
+        replay.Pilot.SetRoster(pilots, primary);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, () => 5, characterId: scout.CharacterId);
+        var view = replay.Get<IBoardComputerView>();
+        var board = replay.Get<BoardComputer>();
+        await view.FightMissionAsync("Primary mission", [new("Wave 1", "First trigger", "")], default, primary.CharacterId);
+        await view.FightMissionAsync("Scout mission", [new("Wave 1", "Scout trigger", "")], default, scout.CharacterId);
+
+        var primaryLog = Path.Combine(replay.GameLogs, "20261128_205800_1.txt");
+        var scoutLog = Path.Combine(replay.GameLogs, "20261128_205800_2.txt");
+        await File.WriteAllTextAsync(primaryLog, "Listener: Demo Pilot\r\n");
+        await File.WriteAllTextAsync(scoutLog, "Listener: Demo Scout\r\n");
+        await replay.GameLog.StepAsync(true, default);
+        replay.Time.Advance(TimeSpan.FromSeconds(5));
+        await File.AppendAllLinesAsync(primaryLog,
+        [
+            "[ 2026.11.28 20:58:01 ] (combat) 350 from Primary Hostile[STAR](Comet) - Railgun - Hits",
+            "[ 2026.11.28 20:58:03 ] (combat) Warp disruption attempt from Primary Hostile[STAR](Comet) to you!"
+        ]);
+        await File.AppendAllLinesAsync(scoutLog,
+        [
+            "[ 2026.11.28 20:58:01 ] (None) Jumping from Tama to Nourvukaiken",
+            "[ 2026.11.28 20:58:02 ] (combat) 450 from Scout Hostile[STAR](Sabre) - Autocannon - Hits",
+            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Scout Hostile[STAR](Sabre) to you!"
+        ]);
+        await replay.GameLog.StepAsync(true, default);
+        await replay.Trust.StepAsync(default);
+
+        Assert.Equal("Nourvukaiken", (await view.PilotAsync(default, scout.CharacterId)).System);
+        Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.FixFor(scout.CharacterId).SystemId);
+        var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null);
+        Assert.Collection(cues,
+            cue => Assert.Equal(("Scram attempt", "Demo Scout", "Scout Hostile · Sabre"), (cue.Title, cue.Pilot, cue.Source)),
+            cue => Assert.Equal(("Point attempt", "Primary Hostile · Comet"), (cue.Title, cue.Source)));
+        Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Scram attempt", Place: "Nourvukaiken" });
+
+        replay.Pilot.SetRoster(pilots, scout);
+        Assert.Equal("Scout mission", replay.GameLog.Fight.TrackedMission()?.Title);
+        Assert.Equal("Primary mission", replay.GameLog.FightFor(primary.CharacterId).TrackedMission()?.Title);
+        Assert.Equal("Scout Hostile", Assert.Single(replay.GameLog.Fight.Read(board.UtcNow).Attackers).Name);
+        Assert.Equal("Primary Hostile", Assert.Single(replay.GameLog.FightFor(primary.CharacterId).Read(board.UtcNow).Attackers).Name);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        await File.AppendAllLinesAsync(scoutLog, ["[ 2026.11.28 20:58:06 ] (notify) Docked at Scout Station"]);
+        await File.AppendAllLinesAsync(primaryLog, ["[ 2026.11.28 20:58:06 ] (None) Jumping from Tama to Kedama"]);
+        await replay.GameLog.StepAsync(true, default);
+        await replay.Trust.StepAsync(default);
+
+        Assert.Null(board.CombatPressure(board.FollowedPilot));
+        var reviews = replay.Trust.Debriefs.All().OrderBy(d => d.Encounter?.CharacterId).ToArray();
+        Assert.Collection(reviews,
+            review => Assert.Equal((1L, "Tama", 350L, "jumped out"), (review.Encounter?.CharacterId, review.System, review.DamageIn, review.Ending)),
+            review => Assert.Equal((2L, "Nourvukaiken", 450L, "docked"), (review.Encounter?.CharacterId, review.System, review.DamageIn, review.Ending)));
+        Assert.Equal("Scout trigger", replay.GameLog.Fight.TrackedMission()?.Next?.Trigger);
     }
 
     [Fact]

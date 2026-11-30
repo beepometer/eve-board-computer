@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
@@ -28,7 +29,16 @@ public sealed class PositionFeature : IBoardFeature
     // Wakes the position loop for an online check now (a new game log: someone is logging in)
     private readonly SemaphoreSlim _wake = new(0);
     private volatile bool _onlineCheckNow;
-    private DateTime _systemFromLogAt;
+    private sealed class Poll
+    {
+        internal readonly object Gate = new();
+        internal DateTime LastOnline;
+        internal DateTime LastLogPosition;
+        internal DateTime Due;
+        internal int Failures;
+    }
+
+    private readonly ConcurrentDictionary<Guid, Poll> _polls = new();
     private DateTime _sdeTried;
     private PilotFix? _pendingReport;
     private (long System, DateTime At) _lastReport;
@@ -87,31 +97,37 @@ public sealed class PositionFeature : IBoardFeature
     }
 
     /// <summary>The game log saw a jump or an undock into this system (the ESI poll confirms later).</summary>
-    internal void MovedByLog(long systemId, long? from, DateTime at, bool undocked)
+    internal void MovedByLog(long? characterId, long systemId, long? from, DateTime at, bool undocked)
     {
-        var old = _pilot.Now.SystemId;
-        _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, () => _settings.Current.Radius, undocked ? null : at, undocked ? null : from, docked: false);
-        if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
+        var fix = _pilot.FixFor(characterId);
+        var poll = fix.Who is { } who ? _polls.GetOrAdd(who.GrantId, _ => new()) : null;
+        if (poll is null) Move();
+        else lock (poll.Gate) { poll.LastLogPosition = Now; Move(); }
+
+        if ((characterId is null || _pilot.Now.Who?.CharacterId == characterId) && systemId != fix.SystemId
+            && (fix.SystemId != 0 || undocked) && _settings.Current.SystemReports)
         {
-            // The position loop reports the latest system independently of combat and travel log processing.
-            if (Interlocked.Exchange(ref _pendingReport, _pilot.Now) is null)
+            // System reports follow the selected pilot.
+            if (Interlocked.Exchange(ref _pendingReport, _pilot.FixFor(characterId)) is null)
                 _wake.Release();
         }
+
+        void Move() => _pilot.MoveTo(systemId, () => _settings.Current.Radius,
+            undocked ? null : at, undocked ? null : from, docked: false, characterId: characterId);
     }
 
-    internal void PhaseByLog(long characterId, bool docked, DateTime at, string? system = null)
+    internal void PhaseByLog(long? characterId, bool docked, DateTime at, string? system = null)
     {
-        _pilot.ForCharacter(null, fix =>
+        var fix = _pilot.FixFor(characterId);
+        if (fix.SystemId == 0 || system is not null && system != fix.SystemName || Now - at >= TimeSpan.FromSeconds(30)) return;
+        if (fix.Who is { } who)
         {
-            if (fix.Who?.CharacterId == characterId && fix.SystemId != 0
-                && (system is null || system == fix.SystemName) && Now - at < TimeSpan.FromSeconds(30))
-            {
-                _systemFromLogAt = Now;
-                _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked);
-            }
-            return true;
-        });
+            var poll = _polls.GetOrAdd(who.GrantId, _ => new());
+            lock (poll.Gate) { poll.LastLogPosition = Now; Move(); }
+        }
+        else if (characterId is null) Move();
+
+        void Move() => _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked, characterId: characterId);
     }
 
     /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>
@@ -127,86 +143,22 @@ public sealed class PositionFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        var lastOnlineCheck = DateTime.MinValue;
         _sdeTried = Now;
-        var failures = 0;
         var clientWas = false;
         while (!stop.IsCancellationRequested)
         {
             var client = _client.Running(Now);
-            // A client starting (or a new game log) means a login is near: check at once, not in 5 minutes
             var appeared = (client && !clientWas) | _onlineCheckNow;
             clientWas = client;
             _onlineCheckNow = false;
             if (_pilot.Now.Sde is null && Now - _sdeTried > TimeSpan.FromMinutes(1))
             {
                 _sdeTried = Now;
-                try { _pilot.SetSde(await _sdeService.GetAsync(stop)); }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-                {
-                    _logger.LogDebug(ex, "Static data still not loadable");
-                }
+                await LoadSdeAsync(stop);
             }
-            var config = _settings.Current;
-            var pollPosition = config.Enabled && _pilot.Now.Sde is not null;
-            var who = config.Enabled ? PickCharacter() : _pilot.Now.Who;
-            if (_pilot.Now.Who?.CharacterId != who?.CharacterId)
-            {
-                lastOnlineCheck = DateTime.MinValue;
-                _systemFromLogAt = DateTime.MinValue;
-            }
-            _pilot.SetWho(who);
-            if (pollPosition && who is not null)
-            {
-                var checkedOnline = false;
-                try
-                {
-                    var wasOnline = _pilot.Now.Online;
-                    if (Cadence.OnlineCheckDue(lastOnlineCheck, Now, wasOnline, client, appeared))
-                    {
-                        failures = 0;
-                        var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online ?? false;
-                        var cameOnline = online && !wasOnline;
-                        if (cameOnline)
-                            _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.",
-                                facts: new AlertFacts("pilot.online", Subject: who.Name));
-                        _pilot.SetOnline(online);
-                        lastOnlineCheck = Now;
-                        checkedOnline = true;
-                        if (cameOnline)
-                            CameOnline?.Invoke(); // watchers back to the in-game pace now, with the ship profile
-                    }
-                    if (_pilot.Now.Online)
-                    {
-                        var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
-                        // ESI caches the location for a few seconds: right after the game log saw a jump,
-                        // a different (older) answer is ignored
-                        var fix = _pilot.Now;
-                        if (loc is { SolarSystemId: > 0 } && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
-                        {
-                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius, docked: loc.StationId is > 0 || loc.StructureId is > 0);
-                            if (fix.SystemId != 0 && fix.SystemId != loc.SolarSystemId)
-                                await ReportSystem(stop);
-                        }
-                    }
-                    else if (_pilot.Now.SystemId == 0 && checkedOnline)
-                    {
-                        // Offline: ESI still knows where the pilot logged off, so the threat picture
-                        // around their undock system is ready before they log in (tracked silently)
-                        var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
-                        if (loc is not null && loc.SolarSystemId != 0)
-                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
-                    }
-                }
-                catch (Exception ex) when (ex is EsiApiException or SsoException or HttpRequestException or TaskCanceledException && !stop.IsCancellationRequested)
-                {
-                    _logger.LogDebug(ex, "Position poll failed");
-                    // ESI having a bad minute: wait longer each time (up to 5 minutes), not every 10 seconds
-                    failures++;
-                    lastOnlineCheck = Now;
-                }
-            }
-            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && config.Enabled
+
+            await PollPositionsAsync(client, appeared, stop);
+            if (Interlocked.Exchange(ref _pendingReport, null) is { } report && _settings.Current.Enabled
                 && report.Who?.CharacterId == _pilot.Now.Who?.CharacterId)
             {
                 try { await ReportSystem(report, stop); }
@@ -215,8 +167,79 @@ public sealed class PositionFeature : IBoardFeature
                     _logger.LogWarning(ex, "System report failed");
                 }
             }
-            await Cadence.WaitOrWake(_wake, Cadence.PositionPause(_pilot.Now.Online, failures), stop, _time);
+            var next = _polls.Values.Select(poll => poll.Due).DefaultIfEmpty(Now.AddSeconds(15)).Min() - Now;
+            await Cadence.WaitOrWake(_wake, next < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1)
+                : next > TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(15) : next, stop, _time);
         }
+    }
+
+    internal async Task PollPositionsAsync(bool client, bool appeared, CancellationToken stop)
+    {
+        var config = _settings.Current;
+        var roster = _sso.Characters;
+        _pilot.SetRoster(roster, PickCharacter(roster, config));
+        var grants = roster.Select(who => who.GrantId).ToHashSet();
+        foreach (var grant in _polls.Keys)
+            if (!grants.Contains(grant)) _polls.TryRemove(grant, out _);
+
+        if (config.Enabled && _pilot.Now.Sde is not null)
+            await Task.WhenAll(roster.Select(who => PollPositionAsync(who, client, appeared, stop)));
+        else
+            foreach (var poll in _polls.Values) poll.Due = Now.AddSeconds(15);
+    }
+
+    private async Task PollPositionAsync(StoredCharacter who, bool client, bool appeared, CancellationToken stop)
+    {
+        var poll = _polls.GetOrAdd(who.GrantId, _ => new());
+        if (!appeared && poll.Due > Now) return;
+        var id = who.CharacterId;
+        try
+        {
+            var wasOnline = _pilot.FixFor(id).Online;
+            var checkedOnline = Cadence.OnlineCheckDue(poll.LastOnline, Now, wasOnline, client, appeared);
+            if (checkedOnline)
+            {
+                var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online == true;
+                _pilot.SetOnline(online, id);
+                poll.LastOnline = Now;
+                if (online && !wasOnline)
+                {
+                    if (_pilot.Now.Who?.CharacterId == id)
+                        _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.",
+                            facts: new AlertFacts("pilot.online", Subject: who.Name, CharacterId: id));
+                    CameOnline?.Invoke();
+                }
+            }
+
+            var fix = _pilot.FixFor(id);
+            if (fix.Online || fix.SystemId == 0 && checkedOnline)
+            {
+                var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
+                if (loc is { SolarSystemId: > 0 })
+                {
+                    lock (poll.Gate)
+                    {
+                        // ESI's cached location can lag a log jump or docking change.
+                        if (Now - poll.LastLogPosition > TimeSpan.FromSeconds(30))
+                        {
+                            fix = _pilot.FixFor(id);
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius,
+                                docked: fix.Online ? loc.StationId is > 0 || loc.StructureId is > 0 : null, characterId: id);
+                            if (fix.Online && fix.SystemId != 0 && fix.SystemId != loc.SolarSystemId && _pilot.Now.Who?.CharacterId == id)
+                                Interlocked.Exchange(ref _pendingReport, _pilot.FixFor(id));
+                        }
+                    }
+                }
+            }
+            poll.Failures = 0;
+        }
+        catch (Exception ex) when (ex is EsiApiException or SsoException or NotLoggedInException or HttpRequestException
+                                    || ex is TaskCanceledException && !stop.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "Position poll for {Pilot} failed", id);
+            poll.Failures++;
+        }
+        poll.Due = Now + Cadence.PositionPause(_pilot.FixFor(id).Online, poll.Failures);
     }
 
     /// <summary>"Entered Amamake (low-sec 0.4). 14 player kills in the last hour…"</summary>
