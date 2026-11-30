@@ -10,6 +10,8 @@ internal sealed partial class MainWindow
 {
     private bool _demoDataFailed;
     private bool _demoDataReady;
+    private Task<bool>? _dataProbe;
+    private bool? _dataReady;
     private DateTime _nextLogProbe;
     private long? _logPilot;
     private Task<(EveLogService.GameLogState State, DateTime? LastWrite)>? _logProbe;
@@ -37,12 +39,17 @@ internal sealed partial class MainWindow
             var progress = demoDownload ? "Downloading · 42%" : _setup.Progress;
             var percent = demoDownload ? 42 : _setup.DownloadPercent;
             var failed = _computer.IsDemo ? _demoFirstRun && _demoDataFailed : _setup.DownloadProblem is not null;
-            var sdeReady = _computer.IsDemo ? !_demoFirstRun || _demoDataReady : _setup.SdeInstalled;
-            var allDataReady = sdeReady && (_computer.IsDemo || _setup.StaticsInstalled);
             var starting = !_computer.IsDemo && !_computer.WhenActive.IsCompleted;
+            bool? dataReady = _computer.IsDemo ? !_demoFirstRun || _demoDataReady
+                : progress is null && !failed && !starting ? RefreshDataState() : null;
             dataStatus.Text = percent is { } percentDone && progress is not null ? $"Downloading · {percentDone}%"
-                : progress ?? (failed ? "Download failed" : allDataReady ? "Ready" : starting ? "Starting…" : "Waiting for download");
-            dataStatus.ForeColor = progress is not null ? Theme.Cyan : failed ? Theme.Bad : allDataReady ? Theme.Good : Theme.Dim;
+                : progress ?? (failed ? "Download failed" : starting ? "Starting…" : dataReady switch
+                {
+                    true => "Ready",
+                    false => "Waiting for download",
+                    null => "Checking…"
+                });
+            dataStatus.ForeColor = progress is not null ? Theme.Cyan : failed ? Theme.Bad : dataReady == true ? Theme.Good : Theme.Dim;
             retry.Visible = progress is null && failed;
             problem.Text = retry.Visible ? (_computer.IsDemo ? "Connection timed out" : _setup.DownloadProblem) ?? "" : "";
             problem.Visible = problem.Text.Length > 0;
@@ -70,6 +77,17 @@ internal sealed partial class MainWindow
             };
         };
         return readiness;
+    }
+
+    private bool? RefreshDataState()
+    {
+        if (_dataProbe is { IsCompleted: true } completed)
+        {
+            _dataReady = completed.IsCompletedSuccessfully && completed.Result;
+            _dataProbe = null;
+        }
+        _dataProbe ??= Task.Run(() => _setup.SdeInstalled && _setup.StaticsInstalled, _lifetime.Token);
+        return _dataReady;
     }
 
     private void RefreshLogState(StoredCharacter pilot)

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -94,7 +95,8 @@ public sealed class MainWindowTests
     [Fact]
     public Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations() => RunOnSta(async _ =>
     {
-        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: b => b.AddWebUi());
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
         var computer = replay.Get<BoardComputer>();
         computer.UseDemoData();
         await WithViewAsync(replay.Services, (window, view) =>
@@ -176,6 +178,24 @@ public sealed class MainWindowTests
 
             return Task.CompletedTask;
         });
+        Assert.Empty(http.Requests);
+    });
+
+    [Fact]
+    public Task OrdersDemoLaysOutPopulatedGridWithoutCreatingAWindowHandle() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowTradingDemo("review");
+            var grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => Equals(row.Cells[0].Value, "Large Skill Injector"));
+            Assert.False(grid.IsHandleCreated);
+            return Task.CompletedTask;
+        });
+        Assert.Empty(http.Requests);
     });
 
     [Fact]
@@ -325,6 +345,21 @@ public sealed class MainWindowTests
             IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(view).OfType<T>();
         });
     });
+
+    private static ReplayEngine OfflineDesktopReplay(MockHttpMessageHandler http) =>
+        new(DateTime.UtcNow, new ComputerConfig(), configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.AddSingleton(new DataPathOptions(b.Configuration["Computer:DataPath"]));
+            b.Services.Replace(ServiceDescriptor.Singleton<IHttpClientFactory>(new OfflineHttpFactory(http)));
+            b.Services.RemoveAll<MissionService>(); // Tracked missions come from the in-memory fixture.
+            b.Services.AddSingleton(new NpcCatalogStore(() => throw new InvalidOperationException("Unexpected NPC catalog access")));
+        });
+
+    private sealed class OfflineHttpFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
 
     private static async Task WithViewAsync(IServiceProvider services, Func<MainWindow, Control, Task> run)
     {

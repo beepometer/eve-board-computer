@@ -788,7 +788,7 @@ internal sealed partial class MainWindow
 
     internal void ShowOpportunityDemo(string state, bool withoutQuotes = false)
     {
-        ShowTradingDemo("review");
+        LoadTradingDemo("review");
         _demoStandalonePlan = withoutQuotes;
         _tradingView = TradingView.Opportunities;
         _opportunityMode = Enum.Parse<OpportunityMode>(state, ignoreCase: true);

@@ -253,6 +253,7 @@ internal sealed partial class MainWindow
         BindAction(allFilter, () => SetOrderFilter(true));
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
         grid.CellPainting += PaintOrderCell;
+        grid.HandleCreated += (_, _) => SizeOrderRows();
         grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) SizeOrderRows(); };
         Task SetOrderFilter(bool all)
         {
@@ -625,7 +626,8 @@ internal sealed partial class MainWindow
 
         void SizeOrderRows()
         {
-            if (resizingRows || grid.Rows.Count == 0) return;
+            // Measure against the live grid's DPI without forcing a native handle during layout.
+            if (!grid.IsHandleCreated || resizingRows || grid.Rows.Count == 0) return;
             resizingRows = true;
             try
             {
@@ -956,6 +958,13 @@ internal sealed partial class MainWindow
 
     internal void ShowTradingDemo(string state)
     {
+        LoadTradingDemo(state);
+        if (state == "alt") OpenTradingOrder(2, 6);
+        else ShowPage("Trading");
+    }
+
+    private void LoadTradingDemo(string state)
+    {
         _basisDraft = null;
         var now = DateTimeOffset.UtcNow;
         var day = now.UtcDateTime.Date;
@@ -1071,8 +1080,6 @@ internal sealed partial class MainWindow
             new(6, true, 4, 24, 4, 1, 0),
             new(1, false, 6, 18, 0, 0, 0)
         ], names);
-        if (state == "alt") OpenTradingOrder(2, 6);
-        else ShowPage("Trading");
     }
 
     private static string Isk(decimal? value) => value switch
