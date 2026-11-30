@@ -265,7 +265,7 @@ public static class EconomyTools
                 total_cost = Round(total),
                 cost_per_unit = Round(total / units, 2),
                 sell_order_value = Round(sellOrder),
-                instant_sell_value = instant,
+                instant_sell_value = Format.IskAmount(instant),
                 profit_sell_order = Round(sellOrderProfit),
                 profit_instant = Round(instantProfit),
                 margin_pct = Round(margin, 1),
@@ -274,7 +274,7 @@ public static class EconomyTools
                 isk_per_hour_sell_order = seconds > 0 ? Round(sellOrderProfit / (seconds / 3600)) : null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
                 unavailable_materials = missingMaterials.Count > 0 ? missingMaterials : null,
-                materials,
+                materials = materials.Select(m => new { m.item, m.qty, m.fillable, m.status, cost = Format.IskAmount(m.cost) }),
                 note = "Materials bought at hub sell orders; job cost = EIV × (cost index + 4% SCC + facility tax). Profit excludes broker fees/sales tax and blueprint cost."
             };
         });
@@ -354,9 +354,9 @@ public static class EconomyTools
                 fills_covered = report.FillsCovered,
                 fees_covered = report.FeesCovered,
                 unmatched_sale_quantity = report.MissingBasis,
-                unallocated_fees = report.UnallocatedFees,
-                net_realized = report.Net,
-                net_per_day = report.PerDay,
+                unallocated_fees = Format.IskAmount(report.UnallocatedFees),
+                net_realized = Format.IskAmount(report.Net),
+                net_per_day = Format.IskAmount(report.PerDay),
                 missing_lots = report.BasisGaps.Take(20).Select(g => new
                 {
                     sale_id = g.SaleId, type_id = g.TypeId, location_id = g.LocationId, sold_at = g.At, units = g.Units
@@ -365,9 +365,10 @@ public static class EconomyTools
                     .ThenBy(i => i.TypeId).Take(40).Select(i => new
                     {
                         item = sde.Types.GetValueOrDefault(i.TypeId)?.Name ?? $"Type {i.TypeId}",
-                        bought = i.Bought, sold = i.Sold, sale_proceeds = i.SaleProceeds, sales_with_basis_pct = i.SalesWithBasisPercent,
-                        gross = i.Gross, attributed_fees = i.Fees, net = i.Net,
-                        matched_gross = i.Gross is null ? i.MatchedGross : null
+                        bought = i.Bought, sold = i.Sold, sale_proceeds = Format.IskAmount(i.SaleProceeds),
+                        sales_with_basis_pct = i.SalesWithBasisPercent,
+                        gross = Format.IskAmount(i.Gross), attributed_fees = Format.IskAmount(i.Fees), net = Format.IskAmount(i.Net),
+                        matched_gross = i.Gross is null ? Format.IskAmount(i.MatchedGross) : null
                     }).ToList()
             };
         });

@@ -8,6 +8,18 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class MissionToolsTests
 {
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(6)]
+    [InlineData(9)]
+    public async Task PlanMission_RejectsOutOfRangeLevelsBeforeLookup(int level)
+    {
+        var result = await MissionTools.PlanMission(null!, "Gone Berserk", level);
+
+        Assert.Equal("Invalid parameter: Mission level must be 1–5.", result);
+    }
+
     private const string Wikitext = """
         {{Missiondetails
         |Level=2

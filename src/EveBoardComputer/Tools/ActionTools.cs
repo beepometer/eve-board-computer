@@ -30,7 +30,6 @@ public static class ActionTools
     {
         RequireScope(who, scope);
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-        if (Auth.SsoOptions.AssistantWriteScopes.Contains(scope)) sso.RequireAssistantWrites();
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
@@ -102,7 +101,7 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
+    [McpServerTool(Name = "eve_set_destination"), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -291,8 +290,8 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
+            RequireScope(who, "esi-mail.send_mail.v1");
             var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var hits = await ResolveAsync(search, null, names, ct);
             var missing = names.Where(n => !hits.TryGetValue(n, out var h) || h.Category is not ("character" or "corporation" or "alliance")).ToList();
@@ -305,10 +304,7 @@ public static class ActionTools
                 body = body.Replace("\n", "<br>"),
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
-            if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
-                throw new NotLoggedInException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            sso.RequireAssistantWrites();
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
             return new { sent = true, mail_id = mailId, to = names };
         });
@@ -326,7 +322,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var found = await ResolveAsync(search, null, list, ct);
@@ -394,7 +389,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var op = action.Trim().ToLowerInvariant();
             if (op is not ("invite" or "kick" or "motd" or "clear_motd"))
                 throw new ArgumentException("Use invite, kick, motd or clear_motd.", nameof(action));
@@ -441,7 +435,7 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () => await me.GetAsync<JsonElement>(me.ResolveCharacter(character), "calendar", ct));
 
-    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
+    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
     public static Task<string> RespondToCalendar(
         CharacterDataService me, Auth.EveSsoService sso,
         [Description("Event ID")] long eventId,
@@ -450,7 +444,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var reply = response.Trim().ToLowerInvariant();
             if (reply is not ("accepted" or "declined" or "tentative"))

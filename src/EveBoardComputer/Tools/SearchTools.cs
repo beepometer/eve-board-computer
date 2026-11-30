@@ -28,20 +28,24 @@ public static class SearchTools
             return svc.ResolveNamesToIdsAsync(nameList, ct);
         }, "No matches found.");
 
-    [McpServerTool(Name = "eve_resolve_ids_to_names"), Description("Resolve EVE Online IDs to their names and categories. Give one or more IDs and get back the name and category (character, corporation, alliance, type, system, etc.).")]
+    [McpServerTool(Name = "eve_resolve_ids_to_names"), Description("Resolve EVE Online IDs to names and categories. Invalid inputs are listed under rejected.")]
     public static Task<string> ResolveIdsToNames(
         SearchService svc,
         [Description("Comma-separated IDs to resolve (e.g., '30000142,34,98000001')")] string ids,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var requested = ParseIdBatch(ids, nameof(ids), SearchService.MaxIdsPerRequest, "ID value", "IDs").Distinct().ToArray();
+            var rejected = new List<string>();
+            var requested = ParseIdBatch(ids, nameof(ids), SearchService.MaxIdsPerRequest, "ID value", "IDs", rejected).Distinct().ToArray();
             var lookup = await svc.LookupPublicNamesAsync(requested, ct);
             var names = requested.Where(lookup.Entries.ContainsKey).Select(id => lookup.Entries[id]).ToList();
-            return lookup.Unavailable is { } unavailable ? new { names, unavailable } : names;
+            var unavailable = lookup.Unavailable;
+            return rejected.Count > 0 || unavailable is not null
+                ? new { names, rejected = rejected.Count > 0 ? rejected : null, unavailable }
+                : names;
         });
 
-    internal static List<long> ParseIdBatch(string csv, string parameter, int max, string singular, string plural)
+    internal static List<long> ParseIdBatch(string csv, string parameter, int max, string singular, string plural, List<string>? rejected = null)
     {
         var parts = csv.Split(',', StringSplitOptions.TrimEntries);
         if (parts.Length > max)
@@ -49,9 +53,12 @@ public static class SearchTools
         var ids = new List<long>(parts.Length);
         foreach (var part in parts)
         {
-            if (!long.TryParse(part, out var id) || id <= 0)
+            if (long.TryParse(part, out var id) && id > 0)
+                ids.Add(id);
+            else if (rejected is not null)
+                rejected.Add(part);
+            else
                 throw new ArgumentException($"Invalid {singular}: '{part}'. Give positive numeric IDs.", parameter);
-            ids.Add(id);
         }
         return ids;
     }

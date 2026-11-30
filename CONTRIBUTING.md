@@ -53,7 +53,7 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
 
 - Tools live in `src/EveBoardComputer/Tools`, one file per area. Tool names start with `eve_`; character tools with `eve_me_`.
 - Use `eve_computer` for live reads and `eve_computer_write` for settings, speech, route-watch changes, stopping auto reroute and accepting proposals. Set `ToolSafety` to match what a tool can change so MCP exposes accurate `readOnlyHint` and `destructiveHint` annotations.
-- Keep results compact and filtered. A connected assistant receives the tool output, which can include chat lines. Mail, contact, fleet and calendar writes require the Assistant opt-in and EVE permission.
+- Keep results compact and filtered. A connected Assistant receives the tool output, which can include chat lines. ESI writes require EVE permission. MCP clients handle per-call approval using the tool hints.
 - Check ESI routes against `https://esi.evetech.net/meta/openapi.json?compatibility_date=<date>` — routes change between compatibility dates.
 - Respect third-party services: identify with the User-Agent, cache, and keep request rates low (zKillboard, EVE-Scout, Fuzzwork).
 - Add a test for every bug fix. Prefer tests against the real SDE for game-rule logic.

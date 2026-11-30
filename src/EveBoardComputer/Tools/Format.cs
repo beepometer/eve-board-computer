@@ -9,6 +9,11 @@ namespace EveBoardComputer.Tools;
 /// </summary>
 public static class Format
 {
+    /// <summary>Numeric ISK at currency precision, without floating point noise.</summary>
+    public static double IskAmount(double value) => Math.Round(value, 2);
+    public static double? IskAmount(double? value) => value is { } amount ? IskAmount(amount) : null;
+    public static decimal? IskAmount(decimal? value) => value is { } amount ? Math.Round(amount, 2) : null;
+
     /// <summary>Short ISK: 1.25B, 3.4M, 120k, 950.</summary>
     public static string Isk(double v) => Math.Abs(v) switch
     {

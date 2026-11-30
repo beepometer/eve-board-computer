@@ -297,9 +297,6 @@ public static class TrayApp
             Capture("settings-intel-channels-expired");
             window.ShowAssistantPromptDemo();
             Capture("settings-assistant-prompt");
-            computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });
-            window.ShowSetting(MainWindow.AssistantSection);
-            Capture("settings-assistant-writes");
             computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
             Capture("settings-phone-pairing");

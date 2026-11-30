@@ -195,10 +195,10 @@ public static class LogTools
             {
                 orders = side.Count,
                 total_volume = side.Sum(r => r.VolumeRemaining),
-                best_price = side.FirstOrDefault()?.Price,
+                best_price = Format.IskAmount(side.FirstOrDefault()?.Price),
                 top = side.Take(n).Select(r => new
                 {
-                    price = r.Price,
+                    price = Format.IskAmount(r.Price),
                     volume = r.VolumeRemaining,
                     min_volume = r.MinVolume > 1 ? r.MinVolume : (long?)null,
                     jumps = r.Jumps,

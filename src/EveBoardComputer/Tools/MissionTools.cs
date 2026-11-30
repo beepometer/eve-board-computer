@@ -130,11 +130,16 @@ public static partial class MissionTools
     public static Task<string> PlanMission(
         MissionService missions,
         [Description("Mission name, e.g. 'The Blockade'")] string name,
-        [Description("Mission level 1-5")] int level = 0,
+        [Description("Optional mission level 1–5")] int? level = null,
         [Description("Optional: enemy faction for missions with several, e.g. 'Blood Raiders'")] string? faction = null,
         [Description("Optional: character name or ID")] string? character = null,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () => await missions.AnalyzeAsync(name, level, faction, character, ct));
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            if (level is < 1 or > 5)
+                throw new ArgumentException("Mission level must be 1–5.");
+            return await missions.AnalyzeAsync(name, level ?? 0, faction, character, ct);
+        });
 
     /// <param name="npcs">The NPC catalog (the engine's own); null = the registered one.</param>
     internal static async Task<object> AnalyzeAsync(Plan plan, DogmaService dogma, SdeService sdeService, CharacterDataService me, Auth.StoredCharacter who, CancellationToken ct,

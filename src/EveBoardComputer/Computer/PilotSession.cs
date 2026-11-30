@@ -75,9 +75,14 @@ public sealed partial class PilotSession
     internal static string? JumpOrigin(string rawLine)
     {
         var line = Line().Match(rawLine);
-        var jump = line.Success ? Jump().Match(EveLogService.StripTags(line.Groups[3].Value)) : null;
-        return jump is { Success: true } ? jump.Groups[1].Value.Trim() : null;
+        return line.Success ? JumpFromText(EveLogService.StripTags(line.Groups[3].Value)) : null;
     }
+
+    internal static string? JumpFromText(string text)
+        => Jump().Match(text) is { Success: true } jump ? jump.Groups[1].Value.Trim() : null;
+
+    internal static string? UndockSystem(string text)
+        => Undock().Match(text) is { Success: true } undock ? undock.Groups[2].Value.Trim() : null;
 
     /// <summary>Feed one raw gamelog line ("[ 2026.11.29 12:00:00 ] (None) Jumping from A to B").</summary>
     public List<Event> Feed(string rawLine) => Feed(rawLine, null);

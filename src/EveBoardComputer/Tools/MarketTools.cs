@@ -37,8 +37,8 @@ public static class MarketTools
             {
                 type_id = p.TypeId,
                 name = names.GetValueOrDefault(p.TypeId),
-                average_price = p.AveragePrice,
-                adjusted_price = p.AdjustedPrice
+                average_price = Format.IskAmount(p.AveragePrice),
+                adjusted_price = Format.IskAmount(p.AdjustedPrice)
             }).ToList();
         });
 
@@ -115,7 +115,7 @@ public static class MarketTools
                 {
                     type_id = o.TypeId,
                     is_buy = o.IsBuyOrder,
-                    price = o.Price,
+                    price = Format.IskAmount(o.Price),
                     volume_remain = o.VolumeRemain,
                     min_volume = o.MinVolume > 1 ? o.MinVolume : (long?)null,
                     location_id = o.LocationId,
@@ -141,7 +141,11 @@ public static class MarketTools
             {
                 null => new { status = "unavailable" },
                 { Count: 0 } => new { status = "no_market_history" },
-                _ => history.TakeLast(Math.Min(days, 400)).ToList()
+                _ => history.TakeLast(Math.Min(days, 400)).Select(h => new
+                {
+                    date = h.Date, order_count = h.OrderCount, volume = h.Volume,
+                    highest = Format.IskAmount(h.Highest), lowest = Format.IskAmount(h.Lowest), average = Format.IskAmount(h.Average)
+                }).ToList()
             };
         });
 
@@ -190,7 +194,7 @@ public static class MarketTools
 
         private static object? Side(SideSummary? s, Dictionary<long, string> names) => s is null ? null : new
         {
-            best_price = s.Best,
+            best_price = Format.IskAmount(s.Best),
             best_location_id = s.BestLocationId,
             best_location = names.GetValueOrDefault(s.BestLocationId),
             orders = s.Orders,
