@@ -39,21 +39,21 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
    Start-Process .\eve-board-computer.exe -ArgumentList '--tray'
    ```
 
-2. Follow an online pilot. The pilot can be docked. Check **Settings → Notifications → Auto reroute**, then set a destination through **Check route → Set destination & watch** or `eve_set_destination`. Pick a route with a bypass after the next hop and check the initial path and jump count in EVE.
+2. Follow an online pilot. The pilot can be docked. Check **Settings → Alerts → Auto reroute**, then set a destination through **Route → Set destination & watch** or `eve_set_destination`. Pick a route with a bypass after the next hop and check the initial path and jump count in EVE.
 3. From the same PowerShell session, substitute the followed pilot's character ID and write the jump count (2 or 3).
 
    ```powershell
    '90000001 2' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
    ```
 
-4. The engine consumes the file and reroutes around the injected camp. Check the avoided gate and jump cost on Home, in the tray notification, or on the paired phone's **Now** tab. Check that EVE and the watch show the same path and jumps with **Shorter**, **Safer**, and **Less secure**.
+4. The engine consumes the file and reroutes around the injected camp. Check the avoided gate and jump cost on Ship or Route, in the tray notification, or on the paired phone's **Now** tab. Check that EVE and the watch show the same path and jumps with **Shorter**, **Safer**, and **Less secure**.
 5. Tap **Stop**. Confirm the camp warning remains visible until it expires and the waypoints stay in place. Restart the tray and check that `eve_computer route` shows the same watch with `stopped: true`.
 
 ## Code
 
 - Tools live in `src/EveBoardComputer/Tools`, one file per area. Tool names start with `eve_`; character tools with `eve_me_`.
 - Use `eve_computer` for live reads and `eve_computer_write` for settings, speech, route-watch changes, stopping auto reroute and accepting proposals. Set `ToolSafety` to match what a tool can change so MCP exposes accurate `readOnlyHint` and `destructiveHint` annotations.
-- Keep results compact and filtered. A connected assistant receives the tool output, which can include chat lines. Mail, contact, fleet and calendar writes require the AI assistants opt-in and EVE permission.
+- Keep results compact and filtered. A connected assistant receives the tool output, which can include chat lines. Mail, contact, fleet and calendar writes require the Assistant opt-in and EVE permission.
 - Check ESI routes against `https://esi.evetech.net/meta/openapi.json?compatibility_date=<date>` — routes change between compatibility dates.
 - Respect third-party services: identify with the User-Agent, cache, and keep request rates low (zKillboard, EVE-Scout, Fuzzwork).
 - Add a test for every bug fix. Prefer tests against the real SDE for game-rule logic.

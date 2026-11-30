@@ -30,14 +30,15 @@ internal sealed partial class MainWindow : Form
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1500 };
     private readonly CancellationTokenSource _lifetime = new();
     private Panel? _header;
-    private string _page = "Home";
+    private string _page = "Ship";
     private string _setting = "Characters";
     private float _scaledFor;
     private bool _updating;
     private bool _saving;
     private Action? _refreshPage;
 
-    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Intel channels", "AI assistants", "Diagnostics"];
+    private static readonly string[] Destinations = ["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"];
+    internal static readonly string[] SettingsSections = ["Characters", "Phone", "Alerts", "Assistant", "Diagnostics"];
 
     public MainWindow(IServiceProvider services, ClipboardIntel? clipboard = null)
     {
@@ -66,7 +67,7 @@ internal sealed partial class MainWindow : Form
         MinimumSize = Px(new Size(864, 536));
         if (StartPosition == FormStartPosition.CenterScreen) CenterToScreen();
         BuildChrome();
-        ShowPage("Home");
+        ShowPage("Ship");
         _refresh.Start();
     }
 
@@ -91,14 +92,26 @@ internal sealed partial class MainWindow : Form
         Controls.Add(_header);
         _nav.Width = 148;
         _nav.Padding = new Padding(12, 16, 12, 0);
-        foreach (var label in new[] { "Home", "Trading", "Settings" })
+        foreach (var label in Destinations)
         {
-            var button = Action(label, () => ShowPage(label), 124);
+            var button = Action(label, () =>
+            {
+                switch (label)
+                {
+                    case "Route":
+                        ClearHaulRoute();
+                        ShowRoute();
+                        break;
+                    case "Fights": ShowFight(null); break;
+                    case "Timers": ShowTimers(); break;
+                    default: ShowPage(label); break;
+                }
+            }, 124);
             button.Name = label;
-            button.Height = 38;
+            button.Height = 40;
             button.TextAlign = ContentAlignment.MiddleLeft;
             button.Padding = new Padding(10, 0, 0, 0);
-            button.Margin = new Padding(0, 4, 0, 4);
+            button.Margin = new Padding(0, 0, 0, 6);
             _nav.Controls.Add(button);
         }
         _header.Scale(new SizeF(S, S));
@@ -168,15 +181,13 @@ internal sealed partial class MainWindow : Form
             _notice.Text = "";
             var body = page switch
             {
-                "Home" => HomePage(),
+                "Ship" => ShipPage(),
                 "Trading" => TradingPage(),
                 "Settings" => SettingsPage(),
-                "Route" => RoutePage(routeProgress),
+                "Route" => _routeMission ? MissionPage() : RoutePage(routeProgress),
                 "Scans" => ScansPage(),
-                "Mission" => MissionPage(),
-                "Inbox" => InboxPage(),
-                "Contract" => ContractPage(),
-                "Review" => ReviewPage(),
+                "Timers" => TimersPage(),
+                "Fights" => FightsPage(),
                 _ => throw new ArgumentOutOfRangeException(nameof(page))
             };
             body.Scale(new SizeF(S, S));
@@ -189,7 +200,11 @@ internal sealed partial class MainWindow : Form
             _content.Controls.Add(_notice);
             Theme.Apply(_content);
             foreach (Button nav in _nav.Controls)
-                Theme.Emphasize(nav, nav.Name == (page is "Settings" or "Trading" ? page : "Home"));
+            {
+                var active = nav.Name == page;
+                Theme.Emphasize(nav, active);
+                nav.AccessibleName = active ? $"{nav.Text}, selected" : nav.Text;
+            }
         }
         finally
         {
@@ -199,9 +214,10 @@ internal sealed partial class MainWindow : Form
         _refreshPage?.Invoke();
     }
 
-    internal void ShowSetting(string section)
+    internal void ShowSetting(string section, bool intel = false)
     {
         _setting = section;
+        _intelSettings = intel;
         ShowPage("Settings");
     }
 
@@ -228,7 +244,7 @@ internal sealed partial class MainWindow : Form
         {
             BeginInvoke(() =>
             {
-                if (!IsDisposed && _page == "Home") ShowPage("Home");
+                if (!IsDisposed && _page == "Ship") ShowPage("Ship");
             });
         }
         catch (InvalidOperationException) { } // The window closed before the update could be queued.
@@ -349,8 +365,8 @@ internal sealed partial class MainWindow : Form
     private async Task LoginAsync()
     {
         if (!await SignInAsync()) return;
-        if (_page is "Home" or "Route") ShowPage(_page);
-        else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
+        if (_page is "Ship" or "Route") ShowPage(_page);
+        else if (_page == "Settings" && _setting is "Characters" or "Assistant") ShowSetting(_setting);
     }
 
     private Task<bool> GrantAsync(StoredCharacter pilot, params string[] scopes)

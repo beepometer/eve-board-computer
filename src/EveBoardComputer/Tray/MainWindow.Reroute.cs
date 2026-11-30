@@ -41,7 +41,7 @@ internal sealed partial class MainWindow
                     try { StopReroute(_computer, cue); }
                     catch (InvalidOperationException) { Feedback("Stop unavailable", Theme.Warn); }
                     _refreshPage?.Invoke();
-                }));
+                }).Also(b => b.AccessibleName = "Stop auto reroute"));
             card.Scale(new SizeF(S, S));
             Theme.Apply(card);
             return card;
@@ -65,7 +65,7 @@ internal sealed partial class MainWindow
         "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
             StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
         "security" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead · Detour +3 · 2 low-sec"),
-        _ => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead")
+        _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate")
     };
 
     internal void ShowRerouteDemo(string? state)
@@ -76,6 +76,11 @@ internal sealed partial class MainWindow
             "auto" => new(null, DemoReroute(state)),
             _ => new(DemoReroute(state), null)
         };
-        ShowPage("Home");
+        _routeOrigin = "Vard";
+        _routeDestination = "Rens";
+        _demoRoute = state is null ? null : new RouteFeature.WatchedRoute("Rens", "watching", 3,
+            state is "security" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
+            [], null, WatchOnly: false) { AutoRerouteStopped = state == "stopped" };
+        ShowPage("Ship");
     }
 }

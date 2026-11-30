@@ -21,15 +21,16 @@ internal sealed partial class MainWindow
 
     private void ShowContract(ContractMatch match)
     {
+        _timerEvent = null;
         _contract = match;
         _confirmContract = false;
-        ShowPage("Contract");
+        ShowPage("Timers");
     }
 
     private Control ContractPage()
     {
         var page = Page();
-        page.Controls.Add(Row(Action("‹ Inbox", () => ShowInbox(_history))));
+        page.Controls.Add(Row(Action("‹ Timers", () => ShowTimers(_history))));
         page.Controls.Add(Heading("Contract", utc: true));
         var match = _contract!;
         var pilot = Characters().FirstOrDefault(c => c.CharacterId == match.PilotId);
@@ -66,9 +67,9 @@ internal sealed partial class MainWindow
             {
                 var confirm = ActionButton("Confirm open in EVE", primary: true);
                 BindAction(confirm, () => OpenContractAsync(match, pilot, confirm));
-                card.Controls.Add(Row(confirm, Action("Cancel", () => { _confirmContract = false; ShowPage("Contract"); })));
+                card.Controls.Add(Row(confirm, Action("Cancel", () => { _confirmContract = false; ShowPage("Timers"); })));
             }
-            else card.Controls.Add(Action("Open in EVE", () => { _confirmContract = true; ShowPage("Contract"); }, primary: true));
+            else card.Controls.Add(Action("Open in EVE", () => { _confirmContract = true; ShowPage("Timers"); }, primary: true));
         }
 
         var contents = Column(card: true);
@@ -80,7 +81,7 @@ internal sealed partial class MainWindow
         {
             if (match.Expires > _computer.UtcNow) return;
             _confirmContract = false;
-            ShowPage("Contract");
+            ShowPage("Timers");
         };
         return page;
 
@@ -93,7 +94,7 @@ internal sealed partial class MainWindow
 
     private async Task OpenContractAsync(ContractMatch match, StoredCharacter pilot, Button button)
     {
-        if (match.Expires <= _computer.UtcNow) { ShowPage("Contract"); return; }
+        if (match.Expires <= _computer.UtcNow) { ShowPage("Timers"); return; }
         if (_computer.IsDemo) return;
         button.Enabled = false;
         try
@@ -104,7 +105,7 @@ internal sealed partial class MainWindow
             if (!button.IsDisposed)
             {
                 _confirmContract = false;
-                ShowPage("Contract");
+                ShowPage("Timers");
                 Feedback("Request sent", Theme.Good);
             }
         }
@@ -131,7 +132,7 @@ internal sealed partial class MainWindow
         _contract = Demo<ContractMatch>("contract");
         if (expired) _contract = _contract with { Expires = _computer.UtcNow.AddMinutes(-3) };
         _confirmContract = !expired;
-        ShowPage("Contract");
+        ShowPage("Timers");
     }
 
     internal void ShowLossDemo() => OpenEvent(Demo<Alert>("loss-event"));

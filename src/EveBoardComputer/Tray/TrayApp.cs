@@ -86,18 +86,24 @@ public static class TrayApp
                 StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None
             };
             window.Show();
-            Capture("home");
+            Capture("ship");
             window.ShowFirstRunDemo(failed: false);
             Capture("first-run");
+            window.ShowSetting("Diagnostics");
+            Capture("settings-diagnostics-downloading");
             window.ShowFirstRunDemo(failed: true);
-            Capture("first-run-retry");
+            Capture("settings-diagnostics-retry");
             window.ShowFirstRunDemo(failed: false, ready: true);
-            Capture("first-run-ready");
-            window.ShowConnectedDemo();
+            Capture("settings-diagnostics-ready");
+            window.ShowConnectedDemo(quiet: true);
+            Capture("ship-quiet");
             foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
             {
                 window.ShowPrepDemo(state);
-                Capture($"prep-{state}");
+                Capture(state switch
+                {
+                    "scans" => "scans", "flight" => "ship-trigger", _ => $"route-mission-{state}"
+                });
             }
             computer.Fight.SetMission("", null);
             window.ShowTradingDemo("review");
@@ -110,7 +116,7 @@ public static class TrayApp
             Capture("trading-ownership");
             window.ShowTradingDemo("basis");
             Capture("trading-missing-basis");
-            ActivateInboxRow("order-lot-basis");
+            ClickRow("order-lot-basis");
             Capture("trading-add-basis");
             window.ShowTradingDemo("all");
             Capture("trading-all");
@@ -122,7 +128,7 @@ public static class TrayApp
             Capture("trading-performance");
             window.ShowTradingDemo("partial");
             Capture("trading-partial");
-            ActivateInboxRow("performance-lot-basis");
+            ClickRow("performance-lot-basis");
             Capture("trading-sale-basis");
             var normalSize = window.Size;
             window.Size = window.MinimumSize;
@@ -139,9 +145,9 @@ public static class TrayApp
                 Capture($"trading-{mode}");
                 if (mode == "haul")
                 {
-                    ActivateInboxRow("opportunity-action");
+                    ClickRow("opportunity-action");
                     Capture("trading-haul-route");
-                    ActivateInboxRow("haul-watch");
+                    ClickRow("haul-watch");
                     Capture("trading-haul-watch");
                     window.DeviateHaulWatchDemo();
                     Capture("trading-haul-off-route");
@@ -168,7 +174,9 @@ public static class TrayApp
             foreach (var state in new[] { "auto", "stopped", "security" })
             {
                 window.ShowRerouteDemo(state);
-                Capture($"home-reroute-{state}");
+                Capture($"ship-reroute-{state}");
+                window.ShowPage("Route");
+                Capture($"route-reroute-{state}");
                 using var popup = new RerouteNotification(MainWindow.DemoReroute(state), _ => { });
                 popup.Show();
                 Application.DoEvents();
@@ -177,41 +185,43 @@ public static class TrayApp
                 shot.Save(Path.Combine(dir, $"tray-reroute-{state}.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
             window.ShowRerouteDemo(null);
-            window.ShowInbox();
-            Capture("inbox");
-            ActivateInboxRow("inbox-order-1-1");
-            Capture("inbox-order");
-            window.ShowInbox();
-            ActivateInboxRow("inbox-order-2-6");
-            Capture("inbox-order-alt");
-            window.ShowInbox(history: true);
-            Capture("inbox-history");
+            window.ShowTimers();
+            Capture("timers");
+            ClickRow("inbox-order-1-1");
+            Capture("timers-order");
+            window.ShowTimers();
+            ClickRow("inbox-order-2-6");
+            Capture("timers-order-alt");
+            window.ShowTimers(history: true);
+            Capture("timers-history");
             window.OpenEvent(computer.Recent(1)[0]);
-            Capture("inbox-event");
-            window.ReviewLastFight();
-            Capture("review");
+            Capture("timers-event");
+            window.OpenFights();
+            Capture("fights");
+            window.Controls.Find("share", true).OfType<Button>().Single().PerformClick();
+            Capture("fights-share");
             window.ShowPartialReviewDemo();
-            Capture("review-partial");
+            Capture("fights-partial");
             window.ShowLossDemo();
-            Capture("review-killmail");
-            window.ShowInbox();
-            ActivateInboxRow("inbox-contract-1-710001");
-            Capture("inbox-contract");
+            Capture("fights-killmail");
+            window.ShowTimers();
+            ClickRow("inbox-contract-1-710001");
+            Capture("timers-contract");
             window.ShowContractDemo(expired: false);
-            Capture("inbox-contract-confirm");
-            window.ShowInbox();
-            ActivateInboxRow("inbox-contract-2-710002");
-            Capture("inbox-contract-partial");
+            Capture("timers-contract-confirm");
+            window.ShowTimers();
+            ClickRow("inbox-contract-2-710002");
+            Capture("timers-contract-partial");
             window.ShowContractDemo(expired: true);
-            Capture("inbox-contract-expired");
+            Capture("timers-contract-expired");
             foreach (var section in MainWindow.SettingsSections)
             {
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
             computer.Settings.Freeze(new ComputerConfig { AutoReroute = false });
-            window.ShowSetting("Notifications");
-            Capture("settings-notifications-auto-reroute-off");
+            window.ShowSetting("Alerts");
+            Capture("settings-alerts-auto-reroute-off");
             computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
             window.ShowIntelTestDemo(expired: false);
             Capture("settings-intel-channels-test");
@@ -220,25 +230,25 @@ public static class TrayApp
             window.ShowIntelTestDemo(expired: true);
             Capture("settings-intel-channels-expired");
             computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });
-            window.ShowSetting("AI assistants");
-            Capture("settings-ai-assistants-writes");
+            window.ShowSetting("Assistant");
+            Capture("settings-assistant-writes");
             computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
-            Capture("settings-devices-pairing");
+            Capture("settings-phone-pairing");
             window.ShowPairingNetworkDemo();
-            Capture("settings-devices-lan");
+            Capture("settings-phone-lan");
             window.ShowPairingDemo(paired: true);
-            Capture("settings-devices-paired");
+            Capture("settings-phone-paired");
             window.ShowPhoneAlertsSetupDemo();
-            Capture("settings-notifications-setup");
+            Capture("settings-alerts-setup");
             computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate });
             window.ShowPhoneAlertsSetupDemo(editing: false, preview: true);
-            Capture("settings-notifications-test");
+            Capture("settings-alerts-test");
             window.ShowPhoneAlertsSetupDemo(editing: false);
-            Capture("settings-notifications-enabled");
+            Capture("settings-alerts-enabled");
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
-            window.ShowSetting("Notifications");
-            Capture("settings-notifications-muted");
+            window.ShowSetting("Alerts");
+            Capture("settings-alerts-muted");
 
             using var menu = CreateMenu();
             foreach (var muted in new[] { false, true })
@@ -251,7 +261,7 @@ public static class TrayApp
                 bitmap.Save(Path.Combine(dir, muted ? "tray-muted.png" : "tray-menu.png"), System.Drawing.Imaging.ImageFormat.Png);
                 menu.Close();
             }
-            void ActivateInboxRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
+            void ClickRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
 
             void Capture(string name)
             {
@@ -426,7 +436,7 @@ public static class TrayApp
         private void Build() => BuildMenu(_menu, _computer.AlertsMutedUntil is not null,
             () => ShowWindow(),
             () => ShowWindow().AnalyzeClipboard(),
-            () => ShowWindow().ReviewLastFight(),
+            () => ShowWindow().OpenFights(),
             () =>
             {
                 if (_computer.AlertsMutedUntil is null) _computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
@@ -466,7 +476,7 @@ public static class TrayApp
     {
         foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         menu.Items.Clear();
-        menu.Items.AddRange([Item("Open", open), Item("Analyze clipboard", analyze), Item("Review last fight", review),
+        menu.Items.AddRange([Item("Open", open), Item("Analyze clipboard", analyze), Item("Fights", review),
             Item(muted ? "Resume" : "Mute 30 min", mute), Item("Pair phone", pair), Item("Quit", quit)]);
 
         static ToolStripMenuItem Item(string text, Action click)

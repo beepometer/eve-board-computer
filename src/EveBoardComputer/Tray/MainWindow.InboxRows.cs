@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
     }
 
     private Control InboxRow(string title, string? meta = null, string? time = null, InboxBadge? status = null,
-        Color? color = null, Action? open = null, bool external = false, bool separator = true)
+        Color? color = null, Action? open = null, bool separator = true)
     {
         const int width = PageWidth - 32; // Card padding.
         const TextFormatFlags textFlags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
@@ -25,7 +25,6 @@ internal sealed partial class MainWindow
         row.BackColor = Theme.Panel;
         row.Margin = Padding.Empty;
         row.AccessibleName = string.Join(", ", new[] { title, meta, status?.Text, time }.OfType<string>());
-        if (external) row.AccessibleDescription = "Open kill";
 
         using var graphics = CreateGraphics();
         var inset = Px(6);
@@ -78,7 +77,7 @@ internal sealed partial class MainWindow
                 Draw(time, Theme.Small, Theme.Dim, new Rectangle(timeRight - timeWidth, inset, timeWidth, topHeight),
                     textFlags | TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             if (open is not null)
-                Draw(external ? "↗" : "›", Theme.Heading, Theme.Cyan,
+                Draw("›", Theme.Heading, Theme.Cyan,
                     new Rectangle(timeRight, inset, row.ClientSize.Width - timeRight, topHeight),
                     textFlags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
@@ -90,22 +89,6 @@ internal sealed partial class MainWindow
         Size Measure(string value, Font font, int maxWidth = int.MaxValue) =>
             TextRenderer.MeasureText(graphics, value, font, new Size(maxWidth, int.MaxValue),
                 maxWidth == int.MaxValue ? textFlags | TextFormatFlags.SingleLine : wrapFlags);
-    }
-
-    private Control RecentInboxEvents(Alert[] shown)
-    {
-        var card = InboxSection("Events");
-        if (shown.Length == 0) card.Controls.Add(InboxRow("No events", color: Theme.Dim, separator: false));
-        foreach (var alert in shown)
-        {
-            var action = AlertActionFor(alert);
-            Action? open = action is { } link ? () => Open(link.Target)
-                : TrustFeature.ReviewId(alert) is not null ? () => OpenEvent(alert) : null;
-            card.Controls.Add(InboxRow(TrustFeature.InboxText(alert), time: InboxTime(alert.Time),
-                status: new(InboxEventKind(alert), alert.Priority >= 2 ? Theme.Warn : Theme.Dim),
-                open: open, external: action is not null));
-        }
-        return card;
     }
 
     private static string InboxEventKind(Alert alert) => alert.Kind switch

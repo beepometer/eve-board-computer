@@ -99,7 +99,7 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 - Line up logged damage with player contact, tackle attempts, and your exit. The graph marks gaps in killfeed coverage.
 - Copy a debrief with your choice of pilot, ship, and location fields.
 
-![Demo Pilot’s fight review with logged damage, tackle attempt markers, and Copy summary](docs/images/fight-review.png)
+![Demo Pilot’s encounter list, logged damage graph, and fight timeline](docs/images/fight-review.png)
 
 ## Trading
 
@@ -109,40 +109,40 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 
 ![Order decisions, units ahead, relist fee, and realized P&L for Demo Pilot in Trading](docs/images/trading-orders.png)
 
-## Alts in one Inbox
+## Alts in one place
 
 - See skill queue, industry, PI, and contract deadlines for every signed-in character.
 - Catch undercuts, outbids, and order expiries with the pilot and station attached.
 - Open an order exception to review the matching character and order in Trading.
 
-![Inbox deadlines and order exceptions for Demo Pilot and Demo Trader](docs/images/alt-deadlines.png)
+![Timers deadlines and order exceptions for Demo Pilot and Demo Trader](docs/images/alt-deadlines.png)
 
 ## Quick start
 
 1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases), extract it, and run `eve-board-computer.exe`. The tray icon opens the board. For a source checkout, see [Build](#build).
 2. **Sign in with EVE.** Choose **Connect EVE** on first run and complete EVE SSO in your browser. Add more characters under **Settings → Characters**.
-3. **Check a route.** On Home, choose **Check route**, enter an origin and destination, and compare the gate evidence. Use **Watch only** or **Set destination & watch** to follow the route.
-4. **Pair your phone.** Go to **Settings → Devices → Pair phone**. Open the shown address or scan the QR code on your phone, then enter the 4-digit PIN.
+3. **Check a route.** Open **Route**, enter an origin and destination, and compare the gate evidence. Use **Watch only** or **Set destination & watch** to follow the route.
+4. **Pair your phone.** Go to **Settings → Phone → Pair phone**. Open the shown address or scan the QR code on your phone, then enter the 4-digit PIN.
 
 <details>
 <summary><strong>Full feature list</strong></summary>
 
-- **Travel.** Compare shortest route and detour by jump count, worst observed gate, and coverage. Gate reports show side, source, age, and signs of camp dispersal. **Watch only** follows a route without setting waypoints. App-set routes can reroute around camps. Turn **Auto reroute** off under **Settings → Notifications**.
+- **Travel.** Compare shortest route and detour by jump count, worst observed gate, and coverage. Gate reports show side, source, age, and signs of camp dispersal. **Watch only** follows a route without setting waypoints. App-set routes can reroute around camps. Turn **Auto reroute** off under **Settings → Alerts**.
 - **Combat.** Get player contact and tackle attempt cues. Review your logged damage graph and timeline, then copy a fight summary with the fields you choose.
 - **Intel.** Paste Local to flag known pilots, compare d-scans for ship changes and combat probes, and match probe sigs across scans. Set intel channel name matches and aliases such as `TMA = Tama`, then test a pasted report.
 - **Trading.** Review orders across characters, price a relist, and track realized P&L. Compare hubs, plan hauls, and check item-exchange contracts against the estimated value of their parts.
-- **Alts.** Follow each character’s deadlines, contract watch matches, order exceptions, and recent events from Inbox.
+- **Alts.** Follow each character’s deadlines, contract watch matches, and order exceptions in **Timers**. Turn on **History** for past events.
 - **Phone.** Pair with a 4-digit PIN over LAN or Tailscale. **Now** shows the followed pilot, current cue, and next watched gate. **Intel** shows route evidence, threats, and scans. **Inbox** shows deadlines, order exceptions, and recent events.
-- **AI assistants.** Set up Claude, Codex, or another stdio MCP client under **Settings → AI assistants**. Clients can auto-approve read tools using their read-only hints. Mail, contact, fleet, and calendar writes require opt-in and EVE authorization.
+- **AI assistants.** Set up Claude, Codex, or another stdio MCP client under **Settings → Assistant**. Clients can auto-approve read tools using their read-only hints. Mail, contact, fleet, and calendar writes require opt-in and EVE authorization.
 
 </details>
 
 <details>
 <summary><strong>More screenshots</strong></summary>
 
-**Desktop and phone**
+**Ship**
 
-![Desktop Home and phone Intel for Demo Pilot](docs/images/desktop-home-phone-intel.png)
+![Demo Pilot’s ship, location, and gate camp alert](docs/images/desktop-ship.png)
 
 **Route evidence**
 
@@ -160,9 +160,9 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 
 ![Claude Code, Claude Desktop, Codex CLI, and other MCP client setup](docs/images/ai-assistants.png)
 
-**Inbox history** — Recent combat, route, and character events.
+**Timers history** — Recent combat, route, and character events.
 
-![Desktop Inbox history with sample events](docs/images/inbox-history.png)
+![Desktop Timers history with sample events](docs/images/timers-history.png)
 
 **Settings** — Configure intel channels, aliases, and expiry, and test a report.
 

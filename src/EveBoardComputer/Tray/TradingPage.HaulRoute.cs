@@ -56,7 +56,7 @@ internal sealed partial class MainWindow
             _routeResult = new(1, new(trip.Destination.StationId, 30002187, trip.Destination.Name),
                 shortest, null, DetourExtraJumps: 12);
         }
-        ShowPage("Route");
+        ShowRoute();
     }
 
     private void BackToHaul()

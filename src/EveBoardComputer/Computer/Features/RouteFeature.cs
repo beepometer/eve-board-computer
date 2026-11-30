@@ -77,7 +77,10 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
-        List<GateReport> Reports, string? Issue, bool WatchOnly);
+        List<GateReport> Reports, string? Issue, bool WatchOnly)
+    {
+        internal bool AutoRerouteStopped { get; init; }
+    }
 
     private void Reset()
     {
@@ -219,7 +222,10 @@ public sealed partial class RouteFeature : IBoardFeature
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly);
+                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly)
+            {
+                AutoRerouteStopped = _managedRouteId is not null && _autoStopped
+            };
         }
     }
 

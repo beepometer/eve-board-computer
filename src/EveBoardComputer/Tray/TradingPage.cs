@@ -541,7 +541,7 @@ internal sealed partial class MainWindow
                              .ThenBy(i => ItemName(review!.Summary!.ItemNames, i.TypeId), StringComparer.CurrentCultureIgnoreCase))
                 {
                     var volume = item.Bought is { } bought && item.Sold is { } sold ? $"{bought:N0} / {sold:N0}" : null;
-                    var row = AddPerformanceRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
+                    var row = AddGridRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
                         volume, item.SalesWithBasisPercent, item.Gross, item.Fees, item.Net);
                     row.Tag = item;
                     row.Cells[3].ToolTipText = item.Gross is null && report.BasisGaps.Any(g => g.TypeId == item.TypeId)
@@ -554,7 +554,7 @@ internal sealed partial class MainWindow
             else if (!trades && closed is not null)
             {
                 foreach (var item in closed.Items)
-                    AddPerformanceRow(table, ItemName(closed.ItemNames, item.TypeId), item.Buy ? "Buy" : "Sell",
+                    AddGridRow(table, ItemName(closed.ItemNames, item.TypeId), item.Buy ? "Buy" : "Sell",
                         item.Closed, item.FillPercent, item.Expired, item.Cancelled);
             }
             if (column is not null && table.Rows.Count > 0)
@@ -778,17 +778,17 @@ internal sealed partial class MainWindow
 
     private DataGridView OrdersGrid()
     {
-        var grid = TradingGrid(42);
-        AddTradingColumn(grid, "Item / side", 128);
-        AddTradingColumn(grid, "Station / pilot", 135);
-        AddTradingColumn(grid, "Status", 108);
-        AddTradingColumn(grid, "Price / rival", 110, right: true);
-        AddTradingColumn(grid, "Qty / expiry", 91, right: true);
-        AddTradingColumn(grid, "Decision / price", 111, right: true);
+        var grid = ReadOnlyGrid(42);
+        AddGridColumn(grid, "Item / side", 128);
+        AddGridColumn(grid, "Station / pilot", 135);
+        AddGridColumn(grid, "Status", 108);
+        AddGridColumn(grid, "Price / rival", 110, right: true);
+        AddGridColumn(grid, "Qty / expiry", 91, right: true);
+        AddGridColumn(grid, "Decision / price", 111, right: true);
         return grid;
     }
 
-    private static DataGridViewRow AddPerformanceRow(DataGridView grid, params object?[] values)
+    private static DataGridViewRow AddGridRow(DataGridView grid, params object?[] values)
     {
         var row = grid.Rows[grid.Rows.Add()];
         for (var i = 0; i < values.Length; i++) row.Cells[i].Value = values[i];
@@ -797,13 +797,13 @@ internal sealed partial class MainWindow
 
     private DataGridView PerformanceGrid(params (string Header, int Weight)[] headings)
     {
-        var grid = TradingGrid(38);
+        var grid = ReadOnlyGrid(38);
         var trades = headings[1].Header == "Bought / sold";
         grid.AccessibleName = trades ? "Trade performance" : "Closed orders";
         for (var i = 0; i < headings.Length; i++)
         {
             var (header, weight) = headings[i];
-            var column = AddTradingColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
+            var column = AddGridColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
             column.SortMode = DataGridViewColumnSortMode.Automatic;
             column.ValueType = i < 2 ? typeof(string) : trades || i == 3 ? typeof(decimal) : typeof(long);
             if (trades && i == 2) column.ToolTipText = "Sales with a known cost basis";
@@ -842,7 +842,7 @@ internal sealed partial class MainWindow
         return grid;
     }
 
-    private DataGridView TradingGrid(int rowHeight)
+    private DataGridView ReadOnlyGrid(int rowHeight)
     {
         var grid = new DataGridView
         {
@@ -866,7 +866,7 @@ internal sealed partial class MainWindow
         return grid;
     }
 
-    private static DataGridViewTextBoxColumn AddTradingColumn(DataGridView grid, string header, int weight, bool right = false)
+    private static DataGridViewTextBoxColumn AddGridColumn(DataGridView grid, string header, int weight, bool right = false)
     {
         var column = new DataGridViewTextBoxColumn
         {

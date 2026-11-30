@@ -16,6 +16,7 @@ internal sealed partial class MainWindow
         [("http://192.168.1.4:8790", "local network"), ("http://100.64.0.10:8790", "Tailscale")];
     private string? _pin;
     private bool _pairing;
+    private bool _intelSettings;
     private bool _lan;
     private bool _editPush;
     private bool _demoPushPreview;
@@ -25,17 +26,16 @@ internal sealed partial class MainWindow
     private Control SettingsPage()
     {
         var page = Page();
-        page.Controls.Add(Heading("Settings", utc: _setting == "Intel channels"));
+        page.Controls.Add(Heading("Settings", utc: _intelSettings));
         var tabs = Row(SettingsSections.Select(name => (Control)Action(name, () => ShowSetting(name), primary: name == _setting)).ToArray());
         tabs.Margin = new Padding(0, 0, 0, 12);
         page.Controls.Add(tabs);
         page.Controls.Add(_setting switch
         {
             "Characters" => CharactersSettings(),
-            "Devices" => DevicesSettings(),
-            "Notifications" => NotificationsSettings(),
-            "Intel channels" => IntelChannelSettings(),
-            "AI assistants" => AssistantSettings(),
+            "Phone" => DevicesSettings(),
+            "Alerts" => _intelSettings ? IntelChannelSettings() : NotificationsSettings(),
+            "Assistant" => AssistantSettings(),
             "Diagnostics" => DiagnosticsSettings(),
             _ => throw new ArgumentOutOfRangeException(nameof(_setting))
         });
@@ -106,7 +106,7 @@ internal sealed partial class MainWindow
         _lan = false;
         if (_pin is { } pin && !WebUiAccess.IsCurrentPin(pin)) _pin = null;
         _pairing = _computer.Config.WebUi || Set(c => c.WebUi = true);
-        ShowSetting("Devices");
+        ShowSetting("Phone");
         if (!_pairing) Feedback("Open the active instance", Theme.Bad);
     }
 
@@ -115,20 +115,20 @@ internal sealed partial class MainWindow
         _demoPaired = paired;
         _pairing = !paired;
         _pin = paired ? null : "0427";
-        ShowSetting("Devices");
+        ShowSetting("Phone");
     }
 
     internal void ShowPairingNetworkDemo()
     {
         _lan = true;
-        ShowSetting("Devices");
+        ShowSetting("Phone");
     }
 
     internal void ShowPhoneAlertsSetupDemo(bool editing = true, bool preview = false)
     {
         _editPush = editing;
         _demoPushPreview = preview;
-        ShowSetting("Notifications");
+        ShowSetting("Alerts");
     }
 
     private Control DevicesSettings()
@@ -194,7 +194,7 @@ internal sealed partial class MainWindow
                         pairing.Controls.Add(Row(phone.Select(network => (Control)Action(network.Label, () =>
                         {
                             _lan = network.Label == "LAN";
-                            ShowSetting("Devices");
+                            ShowSetting("Phone");
                         }, primary: network.Label == link.Label)).ToArray()));
                     else pairing.Controls.Add(Section(link.Label));
                     pairing.Controls.Add(Row(PairingQr(link.Url, link.Label), PairingDetails(link.Url)));
@@ -226,7 +226,7 @@ internal sealed partial class MainWindow
                     _pairing = false;
                     WebUiAccess.CancelPin(_pin);
                     _pin = null;
-                    ShowSetting("Devices");
+                    ShowSetting("Phone");
                 }));
             if (!_updating)
             {
@@ -241,7 +241,7 @@ internal sealed partial class MainWindow
             void NewPin()
             {
                 IssuePin();
-                ShowSetting("Devices");
+                ShowSetting("Phone");
             }
 
             void IssuePin()
@@ -299,6 +299,7 @@ internal sealed partial class MainWindow
         var body = Column();
         var config = _computer.Config;
         var windows = Column(card: true);
+        windows.Controls.Add(Section("Desktop"));
         windows.Controls.Add(Toggle("Windows alerts", config.Notifications, value => Set(c => c.Notifications = value)));
         windows.Controls.Add(Toggle("Auto reroute", config.AutoReroute, value => Set(c => c.AutoReroute = value)));
         var muteStatus = Caption("");
@@ -313,14 +314,14 @@ internal sealed partial class MainWindow
 
         var phone = Column(card: true);
         if (config.PushUrl is null && !_editPush)
-            phone.Controls.Add(Action("Enable away push", () =>
+            phone.Controls.Add(Action("Set up phone push", () =>
             {
                 _editPush = true;
-                ShowSetting("Notifications");
+                ShowSetting("Alerts");
             }, primary: true));
         else
         {
-            phone.Controls.Add(Section("Away push"));
+            phone.Controls.Add(Section("Phone push"));
             if (config.PushUrl is { } saved && !_editPush)
             {
                 phone.Controls.Add(Caption(Ambient.IsPushUrl(saved) ? new Uri(saved).Host : "Invalid URL", color: Theme.Dim));
@@ -329,10 +330,10 @@ internal sealed partial class MainWindow
                 phone.Controls.Add(PushTest(() => saved, null, Action("Edit", () =>
                 {
                     _editPush = true;
-                    ShowSetting("Notifications");
+                    ShowSetting("Alerts");
                 }), Action("Disable", () =>
                 {
-                    if (Set(c => c.PushUrl = null)) ShowSetting("Notifications");
+                    if (Set(c => c.PushUrl = null)) ShowSetting("Alerts");
                 })));
             }
             else
@@ -349,7 +350,7 @@ internal sealed partial class MainWindow
                     }))
                     {
                         _editPush = false;
-                        ShowSetting("Notifications");
+                        ShowSetting("Alerts");
                     }
                 }, primary: true);
                 void UpdateSave() => save.Enabled = Ambient.IsPushUrl(url.Text.Trim()) && selected != AwayAlerts.None;
@@ -365,7 +366,7 @@ internal sealed partial class MainWindow
                 phone.Controls.Add(PushTest(() => url.Text.Trim(), url, save, Action("Cancel", () =>
                 {
                     _editPush = false;
-                    ShowSetting("Notifications");
+                    ShowSetting("Alerts");
                 })));
             }
         }
@@ -375,7 +376,7 @@ internal sealed partial class MainWindow
         speech.Controls.Add(Toggle("Speak urgent alerts", config.Voice, value =>
         {
             if (!Set(c => c.Voice = value)) return false;
-            ShowSetting("Notifications");
+            ShowSetting("Alerts");
             return true;
         }));
         if (config.Voice)
@@ -399,6 +400,7 @@ internal sealed partial class MainWindow
             speech.Controls.Add(Row(Field("Volume (%)"), volume, sample));
         }
         body.Controls.Add(speech);
+        body.Controls.Add(Action("Intel channels", () => ShowSetting("Alerts", intel: true)));
         return body;
 
         Control PushChoices(AwayAlerts selected, Func<AwayAlerts, bool, bool> change)
@@ -492,7 +494,7 @@ internal sealed partial class MainWindow
         writes.Controls.Add(Toggle("Allow mail, contact, fleet and calendar writes", allowed, enabled =>
         {
             if (!Set(c => c.AllowAssistantWrites = enabled)) return false;
-            ShowSetting("AI assistants");
+            ShowSetting("Assistant");
             return true;
         }));
         if (allowed)
@@ -505,7 +507,7 @@ internal sealed partial class MainWindow
                 foreach (var pilot in pilots.Where(p => scopes.Except(p.Scopes).Any()))
                     writes.Controls.Add(Row(Field(pilot.Name, 170), Action("Grant EVE access", async () =>
                     {
-                        if (await GrantAsync(pilot, scopes)) ShowSetting("AI assistants");
+                        if (await GrantAsync(pilot, scopes)) ShowSetting("Assistant");
                     })));
         }
         body.Controls.Add(writes);
@@ -552,8 +554,20 @@ internal sealed partial class MainWindow
     private Control DiagnosticsSettings()
     {
         var body = Column();
+        var readiness = Readiness();
+        var build = _computer.IsDemo && (!_demoFirstRun || _demoDataReady) ? 3141592 : _setup.SdeBuild;
+        if (build is not null) readiness.Controls.Add(Caption($"Build {build}"));
+        readiness.Controls.Add(Row(Action("Update", () =>
+        {
+            if (_computer.IsDemo) return;
+            using var dialog = new ProgressDialog("Static data", _setup.UpdateAllAsync, () => _setup.Progress);
+            dialog.ShowDialog(this);
+            ShowSetting("Diagnostics");
+        }), Action("Data folder", () => Open(Path.GetDirectoryName(_computer.AlertLogPath)!))));
+
+        body.Controls.Add(readiness);
         var logs = Column(card: true);
-        logs.Controls.Add(Section("Raw logs"));
+        logs.Controls.Add(Section("Logs"));
         logs.Controls.Add(Row(Action("EVE logs", () => Open(_logs.Root)),
             Action("Alerts", () => Open(_computer.AlertLogPath)),
             Action("App log", () => Open(Path.Combine(Path.GetDirectoryName(_computer.AlertLogPath)!, "app.log")))));
@@ -573,19 +587,6 @@ internal sealed partial class MainWindow
         lead.Controls.Add(Toggle("Record locally", _computer.IsDemo || _computer.Config.WarningLeadTime,
             value => Set(c => c.WarningLeadTime = value)));
         body.Controls.Add(lead);
-
-        var data = Column(card: true);
-        data.Controls.Add(Section("Static data"));
-        var state = _setup.DownloadProblem ?? (_computer.IsDemo ? "Build 3141592" : _setup.SdeBuild is { } build ? $"Build {build}" : "Build unavailable");
-        data.Controls.Add(Caption(state));
-        data.Controls.Add(Row(Action("Update", () =>
-        {
-            if (_computer.IsDemo) return;
-            using var dialog = new ProgressDialog("Static data", _setup.UpdateAllAsync, () => _setup.Progress);
-            dialog.ShowDialog(this);
-            ShowSetting("Diagnostics");
-        }), Action("Data folder", () => Open(Path.GetDirectoryName(_computer.AlertLogPath)!))));
-        body.Controls.Add(data);
 
         var connection = Column(card: true);
         connection.Controls.Add(Section("Phone connection"));
