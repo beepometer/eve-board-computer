@@ -1,24 +1,40 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Services.Abyss;
 
-internal sealed record AbyssMember(long TypeId, int Count, double[]? Start = null, bool NonBlocking = false);
-internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, AbyssMember[] Members);
-internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason);
+internal sealed record AbyssMember(long TypeId, int Count, double[]? Start = null, bool NonBlocking = false,
+    double[]? FirestormStart = null)
+{
+    public AbyssMember InWeather(string weather) => weather == "firestorm" && FirestormStart is not null
+        ? this with { Start = FirestormStart }
+        : this;
+}
+internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, AbyssMember[] Members,
+    int? SourceRevision = null, int? SourceTable = null, string[]? DocumentedHazards = null);
+internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason, string? Name = null,
+    string? Note = null, int? ConditionalVariants = null);
 internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, string ClassScope, string WeatherScope,
     AbyssRoom[] Rooms, AbyssGap[] Pending, string? HazardScope = null, string? SequenceScope = null)
 {
+    public string ContentHash { get; private init; } = "";
+
     private static readonly Lazy<AbyssRoomPack> Pack = new(() =>
     {
         using var stream = typeof(AbyssRoomPack).Assembly.GetManifestResourceStream("abyss-rooms.json")
             ?? throw new InvalidDataException("Abyss room pack is missing.");
-        return JsonSerializer.Deserialize<AbyssRoomPack>(stream, new JsonSerializerOptions
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        var content = bytes.ToArray();
+        return JsonSerializer.Deserialize<AbyssRoomPack>(content, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
-        }) is { Schema: 1 } pack ? pack : throw new InvalidDataException("Unsupported Abyss room pack.");
+        }) is { Schema: 1 } pack
+            ? pack with { ContentHash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant() }
+            : throw new InvalidDataException("Unsupported Abyss room pack.");
     });
 
     public static AbyssRoomPack Current => Pack.Value;

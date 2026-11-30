@@ -76,6 +76,40 @@ public sealed class AbyssTests
         Assert.Contains(AbyssRoomPack.Current.Pending, g => g.Tier == 2 && g.Family == "sansha" && g.Reason == "empty_family");
     }
 
+    [Fact]
+    public void RecoveredRostersCarryProvenanceAndKeepRemainingGapsNamed()
+    {
+        var pack = AbyssRoomPack.Current;
+        Assert.Equal(64, pack.ContentHash.Length);
+        var archived = Assert.Single(pack.Rooms, room => room.Tier == 2 && room.Family == "drones" && room.Table == 2);
+        Assert.Equal(165921, archived.SourceRevision);
+        Assert.Equal(4, archived.SourceTable);
+        Assert.Contains(archived.Members, m => m.TypeId == 47851 && m.Count == 3);
+
+        var nullcharge = Assert.Single(pack.Rooms, room => room.Tier == 3 && room.Family == "sleepers" && room.Table == 4);
+        var scylla = Assert.Single(nullcharge.Members, m => m.TypeId == 47960);
+        Assert.Equal(new[] { .24, .14, .30 }, scylla.InWeather("gamma").Start);
+        Assert.Equal(new[] { .24, .50, .30 }, scylla.InWeather("firestorm").Start);
+        Assert.DoesNotContain(pack.Pending, p => p.Tier == 3 && p.Family == "sleepers" && p.Table == 4);
+
+        var drekavacs = pack.Rooms.Where(room => room.Tier == 1 && room.Family == "triglavians" && room.Table == 4)
+            .Select(room => Assert.Single(room.Members)).ToArray();
+        Assert.Equal(new long[] { 56160, 56161 }, drekavacs.Select(m => m.TypeId).Order());
+        Assert.All(drekavacs, member => Assert.Equal(new[] { .37, .69, .11 }, member.Start));
+
+        var t4Escorts = pack.Rooms.Where(room => room.Tier == 4 && room.Family == "sleepers" && room.Table == 1)
+            .Select(room => Assert.Single(room.Members, m => m.TypeId == 48238).Count).Order();
+        Assert.Equal(new[] { 1, 2, 3 }, t4Escorts);
+
+        var sleepy = pack.Rooms.Where(room => room.Tier == 5 && room.Family == "sleepers" && room.Table == 3).ToArray();
+        Assert.Equal(2, sleepy.Length);
+        Assert.All(sleepy, room => Assert.Contains(room.Members, m => m.TypeId == 48252 && m.Count == 3));
+        Assert.All(pack.Pending, gap => Assert.False(string.IsNullOrWhiteSpace(gap.Name)));
+        Assert.Contains(pack.Pending, p => p.Tier == 6 && p.Family == "sleepers" && p.Note != null);
+        Assert.Equal("unverified", pack.ClassScope);
+        Assert.Equal("unverified", pack.WeatherScope);
+    }
+
     [SdeFact]
     public void ConfessorFitPreservesCargoAndUsesRawPerWeaponFacts()
     {

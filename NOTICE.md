@@ -35,4 +35,4 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 ## Bundled room data
 
-- **Abyssal encounters** (`src/EveBoardComputer/Services/Abyss/rooms.json`) — adapted from [EVE University Wiki contributors, revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Attribution and changes ship in `ABYSS-ROOMS-LICENSE.txt`. Weather-roll ranges come from [Abyssal filaments, revision 180510](https://wiki.eveuniversity.org/index.php?title=Abyssal_filaments&oldid=180510).
+- **Abyssal encounters** (`src/EveBoardComputer/Services/Abyss/rooms.json`) — adapted from [EVE University Wiki contributors, revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Attribution, supplemental revisions and changes ship in `ABYSS-ROOMS-LICENSE.txt`. Weather-roll ranges come from [Abyssal filaments, revision 180510](https://wiki.eveuniversity.org/index.php?title=Abyssal_filaments&oldid=180510).

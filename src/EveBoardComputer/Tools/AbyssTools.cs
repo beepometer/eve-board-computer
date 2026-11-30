@@ -99,7 +99,7 @@ public static class AbyssTools
                     {
                         if (!npcs.TryGetValue(member.TypeId, out var npc))
                             npcs[member.TypeId] = npc = AbyssNpc.Read(member.TypeId, sde, dogma, model);
-                        return (npc, member);
+                        return (npc, member.InWeather(w));
                     }).ToArray())).ToArray();
                 return (model, encounters);
             }).ToArray();
@@ -186,7 +186,7 @@ public static class AbyssTools
             parsed.ShipTypeId, parsed.Modules, parsed.Drones, cargo = parsed.Cargo.OrderBy(x => x.Key).ToArray(),
             skills = engine.Skills.Select(s => new { s.TypeId, level = engine.Get(s, 280) }).OrderBy(s => s.TypeId).ToArray(),
             implants = engine.Implants.Select(i => i.TypeId).Order().ToArray(), parsed.Boosters,
-            context.Mode, context.SkillSource, tier = n, weather = w, size, sde.Build, pack.Revision,
+            context.Mode, context.SkillSource, tier = n, weather = w, size, sde.Build, pack.ContentHash,
             supplies = supplies?.OrderBy(s => s.Key).ToArray(), fleet, policy = Policy
         })))[..24].ToLowerInvariant();
 
@@ -207,11 +207,13 @@ public static class AbyssTools
             hull = engine.Ship.Name, skills = skillMode, mode = context.Mode,
             inventory = current ? "cached_esi_assets" : "eft_full_magazines_plus_spares",
             policy = Policy, prediction_id = fingerprint,
-            data = new { sde = sde.Build, rooms_rev = pack.Revision, rooms_sde = pack.SdeBuild, model = 2 },
+            data = new { sde = sde.Build, rooms_rev = pack.Revision, rooms_sde = pack.SdeBuild, rooms_hash = pack.ContentHash[..12], model = 2 },
             tier_verdicts = all.ToDictionary(t => t.Tier, t => new { verdict = t.Verdict, reason = t.Reason, covered_verdict = t.CoveredVerdict }),
             coverage = new { families_evaluated = selected.Families, pending_tables = selected.Pending.Length,
                 pending_families = selected.Pending.Select(p => p.Family).Distinct().Order(),
-                pending = selection == "all" ? selected.Pending.Select(p => new { family = p.Family, table = p.Table, reason = p.Reason }) : null, weights = "unknown",
+                pending = selection == "all" ? selected.Pending.Select(p => new { name = p.Name, family = p.Family,
+                    table = p.Table, reason = p.Reason, note = p.Note, conditional_variants = p.ConditionalVariants }) : null,
+                weights = "unknown",
                 class_scope = pack.ClassScope, weather_scope = pack.WeatherScope, gaps = selected.Gaps },
             run = limiting is null ? null : new { budget_s = AbyssSimulation.Budget, reserve_s = AbyssSimulation.Reserve,
                 successful_stress_s = runs.Length > 0 ? new[] { runs.Min(), runs.Max() } : null,
@@ -234,7 +236,8 @@ public static class AbyssTools
         var seconds = Math.Max(.5, r.Elapsed);
         return new
         {
-            id = e.Room.Id, family = e.Room.Family, outcome = r.Outcome,
+            id = e.Room.Id, family = e.Room.Family, outcome = r.Outcome, source_revision = e.Room.SourceRevision,
+            source_table = detailed ? e.Room.SourceTable : null, documented_hazards = detailed ? e.Room.DocumentedHazards : null,
             mixed_stress = scenario.Mixed ? true : (bool?)null, stress_verdict = scenario.Run.Verdict, stress_outcome = scenario.Run.Outcome, roll_pct = scenario.Roll,
             adverse = scenario.Run.Adverse, members = e.Members.Select(m => new long[] { m.Member.TypeId, m.Member.Count }),
             paper_dps = e.Paper.Select(R), paper_total_dps = R(e.Paper.Sum()), neut_ceiling_gj_s = R(e.Neut),
