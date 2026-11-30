@@ -161,7 +161,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             var when = deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(delivery.Observed, Now);
             var text = string.Join(" · ", new[] { delivery.Pilot, delivery.Place, when }.OfType<string>());
             if (delivery.Source is { } source) text += $"\n{source}";
-            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", origin + alert.EventPath);
+            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", origin + "/");
             var sent = await Ambient.PushAsync(url, payload, stop);
             if (sent && deadline is { } until)
                 lock (_pushLock)

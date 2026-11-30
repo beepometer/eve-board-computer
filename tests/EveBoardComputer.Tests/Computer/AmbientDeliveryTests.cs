@@ -20,12 +20,12 @@ public sealed class AmbientDeliveryTests
     }
 
     [Fact]
-    public async Task LivePushLinksToTheEvent()
+    public async Task LivePushLinksToThePhone()
     {
         using var handler = new MockHttpMessageHandler().QueueResponse(HttpStatusCode.OK);
         using var http = new HttpClient(handler);
         var ambient = new Ambient(NullLogger.Instance, http);
-        const string link = "http://100.64.0.10:8790/#event=16700000000000000000000000000001";
+        const string link = "http://100.64.0.10:8790/";
 
         Assert.True(await ambient.PushAsync("https://ntfy.example/topic", new("Scram attempt", "Demo Pilot · Tama", "high", link), default));
         Assert.Equal(link, Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
@@ -64,7 +64,7 @@ public sealed class AmbientDeliveryTests
             Assert.Equal(2, handler.Requests.Count);
             Assert.Contains("Demo Pilot", handler.RequestBodies[1]!);
             Assert.Contains("01:00 UTC", handler.RequestBodies[1]!);
-            Assert.Equal(origin + deadline.EventPath, Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
+            Assert.Equal(origin + "/", Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
 
             SpeechService NewService() => new(settings, new ComputerOptions { DataPath = folder.FullName },
                 NullLogger<SpeechService>.Instance, clock, ambient: ambient);

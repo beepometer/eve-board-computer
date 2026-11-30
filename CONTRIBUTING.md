@@ -27,7 +27,7 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty temporary folder.
 
 - `eve-board-computer.exe --tray --render-ui <folder>` renders desktop screens.
-- `eve-board-computer.exe --tray --render-web <folder>` renders phone Now, Intel, Inbox and pairing flows at 400×860 with sample data from `src/EveBoardComputer/WebUi/Demo/demo.json`. It uses headless Chrome or Edge. Set `EVEBC_BROWSER` to select a browser. `--tray --serve-web [minutes]` serves the same demo and prints its address.
+- `eve-board-computer.exe --tray --render-web <folder>` renders the phone board, gate evidence and pairing at 400×860 with sample data from `src/EveBoardComputer/WebUi/Demo/demo.json`. It uses headless Chrome or Edge. Set `EVEBC_BROWSER` to select a browser. `--tray --serve-web [minutes]` serves the same demo and prints its address.
 - Add sample states and render cases for new screens. Check every affected PNG and save README images as optimized PNGs with a palette of up to 256 colors.
 
 ## Live reroute check
@@ -46,7 +46,7 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
    '90000001 2' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
    ```
 
-4. The engine consumes the file and reroutes around the injected camp. Check the avoided gate and jump cost on Home, in the tray notification, or on the paired phone's **Now** tab. Check that EVE and the watch show the same path and jumps with **Shorter**, **Safer**, and **Less secure**.
+4. The engine consumes the file and reroutes around the injected camp. Check the avoided gate and jump cost on Home, in the tray notification, or on the paired phone. Check that EVE and the watch show the same path and jumps with **Shorter**, **Safer**, and **Less secure**.
 5. Tap **Stop**. Confirm the camp warning remains visible until it expires and the waypoints stay in place. Restart the tray and check that `eve_computer route` shows the same watch with `stopped: true`.
 
 ## Code

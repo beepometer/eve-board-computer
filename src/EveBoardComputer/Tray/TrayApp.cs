@@ -306,9 +306,6 @@ public static class TrayApp
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
             _computer.AlertRaised += OnRerouteAlert;
-            var web = _services.GetRequiredService<WebUi.WebUiServer>();
-            web.TradingOrderRequested += OnTradingOrderRequested;
-            web.TradingContractRequested += OnTradingContractRequested;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -324,16 +321,6 @@ public static class TrayApp
         private bool _disposed;
 
         private void OnConfigChanged() => _ui.Post(_ => UpdateVoiceCommands(), null);
-
-        private void OnTradingOrderRequested(long pilotId, long orderId) => _ui.Post(_ =>
-        {
-            if (!_disposed) ShowWindow().OpenTradingOrder(pilotId, orderId);
-        }, null);
-
-        private void OnTradingContractRequested(ContractWatchFeature.ContractMatch match) => _ui.Post(_ =>
-        {
-            if (!_disposed) ShowWindow().OpenTradingContract(match);
-        }, null);
 
         private void UpdateVoiceCommands()
         {
@@ -448,9 +435,6 @@ public static class TrayApp
                 _computer.Interrupt -= OnAlert;
                 _computer.AlertRaised -= OnRerouteAlert;
                 _rerouteNotification?.Dispose();
-                var web = _services.GetRequiredService<WebUi.WebUiServer>();
-                web.TradingOrderRequested -= OnTradingOrderRequested;
-                web.TradingContractRequested -= OnTradingContractRequested;
                 _showWait.Unregister(null);
                 _clipboard.Dispose();
                 _voiceCommands?.Dispose();

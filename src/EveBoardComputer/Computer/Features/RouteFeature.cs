@@ -10,7 +10,7 @@ namespace EveBoardComputer.Computer;
 /// <param name="Clear">Forget the route.</param>
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
-    Guid? StopRerouteId = null, bool RequireFollowed = false);
+    Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You");
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
@@ -129,7 +129,7 @@ public sealed partial class RouteFeature : IBoardFeature
             ForgetWaypoints();
             _watchOnly = request.WatchOnly;
             if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
-                request.First, path, Plan, now, request.WatchOnly) is null)
+                request.First, path, Plan, now, request.WatchOnly, request.Actor) is null)
                 issue = "No stargate route";
 
             if (issue is not null)
@@ -197,12 +197,18 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal string? PhoneNextGate(PilotFix fix)
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute,
+        KillfeedFeature.CoverageStatus Feed, bool AutoReroute, string? SetBy);
+
+    internal PhoneWatch PhoneRoute(PilotFix fix)
     {
         lock (_routeGate)
         {
-            var route = Watch.Current;
-            return State(fix, route) == "watching" ? SystemName(fix, route!.Systems[route.Index + 1]) : null;
+            var current = Watch.Current;
+            var auto = current is { WatchOnly: false, Pinned: true } route && _managedRouteId is not null
+                && QueueMatches(route, _waypoints) && AutoEnabled(fix);
+            var actor = current?.SetBy is { Length: > 0 } name && name != "You" ? name : null;
+            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage(), auto, actor);
         }
     }
 

@@ -1,82 +1,218 @@
 {
-  "status": {
+  "phone": {
     "Active": true,
-    "CharacterId": 1,
-    "Character": "Demo Pilot",
-    "Online": true,
-    "System": "Amamake",
     "Enabled": true,
     "At": "@0",
-    "Combat": "monitoring",
-    "Mission": null,
-    "Gate": "Osoggur"
-  },
-  "reroute-auto": {
-    "Change": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Rerouted", "Place": "Avoided Auga / Amamake gate",
-      "Detail": "+2 jumps · -1 low-sec", "StopRouteId": "16700000-0000-0000-0000-000000000011" }
-  },
-  "reroute-stopped": {
-    "Warning": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Likely camp",
-      "Place": "Osoggur / Amamake gate", "Detail": "2 jumps ahead" }
-  },
-  "reroute-security": {
-    "Warning": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Likely camp",
-      "Place": "Osoggur / Amamake gate", "Detail": "2 jumps ahead · Detour +3 · 2 low-sec" }
-  },
-  "mission": {
-    "Title": "The Blockade (Guristas Pirates) (Level 3)",
-    "Next": { "Trigger": "Pithior Renegade", "Effect": "Spawns reinforcement 1", "Pocket": "Single Pocket", "Wave": "Initial Group" }
-  },
-  "tackle": {
-    "Id": "16700000-0000-0000-0000-000000000001", "Time": "@-3", "RuleId": "fight.tackle", "Kind": "combat",
-    "Text": "Scram attempt from Hostile Pilot (Svipul).",
-    "Delivery": { "Title": "Scram attempt", "Pilot": "Demo Pilot", "Place": "Amamake", "Source": "Hostile Pilot · Svipul",
-      "Observed": "@-3", "Expires": "@17" }
-  },
-  "gate": {
-    "Id": "16700000-0000-0000-0000-000000000002", "Time": "@-4", "RuleId": "route.camp_ahead", "Kind": "intel",
-    "Text": "Camp likely on the Amamake gate in Osoggur (arrival).",
-    "Delivery": { "Title": "Likely gate camp", "Pilot": "Demo Pilot", "Place": "Amamake gate · Osoggur",
-      "NextSystem": 30002546, "Observed": "@-43", "Expires": "@26" }
-  },
-  "deadline": {
-    "Id": "16700000-0000-0000-0000-000000000003", "Time": "@-220", "RuleId": "skills.ending", "Kind": "skills",
-    "Text": "Skill queue ends.",
-    "Delivery": { "Title": "Training ends", "Pilot": "Demo Pilot", "Observed": "@-220", "Deadline": "@22800" }
-  },
-  "intel": {
     "CharacterId": 1,
     "Character": "Demo Pilot",
-    "System": "Amamake",
+    "System": "Sarum Prime",
+    "Position": "space",
     "Route": {
       "Destination": "Hek",
       "State": "watching",
-      "WatchOnly": true,
-      "JumpsLeft": 3,
-      "Ahead": ["Osoggur", "Lustrevik", "Hek"],
-      "Issue": null,
-      "Reports": [
-        { "System": "Osoggur", "Gate": "Amamake gate", "Jumps": 1, "Side": "arrival", "Kind": "likely_camp",
-          "At": "@-435", "Observed": "@-310", "Source": "zKill", "Coverage": "Feed gap",
-          "Evidence": "7 observed kills · 22 min span · same attackers · interdictor", "Elsewhere": "Vard", "ElsewhereAt": "@-220" },
-        { "System": "Osoggur", "Gate": "Lustrevik gate", "Jumps": 1, "Side": "departure", "Kind": "intel_report",
-          "At": "@-135", "Observed": "@-127", "Source": "Ink Intel", "Coverage": "Partial", "Evidence": "Lustrevik gate in Osoggur +3 hostiles" },
-        { "System": "Amamake", "Gate": "Auga gate", "Jumps": 0, "Side": "arrival", "Kind": "crossing",
-          "At": "@-84", "Observed": "@-83", "Source": "Own log", "Coverage": "Position only", "Evidence": "" }
-      ]
-    },
-    "Nearby": {
-      "camps": [
-        { "system": "Amamake", "gate": "Vard gate", "jumps": 0, "probability": 0.62, "kills": 3, "pods": 1,
-          "pilots": 4, "ships": ["Loki", "Svipul"], "last_seen": "@-480", "observed": "@-457", "why": "3 observed kills · same attackers" }
+      "SetBy": "Codex",
+      "JumpsLeft": 9,
+      "Gates": [
+        {
+          "System": "Kari",
+          "State": "clear",
+          "Reports": [
+            {
+              "System": "Kari",
+              "Gate": "Sarum Prime gate",
+              "Jumps": 1,
+              "Side": "arrival",
+              "Kind": "intel_clear",
+              "At": "@-40",
+              "Source": "Providence Intel",
+              "Coverage": "Partial",
+              "Evidence": "Sarum Prime gate clear in Kari"
+            },
+            {
+              "System": "Sarum Prime",
+              "Gate": "Kari gate",
+              "Jumps": 0,
+              "Side": "departure",
+              "Kind": "intel_clear",
+              "At": "@-61",
+              "Source": "Providence Intel",
+              "Coverage": "Partial",
+              "Evidence": "Kari gate clear in Sarum Prime"
+            }
+          ]
+        },
+        {
+          "System": "Kamela",
+          "State": "gap",
+          "Reports": []
+        }
       ],
-      "gangs": [
-        { "last_system": "Siseide", "pilots": 5, "jumps": 2, "closing": true, "earliest_arrival_min": 1.5,
-          "ships": ["Cynabal", "Stiletto"], "trail": ["Vard", "Siseide"], "last_seen": "@-120" }
-      ]
+      "Feed": {
+        "State": "gap",
+        "Through": "@-165"
+      }
     },
-    "Coverage": { "State": "gap", "From": null, "Through": "@-160" },
-    "Scans": [
+    "WatchRules": [
+      "Camp ahead",
+      "Auto reroute",
+      "Tackle"
+    ],
+    "Soon": [
+      {
+        "Kind": "courier_overdue",
+        "Pilot": "Demo Hauler",
+        "Subject": "Rens courier",
+        "At": "@-300"
+      },
+      {
+        "Kind": "extractor",
+        "Pilot": "Demo Miner",
+        "Subject": "Ashab",
+        "At": "@1020"
+      },
+      {
+        "Kind": "job_due",
+        "Pilot": "Demo Builder",
+        "Subject": "Vexor",
+        "At": "@3360"
+      },
+      {
+        "Kind": "training",
+        "Pilot": "Demo Pilot",
+        "At": "@11520"
+      },
+      {
+        "Kind": "war_starts",
+        "Pilot": "Demo Pilot",
+        "At": "@78480"
+      }
+    ]
+  },
+  "phone-states": {
+    "docked": {
+      "Position": "docked",
+      "System": "Amarr",
+      "Route": null,
+      "WatchRules": [],
+      "Soon": []
+    },
+    "tackle": {
+      "Cue": {
+        "Tone": "danger",
+        "Title": "Scram attempt",
+        "Place": "Sarum Prime",
+        "Source": "Hostile Pilot \u00b7 Svipul",
+        "At": "@-5"
+      }
+    },
+    "contact": {
+      "Cue": {
+        "Tone": "caution",
+        "Title": "Player contact",
+        "Place": "Sarum Prime",
+        "Source": "Hostile Pilot \u00b7 Stiletto",
+        "At": "@-3"
+      }
+    },
+    "camp": {
+      "Cue": {
+        "Tone": "caution",
+        "Title": "Camp ahead",
+        "Place": "Kari \u00b7 Sarum Prime gate",
+        "At": "@-90"
+      },
+      "Route": {
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 9,
+        "Gates": [
+          {
+            "System": "Kari",
+            "State": "camp",
+            "Reports": [
+              {
+                "System": "Kari",
+                "Gate": "Sarum Prime gate",
+                "Jumps": 1,
+                "Side": "arrival",
+                "Kind": "likely_camp",
+                "At": "@-90",
+                "Source": "zKill",
+                "Coverage": "Feed gap",
+                "Evidence": "4 observed kills \u00b7 same attackers \u00b7 interdictor"
+              }
+            ]
+          },
+          {
+            "System": "Kamela",
+            "State": "gap",
+            "Reports": []
+          }
+        ],
+        "Feed": {
+          "State": "gap",
+          "Through": "@-165"
+        }
+      }
+    },
+    "reroute": {
+      "Route": {
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 14,
+        "Gates": [
+          {
+            "System": "Mai",
+            "State": "gap",
+            "Reports": []
+          },
+          {
+            "System": "Anka",
+            "State": "gap",
+            "Reports": []
+          }
+        ],
+        "Feed": {
+          "State": "gap",
+          "Through": "@-165"
+        }
+      },
+      "Cue": {
+        "Tone": "reroute",
+        "Title": "Rerouted",
+        "Place": "Avoided Kari \u00b7 Sarum Prime gate",
+        "ExtraJumps": 5
+      },
+      "StopRouteId": "16700000-0000-0000-0000-000000000011"
+    },
+    "stopped": {
+      "Cue": {
+        "Tone": "caution",
+        "Title": "Camp ahead",
+        "Place": "Kari \u00b7 Sarum Prime gate",
+        "At": "@-90"
+      },
+      "WatchRules": [
+        "Camp ahead",
+        "Tackle"
+      ],
+      "StopRouteId": null
+    },
+    "off-route": {
+      "Route": {
+        "Destination": "Hek",
+        "State": "off_route",
+        "SetBy": "Codex",
+        "Gates": []
+      },
+      "WatchRules": [
+        "Tackle"
+      ]
+    }
+  },
+  "scans": [
       { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships copied", "Warning": true,
         "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Combat scanner probes", "Added · Stiletto"],
         "ShareLines": ["11 contacts copied", "Combat scanner probes", "5 × Svipul", "2 × Cynabal", "1 × Stiletto"] },
@@ -86,53 +222,7 @@
       { "Kind": "Probe", "At": "@-300", "System": "Amamake", "Summary": "4 copied", "Warning": false,
         "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"],
         "ShareLines": ["2 signatures / 2 anomalies copied", "1 × Wormhole", "2 × Combat Site", "1 unclassified"] }
-    ]
-  },
-  "route-off": { "Destination": "Hek", "State": "off_route", "WatchOnly": true, "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
-  "route-partial": { "Destination": "Hek", "State": "unavailable", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": "No stargate route" },
-  "inbox": {
-    "CharacterId": 1,
-    "Character": "Demo Pilot",
-    "Watching": true,
-    "Deadlines": [
-      { "PilotId": 1, "Pilot": "Demo Pilot", "Checks": [
-        { "Source": "Skills", "LastSuccess": "@-80", "State": "ready", "Items": [{ "Kind": "training", "At": "@22800" }] },
-        { "Source": "PI", "LastSuccess": "@-145", "State": "ready", "Items": [{ "Kind": "extractor", "At": "@1920", "Subject": "Siseide" }] }
-      ] },
-      { "PilotId": 2, "Pilot": "Demo Trader", "Checks": [
-        { "Source": "Industry", "LastSuccess": "@-125", "State": "ready", "Items": [{ "Kind": "jobs_ready", "Count": 2 }] },
-        { "Source": "Contracts", "LastSuccess": "@-140", "State": "ready", "Items": [{ "Kind": "contract_due", "At": "@14400", "Subject": "Jita delivery" }] },
-        { "Source": "War notices", "LastSuccess": "@-250", "State": "ready", "Items": [{ "Kind": "war_starts", "At": "@1000", "Subject": "#1472" }] },
-        { "Source": "Skills", "LastSuccess": "@-2520", "State": "stale", "Items": [] }
-      ] }
-    ],
-    "Orders": [
-      { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-130", "State": "ready", "Items": [
-        { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
-          "Price": 921500000, "RivalPrice": 919900000, "At": "@-242", "BookAt": "@-130", "Coverage": "ready" }
-      ] },
-      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": "@-428", "State": "partial", "Items": [
-        { "OrderId": 10, "Item": "Hobgoblin II", "Station": "Amarr VIII (Oris)", "Status": "Outbid",
-          "Price": 331600, "RivalPrice": 332000, "At": "@-81", "BookAt": "@-81", "Coverage": "ready" },
-        { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
-          "Price": 38500, "RivalPrice": null, "At": "@-724", "BookAt": "@-428", "Coverage": "stale" },
-        { "OrderId": 8, "Item": "Core Scanner Probe I", "Station": "Jita IV - Moon 4", "Status": "Undercut",
-          "Price": 13880, "RivalPrice": null, "At": "@-428", "BookAt": "@-428", "Coverage": "partial" }
-      ] }
-    ],
-    "Matches": [
-      { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-600", "State": "ready", "Items": [
-        { "ContractId": 710001, "PilotId": 1, "Name": "Confessor", "Location": "Amarr", "Price": 82000000, "DiscountPct": 14.0, "Expires": "@126100" }
-      ] },
-      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": null, "State": "partial", "Items": [
-        { "ContractId": 710002, "PilotId": 2, "Name": "Imperial Navy Heat Sink", "Location": "Jita", "Price": 45000000, "Expires": "@194200" }
-      ] }
-    ],
-    "Fight": {
-      "Id": "1-30002544-20261129190000", "Ship": "Confessor", "System": "Amamake",
-      "At": "@-1037", "Outcome": "Jumped out"
-    }
-  },
+  ],
   "contract": {
     "ContractId": 710001, "PilotId": 1, "SystemId": 30002187, "Name": "Confessor", "Location": "Amarr VIII (Oris) – Emperor Family Academy",
     "Security": 1.0, "PickupRisk": "High-sec pickup", "Jumps": 9,
@@ -217,14 +307,5 @@
     "Id": "16700000-0000-0000-0000-000000000005", "CharacterId": 1,
     "Time": "@-360", "Kind": "market", "RuleId": "contract.find", "Text": "Confessor · 82M ISK · Amarr",
     "Payload": { "contract_id": 710001 }
-  },
-  "history": [
-    { "Time": "@-2200", "Kind": "debrief", "RuleId": "autopsy.loss", "Text": "Vexor lost in Auga.",
-      "Payload": { "killmail_id": 131000999 } },
-    { "Time": "@-1037", "Kind": "debrief", "RuleId": "debrief.fight", "Text": "Confessor · Amamake · Jumped out",
-      "Payload": { "id": "1-30002544-20261129190000" } },
-    { "Time": "@-360", "Kind": "market", "RuleId": "contract.find", "CharacterId": 1, "Text": "Confessor · 82M ISK · Amarr",
-      "Payload": { "contract_id": 710001 } },
-    { "Time": "@-180", "Kind": "combat", "Text": "Warp scramble attempt from Hostile Pilot (Svipul)." }
-  ]
+  }
 }
