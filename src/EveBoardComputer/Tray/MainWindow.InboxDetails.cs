@@ -94,7 +94,9 @@ internal sealed partial class MainWindow
         button.Enabled = false;
         try
         {
-            await ActionTools.OpenContractAsync(_services.GetRequiredService<CharacterDataService>(), _sso, pilot, match.ContractId, _lifetime.Token);
+            if (!await GrantAsync(pilot, ActionTools.OpenWindowScope) || button.IsDisposed || match.Expires <= _computer.UtcNow) return;
+            var me = _services.GetRequiredService<CharacterDataService>();
+            await ActionTools.OpenContractAsync(me, _sso, me.RequireCharacter(pilot.CharacterId), match.ContractId, _lifetime.Token);
             if (!button.IsDisposed)
             {
                 _confirmContract = false;

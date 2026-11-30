@@ -655,7 +655,9 @@ internal sealed partial class MainWindow
             open.Enabled = false;
             try
             {
-                await ActionTools.OpenMarketAsync(_services.GetRequiredService<CharacterDataService>(), _sso, pilot, row.TypeId, ct);
+                if (!await GrantAsync(pilot, ActionTools.OpenWindowScope) || page.IsDisposed || ct.IsCancellationRequested) return;
+                var me = _services.GetRequiredService<CharacterDataService>();
+                await ActionTools.OpenMarketAsync(me, _sso, me.RequireCharacter(pilot.CharacterId), row.TypeId, ct);
                 if (!page.IsDisposed) Feedback("Request sent", Theme.Good);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

@@ -116,6 +116,7 @@ public sealed class ComputerConfig
     /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>
     public List<string> IntelChannels { get; set; } = ["intel"];
     public bool Killfeed { get; set; } = true;
+    public bool WarningLeadTime { get; set; }
     public bool ChatIntel { get; set; } = true;
     public bool CombatAlerts { get; set; } = true;
     public bool SystemReports { get; set; }

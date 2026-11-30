@@ -75,7 +75,7 @@ public sealed class AuthTests : IDisposable
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1b", ["a"], DateTimeOffset.UtcNow));
 
         var all = store.Load();
-        Assert.Equal(2, all.Count);
+        Assert.Equal([1L, 2L], all.Select(c => c.CharacterId));
         Assert.Equal("refresh-secret-1b", all.Single(c => c.CharacterId == 1).RefreshToken);
 
         // Not readable as plain text on disk
@@ -85,6 +85,28 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(2L, "publicData", false, "Different pilot selected.")]
+    [InlineData(1L, "esi-ui.write_waypoint.v1", false, "EVE permission missing.")]
+    [InlineData(1L, "publicData", true, "Pilot login changed.")]
+    public async Task AdditionalConsentStaysBoundToTheOriginalPilotGrant(long selected, string scope, bool logout, string error)
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Alpha", "old", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("new", selected))));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        if (logout) sso.Logout(original.CharacterId);
+
+        var ex = await Assert.ThrowsAsync<SsoException>(() => sso.ExchangeCodeAsync("code", "verifier",
+            CancellationToken.None, original.CharacterId, [scope], original.GrantId));
+
+        Assert.Equal(error, ex.Message);
+        if (logout) Assert.Empty(store.Load());
+        else Assert.Equal("old", Assert.Single(store.Load()).RefreshToken);
     }
 
     [Fact]
@@ -311,7 +333,7 @@ public sealed class AuthTests : IDisposable
         using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
         var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
         Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
-        var writes = scopes is null ? SsoOptions.ActionScopes.ToArray() : [];
+        var writes = expected.Intersect(SsoOptions.ActionScopes).ToArray();
         Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
     }
 
@@ -402,8 +424,9 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void DefaultScopes_IncludeActionScopes()
-        => Assert.Contains("esi-ui.write_waypoint.v1", SsoOptions.DefaultScopes);
+    public void DefaultScopes_OnlyFollowPilot()
+        => Assert.Equal(["publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1",
+            "esi-location.read_online.v1"], SsoOptions.DefaultScopes);
 
     [Fact]
     public void ReadScopes_ContainNoWriteScopes()

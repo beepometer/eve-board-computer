@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated scopes to request. Default: every read scope plus the in-game action scopes.</summary>
+    /// <summary>Space-separated scopes to request. Default: follow a pilot.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Encrypted token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
@@ -29,12 +29,10 @@ public sealed class SsoOptions
     public IReadOnlyList<string> RequestedScopes =>
         string.IsNullOrWhiteSpace(Scopes) ? DefaultScopes : Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
-    /// <summary>
-    /// Every read scope plus the action scopes the board-computer tools use.
-    /// esi-planets.manage_planets is the only scope for reading planetary
-    /// colonies (ESI has no PI write endpoints).
-    /// </summary>
-    public static IReadOnlyList<string> DefaultScopes => [.. DefaultReadScopes, .. ActionScopes];
+    public static IReadOnlyList<string> DefaultScopes { get; } =
+    [
+        "publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1", "esi-location.read_online.v1",
+    ];
 
     /// <summary>In-game actions CCP exposes through ESI (no client automation involved).</summary>
     public static readonly IReadOnlyList<string> ActionScopes =
@@ -49,9 +47,8 @@ public sealed class SsoOptions
 
     public static readonly IReadOnlyList<string> DefaultReadScopes =
     [
-        "publicData",
+        .. DefaultScopes,
         "esi-calendar.read_calendar_events.v1",
-        "esi-location.read_location.v1", "esi-location.read_ship_type.v1", "esi-location.read_online.v1",
         "esi-mail.read_mail.v1",
         "esi-skills.read_skills.v1", "esi-skills.read_skillqueue.v1",
         "esi-wallet.read_character_wallet.v1", "esi-wallet.read_corporation_wallet.v1", "esi-wallet.read_corporation_wallets.v1",
@@ -135,6 +132,9 @@ public sealed class EveSsoService
         public required string Verifier { get; init; }
         public required string Url { get; init; }
         public required HttpListener Listener { get; init; }
+        public required long? CharacterId { get; init; }
+        public required Guid? GrantId { get; init; }
+        public required string[] Scopes { get; init; }
         public required Task<LoginResult> Completion { get; init; }
         public DateTimeOffset Started { get; } = DateTimeOffset.UtcNow;
     }
@@ -145,14 +145,25 @@ public sealed class EveSsoService
     /// browser comes back (or after 5 minutes).
     /// </summary>
     public (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin()
+        => BeginLogin(null, _options.RequestedScopes);
+
+    internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes)
     {
         if (!Configured)
             throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
 
+        var requested = scopes.Distinct(StringComparer.Ordinal).ToArray();
+        Guid? grant = characterId is { } id
+            ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
+            : null;
         lock (_loginLock)
         {
             if (_pending is { } p && !p.Completion.IsCompleted)
-                return (p.Url, p.Completion, false);
+            {
+                if (p.CharacterId == characterId && p.GrantId == grant && p.Scopes.SequenceEqual(requested))
+                    return (p.Url, p.Completion, false);
+                throw new InvalidOperationException("EVE sign-in pending.");
+            }
 
             var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
             var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
@@ -161,7 +172,7 @@ public sealed class EveSsoService
                       + "?response_type=code"
                       + "&redirect_uri=" + Uri.EscapeDataString(_options.CallbackUrl)
                       + "&client_id=" + Uri.EscapeDataString(_options.ClientId!)
-                      + "&scope=" + Uri.EscapeDataString(string.Join(' ', _options.RequestedScopes))
+                      + "&scope=" + Uri.EscapeDataString(string.Join(' ', requested))
                       + "&code_challenge=" + challenge
                       + "&code_challenge_method=S256"
                       + "&state=" + state;
@@ -178,15 +189,16 @@ public sealed class EveSsoService
                 throw new InvalidOperationException($"Cannot use sign-in port {_options.CallbackPort}. Free the port and try again.", ex);
             }
 
-            var completion = RunCallbackAsync(listener, state, verifier);
-            _pending = new PendingLogin { State = state, Verifier = verifier, Url = url, Listener = listener, Completion = completion };
+            var completion = RunCallbackAsync(listener, state, verifier, characterId, requested, grant);
+            _pending = new PendingLogin { State = state, Verifier = verifier, Url = url, Listener = listener,
+                CharacterId = characterId, GrantId = grant, Scopes = requested, Completion = completion };
 
             var opened = TryOpenBrowser(url);
             return (url, completion, opened);
         }
     }
 
-    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier)
+    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier, long? characterId, string[] requested, Guid? grant)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         timeout.Token.Register(() => { try { listener.Stop(); } catch { /* already stopped */ } });
@@ -234,7 +246,7 @@ public sealed class EveSsoService
                 StoredCharacter character;
                 try
                 {
-                    character = await ExchangeCodeAsync(code, verifier, timeout.Token);
+                    character = await ExchangeCodeAsync(code, verifier, timeout.Token, characterId, requested, grant);
                 }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested)
                 {
@@ -373,7 +385,8 @@ public sealed class EveSsoService
             _accessTokens.Remove(characterId);
     }
 
-    internal async Task<StoredCharacter> ExchangeCodeAsync(string code, string verifier, CancellationToken ct)
+    internal async Task<StoredCharacter> ExchangeCodeAsync(string code, string verifier, CancellationToken ct,
+        long? characterId = null, IReadOnlyList<string>? requested = null, Guid? expectedGrant = null)
     {
         var tokens = await RequestTokenAsync(new Dictionary<string, string>
         {
@@ -383,8 +396,13 @@ public sealed class EveSsoService
             ["code_verifier"] = verifier
         }, ct);
         var claims = JwtClaims.Parse(tokens.AccessToken, _options.ClientId!);
+        if (characterId is { } expected && claims.CharacterId != expected)
+            throw new SsoException("Different pilot selected.");
+        if (requested is not null && requested.Except(claims.Scopes).Any())
+            throw new SsoException("EVE permission missing.");
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
-        _store.SaveLogin(character, () => CacheAccess(claims.CharacterId, tokens));
+        if (!_store.SaveLogin(character, () => CacheAccess(claims.CharacterId, tokens), expectedGrant))
+            throw new SsoException("Pilot login changed.");
         return character;
     }
 

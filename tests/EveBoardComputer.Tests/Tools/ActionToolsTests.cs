@@ -23,7 +23,7 @@ public sealed class ActionToolsTests : IDisposable
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
-    public ActionToolsTests() : this(SsoOptions.DefaultScopes.ToList()) { }
+    public ActionToolsTests() : this(SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList()) { }
 
     private ActionToolsTests(List<string> scopes)
     {
@@ -255,7 +255,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task RequestedPilotGetsOwnSessionAndWaypointWithoutChangingFollowedRoute()
     {
-        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow);
         _tokens.Upsert(bob);
         _sso.SeedAccessToken(bob.CharacterId, "bob-access", TimeSpan.FromMinutes(20));
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
@@ -289,7 +289,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task ConfirmedWaypointDoesNotFallBackAfterItsPilotSignsOut()
     {
-        _tokens.Upsert(new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
+        _tokens.Upsert(new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow));
         _tokens.Remove(90000001);
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
 
@@ -416,7 +416,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task OpenMarket_UsesTheOrderPilotsToken()
     {
-        var alt = new StoredCharacter(90000002, "Trading Alt", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var alt = new StoredCharacter(90000002, "Trading Alt", "refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow);
         _tokens.Upsert(alt);
         _sso.SeedAccessToken(alt.CharacterId, "alt-token", TimeSpan.FromMinutes(20));
         _handler.QueueResponse(HttpStatusCode.NoContent);

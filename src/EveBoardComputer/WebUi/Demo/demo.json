@@ -39,18 +39,24 @@
     "Route": {
       "Destination": "Hek",
       "State": "watching",
+      "WatchOnly": true,
       "JumpsLeft": 3,
       "Ahead": ["Osoggur", "Lustrevik", "Hek"],
       "Issue": null,
       "Reports": [
         { "System": "Osoggur", "Gate": "Amamake gate", "Jumps": 1, "Side": "arrival", "Kind": "likely_camp",
-          "At": "@-43", "Kills": 7, "Pods": 4, "Pilots": 6, "Evidence": "Repeat attackers, smartbombs" }
+          "At": "@-435", "Observed": "@-310", "Source": "zKill", "Coverage": "Feed gap",
+          "Evidence": "7 observed kills · 22 min span · same attackers · interdictor", "Elsewhere": "Vard", "ElsewhereAt": "@-220" },
+        { "System": "Osoggur", "Gate": "Lustrevik gate", "Jumps": 1, "Side": "departure", "Kind": "intel_report",
+          "At": "@-135", "Observed": "@-127", "Source": "Ink Intel", "Coverage": "Partial", "Evidence": "Lustrevik gate in Osoggur +3 hostiles" },
+        { "System": "Amamake", "Gate": "Auga gate", "Jumps": 0, "Side": "arrival", "Kind": "crossing",
+          "At": "@-84", "Observed": "@-83", "Source": "Own log", "Coverage": "Position only", "Evidence": "" }
       ]
     },
     "Nearby": {
       "camps": [
         { "system": "Amamake", "gate": "Vard gate", "jumps": 0, "probability": 0.62, "kills": 3, "pods": 1,
-          "pilots": 4, "ships": ["Loki", "Svipul"], "last_seen": "@-480", "why": "Repeat attackers" }
+          "pilots": 4, "ships": ["Loki", "Svipul"], "last_seen": "@-480", "observed": "@-457", "why": "3 observed kills · same attackers" }
       ],
       "gangs": [
         { "last_system": "Siseide", "pilots": 5, "jumps": 2, "closing": true, "earliest_arrival_min": 1.5,
@@ -67,7 +73,7 @@
         "Findings": ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"] }
     ]
   },
-  "route-off": { "Destination": "Hek", "State": "off_route", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
+  "route-off": { "Destination": "Hek", "State": "off_route", "WatchOnly": true, "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
   "route-partial": { "Destination": "Hek", "State": "unavailable", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": "No stargate route" },
   "inbox": {
     "CharacterId": 1,

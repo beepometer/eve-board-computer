@@ -18,6 +18,8 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.InGameAction)]
 public static class ActionTools
 {
+    internal const string OpenWindowScope = "esi-ui.open_window.v1";
+
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
 
     // ---- helpers ----
@@ -26,16 +28,16 @@ public static class ActionTools
         string path, object? body, string scope, CancellationToken ct)
     {
         if (!who.Scopes.Contains(scope))
-            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
+            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Use eve_auth_login with character '{who.Name}' and scope '{scope}'.");
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
     internal static Task OpenMarketAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long typeId, CancellationToken ct)
-        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/marketdetails?type_id={typeId}", null, "esi-ui.open_window.v1", ct);
+        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/marketdetails?type_id={typeId}", null, OpenWindowScope, ct);
 
     internal static Task OpenContractAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long contractId, CancellationToken ct)
-        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/contract?contract_id={contractId}", null, "esi-ui.open_window.v1", ct);
+        => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/contract?contract_id={contractId}", null, OpenWindowScope, ct);
 
     /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
     internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
@@ -151,7 +153,7 @@ public static class ActionTools
                     "info" => $"/ui/openwindow/information?target_id={id}",
                     _ => throw new ArgumentException("window must be 'market', 'info' or 'contract'.", nameof(window))
                 };
-                await Write(me, sso, who, HttpMethod.Post, path, null, "esi-ui.open_window.v1", ct);
+                await Write(me, sso, who, HttpMethod.Post, path, null, OpenWindowScope, ct);
             }
             return new { opened = w, target, id };
         });

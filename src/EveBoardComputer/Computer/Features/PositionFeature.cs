@@ -91,7 +91,7 @@ public sealed class PositionFeature : IBoardFeature
     {
         var old = _pilot.Now.SystemId;
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, () => _settings.Current.Radius, at, from);
+        _pilot.MoveTo(systemId, () => _settings.Current.Radius, at, undocked ? null : from);
         if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
         {
             // The position loop reports the latest system independently of combat and travel log processing.

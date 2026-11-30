@@ -149,27 +149,27 @@ public sealed class ZkillClient
     }
 
     /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
-    public Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
-        => ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct);
+    public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
+        => (await ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct)).Kills;
 
     /// <summary>Kills (newest first): "corporationID/123", "allianceID/456". Entries carry the id and hash, not the attackers.</summary>
-    public Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
-        => ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct);
+    public async Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
+        => (await ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct)).Kills;
 
-    private async Task<List<ZkillKill>> ListAsync(string url, CancellationToken ct, int cacheMinutes = 30)
+    private async Task<(DateTimeOffset At, List<ZkillKill> Kills)> ListAsync(string url, CancellationToken ct, int cacheMinutes = 30)
     {
         await _gate.WaitAsync(ct);
         try
         {
             if (_cache.TryGetValue(url, out var hit) && hit.At > _time.GetUtcNow().AddMinutes(-cacheMinutes))
-                return hit.Kills;
+                return hit;
             using var response = await GetRestAsync(url, 500, ct);
             response.EnsureSuccessStatusCode();
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
                 ?? throw new JsonException("Missing zKillboard kill list.");
-            _cache[url] = (_time.GetUtcNow(), kills);
+            var list = _cache[url] = (_time.GetUtcNow(), kills);
             Prune(_cache, TimeSpan.FromMinutes(30));
-            return kills;
+            return list;
         }
         finally
         {
@@ -182,8 +182,8 @@ public sealed class ZkillClient
         // zKillboard requires pastSeconds to be a multiple of 3600
         var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
         var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
-        var kills = await ListAsync(url, ct, cacheMinutes: 5);
-        return new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize);
+        var (at, kills) = await ListAsync(url, ct, cacheMinutes: 5);
+        return new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize, Observed: at.UtcDateTime);
     }
 
     // Called within the REST gate. Cached responses can still be used during a cooldown.
@@ -212,7 +212,7 @@ public sealed class ZkillClient
     }
 }
 
-public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial);
+public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed);
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
 public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)

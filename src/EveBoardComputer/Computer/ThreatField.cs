@@ -16,10 +16,12 @@ public sealed class ThreatField
 
     public sealed record Attacker(long? CharacterId, long? CorporationId, long? AllianceId, long? ShipGroupId, string? Ship, bool Smartbomb);
 
-    public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers);
+    public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers,
+        DateTime? Received = null, bool Nearby = true);
 
     public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
-        List<string> Ships, DateTime LastKill, string Reasons);
+        List<string> Ships, DateTime LastKill, string Reasons, DateTime? Received, int ObservedKills,
+        long? Elsewhere, DateTime? ElsewhereAt);
 
     /// <param name="Probability">That this is a live roaming gang still hunting (pilots, kills, trail, recency, the hour's prior).</param>
     public sealed record Gang(string Key, long? AllianceId, long? CorporationId, int Pilots, List<string> Ships, long LastSystem,
@@ -44,7 +46,7 @@ public sealed class ThreatField
     private readonly List<Kill> _kills = [];
     internal static readonly TimeSpan Memory = TimeSpan.FromMinutes(60);
 
-    public int Count => _kills.Count;
+    public int Count { get { lock (_kills) return _kills.Count; } }
 
     public void Add(Kill kill)
     {
@@ -58,32 +60,42 @@ public sealed class ThreatField
     // ---- gate camps ----
 
     /// <summary>Gates with recent kills, scored as a camp (logistic over the classic camp signs).</summary>
-    public List<Camp> Camps(DateTime now)
+    public List<Camp> Camps(DateTime now, int minutes = 45)
     {
-        List<Kill> kills;
-        lock (_kills) kills = _kills.Where(k => k.GateId is not null && now - k.Time < TimeSpan.FromMinutes(45)).ToList();
+        List<Kill> recentKills;
+        lock (_kills) recentKills = _kills.Where(k => k.Time <= now && now - k.Time <= TimeSpan.FromMinutes(minutes)).ToList();
         var camps = new List<Camp>();
-        foreach (var g in kills.GroupBy(k => (k.SystemId, Gate: k.GateId!.Value)))
+        foreach (var g in recentKills.Where(k => k.GateId is not null).GroupBy(k => (k.SystemId, Gate: k.GateId!.Value)))
         {
             var list = g.OrderBy(k => k.Time).ToList();
             var ships = list.Where(k => !k.Pod).ToList();
             var pods = list.Count(k => k.Pod);
-            var reasons = new List<string>();
+            var span = (int)Math.Ceiling((list[^1].Time - list[0].Time).TotalMinutes);
+            var reasons = new List<string> { $"{list.Count} observed {(list.Count == 1 ? "kill" : "kills")}" };
+            if (list.Count > 1) reasons.Add(span > 0 ? $"{span} min span" : "<1 min span");
             double score = -1.5;
             var recent = list.Where(k => now - k.Time < TimeSpan.FromMinutes(30)).ToList();
-            if (recent.Count >= 2) { score += 2.0; reasons.Add($"{recent.Count} kills on this gate in 30 minutes"); }
+            if (recent.Count >= 2) score += 2.0;
             if (list.Count >= 4) score += 0.8;
             // The same people on every kill: a camp holds the gate, a roam passes through
             var sets = list.Select(k => k.Attackers.Where(a => a.CharacterId is not null).Select(a => a.CharacterId!.Value).ToHashSet()).Where(s => s.Count > 0).ToList();
-            if (sets.Count >= 2 && Pairs(sets).Any(p => Jaccard(p.Item1, p.Item2) >= 0.5)) { score += 1.5; reasons.Add("the same attackers each time"); }
+            if (sets.Count >= 2 && Pairs(sets).Any(p => Jaccard(p.Item1, p.Item2) >= 0.5)) { score += 1.5; reasons.Add("same attackers"); }
             if (pods > 0 && list.Where(k => k.Pod).Any(p => ships.Any(s => (p.Time - s.Time).Duration() < TimeSpan.FromMinutes(2))))
-            { score += 1.0; reasons.Add("pods killed too"); }
+            { score += 1.0; reasons.Add("pod losses"); }
             var smart = list.Any(k => k.Attackers.Any(a => a.Smartbomb));
             if (smart) { score += 1.5; reasons.Add("smartbombs"); }
             if (list.Any(k => k.Attackers.Any(a => a.ShipGroupId is { } sg && GateTankers.Contains(sg)))) score += 0.8;
+            if (list.Any(k => k.Attackers.Any(a => a.ShipGroupId == 541))) reasons.Add("interdictor");
             if (ships.Select(k => k.VictimGroupId).Distinct().Count() >= 2) { score += 0.7; reasons.Add("mixed victims"); }
             var quiet = now - list[^1].Time;
-            if (quiet > TimeSpan.FromMinutes(40)) { score -= 2.5; reasons.Add("quiet for 40 minutes"); }
+            if (quiet > TimeSpan.FromMinutes(40)) score -= 2.5;
+            var last = list[^1];
+            var lastPilots = last.Attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
+            var elsewhere = list.Count < 2 ? null : recentKills
+                .Where(k => k.SystemId != g.Key.SystemId && k.Time > last.Time
+                    && k.Attackers.Any(a => a.CharacterId is { } id && lastPilots.Contains(id)))
+                .MaxBy(k => k.Time);
+            if (elsewhere is not null) score -= 1.5;
             var prior = Prior(g.Key.SystemId, now);
             score += prior;
             if (prior >= 0.5) reasons.Add("usually busy at this hour");
@@ -92,7 +104,7 @@ public sealed class ThreatField
             var pilots = list.SelectMany(k => k.Attackers).Where(a => a.CharacterId is not null).Select(a => a.CharacterId).Distinct().Count();
             var hulls = list.SelectMany(k => k.Attackers).Where(a => a.Ship is not null).GroupBy(a => a.Ship!)
                 .OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
-            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, list[^1].Time, string.Join(", ", reasons)));
+            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, last.Time, string.Join(" · ", reasons), last.Received, list.Count, elsewhere?.SystemId, elsewhere?.Time));
         }
         return camps.OrderByDescending(c => c.Probability).ToList();
     }
@@ -115,7 +127,7 @@ public sealed class ThreatField
     public List<Gang> Gangs(DateTime now)
     {
         List<Kill> kills;
-        lock (_kills) kills = _kills.Where(k => now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
+        lock (_kills) kills = _kills.Where(k => k.Nearby && now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
         var organizations = new Dictionary<string, List<List<Sighting>>>();
         foreach (var k in kills)
         {

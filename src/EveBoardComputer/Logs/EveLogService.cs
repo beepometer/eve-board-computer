@@ -254,7 +254,7 @@ public sealed partial class EveLogService
     internal static string StripTags(string text)
         => System.Net.WebUtility.HtmlDecode(Tag().Replace(text, "")).Trim();
 
-    private static DateTime? ParseTime(string text)
+    internal static DateTime? ParseTime(string text)
         => DateTime.TryParseExact(text.Trim(), "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t) ? t : null;
 

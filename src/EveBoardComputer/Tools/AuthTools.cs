@@ -8,16 +8,27 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Default permissions allow sending and organizing mail, editing contacts, fleets and fittings, responding to calendar events, setting waypoints and opening windows. Review the configured scopes before approving.")]
-    public static Task<string> Login(EveSsoService sso, CancellationToken ct = default)
-        => Login(sso, sso.BeginLogin, ct);
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Optional scope adds one permission for the named pilot and keeps their existing grants.")]
+    public static Task<string> Login(EveSsoService sso, CancellationToken ct = default,
+        [Description("An already signed-in character name or ID for additional access")] string? character = null,
+        [Description("One additional ESI scope, or 'read' for character data access")] string? scope = null)
+    {
+        if (scope is null) return Login(sso, sso.BeginLogin, ct);
+        var who = sso.Characters.FirstOrDefault(c => c.Name.Equals(character?.Trim(), StringComparison.OrdinalIgnoreCase)
+            || c.CharacterId.ToString() == character?.Trim());
+        if (who is null || scope != "read" && !SsoOptions.DefaultReadScopes.Contains(scope) && !SsoOptions.ActionScopes.Contains(scope))
+            return ToolRunner.RunAsync<object>(() => throw new ArgumentException("Specify a signed-in pilot and a supported scope."));
+        var requested = who.Scopes.Concat(scope == "read" ? SsoOptions.DefaultReadScopes : [scope]).Distinct().ToArray();
+        return Login(sso, () => sso.BeginLogin(who.CharacterId, requested), ct, requested);
+    }
 
-    internal static Task<string> Login(EveSsoService sso, Func<(string Url, Task<EveSsoService.LoginResult> Completion, bool BrowserOpened)> begin, CancellationToken ct)
+    internal static Task<string> Login(EveSsoService sso, Func<(string Url, Task<EveSsoService.LoginResult> Completion, bool BrowserOpened)> begin,
+        CancellationToken ct, IReadOnlyList<string>? scopes = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (!sso.Configured)
                 throw new ArgumentException("Set EveSso__ClientId for the MCP server, then sign in again.");
-            var requested = sso.Options.RequestedScopes;
+            var requested = scopes ?? sso.Options.RequestedScopes;
             var writeScopes = requested.Intersect(SsoOptions.ActionScopes, StringComparer.Ordinal).ToArray();
             var (url, completion, opened) = begin();
             var finished = await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(110), ct));

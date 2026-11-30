@@ -205,27 +205,41 @@ function eventLink(event) {
 
 const routeLabels = { watching: "Watching", off_route: "Off route", paused: "Watch paused", pending: "Awaiting position",
   unavailable: "Watch unavailable", arrived: "Arrived" };
-const threatLabels = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill" };
+const threatLabels = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill",
+  intel_report: "Hostiles reported", intel_clear: "Clear report", crossing: "Crossed" };
 
 function evidence(at, ...parts) {
   return h("div", { class: "evidence" }, parts.filter(Boolean).map(part => h("p", {}, part)), time(at, true));
 }
 
+function evidenceAge(label, at) {
+  return h("span", {}, label ? label + " " : "", at ? h("time", { datetime: at, "data-age": true }, age(at)) : "unknown");
+}
+
+function dispersal(system, at, quiet) {
+  return [system && at ? h("span", {}, `Attacker kill in ${system} · `, evidenceAge("", at)) : null,
+    quiet != null ? `No later zKill reports · ${quiet} min` : null].filter(Boolean);
+}
+
 function routeSection(route, feedGap, pilot) {
   if (!route) return section("Watched route", muted("No watched route"));
+  const gapInReport = route.Reports.some(report => report.Coverage === "Feed gap");
   const reports = route.Reports.map(r => {
-    const label = h("span", { class: "row" }, h("span", {}, r.Gate.replace(/^the /, ""),
-      h("small", {}, r.System, " · ", titleCase(r.Side), " · ",
-        r.At ? h("time", { datetime: r.At, "data-age": true }, age(r.At)) : "Time unavailable")),
-      badge(threatLabels[r.Kind], r.Kind === "likely_camp" ? "bad" : "warn"));
-    return details(`route-${r.System}-${r.Gate}-${r.Jumps}`, label, evidence(r.At,
-      r.Jumps === 0 ? "Here" : plural(r.Jumps, "jump"), titleCase(r.Evidence)));
+    const label = h("span", { class: "gate-report" },
+      h("span", { class: "row" }, h("strong", {}, r.Gate.replace(/^the /, "")),
+        badge(threatLabels[r.Kind], r.Kind === "likely_camp" ? "bad"
+          : r.Kind === "crossing" || r.Kind === "intel_clear" ? "" : "warn")),
+      h("small", {}, r.System, " · ", titleCase(r.Side), " · ", r.Source),
+      h("small", {}, evidenceAge("Event", r.At), " · ", evidenceAge("Seen", r.Observed), " · ", r.Coverage),
+      r.Evidence ? h("small", {}, r.Evidence) : null,
+      dispersal(r.Elsewhere, r.ElsewhereAt, r.QuietMinutes).map(part => h("small", {}, part)));
+    return details(`route-${r.System}-${r.Gate}-${r.Side}-${r.Source}`, label,
+      evidence(r.At, r.Jumps === 0 ? "Here" : plural(r.Jumps, "jump")));
   });
-  const partial = ["unavailable", "pending", "paused"].includes(route.State);
   return section("Watched route",
-    row(route.Destination, badge(feedGap ? "Watching · Feed gap" : routeLabels[route.State],
+    row(route.Destination, badge(feedGap && !gapInReport ? "Feed gap" : routeLabels[route.State],
       route.State === "watching" && !feedGap || route.State === "arrived" ? "good" : "warn"),
-      muted([pilot, partial ? "Destination set" : null, route.Issue,
+      muted([pilot, route.WatchOnly ? "Watch only" : "Destination set", route.Issue,
         route.JumpsLeft != null ? plural(route.JumpsLeft, "jump") + " left" : null].filter(Boolean).join(" · "))),
     reports,
     route.State === "watching" && route.Ahead.length ? h("ol", { class: "route" }, route.Ahead.map(system => h("li", {}, system))) : null);
@@ -233,10 +247,11 @@ function routeSection(route, feedGap, pilot) {
 
 function threatsSection(nearby, coverage, feedGapOnRoute) {
   const camps = (nearby?.camps || []).slice(0, 5).map(c => details(`camp-${c.system}-${c.gate}`,
-    h("span", { class: "row" }, h("span", {}, c.system, h("small", {}, c.gate, " · ", age(c.last_seen))),
+    h("span", { class: "row" }, h("span", {}, c.system, h("small", {}, c.gate, " · zKill", h("br"),
+      evidenceAge("Event", c.last_seen), " · ", evidenceAge("Seen", c.observed), " · ", coverage?.State === "gap" ? "Feed gap" : "Partial")),
       badge(c.probability >= 0.7 ? "Likely camp" : "Possible camp", c.probability >= 0.7 ? "bad" : "warn")),
-    evidence(c.last_seen, `${plural(c.jumps, "jump")} · ${plural(c.kills, "kill")} reported`,
-      c.ships.join(", "), titleCase(c.why))));
+    evidence(c.last_seen, plural(c.jumps, "jump"), c.why, c.ships.join(", "),
+      ...dispersal(c.elsewhere, c.elsewhere_at))));
   const gangs = (nearby?.gangs || []).slice(0, 5).map((g, i) => details(`gang-${g.last_system}-${i}`,
     h("span", { class: "row" }, h("span", {}, g.last_system, h("small", {}, `${plural(g.jumps, "jump")} · ${age(g.last_seen)}`)),
       badge(g.closing ? "Closing gang" : "Roaming gang", g.closing ? "warn" : "")),

@@ -13,6 +13,17 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly EveClientProbe _client;
+    private readonly Dictionary<(long System, long Other), GateIntel> _gates = [];
+    internal sealed record GateIntel(long System, long Other, long? Pilot, bool Hostile, string Channel,
+        DateTime At, DateTime Observed, string Message);
+    internal event Action<GateIntel, Alert>? GateWarning;
+
+    internal List<GateIntel> Gates(long? character, DateTime now)
+    {
+        lock (_gates)
+            return _gates.Values.Where(g => g.Pilot == character && g.At <= now
+                && now - g.At < TimeSpan.FromMinutes(20)).ToList();
+    }
 
     private readonly TimeProvider _time;
 
@@ -91,6 +102,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         // A gate destination in "Nourvukaiken gate in Tama" is not the sighting's system.
         var reports = new Dictionary<long, IntelStatus>();
         var reportSystems = new HashSet<long>();
+        var namedGates = new Dictionary<long, long>();
         var ambiguous = false;
         foreach (var part in message.Split([',', ';', '|', '.']))
         {
@@ -112,6 +124,9 @@ public sealed partial class ChatIntelFeature : IBoardFeature
                 : !hasClear && mentions.Count == 1 ? IntelStatus.Hostile
                 : IntelStatus.Raw;
             var id = systems[0];
+            if (gate.Success && sde.SystemByName.TryGetValue(gate.Groups[1].Value, out var other)
+                && sde.Gates.GetValueOrDefault(id)?.Contains(other) == true)
+                namedGates[id] = namedGates.TryGetValue(id, out var previous) && previous != other ? 0 : other;
             if ((int)status > (int)reports.GetValueOrDefault(id)) reports[id] = status;
         }
         var nearby = reportSystems.Where(near.ContainsKey).OrderBy(id => near[id]).ToList();
@@ -124,7 +139,26 @@ public sealed partial class ChatIntelFeature : IBoardFeature
 
         foreach (var id in nearby)
             if (reports.TryGetValue(id, out var status))
-                RaiseIntel(channel, speaker, message, id, sde.Systems[id].Name, near[id], status);
+            {
+                var alert = RaiseIntel(channel, speaker, message, id, sde.Systems[id].Name, near[id], status);
+                var now = Now;
+                if (nearby.Count == 1 && !ambiguous && status != IntelStatus.Raw
+                    && namedGates.GetValueOrDefault(id) is > 0 and var other
+                    && EveLogService.ParseTime(m.Groups["at"].Value) is { } at && at <= now
+                    && now - at < TimeSpan.FromMinutes(20))
+                {
+                    var evidence = new GateIntel(id, other, fix.Who?.CharacterId, status == IntelStatus.Hostile,
+                        channel, at, now, message.Length > 140 ? message[..140] + "…" : message);
+                    lock (_gates)
+                    {
+                        foreach (var old in _gates.Where(kv => now - kv.Value.At >= TimeSpan.FromMinutes(20)).Select(kv => kv.Key).ToList())
+                            _gates.Remove(old);
+                        if (!_gates.TryGetValue((id, other), out var last) || last.Pilot != evidence.Pilot || last.At <= at)
+                            _gates[(id, other)] = evidence;
+                    }
+                    if (evidence.Hostile && alert is not null) GateWarning?.Invoke(evidence, alert);
+                }
+            }
         if (!reports.ContainsKey(nearby[0]))
         {
             var nearest = nearby[0];
@@ -134,7 +168,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
 
     private enum IntelStatus { Raw, Clear, Hostile }
 
-    private void RaiseIntel(string channel, string speaker, string message, long nearest, string name, int jumps, IntelStatus status)
+    private Alert? RaiseIntel(string channel, string speaker, string message, long nearest, string name, int jumps, IntelStatus status)
     {
         var clear = status == IntelStatus.Clear;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
@@ -143,7 +177,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         if (status == IntelStatus.Hostile)
             _reporters?.Report(speaker, nearest, Now, _settings.Current.Killfeed);
-        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{status}", cooldown: TimeSpan.FromSeconds(45),
+        return _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{status}", cooldown: TimeSpan.FromSeconds(45),
             facts: new AlertFacts(status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" }, null, nearest, name,
                 new { channel, speaker, jumps }));
     }
@@ -165,7 +199,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             }
     }
 
-    [GeneratedRegex(@"^\[\s*[\d\. :]+\]\s*(.+?)\s>\s(.*)$")]
+    [GeneratedRegex(@"^\[\s*(?<at>[\d\. :]+)\]\s*(.+?)\s>\s(.*)$")]
     private static partial Regex ChatLine();
 
     [GeneratedRegex(@"\b(clr|clear|cleared|nv|no visual)\b", RegexOptions.IgnoreCase)]

@@ -45,7 +45,7 @@ public sealed class CharacterDataService
     {
         var pilot = RequireCharacter(characterId);
         if (!pilot.Scopes.Contains(WaypointScope))
-            throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Reconnect EVE for waypoint access.");
+            throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Use eve_auth_login with character '{pilot.Name}' and scope '{WaypointScope}'.");
         var auth = await _sso.GetAuthAsync(characterId, ct);
         await _client.WriteAsync(HttpMethod.Post,
             $"/ui/autopilot/waypoint?destination_id={destinationId}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(addWaypoint ? "false" : "true")}",
