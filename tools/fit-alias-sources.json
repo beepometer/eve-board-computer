@@ -1,0 +1,1458 @@
+[
+  {
+    "format": "rmr",
+    "url": "https://data.everef.net/ccp/sde/older/red-moon-rising-sde.tar.bz2"
+  },
+  {
+    "format": "pyfa",
+    "url": "https://downloads.sourceforge.net/project/pyfa/db/eve-101786.db.tar.bz2"
+  },
+  {
+    "format": "pyfa",
+    "url": "https://downloads.sourceforge.net/project/pyfa/db/eve-dominion.db.tar.bz2"
+  },
+  {
+    "format": "pyfa",
+    "url": "https://downloads.sourceforge.net/project/pyfa/db/eve-dominion-1.1.1.db.tar.bz2"
+  },
+  {
+    "format": "pyfa",
+    "url": "https://downloads.sourceforge.net/project/pyfa/db/eve-tyrannis-1.0.1-156690.tar.bz2"
+  },
+  {
+    "format": "pyfa",
+    "url": "https://downloads.sourceforge.net/project/pyfa/db/eve-tyrannis-1.0.3-167296.tar.bz2"
+  },
+  {
+    "format": "crucible",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Crucible/typeids-cru1-5.csv"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Crucible/cru16/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Escalation/escalation1.0/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Inferno/inferno10/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Inferno/inferno11/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/Inferno/inferno12/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/aegis-1.1.1-114255/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/crius-1.0-100038/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/crius-1.6-100370/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/crius-1.9-100804/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/frostline-1.0-116241/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/galatea-1.114618/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/hyperion-1.0-101505/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/kronos-1.0-98431/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/kronos-1.0-98534/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/mosaic-1.0-112241/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/mosaic-1.2-112318/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/oceanus-1.0-105658/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/odyssey-1.0-89097/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/odyssey-1.0.12-89967/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/odyssey-1.0.7-89602/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/odyssey-1.1-91288/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/parallax-1-115480/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/phoebe-1.0-107269/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/proteus-1.0-109795/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/retribution-1.0-82596/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/retribution-1.0.2-82708/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/retribution-1.0.6-406848/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/retribution-1.0.7-463858/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/retribution-1.1-84566/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rhea-1.0-109013/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rubicon-1.0-93082/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rubicon-1.0.4-93577/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rubicon-1.1-94321/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rubicon-1.2-94438/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/rubicon-1.3-95173/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/scylla-1.111482/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160427-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160429-TRANQUILITY-2/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160429-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160531-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160628-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160704-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160809-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20160913-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20161011-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20161019-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20161114-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20161213-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170112-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170216-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170316-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170330-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170509-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170522-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170613-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170712-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20170818-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20171024-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20171205-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180110-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180214-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180323-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180508-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180529-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180713-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180827-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20180917-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20181009-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20181113-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20181214-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190117-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190219-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190516-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190529-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190625-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190910-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20190911-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20191028-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20191115-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20191128-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200121-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200211-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200226-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200310-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200324-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200330-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200406-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200413-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200415-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200422-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200511-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200602-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200611-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200615-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200701-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200714-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200728-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200807-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20200811-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201008-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201012-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201013-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201024-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201029-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201110-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20201201-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210119-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210127-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210211-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210222-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210310-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210413-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210427-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210518-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210608-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20210713-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20211013-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20211104-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20211207-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220215-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220308-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220405-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220510-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220524-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20220628-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20221011-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20221108-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20230118-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20230315-2-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20230315-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20230619-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20231023-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20231115-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20231219-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240302-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240611-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240612-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240628-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240712-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240730-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240911-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20240920-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20241022-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20241102-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20241112-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20241218-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250303-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250312-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250427-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250527-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250607-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-20250707-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-ShipManufacturingUpdate-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-SiegeGreenUpdate-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-SiegeGreenUpdateApr28-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sde-SiegeGreenUpdateApr29-TRANQUILITY/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/sdecarnyx-1.0-113321/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/tiamat-1.0-110751/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/vanguard-1.0-114986/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/yc118-1-116645/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/yc118-2-116998/"
+  },
+  {
+    "format": "fuzzwork",
+    "url": "https://www.fuzzwork.co.uk/dump/old/yc118-3-117575/"
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-2960198-jsonl.zip",
+    "size": 26644515
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3030547-jsonl.zip",
+    "size": 80942408
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3031812-jsonl.zip",
+    "size": 81313921
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3044286-jsonl.zip",
+    "size": 82172393
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3049203-jsonl.zip",
+    "size": 82246957
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3049853-jsonl.zip",
+    "size": 82247179
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3054210-jsonl.zip",
+    "size": 82247232
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3057252-jsonl.zip",
+    "size": 82250307
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3058488-jsonl.zip",
+    "size": 82250293
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3060393-jsonl.zip",
+    "size": 82250385
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3064089-jsonl.zip",
+    "size": 82250434
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3069448-jsonl.zip",
+    "size": 82257052
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3072925-jsonl.zip",
+    "size": 82257287
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3076238-jsonl.zip",
+    "size": 82259515
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3077380-jsonl.zip",
+    "size": 82260035
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3081406-jsonl.zip",
+    "size": 82260504
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3091181-jsonl.zip",
+    "size": 82263400
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3096543-jsonl.zip",
+    "size": 82266785
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3103065-jsonl.zip",
+    "size": 82578735
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3107075-jsonl.zip",
+    "size": 82578748
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3108536-jsonl.zip",
+    "size": 82292560
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3110079-jsonl.zip",
+    "size": 82292540
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3113289-jsonl.zip",
+    "size": 82327613
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3118350-jsonl.zip",
+    "size": 82329478
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3123381-jsonl.zip",
+    "size": 82332024
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3128086-jsonl.zip",
+    "size": 82332021
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3130269-jsonl.zip",
+    "size": 82331822
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3133773-jsonl.zip",
+    "size": 82401950
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3136254-jsonl.zip",
+    "size": 82464199
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3137986-jsonl.zip",
+    "size": 82469313
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2025/eve-online-static-data-3142455-jsonl.zip",
+    "size": 82493631
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3154642-jsonl.zip",
+    "size": 82500106
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3156467-jsonl.zip",
+    "size": 82500358
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3159816-jsonl.zip",
+    "size": 82500589
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3164432-jsonl.zip",
+    "size": 82796259
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3167101-jsonl.zip",
+    "size": 82796427
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3168731-jsonl.zip",
+    "size": 82797512
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3171578-jsonl.zip",
+    "size": 82797336
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3183544-jsonl.zip",
+    "size": 82797335
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3187404-jsonl.zip",
+    "size": 82797388
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3193062-jsonl.zip",
+    "size": 82798807
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3195451-jsonl.zip",
+    "size": 82799006
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3201939-jsonl.zip",
+    "size": 82799490
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3210853-jsonl.zip",
+    "size": 82810487
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3213160-jsonl.zip",
+    "size": 82811630
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3215400-jsonl.zip",
+    "size": 82812820
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3221584-jsonl.zip",
+    "size": 82812818
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3223220-jsonl.zip",
+    "size": 82815902
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3226738-jsonl.zip",
+    "size": 82816948
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3231590-jsonl.zip",
+    "size": 82825484
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3236751-jsonl.zip",
+    "size": 82825482
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3239023-jsonl.zip",
+    "size": 82827177
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3241024-jsonl.zip",
+    "size": 83150982
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3248221-jsonl.zip",
+    "size": 83218934
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3253748-jsonl.zip",
+    "size": 83218843
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3261822-jsonl.zip",
+    "size": 83228679
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3263238-jsonl.zip",
+    "size": 83288095
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3270632-jsonl.zip",
+    "size": 83304400
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3272045-jsonl.zip",
+    "size": 83304599
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3279491-jsonl.zip",
+    "size": 83328016
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3281779-jsonl.zip",
+    "size": 83338781
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3284752-jsonl.zip",
+    "size": 83339152
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3294658-jsonl.zip",
+    "size": 83342171
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3300615-jsonl.zip",
+    "size": 83355029
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3304841-jsonl.zip",
+    "size": 83355270
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3311451-jsonl.zip",
+    "size": 83356277
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3316380-jsonl.zip",
+    "size": 83364183
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3321490-jsonl.zip",
+    "size": 83719419
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3326071-jsonl.zip",
+    "size": 83747794
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3328718-jsonl.zip",
+    "size": 83751810
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3331751-jsonl.zip",
+    "size": 83759723
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3333874-jsonl.zip",
+    "size": 83860347
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3343457-jsonl.zip",
+    "size": 83863298
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3346029-jsonl.zip",
+    "size": 83864098
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3351823-jsonl.zip",
+    "size": 83870433
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3363422-jsonl.zip",
+    "size": 83884943
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3365090-jsonl.zip",
+    "size": 83885023
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3366957-jsonl.zip",
+    "size": 83885016
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3368760-jsonl.zip",
+    "size": 83906733
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3374020-jsonl.zip",
+    "size": 83907014
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3383521-jsonl.zip",
+    "size": 84155379
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3386912-jsonl.zip",
+    "size": 84156375
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3389399-jsonl.zip",
+    "size": 84156374
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3393779-jsonl.zip",
+    "size": 84189096
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3396210-jsonl.zip",
+    "size": 84190400
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3400955-jsonl.zip",
+    "size": 84193957
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3402511-jsonl.zip",
+    "size": 84193953
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3405148-jsonl.zip",
+    "size": 98519954
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3407448-jsonl.zip",
+    "size": 98577301
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3409592-jsonl.zip",
+    "size": 98593260
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3417089-jsonl.zip",
+    "size": 98613857
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3419624-jsonl.zip",
+    "size": 98615945
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3421648-jsonl.zip",
+    "size": 98623824
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3424810-jsonl.zip",
+    "size": 98671560
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3426485-jsonl.zip",
+    "size": 98672766
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3428504-jsonl.zip",
+    "size": 98672771
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3430261-jsonl.zip",
+    "size": 98674577
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3433564-jsonl.zip",
+    "size": 98682680
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3435006-jsonl.zip",
+    "size": 98692978
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3436472-jsonl.zip",
+    "size": 98694403
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3439610-jsonl.zip",
+    "size": 98696539
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3441022-jsonl.zip",
+    "size": 98701417
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3442663-jsonl.zip",
+    "size": 98715245
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3444265-jsonl.zip",
+    "size": 98707648
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3448696-jsonl.zip",
+    "size": 98718106
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3451778-jsonl.zip",
+    "size": 98728584
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3453885-jsonl.zip",
+    "size": 98730812
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3457062-jsonl.zip",
+    "size": 98743537
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3458726-jsonl.zip",
+    "size": 98747217
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3464040-jsonl.zip",
+    "size": 99018480
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3466501-jsonl.zip",
+    "size": 99031513
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3470007-jsonl.zip",
+    "size": 99039057
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3473160-jsonl.zip",
+    "size": 99043500
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3475087-jsonl.zip",
+    "size": 99043472
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3478781-jsonl.zip",
+    "size": 99052366
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3480926-jsonl.zip",
+    "size": 99054197
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3482594-jsonl.zip",
+    "size": 99056710
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3484357-jsonl.zip",
+    "size": 99058538
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3487903-jsonl.zip",
+    "size": 99069098
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3489895-jsonl.zip",
+    "size": 99069828
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3492266-jsonl.zip",
+    "size": 99071568
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3494416-jsonl.zip",
+    "size": 99092686
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3498825-jsonl.zip",
+    "size": 99097935
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3500372-jsonl.zip",
+    "size": 99098522
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3503375-jsonl.zip",
+    "size": 99102935
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3528119-jsonl.zip",
+    "size": 99118761
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3532181-jsonl.zip",
+    "size": 99166218
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3538132-jsonl.zip",
+    "size": 99166896
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3539543-jsonl.zip",
+    "size": 99188348
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3542233-jsonl.zip",
+    "size": 99188362
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3552227-jsonl.zip",
+    "size": 99197259
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3561556-jsonl.zip",
+    "size": 99197188
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3569502-jsonl.zip",
+    "size": 99197273
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3579973-jsonl.zip",
+    "size": 99218518
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3586130-jsonl.zip",
+    "size": 99297801
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3607705-jsonl.zip",
+    "size": 99297951
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3632936-jsonl.zip",
+    "size": 99297977
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3646012-jsonl.zip",
+    "size": 99298375
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3650286-jsonl.zip",
+    "size": 99298621
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3654997-jsonl.zip",
+    "size": 99298797
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3660036-jsonl.zip",
+    "size": 99298550
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3662168-jsonl.zip",
+    "size": 99304848
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3665151-jsonl.zip",
+    "size": 99305657
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3667080-jsonl.zip",
+    "size": 99305735
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3670638-jsonl.zip",
+    "size": 99305880
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3682781-jsonl.zip",
+    "size": 99811363
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3687575-jsonl.zip",
+    "size": 99837258
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3693310-jsonl.zip",
+    "size": 99832965
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3698585-jsonl.zip",
+    "size": 99758284
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3707965-jsonl.zip",
+    "size": 99761388
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3714173-jsonl.zip",
+    "size": 99763163
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3720952-jsonl.zip",
+    "size": 99765068
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3739102-jsonl.zip",
+    "size": 99764963
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3744011-jsonl.zip",
+    "size": 99767139
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3749835-jsonl.zip",
+    "size": 99769383
+  },
+  {
+    "format": "jsonl",
+    "url": "https://data.everef.net/ccp/sde/2026/eve-online-static-data-3754864-jsonl.zip",
+    "size": 99769417
+  }
+]

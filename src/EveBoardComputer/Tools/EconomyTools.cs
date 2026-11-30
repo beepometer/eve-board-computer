@@ -52,7 +52,8 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var (lines, unknown, _) = MarketAdvisorTools.ParseItems(items, sde);
+            var input = MarketAdvisorTools.ParseItems(items, sde);
+            var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
             var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(Reprocessing)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
@@ -90,6 +91,8 @@ public static class EconomyTools
             var complete = rows.Count > 0 && unknown.Count == 0 && lines.Select(l => l.TypeId).Distinct().Count() == rows.Count;
             return new
             {
+                warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
+                resolutions = FitInput.Notes(input.Resolutions),
                 hub = h.Name,
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),

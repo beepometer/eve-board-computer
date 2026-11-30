@@ -28,7 +28,10 @@ public sealed record FitSimulationOptions(bool Overheat, string? Environment, IR
     bool? BoosterSideEffects, bool ReactiveHardenerAdaptation);
 
 /// <summary>One simulated fit; for tactical destroyers the chosen mode plus every mode in brief.</summary>
-public sealed record FitVariant(string Name, List<string> Unknown, string? Mode, IReadOnlyDictionary<string, ModeSummary>? Modes, FitReport Stats, FitSimulationOptions Options);
+public sealed record FitVariant(string Name, List<string> Unknown, string? Mode, IReadOnlyDictionary<string, ModeSummary>? Modes, FitReport Stats, FitSimulationOptions Options)
+{
+    public List<FitItemResolution> Resolutions { get; init; } = [];
+}
 
 /// <summary>The fit (and the one compared with it, if any), and whose skills were used.</summary>
 public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? CompareWith);
@@ -60,7 +63,10 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             }
         }
         var environmentType = request.Environment is null ? (long?)null : FitParser.ResolveEnvironment(request.Environment, sde);
-        var boosterTypes = (request.Boosters ?? []).Select(b => sde.ResolveType(b, kind: "booster")).ToList();
+        var resolver = FitItemResolver.For(sde);
+        var boosterInputs = (request.Boosters ?? []).Select(name => (Name: name, Item: resolver.Resolve(name)))
+            .Select(x => (x.Name, Item: x.Item is { } item && dogma.TypeAttributes.GetValueOrDefault(item.Id)?.ContainsKey(1087) == true ? item : null))
+            .ToList();
 
         // Skills
         SkillLevels? levels = null;
@@ -106,7 +112,8 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             foreach (var m in parsed.Modules)
                 engine.AddModule(m.TypeId, m.Flag, request.Overheat && m.State == ModuleState.Active ? ModuleState.Overload : m.State, m.ChargeTypeId);
             if (environmentType is { } env) engine.AddSystemEffect(env);
-            foreach (var b in boosterTypes) engine.AddBooster(b.Id, request.BoosterSideEffects);
+            foreach (var id in parsed.Boosters.Concat(boosterInputs.Select(b => b.Item).OfType<FitItemResolver.Match>().Select(b => b.Id)).Distinct())
+                engine.AddBooster(id, request.BoosterSideEffects);
             foreach (var d in parsed.Drones)
                 engine.AddDrone(d.TypeId, d.Quantity);
             foreach (var skill in sde.Skills.Keys.Where(s => sde.Types.GetValueOrDefault(s)?.Published == true))
@@ -119,9 +126,8 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
                 };
                 engine.AddSkill(skill, lvl);
             }
-            if (mode != "all5")
-                foreach (var i in implants)
-                    engine.AddImplant(i);
+            foreach (var i in parsed.Implants.Count > 0 ? parsed.Implants.Distinct() : implants)
+                engine.AddImplant(i);
             engine.Wire();
             // Reactive Armor Hardeners settle to the incoming damage (uniform when no enemy is given, like Pyfa)
             engine.AdaptReactiveHardeners(adaptationProfile);
@@ -133,13 +139,15 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
             var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
                 ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct)
                 : FitParser.Parse(eft, sde, dogma);
+            var unknown = parsed.Unknown.Concat(boosterInputs.Where(b => b.Item is null).Select(b => b.Name)).ToList();
+            var resolutions = parsed.Resolutions.Concat(boosterInputs.Select(b => b.Item?.Describe(b.Name)).OfType<FitItemResolution>()).ToList();
             FitVariant Report(long? modeType, string? modeName, IReadOnlyDictionary<string, ModeSummary>? otherModes)
             {
                 var engine = Build(parsed, modeType);
                 var options = new FitSimulationOptions(engine.Modules.Any(m => m.State == ModuleState.Overload),
-                    request.Environment, boosterTypes.Select(b => b.Name).ToList(), boosterTypes.Count > 0 ? request.BoosterSideEffects : null,
+                    request.Environment, engine.Boosters.Select(b => sde.TypeName(b.TypeId)).ToList(), engine.Boosters.Count > 0 ? request.BoosterSideEffects : null,
                     adaptationProfile.Sum() > 0 && engine.Modules.Any(m => m.State >= ModuleState.Active && engine.HasEffect(m, "adaptiveArmorHardener")));
-                return new FitVariant(parsed.Name, parsed.Unknown, modeName, otherModes, FitStats.Compute(engine, profile), options);
+                return new FitVariant(parsed.Name, unknown, modeName, otherModes, FitStats.Compute(engine, profile), options) { Resolutions = resolutions };
             }
 
             var modes = ModesFor(parsed.ShipTypeId);

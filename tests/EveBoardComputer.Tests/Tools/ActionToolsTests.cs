@@ -416,6 +416,12 @@ public sealed class ActionToolsTests : IDisposable
         _handler.QueueJsonResponse(new { fitting_id = 77 });
 
         var receipts = new WriteReceipts(new ComputerOptions { DataPath = data.Folder }, NullLogger<WriteReceipts>.Instance);
+        using var rejected = JsonDocument.Parse(await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService,
+            eft + "\nImaginary Module", receipts: receipts));
+        Assert.Equal("not_saved", rejected.RootElement.GetProperty("status").GetString());
+        Assert.Equal("1 not recognised; the fitting was not saved", rejected.RootElement.GetProperty("warning").GetString());
+        Assert.Equal("Imaginary Module", rejected.RootElement.GetProperty("unknown")[0].GetString());
+        Assert.Empty(_handler.RequestBodies);
         var saved = await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService, eft, receipts: receipts);
         Assert.Contains("saved", saved);
         var receipt = Assert.Single(receipts.For(_me.ResolveCharacter(null).CharacterId, "fitting", "77"));
