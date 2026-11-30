@@ -10,7 +10,8 @@ namespace EveBoardComputer.Computer;
 /// <param name="Clear">Forget the route.</param>
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
-    Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You", WriteSource AttributionSource = WriteSource.Manual);
+    Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You", WriteSource AttributionSource = WriteSource.Manual,
+    bool AllowInsecureRoute = false);
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.

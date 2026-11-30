@@ -3,12 +3,34 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Tests.Computer;
 
 public class SettingsStoreTests
 {
+    [Fact]
+    public void RoutePreferencePersistsForThePilotWhoChoseIt()
+    {
+        var folder = Directory.CreateTempSubdirectory("evebc-route-preference-");
+        var path = Path.Combine(folder.FullName, "computer.json");
+        try
+        {
+            using (var store = new SettingsStore(path, watch: false))
+            {
+                Assert.Equal(Galaxy.RoutePreference.Safer, RouteService.Preference(store.Current, 11));
+                store.Update(c => c.ShortestRoutePilots.Add(11));
+            }
+
+            using var reopened = new SettingsStore(path, watch: false);
+            Assert.Equal(Galaxy.RoutePreference.Shortest, RouteService.Preference(reopened.Current, 11));
+            Assert.Equal(Galaxy.RoutePreference.Safer, RouteService.Preference(reopened.Current, 12));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void Update_SwapsInANewSnapshot_TheOldOneIsUntouched()
     {

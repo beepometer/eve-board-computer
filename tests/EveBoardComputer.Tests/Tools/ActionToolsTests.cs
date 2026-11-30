@@ -412,7 +412,7 @@ public sealed class ActionToolsTests : IDisposable
         replay.Pilot.MoveTo(30002806, 5);
         pilotView.Route = replay.Get<RouteFeature>();
         var aliceDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30002813",
-            character: "Test Pilot", computer: view);
+            character: "Test Pilot", computer: view, allowInsecureRoute: true);
         Assert.Contains("\"watching\":true", aliceDestination);
         Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
 
