@@ -178,12 +178,15 @@ public static class ActionTools
         CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var who = me.ResolveCharacter(character);
             var sde = await sdeService.GetCurrentAsync(ct);
             var dogma = await dogmaService.GetAsync(sde, ct);
-            var (shipId, fitName, items, unknown) = EftToFitting(eft, sde, dogma);
+            var fitting = EftToFitting(eft, sde, dogma);
+            var (shipId, fitName, items, unknown) = fitting;
+            var resolutions = FitInput.Notes(fitting.Resolutions);
             if (unknown.Count > 0)
-                throw new ArgumentException($"Unknown items: {string.Join(", ", unknown)}.");
+                return new { status = "not_saved", warning = FitInput.Warning(unknown, "the fitting was not saved"), unknown, resolutions };
+
+            var who = me.ResolveCharacter(character);
             var body = new
             {
                 name = (name ?? fitName ?? "Fit").Length > 50 ? (name ?? fitName ?? "Fit")[..50] : name ?? fitName ?? "Fit",
@@ -221,69 +224,59 @@ public static class ActionTools
                 // A successful ESI response establishes the save even if the response contains no usable ID.
                 receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings", WriteSource.Assistant);
             }
-            return new { saved = body.name, ship, items = items.Count, response = result };
+            return new { saved = body.name, ship, items = items.Count, resolutions, response = result };
         });
 
     internal sealed record FitSlot(long TypeId, string Flag, long Quantity);
 
-    /// <summary>EFT → ESI fitting items with slot flags from dogma and EFT gap markers.</summary>
-    internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde, DogmaData dogma)
+    internal sealed record FittingInput(long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown)
     {
-        long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
-        string Bay(long id) => sde.Groups.GetValueOrDefault(sde.Types[id].GroupId)?.CategoryId switch
-        {
-            18 => "DroneBay", 87 => "FighterBay", _ => "Cargo"
-        };
+        internal List<FitItemResolution> Resolutions { get; init; } = [];
+    }
 
-        var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
-        var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
-                     ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
-        var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
-        var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
+    /// <summary>EFT → ESI fitting items with slot flags from dogma and EFT gap markers.</summary>
+    internal static FittingInput EftToFitting(string eft, SdeLite sde, DogmaData dogma)
+    {
+        var input = FitEft.Parse(eft, sde);
+        var resolver = FitItemResolver.For(sde);
         var nextSlot = new Dictionary<string, int>();
-
         var items = new List<FitSlot>();
-        var unknown = new List<string>();
-        foreach (var l in lines.SkipWhile(l => l != header).Skip(1))
+        foreach (var line in input.Lines)
         {
-            if (l.Length == 0) continue;
-            if (Eft.EmptySlotFamily(l) is { } empty)
+            if (line.EmptySlot is { } empty)
             {
                 nextSlot[empty] = nextSlot.GetValueOrDefault(empty) + 1;
                 continue;
             }
+            if (line.Item is not { } item) continue;
+            var category = resolver.Category(item.Id);
+            var family = line.Stack ? null : FitParser.SlotOf(dogma, item.Id);
+            if (!line.Stack && family is null && (category is 7 or 32 or 66))
+            {
+                input.Unknown.Add($"{line.Input} (slot unknown)");
+                continue;
+            }
 
-            var qty = System.Text.RegularExpressions.Regex.Match(l, @"^(.+?)\s+x(\d+)$");
-            if (qty.Success)
+            if (family is null)
             {
-                if (Find(qty.Groups[1].Value) is { } bayId)
-                    items.Add(new FitSlot(bayId, Bay(bayId), long.Parse(qty.Groups[2].Value)));
-                else unknown.Add(qty.Groups[1].Value);
-                continue;
+                var bay = category switch { 18 => "DroneBay", 87 => "FighterBay", _ => "Cargo" };
+                items.Add(new(item.Id, bay, line.Quantity));
             }
-            var comma = l.IndexOf(", ", StringComparison.Ordinal);
-            var module = (comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[..comma] : l).Replace("/offline", "").Trim();
-            var charge = comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[(comma + 2)..].Trim() : null;
-            if (Find(module) is not { } modId) { unknown.Add(module); continue; }
-            var family = FitParser.SlotOf(dogma, modId);
-            if (family is null && sde.Groups.GetValueOrDefault(sde.Types[modId].GroupId)?.CategoryId is 7 or 32)
+            else
             {
-                unknown.Add($"{module} (slot unknown)");
-                continue;
+                for (var i = 0; i < line.Quantity; i++)
+                {
+                    var number = nextSlot.GetValueOrDefault(family);
+                    items.Add(new(item.Id, $"{family}{number}", 1));
+                    nextSlot[family] = number + 1;
+                }
             }
-            var flag = family is null ? Bay(modId) : $"{family}{nextSlot.GetValueOrDefault(family)}";
-            items.Add(new FitSlot(modId, flag, 1));
-            if (family is not null) nextSlot[family] = nextSlot.GetValueOrDefault(family) + 1;
-            if (charge is not null)
-            {
-                if (Find(charge) is { } chId) items.Add(new FitSlot(chId, "Cargo", 1));
-                else unknown.Add(charge);
-            }
+            if (line.Charge is { } charge) items.Add(new(charge.Id, "Cargo", line.Quantity));
         }
         // Merge cargo duplicates
         var merged = items.Where(i => i.Flag != "Cargo").Concat(items.Where(i => i.Flag == "Cargo")
             .GroupBy(i => i.TypeId).Select(g => new FitSlot(g.Key, "Cargo", g.Sum(i => i.Quantity)))).ToList();
-        return (shipId, parts.Length > 1 ? parts[1] : null, merged, unknown);
+        return new(input.Hull?.Id ?? 0, input.Name, merged, input.Unknown) { Resolutions = input.Resolutions };
     }
 
     // ---- mail ----

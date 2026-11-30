@@ -71,6 +71,21 @@ public sealed class GoldenOutputTests
     }
 
     [SdeFact]
+    public async Task FitStats_Issue223SimulatesBothRenamedLowsAndWarnsAboutRealMisses()
+    {
+        const string legacy = "[Omen, Issue 223]\nMedium Armor Repairer II\nEnergized Adaptive Nano Membrane II\nAdaptive Nano Plating II\nHeat Sink II\nDamage Control II";
+        const string current = "[Omen, Issue 223]\nMedium Armor Repairer II\nMultispectrum Energized Membrane II\nMultispectrum Coating II\nHeat Sink II\nDamage Control II";
+        using var result = JsonDocument.Parse(await Fit(legacy, compareWith: current + "\nHeat Sink"));
+        var root = result.RootElement;
+        var a = root.GetProperty("a");
+        var b = root.GetProperty("b");
+        Assert.Equal(a.GetProperty("stats").GetRawText(), b.GetProperty("stats").GetRawText());
+        Assert.Equal("1 not recognised; stats exclude them", root.GetProperty("warning").GetString());
+        Assert.Equal("Heat Sink", root.GetProperty("unknown")[0].GetString());
+        Assert.Equal(2, a.GetProperty("resolutions").GetArrayLength());
+    }
+
+    [SdeFact]
     public async Task FitStats_CapStable()
         => Golden("fit-rifter-stable", await Fit("[Rifter, Stable]\nGyrostabilizer II\nDamage Control II\n\nSmall Shield Extender II\n\n200mm AutoCannon II, Republic Fleet EMP S\n200mm AutoCannon II, Republic Fleet EMP S"));
 
