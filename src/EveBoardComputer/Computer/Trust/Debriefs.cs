@@ -49,7 +49,7 @@ public sealed record FightSample(DateTime At, double? TankPct, string? Tank, dou
 public sealed record DebriefCall(DateTime At, string Rule, string Said, string Outcome, string? Why, string? PredictionId = null);
 
 /// <summary>After each fight: how long, damage both ways, the closest call, the calls and whether they were right, what to change.</summary>
-public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Ship, string? System, long DamageIn, long DamageOut,
+public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Ship, string? System, long? DamageIn, long? DamageOut,
     double? LowestPct, string? ClosestCall, DateTime? ClosestAt, string Ending, bool Left, DateTime? LeftAt, List<DebriefCall> Calls, List<string> Change)
 {
     /// <summary>The ship was lost in this fight (set by the loss autopsy).</summary>
@@ -58,7 +58,7 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
     public string? AutopsyId { get; init; }
     public FightEncounter? Encounter { get; init; }
     public string? Pilot { get; init; }
-    public bool DamageObserved { get; init; }
+    public FightEvidence? Evidence { get; init; }
     public List<AutopsyEvent> Timeline { get; init; } = [];
     public FightEstimate? Estimate { get; init; }
 
@@ -76,7 +76,7 @@ public static partial class DebriefBuilder
 
     /// <param name="calls">The fight's alerts (rule IDs starting with "fight."), oldest first.</param>
     /// <param name="leftAt">When a jump or dock was observed, if any.</param>
-    public static Debrief Build(string id, DateTime start, DateTime end, string? ship, string? system, long damageIn, long damageOut,
+    public static Debrief Build(string id, DateTime start, DateTime end, string? ship, string? system, long? damageIn, long? damageOut,
         IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, bool left, string how, DateTime? leftAt)
     {
         var closest = samples.Where(s => s.TankPct is not null).MinBy(s => s.TankPct);
@@ -120,7 +120,7 @@ public static partial class DebriefBuilder
         if (fading is not null)
         {
             var tackler = samples.LastOrDefault(s => s.At <= fading.Time && s.Tackler is not null)?.Tackler;
-            change.Add($"Tackled with the tank fading: next time kill the tackler{(tackler is null ? "" : $" ({tackler})")} first, or keep range so it cannot hold you.");
+            change.Add($"Tank fading after a tackle attempt: next time prioritize the tackler{(tackler is null ? "" : $" ({tackler})")} or keep range.");
         }
         if (exitCall is not null && left && leftAt is { } at)
         {
@@ -154,23 +154,21 @@ public static partial class DebriefBuilder
     public static string Text(Debrief d)
     {
         var scored = d.Calls.Where(c => Scored.Contains(c.Rule)).ToList();
-        return $"Debrief: {Duration(d.Duration)}{(d.Ship is null ? "" : $" in the {d.Ship}")}{(d.System is null ? "" : $" in {d.System}")}, took {d.DamageIn:N0}, dealt {d.DamageOut:N0}"
-               + (d.ClosestCall is null ? "" : $", closest call {d.ClosestCall}") + $"; {d.Ending}."
-               + (scored.Count > 0 ? $" {scored.Count} call{(scored.Count == 1 ? "" : "s")} to score." : "")
-               + (d.Change.Count > 0 ? " " + d.Change[0] : "");
+        var damage = d.DamageIn is { } incoming && d.DamageOut is { } outgoing ? $", logged {incoming:N0} in, {outgoing:N0} out" : "";
+        return $"Debrief: {Duration(d.Duration)}{(d.Ship is null ? "" : $" in the {d.Ship}")}{(d.System is null ? "" : $" in {d.System}")}{damage}; {d.Ending}."
+               + (scored.Count > 0 ? $" {scored.Count} call{(scored.Count == 1 ? "" : "s")} to score." : "");
     }
 
-    /// <summary>Short, for the voice: duration, damage, closest call, the first thing to change.</summary>
+    /// <summary>Short, for the voice: duration and logged damage.</summary>
     public static string Spoken(Debrief d)
     {
         var secs = (int)Math.Round(d.Duration.TotalSeconds);
         var parts = new List<string>
         {
-            $"Debrief. {(secs < 90 ? $"{secs} seconds" : $"{secs / 60} minutes")}",
-            $"Took {Round(d.DamageIn)}, dealt {Round(d.DamageOut)}"
+            $"Debrief. {(secs < 90 ? $"{secs} seconds" : $"{secs / 60} minutes")}"
         };
-        if (d.ClosestCall is { } c) parts.Add("Closest call: " + Regex.Replace(c, @"\s*\(band[^)]*\)", "").Replace("%", " percent"));
-        if (d.Change.Count > 0) parts.Add("Details on the phone");
+        if (d.DamageIn is { } incoming && d.DamageOut is { } outgoing)
+            parts.Add($"Logged damage. Took {Round(incoming)}, dealt {Round(outgoing)}");
         return string.Join(". ", parts) + ".";
     }
 

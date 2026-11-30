@@ -46,7 +46,7 @@ public sealed partial class TrustFeature
             {
                 if (fix.Who?.CharacterId == id && fight.Started is { } start && fight.LastEvent > _trackEnded)
                 {
-                    var active = new FightEncounter(id, fix.SystemId, start > _trackEnded ? start : fight.LastEvent);
+                    var active = new FightEncounter(id, fix.SystemId, SegmentStart(fight.Recording, start, fight.LastEvent));
                     if (active.Contains(kill, fight.LastEvent, null)) encounter = active;
                 }
             }

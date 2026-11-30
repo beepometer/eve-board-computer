@@ -12,7 +12,15 @@ public sealed class ScanMemory
     }
 
     internal sealed record ScanResult(string Kind, DateTime At, string System, string? Summary,
-        bool Warning, IReadOnlyList<string> Findings);
+        bool Warning, IReadOnlyList<string> Findings)
+    {
+        public string? Pilot { get; init; }
+        public string? Ship { get; init; }
+        public IReadOnlyList<string> ShareLines { get; init; } = [];
+
+        internal ShareReport Share() => new(Kind, ShareReport.Stamp(At), ShareReport.Clean(Pilot), ShareReport.Clean(Ship),
+            ShareReport.Clean(System), ShareLines);
+    }
 
     internal sealed record LocalDiff(List<string> Arrived, List<string> Left);
     private sealed record LocalPaste(HashSet<string> Names, DateTime At);

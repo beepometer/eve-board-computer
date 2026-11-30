@@ -25,7 +25,7 @@ public sealed class AutopsyTests
         Assert.Equal("Lost 74 s into the fight to 3 attackers (Thrasher, Atron).", a.Verdict[0]);
         Assert.Equal("“Losing. Plan exit.” came 41 s before the loss, “Warp out now.” came 23 s before the loss.", a.Verdict[1]);
         // The Atron's scram landed 3 s after "Losing": too soon for a 13 s exit
-        Assert.StartsWith("Estimate: Leaving at “Losing. Plan exit.” would probably not have worked: Hostile Atron tackled you 3 s later", a.Counterfactual);
+        Assert.StartsWith("Estimate: A tackle attempt from Hostile Atron came 3 s after “Losing. Plan exit.”", a.Counterfactual);
         Assert.Equal(T0.AddSeconds(36), a.PointOfNoReturn);
         Assert.Contains(a.Timeline, e => e.Text == "The numbers turn against you (estimate)");
         Assert.Contains("estimates", a.Note);
@@ -56,9 +56,9 @@ public sealed class AutopsyTests
         if (tackledAgain) samples.Add(S(25, 0.5, FightState.Verdict.Tackled, tackled: true));
         var review = AutopsyBuilder.Build(Loss(40), null, samples, [Call(20, "fight.leave", "Warp out now.")]);
 
-        Assert.Contains(review.Timeline, e => e.At == T0.AddSeconds(10) && e.Text == "Tackle cleared");
-        Assert.Contains(tackledAgain ? "tackled you 5 s later" : "would probably have saved the ship", review.Counterfactual);
-        Assert.Equal(tackledAgain ? 2 : 1, review.Timeline.Count(e => e.Text.StartsWith("Tackled by", StringComparison.Ordinal)));
+        Assert.Contains(review.Timeline, e => e.At == T0.AddSeconds(10) && e.Text == "Tackle signal expired");
+        Assert.Contains(tackledAgain ? "came 5 s after" : "would probably have saved the ship", review.Counterfactual);
+        Assert.Equal(tackledAgain ? 2 : 1, review.Timeline.Count(e => e.Text.StartsWith("Tackle attempt ·", StringComparison.Ordinal)));
         Assert.Null(review.PointOfNoReturn);
     }
 

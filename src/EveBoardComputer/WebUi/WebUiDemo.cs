@@ -43,6 +43,7 @@ internal static class WebUiDemo
         new("web-intel", "intel"),
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
+        new("web-scan-share", "intel", Scenario: "scan-share"),
         new("web-inbox", "inbox"),
         new("web-inbox-orders", "inbox", Scenario: "inbox-orders"),
         new("web-inbox-matches", "inbox", Scenario: "inbox-matches"),
@@ -50,6 +51,8 @@ internal static class WebUiDemo
         new("web-contract-partial", "contract=2/710002"),
         new("web-contract-expired", "contract=1/710003"),
         new("web-fight", "fight=1-30002544-20261129190000"),
+        new("web-fight-timeline", "fight=1-30002544-20261129190000", Scenario: "review-timeline"),
+        new("web-fight-partial", "fight=fight-partial"),
         new("web-fight-killmail", "event=16700000000000000000000000000004"),
         new("web-gate-alert", "intel", Scenario: "gate"),
         new("web-muted", "now", Scenario: "muted"),
@@ -65,6 +68,11 @@ internal static class WebUiDemo
     }
 
     internal static T Detail<T>(string key, DateTime now) => Detail<T>(LoadDemo(), key, now);
+
+    internal static List<ScanMemory.ScanResult> ScanDetails(DateTime now) => ScanDetails(LoadDemo(), now);
+
+    private static List<ScanMemory.ScanResult> ScanDetails(JsonNode demo, DateTime now)
+        => ResolveTimes(demo["intel"]!["Scans"]!.DeepClone(), now)!.Deserialize<List<ScanMemory.ScanResult>>(WebUiEndpoints.Json)!;
 
     private static T Detail<T>(JsonNode demo, string key, DateTime now)
         => ResolveTimes(demo[key]!.DeepClone(), now)!.Deserialize<T>(WebUiEndpoints.Json)!;
@@ -88,7 +96,8 @@ internal static class WebUiDemo
             if (scenario == "mission") snapshot["Mission"] = demo["mission"]!.DeepClone();
             if (scenario == "muted") snapshot["MutedUntil"] = "@1500";
         }));
-        app.MapGet("/api/intel", () => Demo("intel"));
+        app.MapGet("/api/intel", () => Demo("intel", snapshot => snapshot["Scans"] =
+            JsonSerializer.SerializeToNode(WebUiEndpoints.ScansForPage(ScanDetails(demo, computer.UtcNow)), WebUiEndpoints.Json)));
         app.MapGet("/api/inbox", () => Demo("inbox"));
         app.MapGet("/api/inbox/contracts/{pilotId:long}/{contractId:long}", IResult (long pilotId, long contractId) => (pilotId, contractId) switch
         {
@@ -106,12 +115,13 @@ internal static class WebUiDemo
             var key = id switch
             {
                 "1-30002544-20261129190000" => "fight",
+                "fight-partial" => "fight-partial",
                 "loss-131000999" => "loss",
                 _ => null
             };
             if (key is null) return Results.NotFound();
             var review = Detail<FightReview>(demo, key, computer.UtcNow);
-            return Results.Json(new { Review = review, Prompt = Tools.EvePrompts.ReviewPrompt(review) }, WebUiEndpoints.Json);
+            return Results.Json(WebUiEndpoints.ReviewForPage(review), WebUiEndpoints.Json);
         });
         app.MapGet("/api/history", () => Demo("history"));
         app.MapGet("/api/event/{id:guid}", (Guid id) =>
@@ -136,6 +146,38 @@ internal static class WebUiDemo
                       }
                     });
                     demoScroll.observe(document.getElementById("main"), { childList: true, subtree: true });
+                    </script>
+                    </body>
+                    """, StringComparison.Ordinal);
+            if (scenario == "scan-share")
+                html = html.Replace("</body>", """
+                    <script>
+                    const demoScan = new MutationObserver(() => {
+                      const share = document.querySelector('[data-key="scan-D-scan"]');
+                      if (share) {
+                        demoScan.disconnect();
+                        share.open = true;
+                        const card = share.closest('.card');
+                        const panel = document.getElementById('main');
+                        panel.style.paddingBottom = Math.max(86, window.innerHeight - card.offsetHeight - 66) + 'px';
+                        requestAnimationFrame(() => window.scrollTo(0, card.offsetTop - 66));
+                      }
+                    });
+                    demoScan.observe(document.getElementById("main"), { childList: true, subtree: true });
+                    </script>
+                    </body>
+                    """, StringComparison.Ordinal);
+            if (scenario == "review-timeline")
+                html = html.Replace("</body>", """
+                    <script>
+                    const demoTimeline = new MutationObserver(() => {
+                      const timeline = document.querySelector('.fight-timeline');
+                      if (timeline) {
+                        demoTimeline.disconnect();
+                        requestAnimationFrame(() => window.scrollTo(0, document.documentElement.scrollHeight));
+                      }
+                    });
+                    demoTimeline.observe(document.getElementById('main'), { childList: true, subtree: true });
                     </script>
                     </body>
                     """, StringComparison.Ordinal);

@@ -274,7 +274,8 @@ function scanSection(scans, pilot, system) {
     !scans.length ? muted("No scans") : scans.map(scan => {
       const summary = row(scan.Kind, time(scan.At, true), scan.Summary ? muted(scan.Summary) : null);
       return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
-        scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null);
+        scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null,
+        details(`scan-${scan.Kind}`, "Share", shareActions(scan.Share, scan.Prompt)));
     }));
 }
 
@@ -590,7 +591,7 @@ function drawContract(match, eventId) {
   ];
 }
 
-function drawFight({ Review: fight, Prompt: prompt }) {
+function drawFight({ Review: fight, Prompt: prompt, Share: share }) {
   const estimate = fight.Estimate;
   const mail = /^\d+$/.test(fight.KillmailId ?? "") ?
     h("a", { href: `https://zkillboard.com/kill/${fight.KillmailId}/`, rel: "noopener", target: "_blank" }, "zKillboard") : null;
@@ -605,29 +606,86 @@ function drawFight({ Review: fight, Prompt: prompt }) {
       h("div", { class: "row meta" }, fight.Pilot, time(fight.At, true)),
       h("div", { class: "row" }, badge(titleCase(fight.Outcome), fight.KillmailId ? "bad" : ""),
         badge(fight.KillmailOnly ? "Killmail only" : "Combat log")),
-      fight.Attackers ? h("p", {}, fight.Attackers) : null,
-      fight.DamageTaken == null ? null : muted(`Logged damage · ${orderIsk.format(fight.DamageTaken)} taken · ${orderIsk.format(fight.DamageDealt)} dealt`),
-      fight.Change ? h("p", {}, fight.Change) : null,
-      copyPrompt(prompt, mail)),
-    estimate || fight.Counterfactual ? section("Estimates",
+      fight.Attackers || mail ? h("div", { class: "row" }, fight.Attackers ? h("p", {}, fight.Attackers) : null, mail) : null,
+      shareActions(share, prompt)),
+    fight.Evidence ? fightGraph(fight) : null,
+    estimate || fight.Counterfactual || fight.Duels.length || fight.Change ? section("Estimates",
       estimate ? h("div", { class: "item" }, time(estimate.At, false, true), h("p", {}, metrics)) : null,
-      fight.Counterfactual ? h("p", {}, fight.Counterfactual.replace(/^Estimate: /, "")) : null) : null,
-    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline · UTC", fight.Timeline.map(moment =>
+      fight.Counterfactual ? h("p", {}, fight.Counterfactual.replace(/^Estimate: /, "")) : null,
+      fight.Duels.map(duel => h("p", {}, duel.Said)),
+      fight.Change ? h("p", {}, fight.Change) : null) : null,
+    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline · UTC", h("div", { class: "fight-timeline" }, fight.Timeline.map(moment =>
       h("div", { class: "review-moment" }, h("time", { class: "time", datetime: moment.At }, secondsClock.format(new Date(moment.At))),
         h("div", {}, moment.Text, moment.Outcome && moment.Outcome !== "fact"
-          ? muted([moment.Outcome, moment.Evidence].filter(Boolean).join(" · ")) : null)))) : null
+          ? muted([moment.Outcome, moment.Evidence].filter(Boolean).join(" · ")) : null))))) : null
   ].filter(Boolean);
 }
 
-function copyPrompt(prompt, link) {
-  const button = h("button", { class: "btn", type: "button" }, "Copy prompt");
+const fightMarkers = {
+  contact: "Contact", tackle: "Tackle attempt", exit: "Exit", loss: "Ship destroyed",
+  "log-gap": "Log gap", "feed-gap": "Killfeed gap"
+};
+
+function fightGraph(fight) {
+  const { Start, End, Damage, Markers } = fight.Evidence;
+  const start = Date.parse(Start);
+  const span = Math.max(1000, Date.parse(End) - start);
+  const peak = Damage.reduce((max, point) => Math.max(max, point.In, point.Out), 0);
+  const number = n => orderIsk.format(n);
+  const x = at => (Date.parse(at) - start) / span * 100;
+  const stamp = at => secondsClock.format(new Date(at)) + " UTC";
+  const key = (kind, label) => h("span", {}, h("i", { class: `graph-swatch ${kind}`, "aria-hidden": true }), label);
+  const kinds = new Set(Markers.map(marker => marker.Kind));
+  const plot = h("div", { class: `graph-plot ${peak ? "has-damage" : ""}` },
+    peak ? h("div", { class: "graph-y", "aria-hidden": true }, h("span", {}, number(peak)), h("span", {}, "0")) : null,
+    h("div", { class: "graph-lane", style: `--bar-width:${82000 / span}%` },
+      Markers.map(marker => marker.Until == null ? null : h("span", { class: `graph-gap ${marker.Kind}`,
+        style: `left:${x(marker.At)}%;width:${x(marker.Until) - x(marker.At)}%`,
+        title: `${fightMarkers[marker.Kind]} · ${stamp(marker.At)}–${stamp(marker.Until)}` })),
+      Damage.map(point => h("span", { class: "graph-point", style: `left:${x(point.At)}%`,
+          title: `${stamp(point.At)} · ${number(point.In)} in / ${number(point.Out)} out` },
+        point.In ? h("i", { class: "damage-in", style: `height:${point.In / peak * 100}%` }) : null,
+        point.Out ? h("i", { class: "damage-out", style: `height:${point.Out / peak * 100}%` }) : null)),
+      Markers.map(marker => marker.Until == null ? h("span", { class: `graph-mark ${marker.Kind}`,
+        style: `left:${x(marker.At)}%`, title: `${stamp(marker.At)} · ${fightMarkers[marker.Kind]}` }) : null)));
+  return section("Logged damage",
+    Damage.length ? h("div", { class: "graph-key" },
+      key("damage-in", fight.DamageTaken == null ? "In" : `In · ${number(fight.DamageTaken)}`),
+      key("damage-out", fight.DamageDealt == null ? "Out" : `Out · ${number(fight.DamageDealt)}`)) :
+      muted(kinds.has("log-gap") ? "Partial log" : "No damage logged"),
+    h("figure", { class: "fight-graph", "aria-label": "Logged damage in and out by second, UTC" },
+      plot, h("figcaption", { class: "graph-times" }, time(Start, false, true), Start === End ? null : time(End, false, true))),
+    h("div", { class: "graph-key" }, Object.entries(fightMarkers).filter(([kind]) => kinds.has(kind))
+      .map(([kind, label]) => key(kind, label))));
+}
+
+function shareActions(share, prompt) {
+  const fields = ["Pilot", "Ship", "Location"].map(field => {
+    const check = h("input", { type: "checkbox", disabled: !share[field] });
+    return { field, check, label: h("label", {}, check, field) };
+  });
+  const summaryButton = h("button", { class: "btn", type: "button" }, "Copy summary");
+  const promptButton = h("button", { class: "btn share-secondary", type: "button" }, "Copy prompt");
   const result = h("span", { class: "meta", role: "status" });
-  const text = h("textarea", { "aria-label": "Fight review prompt", hidden: true, readonly: true });
-  text.value = prompt;
-  button.addEventListener("click", async () => {
+  const text = h("textarea", { "aria-label": "Clipboard text", hidden: true, readonly: true });
+  const clear = () => {
+    text.hidden = true;
+    text.value = "";
+    result.textContent = "";
+  };
+  fields.forEach(({ check }) => check.addEventListener("change", clear));
+  summaryButton.addEventListener("click", () => {
+    const include = fields.filter(({ check }) => check.checked).map(({ field }) => `${field}: ${share[field]}`);
+    copy([`${share.Title} · ${share.Utc}`, ...include, ...share.Lines].join("\n"), summaryButton);
+  });
+  promptButton.addEventListener("click", () => copy(prompt, promptButton));
+
+  async function copy(value, button) {
+    clear();
     try {
-      await navigator.clipboard.writeText(prompt);
+      await navigator.clipboard.writeText(value);
     } catch {
+      text.value = value;
       text.hidden = false;
       text.select();
       let copied = false;
@@ -636,12 +694,15 @@ function copyPrompt(prompt, link) {
         result.textContent = "Copy selected text";
         return;
       }
-      text.hidden = true;
+      clear();
       button.focus();
     }
     result.textContent = "Copied";
-  });
-  return h("div", { class: "review-actions" }, h("div", { class: "row" }, button, link, result), text);
+  }
+
+  return h("div", { class: "review-actions" },
+    h("fieldset", { class: "share-fields" }, h("legend", {}, "Include in summary"), fields.map(f => f.label)),
+    h("div", { class: "share-buttons" }, summaryButton, promptButton, result), text);
 }
 
 function route() {

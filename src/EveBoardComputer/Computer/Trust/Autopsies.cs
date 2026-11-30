@@ -7,6 +7,8 @@ public sealed record AutopsyEvent(DateTime At, string Text, string? Outcome = nu
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Context { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Estimated { get; init; }
 }
 
 /// <summary>
@@ -25,6 +27,8 @@ public sealed record Autopsy(string Id, DateTime At, string? Ship, string? Syste
     public string? Pilot { get; init; }
     public DateTime? RecordedAt { get; init; }
     public FightEstimate? Estimate { get; init; }
+    public FightEvidence? Evidence { get; init; }
+    public List<DebriefCall> Duels { get; init; } = [];
 }
 
 /// <summary>Builds the loss autopsy. Pure.</summary>
@@ -75,23 +79,24 @@ public static class AutopsyBuilder
         var said = new HashSet<string>();
         foreach (var s in fight)
         {
-            if (s.Tackled && prev?.Tackled != true) events.Add(new(s.At, $"Tackled by {s.Tackler ?? "someone"}"));
-            if (!s.Tackled && prev?.Tackled == true) events.Add(new(s.At, "Tackle cleared"));
+            if (s.Tackled && prev?.Tackled != true) events.Add(new(s.At, $"Tackle attempt · {s.Tackler ?? "Unknown source"}"));
+            if (!s.Tackled && prev?.Tackled == true) events.Add(new(s.At, "Tackle signal expired"));
             if (prev is not null && s.Verdict != prev.Verdict && s.Verdict is FightState.Verdict.Thinning or FightState.Verdict.Leave && said.Add("v" + s.Verdict))
-                events.Add(new(s.At, s.Verdict == FightState.Verdict.Leave ? "The numbers say leave now (estimate)" : "The numbers turn against you (estimate)"));
+                events.Add(new AutopsyEvent(s.At, s.Verdict == FightState.Verdict.Leave ? "The numbers say leave now (estimate)" : "The numbers turn against you (estimate)") { Estimated = true });
             if (s.Tank is { } tank)
             {
                 var layer = tank.Split(' ')[0];
                 if (prev?.Tank is { } pt && pt.Split(' ')[0] != layer && said.Add("layer" + layer))
-                    events.Add(new(s.At, $"{(layer == "armor" ? "Shield" : "Armor")} gone, {tank} (estimate)"));
+                    events.Add(new AutopsyEvent(s.At, $"{(layer == "armor" ? "Shield" : "Armor")} gone, {tank} (estimate)") { Estimated = true });
                 if (s.TankPct is < 0.25 && said.Add("quarter"))
-                    events.Add(new(s.At, $"Under a quarter of the tank left: {tank} (estimate)"));
+                    events.Add(new AutopsyEvent(s.At, $"Under a quarter of the tank left: {tank} (estimate)") { Estimated = true });
             }
             prev = s;
         }
         foreach (var a in calls)
         {
             var rule = a.RuleId ?? a.Kind;
+            if (rule == "fight.duel") continue;
             var isCall = rule.StartsWith("fight.", StringComparison.Ordinal);
             var text = isCall ? $"Call: {a.Speech ?? a.Text}"
                 : rule.StartsWith("debrief.", StringComparison.Ordinal) ? null
@@ -109,13 +114,13 @@ public static class AutopsyBuilder
         var finalTackle = fight[^1].At == loss && fight[^1].Tackled
             ? fight.Skip(fight.FindLastIndex(s => !s.Tackled) + 1).First()
             : null;
-        var pnrText = finalTackle is { } final ? $" Tackle held from {final.At:HH:mm:ss} through the loss." : "";
+        var pnrText = finalTackle is { } final ? $" Tackle signal from {final.At:HH:mm:ss} UTC through the loss." : "";
 
         if (exits.FirstOrDefault() is not { } call)
         {
             var said = fight.FirstOrDefault(s => s.Verdict is FightState.Verdict.Leave or FightState.Verdict.Thinning);
             var why = said is not null
-                ? $"The numbers turned at {said.At:HH:mm:ss}{(said.Tackled ? ", but you were already tackled, so no leave call" : "")}."
+                ? $"Tank pressure rose at {said.At:HH:mm:ss} UTC{(said.Tackled ? " during a tackle signal" : "")}."
                 : "The tank estimate never showed it coming: check the ship profile, pin your HP (\"armor sixty\"), or it was one big volley.";
             return ($"Estimate: {why}{pnrText}", finalTackle?.At);
         }
@@ -127,9 +132,9 @@ public static class AutopsyBuilder
         var nextTackle = fight.FirstOrDefault(s => s.Tackled && s.At > call.Time && s.At < call.Time.AddSeconds(exit));
         string verdict;
         if (atCall is { Tackled: true } held)
-            verdict = $"At “{name}” you were already tackled by {held.Tackler ?? "someone"}: warping out was not possible; the way out was killing the tackler.";
+            verdict = $"At “{name}” a tackle attempt from {held.Tackler ?? "an unknown source"} was still recent. If it landed, warp was blocked.";
         else if (nextTackle is { } next)
-            verdict = $"Leaving at “{name}” would probably not have worked: {next.Tackler ?? "someone"} tackled you {(next.At - call.Time).TotalSeconds:0} s later, before a warp could finish (about {exit:0} s).";
+            verdict = $"A tackle attempt from {next.Tackler ?? "an unknown source"} came {(next.At - call.Time).TotalSeconds:0} s after “{name}”, within the estimated {exit:0} s to warp.";
         else if (lead > exit)
             verdict = $"Leaving at “{name}” ({lead:0} s before the loss; getting out takes about {exit:0} s) would probably have saved the ship.";
         else

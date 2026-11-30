@@ -38,7 +38,7 @@ public sealed class DebriefTests
         Assert.Equal("You left 22 s after “Losing. Plan exit.”; getting out takes about 9 s. Start aligning at the first call.", d.Change[0]);
         Assert.Equal("52 s", DebriefBuilder.Duration(d.Duration));
         Assert.Equal("2 min 12 s", DebriefBuilder.Duration(TimeSpan.FromSeconds(132)));
-        Assert.Contains("Closest call: armor about 22 percent", DebriefBuilder.Spoken(d));
+        Assert.DoesNotContain("armor", DebriefBuilder.Spoken(d));
     }
 
     [Fact]

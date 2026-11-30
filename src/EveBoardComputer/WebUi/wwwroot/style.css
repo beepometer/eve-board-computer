@@ -122,8 +122,46 @@ main {
 .detail-card h2 { color: var(--text); font-size: 1.22rem; margin: 0; }
 .detail-card > .badge { justify-self: start; }
 .review-actions { padding-top: 3px; }
+.share-fields { border: 0; margin: 0 0 4px; padding: 0; min-inline-size: 0; display: flex; flex-wrap: wrap; column-gap: 14px; }
+.share-fields legend { padding: 0; color: var(--muted); font-size: .78rem; }
+.share-fields label { display: inline-flex; gap: 5px; align-items: center; min-height: 32px; font-size: .86rem; cursor: pointer; }
+.share-fields label:has(:disabled) { color: var(--muted); opacity: .65; cursor: default; }
+.share-fields input { margin: 0; accent-color: var(--mint); }
+.share-buttons { display: flex; align-items: center; gap: 5px 8px; flex-wrap: wrap; }
+.share-buttons .share-secondary { background: var(--raised); border-color: var(--border); color: var(--text); }
 .review-actions textarea { display: block; width: 100%; min-height: 80px; margin-top: 8px; font: inherit; }
 .review-actions [role="status"]:empty { display: none; }
+.fight-graph { margin: 9px 0 6px; }
+.graph-key { display: flex; flex-wrap: wrap; gap: 3px 11px; font-size: .78rem; color: var(--muted); }
+.graph-key > span { display: inline-flex; align-items: center; gap: 5px; }
+.graph-swatch, .graph-mark { display: inline-block; width: 8px; height: 8px; background: currentColor; }
+.graph-swatch.damage-in, .graph-point .damage-in { background: var(--red); }
+.graph-swatch.damage-out, .graph-point .damage-out { background: #80d9f8; }
+.graph-swatch.contact, .graph-mark.contact { color: #80d9f8; border-radius: 50%; }
+.graph-swatch.tackle, .graph-mark.tackle { color: var(--amber); rotate: 45deg; width: 7px; height: 7px; }
+.graph-swatch.exit, .graph-mark.exit { color: var(--mint); }
+.graph-swatch.loss, .graph-mark.loss { color: var(--red); }
+.graph-swatch.log-gap, .graph-gap.log-gap { --gap-color: var(--red); }
+.graph-swatch.feed-gap, .graph-gap.feed-gap { --gap-color: var(--muted); }
+.graph-gap, .graph-swatch.log-gap, .graph-swatch.feed-gap {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--gap-color) 3px 4px);
+}
+.graph-plot { position: relative; height: 98px; margin: 0 0 0 42px; border-bottom: 1px solid var(--border); }
+.graph-plot.has-damage {
+  border-top: 1px solid var(--border);
+  background: linear-gradient(var(--border), var(--border)) no-repeat center / 100% 1px;
+}
+.graph-y { position: absolute; inset: -9px calc(100% + 6px) -9px auto; display: flex; align-items: flex-end;
+  flex-direction: column; justify-content: space-between; white-space: nowrap; font-size: .74rem; color: var(--muted); }
+.graph-lane { position: absolute; inset: 0 6px; }
+.graph-gap { position: absolute; inset-block: 0; min-width: 2px; opacity: .42; }
+.graph-point, .graph-mark { position: absolute; translate: -50% 0; }
+.graph-point { inset-block: 0; width: clamp(2px, var(--bar-width), 8px); }
+.graph-point i { position: absolute; bottom: 0; width: 50%; min-height: 1px; }
+.graph-point .damage-out { right: 0; }
+.graph-mark { top: calc(100% + 5px); }
+.graph-mark.tackle { top: calc(100% + 12px); }
+.graph-times { display: flex; justify-content: space-between; margin: 21px 0 0 42px; }
 .review-moment { display: grid; grid-template-columns: 65px minmax(0, 1fr); gap: 9px; padding: 6px 0; }
 .review-moment + .review-moment { border-top: 1px solid var(--border); }
 .watch-link { color: var(--text); text-decoration: none; min-height: 44px; align-items: center; }
@@ -155,6 +193,8 @@ summary small { display: block; font-weight: 400; }
 .scan + .scan { border-top: 1px solid var(--border); margin-top: 6px; }
 .scan.warn strong { color: var(--amber); }
 .scan ul { margin: 2px 0 0; padding-left: 18px; font-size: .82rem; }
+.scan details { margin-top: 5px; }
+.scan details > summary { font-size: .83rem; color: var(--text); }
 .history details { border: 0; }
 .history { padding-block: 2px; }
 

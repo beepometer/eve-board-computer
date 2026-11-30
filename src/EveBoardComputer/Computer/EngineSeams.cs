@@ -45,6 +45,7 @@ public sealed record LogOpened(string Name, bool FromStart);
 public sealed record LogRead(IReadOnlyList<LogOpened> Opened, IReadOnlyList<LogLines> Lines)
 {
     public static readonly LogRead Nothing = new([], []);
+    internal IReadOnlySet<string>? Available { get; init; }
 }
 
 /// <summary>New lines from a log folder (chat or game logs), each file read on from where the last read stopped.</summary>
@@ -134,6 +135,7 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                 opened.Add(new LogOpened(t.File.Name, t.FromStart));
             }
             var lines = new List<LogLines>();
+            var available = _describe is null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
             foreach (var t in files)
             {
                 if (!_tails.TryGetValue(t.File.FullName, out var tail))
@@ -148,12 +150,19 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                 var file = new LogSourceFile(t.File.Name, tail.Channel, tail.Listener);
                 if (wanted is not null && !wanted(file))
                     continue;
-                var read = LogTail.ReadNew(t.File, tail, _encoding).ToList();
-                LogFollower.Grew(t, now);
-                if (read.Count > 0)
-                    lines.Add(new LogLines(file, read));
+                try
+                {
+                    var read = LogTail.ReadNew(t.File, tail, _encoding, out var changed, skipRewritten: _describe is null).ToList();
+                    if (!changed) available?.Add(file.Name);
+                    LogFollower.Grew(t, now);
+                    if (read.Count > 0) lines.Add(new LogLines(file, read));
+                }
+                catch (Exception ex) when (_describe is null && ex is (IOException or UnauthorizedAccessException))
+                {
+                    // Leave the file out of coverage for this poll. Retry on the next read.
+                }
             }
-            return new LogRead(opened, lines);
+            return new LogRead(opened, lines) { Available = available };
         }
     }
 

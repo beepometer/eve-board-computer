@@ -59,6 +59,89 @@ public sealed class FightEvidenceTests
         => replay.Trust.Ledger.Outcomes().SingleOrDefault(o => o.Prediction.RuleId == "fight.leave")?.Outcome;
 
     [Fact]
+    public async Task ReviewUsesLogSecondsAndIncludesAttemptsSuppressedByAlertCooldown()
+    {
+        using var replay = Create();
+        string Line(int second, string text) => $"[ {T0.AddSeconds(second):yyyy.MM.dd HH:mm:ss} ] (combat) {text}";
+        replay.Time.SetUtcNow(T0.AddSeconds(6));
+        replay.GameLog.HandleCombat(Line(0, "100 from Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(0, "65 from Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(4, "50 to Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(4, "Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!"));
+        replay.GameLog.HandleCombat(Line(6, "Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!"));
+        await At(replay, 6);
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(12));
+        await At(replay, 13);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        var evidence = review.Evidence!;
+        Assert.Equal([new(T0, 165, 0), new(T0.AddSeconds(4), 0, 50)], evidence.Damage);
+        Assert.Equal([new(T0, "contact"), new(T0.AddSeconds(4), "tackle"), new(T0.AddSeconds(6), "tackle"),
+            new(T0.AddSeconds(12), "exit")], evidence.Markers);
+        Assert.Equal((165L, 50L), (review.DamageTaken, review.DamageDealt));
+        Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "fight.tackle"));
+        Assert.Null(review.Estimate?.TimeToHull);
+    }
+
+    [Fact]
+    public async Task ReviewShowsObservedLogGapAndOmitsTotalsAndTankEstimates()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        replay.Time.SetUtcNow(T0.AddSeconds(12));
+        await replay.GameLog.StepAsync(clientRunning: false, CancellationToken.None);
+        replay.Time.SetUtcNow(T0.AddSeconds(18));
+        await replay.GameLog.StepAsync(clientRunning: true, CancellationToken.None);
+        Hit(replay, 19);
+        await At(replay, 19);
+        await At(replay, 64);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        Assert.Equal(3, review.Evidence!.Damage.Count);
+        Assert.Equal(new(T0.AddSeconds(12), "log-gap", T0.AddSeconds(18)),
+            Assert.Single(review.Evidence.Markers, m => m.Kind == "log-gap"));
+        Assert.Null(review.DamageTaken);
+        Assert.Null(review.DamageDealt);
+        Assert.Null(review.Estimate);
+        var summary = ShareReport.Fight(review).Text();
+        Assert.Contains("20:00:12 UTC–20:00:18 UTC · Log gap", summary);
+        Assert.DoesNotContain("Logged damage:", summary);
+    }
+
+    [Fact]
+    public async Task CombatLogRewriteAndDisappearanceMarkGapsWithoutReplayingDamage()
+    {
+        using var replay = Create();
+        var path = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(path, "Gamelog\r\n");
+        async Task Poll(int second)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(second));
+            await replay.GameLog.StepAsync(clientRunning: true, CancellationToken.None);
+            await At(replay, second);
+        }
+
+        await Poll(0);
+        const string hit = "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits\r\n";
+        File.AppendAllText(path, hit);
+        await Poll(2);
+        await Poll(3); // a quiet log is still available
+        File.WriteAllText(path, hit);
+        await Poll(5);
+        await Poll(6);
+        File.Delete(path);
+        await Poll(10);
+        await Poll(35);
+        await Poll(47);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        Assert.Equal(new(T0.AddSeconds(1), 250, 0), Assert.Single(review.Evidence!.Damage));
+        Assert.Equal([new(T0.AddSeconds(5), "log-gap", T0.AddSeconds(6)), new(T0.AddSeconds(10), "log-gap", T0.AddSeconds(47))],
+            review.Evidence.Markers.Where(m => m.Kind == "log-gap"));
+        Assert.Null(review.DamageTaken);
+    }
+
+    [Fact]
     public async Task LossOnTheFinalPollSettlesBeforeSurvivalCanBeScored()
     {
         using var replay = Create();

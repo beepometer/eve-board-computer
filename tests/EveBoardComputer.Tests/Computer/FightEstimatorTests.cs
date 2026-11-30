@@ -143,9 +143,9 @@ public sealed class FightEstimatorTests
         // The estimate assumes a full 5,000 shield; the pilot came in with it nearly gone
         for (var i = 0; i < 6; i++) calls.AddRange(Feed(f, i * 2.5, "45 from Corpii Herald - Hits"));
         for (var i = 6; i < 10; i++) calls.AddRange(Feed(f, i * 2.5, "80 from Corpii Herald - Hits"));
-        var call = Assert.Single(calls, c => c.Speech == "Shield down.");
+        var call = Assert.Single(calls, c => c.Rule == "fight.shield_gone");
         Assert.Equal(0, call.Priority);   // a display line, not a spoken alarm
-        Assert.Contains("estimate", call.Why);
+        Assert.Equal("Shield likely depleted.", call.Text);
         var e = f.Estimate(T0.AddSeconds(22.5));
         Assert.Equal(0, e.ShieldMid);
         Assert.InRange(e.ArmorLow, 1000 - 4 * 80 - 1, 1000 - 4 * 80 + 1); // the four armor-sized hits
@@ -161,11 +161,11 @@ public sealed class FightEstimatorTests
         // Turret hits vary from hit to hit, but stay the same size on the same layer
         int[] sizes = [40, 52, 45, 38, 61, 47, 44, 50, 39, 55, 46, 43];
         for (var i = 0; i < sizes.Length; i++) calls.AddRange(Feed(f, i * 2.5, $"{sizes[i]} from Corpii Herald - Hits"));
-        Assert.DoesNotContain(calls, c => c.Speech == "Shield down.");
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.shield_gone");
         Assert.Null(f.ShieldGoneAt);
         var g = New(); // no resists in the profile: never
         for (var i = 0; i < 12; i++) calls.AddRange(Feed(g, i * 2.5, $"{(i < 6 ? 45 : 80)} from Corpii Herald - Hits"));
-        Assert.DoesNotContain(calls, c => c.Speech == "Shield down.");
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.shield_gone");
     }
 
     // ---- range from hit quality ----

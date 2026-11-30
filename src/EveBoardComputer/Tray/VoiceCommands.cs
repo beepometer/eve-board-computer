@@ -186,22 +186,22 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
             case "stay":
             {
                 if (!fight.Active) return "No fight.";
-                var ttl = fight.TimeToHull;
                 return fight.Verdict switch
                 {
-                    FightState.Verdict.Tackled => "You are tackled. Kill the tackler.",
+                    FightState.Verdict.Tackled => "Tackle attempt logged.",
                     FightState.Verdict.Leave => "Go. Warp out now.",
-                    FightState.Verdict.Thinning => $"Go soon. About {ttl:0} seconds of tank.",
-                    _ => ttl is { } t ? $"Stay. About {t:0} seconds of tank, probably." : "Stay. Holding."
+                    FightState.Verdict.Thinning => "Plan your exit.",
+                    FightState.Verdict.Unknown => "Tank unknown.",
+                    _ => "Tank holding."
                 };
             }
             case "who":
             {
                 var on = fight.Attackers;
                 if (on.Count == 0) return "Nobody is shooting you.";
-                var tackle = fight.Tackles.Select(t => t.Kind).Distinct().ToList();
+                var tackle = fight.Tackles.Where(t => t.Kind is "scram" or "point").Select(t => t.Kind).Distinct().ToList();
                 var top = on[0];
-                return $"{(fight.OnYou > on.Count ? "About " : "")}{fight.OnYou}. Most damage from {top.Ship ?? fight.Label(top)}." + (tackle.Count > 0 ? $" Tackle: {string.Join(", ", tackle)}." : "");
+                return $"{(fight.OnYou > on.Count ? "About " : "")}{fight.OnYou}. Most damage from {top.Ship ?? fight.Label(top)}." + (tackle.Count > 0 ? $" Tackle attempts: {string.Join(", ", tackle)}." : "");
             }
             case "status" when fight.Active:
                 return fight.Spoken;

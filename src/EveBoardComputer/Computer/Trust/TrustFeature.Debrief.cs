@@ -67,7 +67,6 @@ public sealed partial class TrustFeature
     // The fight's calls: alerts with a fight.* rule, kept a while (a call is often raised in the same
     // moment the fight starts, before this feature's next look)
     private readonly List<(Alert Alert, FightEncounter Encounter)> _fightCalls = [];
-    private (long In, long Out) _totals;
 
     partial void RememberCall(Alert a, FightEncounter? encounter)
     {
@@ -79,28 +78,10 @@ public sealed partial class TrustFeature
     private List<Alert> CallsFor(FightEncounter encounter)
         => _fightCalls.Where(c => c.Encounter == encounter).Select(c => c.Alert).ToList();
 
-    /// <summary>The session's damage totals now (the last ones seen when no session is running).</summary>
-    private (long In, long Out)? SessionTotals(DateTime now)
-        => _gamelog.Session?.Current(now) is { } r ? (r.DamageTaken, r.DamageDealt) : null;
-
-    partial void AfterStep(DateTime now)
+    private void ObserveFightFeed(Track track, DateTime at)
     {
-        var totals = SessionTotals(now);
-        if (_track is null)
-            _totals = totals ?? (0, 0); // a new session starts from zero
-        else if (totals is { } t)
-            (_track.In, _track.Out) = t;
-        else
-            _track.DamageObserved = false;
-    }
-
-    partial void FightStarted(Track track, FightState.View view, DateTime now)
-    {
-        (track.BaseIn, track.BaseOut) = _totals;
-        var totals = SessionTotals(now);
-        track.DamageObserved = totals is not null;
-        (track.In, track.Out) = totals ?? _totals;
-        track.Ship = view.Ship?.Ship;
+        var state = _killfeed.PhoneCoverage().State;
+        track.FeedGaps.Observe(at, state is "gap" or "unavailable");
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now)
@@ -125,29 +106,33 @@ public sealed partial class TrustFeature
 
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now)
     {
-        var damageIn = Math.Max(0, track.In - track.BaseIn);
-        var damageOut = Math.Max(0, track.Out - track.BaseOut);
+        FightEvidence evidence;
+        lock (_gamelog.Fight)
+        {
+            var graphEnd = leftAt ?? track.Recording.LogGaps.Extend(track.LastEvent, now);
+            evidence = track.Recording.At(track.Start, graphEnd, track.FeedGaps, leftAt is null ? null : FightMarker.Exit, track.LastEvent);
+        }
         var calls = CallsFor(track.Encounter);
         // A brush (a stray hit, a rat on the way past) is not worth a debrief
-        if ((track.LastEvent - track.Start).TotalSeconds < 3 && damageIn + damageOut < 200 && calls.Count == 0) return;
+        if ((track.LastEvent - track.Start).TotalSeconds < 3 && evidence.Damage.Sum(d => d.In + d.Out) < 200 && calls.Count == 0) return;
         var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(track.SystemId)?.Name;
         var id = $"{track.Encounter.CharacterId}-{track.SystemId}-{track.Start:yyyyMMddHHmmss}";
-        var d = MarkLoss(DebriefBuilder.Build(id, track.Start, track.LastEvent, track.Ship, system, damageIn, damageOut,
-            track.Samples, calls, left, how, leftAt) with
+        var d = MarkLoss(DebriefBuilder.Build(id, track.Start, track.LastEvent, track.Ship, system, evidence.DamageIn, evidence.DamageOut,
+            evidence.HasLogGap ? [] : track.Samples, calls, left, how, leftAt) with
         {
-            Encounter = track.Encounter, Pilot = track.Who?.Name, DamageObserved = track.DamageObserved
+            Encounter = track.Encounter, Pilot = track.Who?.Name, Evidence = evidence
         });
         _debriefs.Put(d);
         ReconcileDebriefs();
         d = _debriefs.Find(d.Id) ?? d;
-        track.Reaction = ReactionLearning.FromDebrief(d, track.Samples);
+        track.Reaction = evidence.HasLogGap ? null : ReactionLearning.FromDebrief(d, track.Samples);
         track.Lost |= d.Lost;
         _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d),
             facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
             {
                 id = d.Id, summary = string.Join(" · ", new[] { d.Ship, d.System, d.Lost ? "Ship lost" : d.Ending }.OfType<string>()),
                 seconds = Math.Round(d.Duration.TotalSeconds), damage_in = d.DamageIn, damage_out = d.DamageOut,
-                lowest_pct = d.LowestPct, ending = d.Ending, calls = d.Calls.Count
+                ending = d.Ending, calls = d.Calls.Count
             }, track.Encounter.CharacterId));
     }
 

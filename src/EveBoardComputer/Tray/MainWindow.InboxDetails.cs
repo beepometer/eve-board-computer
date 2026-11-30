@@ -15,7 +15,6 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     private ContractMatch? _contract;
-    private string? _reviewId;
     private bool _confirmContract;
 
     private static string Price(double value) => $"{ContractAppraiser.Isk(value)} ISK";
@@ -110,85 +109,6 @@ internal sealed partial class MainWindow
             if (!button.IsDisposed) Feedback(ex is NotLoggedInException or SsoException ? $"Reconnect {pilot.Name}" : "Contract unavailable", Theme.Warn);
         }
         finally { if (!button.IsDisposed) button.Enabled = true; }
-    }
-
-    internal void ReviewLastFight() => ShowReview(null);
-
-    private void ShowReview(string? id)
-    {
-        _reviewId = id;
-        ShowPage("Review");
-    }
-
-    private Control ReviewPage()
-    {
-        var page = Page();
-        page.Controls.Add(Row(Action("‹ Inbox", () => ShowInbox(_history))));
-        page.Controls.Add(Heading(_reviewId is null ? "Last fight" : "Fight review"));
-        var trust = _computer.Feature<TrustFeature>();
-        var pilot = Followed(Characters());
-        FightReview? LoadReview() => _computer.IsDemo ? Demo<FightReview>(_reviewId == "loss-131000999" ? "loss" : "fight")
-            : _reviewId is { } id ? trust?.Review(id) : trust?.LatestReview(pilot?.CharacterId);
-        var fight = LoadReview();
-        var card = Column(card: true);
-        page.Controls.Add(card);
-        if (fight is null)
-        {
-            card.Controls.Add(Caption(_reviewId is null ? "No fights" : "Fight unavailable"));
-            _refreshPage = () => { if (LoadReview() is not null) ShowPage("Review"); };
-            return page;
-        }
-
-        card.Controls.Add(Section(string.Join(" · ", new[] { fight.Ship ?? "Unknown ship", fight.System }.OfType<string>())));
-        card.Controls.Add(Caption(string.Join(" · ", new[] { fight.Pilot ?? Characters().FirstOrDefault(c => c.CharacterId == fight.PilotId)?.Name,
-            Stamp(fight.At), fight.KillmailOnly ? "Killmail only" : "Combat log" }.OfType<string>())));
-        card.Controls.Add(Caption(fight.Outcome, color: fight.KillmailId is null ? Theme.Good : Theme.Bad));
-        if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
-        if (fight.DamageTaken is { } taken && fight.DamageDealt is { } dealt)
-            card.Controls.Add(Caption($"Logged damage · {taken:N0} taken · {dealt:N0} dealt"));
-        if (fight.Change is { } change) card.Controls.Add(Caption(change, color: Theme.Text));
-        var actions = Row(Action("Copy prompt", () =>
-        {
-            Clipboard.SetText(EvePrompts.ReviewPrompt(fight));
-            Feedback("Copied", Theme.Good);
-        }));
-        if (long.TryParse(fight.KillmailId, out var mail) && mail > 0)
-            actions.Controls.Add(Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")));
-        card.Controls.Add(actions);
-
-        if (fight.Estimate is not null || fight.Counterfactual is not null)
-        {
-            var estimates = Column(card: true);
-            estimates.Controls.Add(Section("Estimates"));
-            if (fight.Estimate is { } e)
-            {
-                estimates.Controls.Add(Caption(Stamp(e.At, seconds: true)));
-                var metrics = new[] { e.Tank, e.IncomingDps is { } incoming ? $"{incoming:0} incoming DPS" : null,
-                    e.OutgoingDps is { } outgoing ? $"{outgoing:0} outgoing DPS" : null,
-                    e.TimeToHull is { } hull ? $"{hull:0} s to hull" : null }.OfType<string>();
-                estimates.Controls.Add(Caption(string.Join(" · ", metrics), color: Theme.Text));
-            }
-            if (fight.Counterfactual is { } estimate)
-                estimates.Controls.Add(Caption(estimate.StartsWith("Estimate: ", StringComparison.Ordinal) ? estimate[10..] : estimate, color: Theme.Text));
-            page.Controls.Add(estimates);
-        }
-
-        if (!fight.KillmailOnly && fight.Timeline.Count > 0)
-        {
-            var timeline = Column(card: true);
-            timeline.Controls.Add(Section("Timeline · UTC"));
-            foreach (var moment in fight.Timeline)
-            {
-                var evidence = Column();
-                evidence.Controls.Add(Caption(moment.Text, 470, Theme.Text));
-                if (moment.Outcome is not null and not "fact")
-                    evidence.Controls.Add(Caption(string.Join(" · ", new[] { moment.Outcome, moment.Evidence }.OfType<string>()), 470));
-                timeline.Controls.Add(Row(Caption(moment.At.ToString("HH:mm:ss"), 82)
-                    .Also(l => l.MinimumSize = new Size(82, 0)), evidence));
-            }
-            page.Controls.Add(timeline);
-        }
-        return page;
     }
 
     private static string Stamp(DateTime at, bool seconds = false) => at.ToString(seconds ? "MMM d, HH:mm:ss 'UTC'" : "MMM d, HH:mm 'UTC'");
