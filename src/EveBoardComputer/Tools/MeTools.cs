@@ -133,23 +133,27 @@ public static class MeTools
 
     // ---- skills ----
 
-    [McpServerTool(Name = "eve_me_skills"), Description("The character's skills (name, trained and active level, SP), the full skill queue with finish times, and attributes. Filter skills by name; set onlyQueue to skip the skill list.")]
+    [McpServerTool(Name = "eve_me_skills"), Description("The character's skills, queue with finish times, and attributes. Filter both lists by skill or group name. Set onlyQueue to skip trained skills.")]
     public static Task<string> Skills(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
-        [Description("Optional: only skills whose name contains this text")] string? filter = null,
+        [Description("Optional substring of a skill or group name")] string? filter = null,
         [Description("Only return queue and attributes (default false)")] bool onlyQueue = false,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
+            filter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
             var skills = onlyQueue ? null : await me.GetAsync<CharSkills>(who, "skills", ct);
             var queue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
             var attributes = await me.GetAsync<CharAttributes>(who, "attributes", ct);
             var meta = await me.GetTypeMetaAsync((skills?.Skills.Select(s => s.SkillId) ?? []).Concat(queue.Select(q => q.SkillId)), ct);
             string Name(long id) => meta.TryGetValue(id, out var t) ? t.Name : id.ToString();
+            bool Matches(long id) => filter is null || Name(id).Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || meta.GetValueOrDefault(id)?.GroupName?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
 
             var list = skills?.Skills
+                .Where(s => Matches(s.SkillId))
                 .Select(s => new
                 {
                     name = Name(s.SkillId),
@@ -158,19 +162,25 @@ public static class MeTools
                     active_level = s.ActiveLevel != s.TrainedLevel ? s.ActiveLevel : (int?)null,
                     sp = s.Skillpoints
                 })
-                .Where(s => filter is null || s.name.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                                           || (s.group?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
                 .OrderBy(s => s.group).ThenBy(s => s.name)
                 .ToList();
 
-            var ordered = queue.OrderBy(q => q.QueuePosition).ToList();
+            var ordered = queue.Where(q => Matches(q.SkillId)).OrderBy(q => q.QueuePosition).ToList();
+            var note = filter is null ? null : (list?.Count, ordered.Count) switch
+            {
+                (0, 0) => $"No trained or queued skills match \"{filter}\".",
+                (0, _) => $"No trained skills match \"{filter}\".",
+                (null, 0) => $"No queued skills match \"{filter}\".",
+                _ => null
+            };
             return new
             {
                 character = who.Name,
+                note,
                 total_sp = skills?.TotalSp,
                 unallocated_sp = skills?.UnallocatedSp,
                 attributes,
-                queue_paused = ordered.Count > 0 && ordered.All(q => q.FinishDate is null),
+                queue_paused = queue.Count > 0 && queue.All(q => q.FinishDate is null),
                 queue = ordered.Select(q => new
                 {
                     skill = $"{Name(q.SkillId)} {Format.Roman(q.FinishedLevel)}",
@@ -598,8 +608,7 @@ public static class MeTools
                 throw new ArgumentException($"categories must be from: {string.Join(", ", allowed)}.", nameof(categories));
 
             var who = me.ResolveCharacter(character);
-            var found = await me.GetAsync<Dictionary<string, List<long>>>(who,
-                $"search?categories={string.Join(',', cats)}&search={Uri.EscapeDataString(text.Trim())}&strict=false", ct) ?? [];
+            var found = await me.SearchAsync(who, text, cats, ct);
             var names = await me.LookupNamesAsync(who, found.Values.SelectMany(v => v.Take(25)), ct);
             var results = found.ToDictionary(kv => kv.Key, kv => (object)kv.Value.Take(25)
                 .Select(id => new { id, name = names.Name(id) })

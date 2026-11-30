@@ -12,12 +12,13 @@ namespace EveBoardComputer.Services;
 public static class ContractFinder
 {
     public sealed record Options(string? Want, int Jumps, string Hubs, double MinDiscount, double MinProfit, double? MaxPrice,
-        bool IncludeLowsec, string PriceHub, int Top, TimeSpan Budget);
+        bool IncludeLowsec, string PriceHub, int Top, TimeSpan Budget, bool IncludeNeedsItems = true);
 
     public sealed record Deal(long ContractId, long SystemId, string Location, int? Jumps, double Security, ContractAppraiser.Appraisal Appraisal,
         PublicContract Contract);
 
-    public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool Complete, List<Deal> Deals);
+    public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool Complete,
+        List<Deal> Deals, List<Deal> NeedsItems);
 
     public static async Task<Result> FindAsync(ContractService contracts, SdeLite sde, UniverseService universe, CharacterDataService me,
         IHttpClientFactory httpFactory, Options o, string? character, CancellationToken ct)
@@ -62,16 +63,20 @@ public static class ContractFinder
         var (sell, buy) = await PricesAsync(httpFactory, priceHub.StationId, candidates.SelectMany(x => x.Items).Select(i => i.TypeId).Distinct().ToList(), ct);
 
         var appraised = candidates.Select(x => (x.Contract, A: ContractAppraiser.Appraise(x.Contract, x.Items, sde, sell, buy)))
-            .Where(x => wantedTypes.Count > 0 || (!x.A.Unvalued && x.A.Profit >= o.MinProfit && x.A.DiscountPct >= o.MinDiscount))
+            .Where(x => x.A.NeedsItems ? o.IncludeNeedsItems : wantedTypes.Count > 0
+                || (!x.A.Unvalued && x.A.Profit >= o.MinProfit && x.A.DiscountPct >= o.MinDiscount))
             .OrderByDescending(x => wantedTypes.Count > 0 ? x.A.DiscountPct : x.A.Profit)
             .ToList();
 
         // Place them (structures through ESI with the pilot's token), drop far or dangerous ones
         var deals = new List<Deal>();
+        var needsItems = new List<Deal>();
         Dictionary<long, int>? far = null;
         foreach (var (c, a) in appraised)
         {
-            if (deals.Count >= o.Top) break;
+            if (deals.Count >= o.Top && (!o.IncludeNeedsItems || needsItems.Count >= o.Top)) break;
+            var bucket = a.NeedsItems ? needsItems : deals;
+            if (bucket.Count >= o.Top) continue;
             long system;
             string location;
             if (sde.StationSystem.TryGetValue(c.StartLocationId, out system))
@@ -88,13 +93,13 @@ public static class ContractFinder
             var j = near.TryGetValue(system, out var d) ? d : far.GetValueOrDefault(system, -1);
             if (sec < 0.5 && !a.Warnings.Any(w => w.Contains("sec")))
                 a.Warnings.Add($"Pick-up in a {(sec <= 0 ? "null" : "low")}-sec system ({sec:0.0}).");
-            deals.Add(new Deal(c.ContractId, system, location, j >= 0 ? j : null, sec, a, c));
+            bucket.Add(new Deal(c.ContractId, system, location, j >= 0 ? j : null, sec, a, c));
         }
 
         var searched = regions.Select(r => sde.RegionNames.GetValueOrDefault(r) ?? r.ToString()).ToList();
         var from = origin != 0 ? $"{sde.Systems.GetValueOrDefault(origin)?.Name}, within {o.Jumps} jumps" : "trade hubs only (not logged in)";
         if (hubKeys.Count > 0) from += $" + {string.Join(", ", hubKeys.Select(h => h.Key))}";
-        return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals);
+        return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals, needsItems);
     }
 
     internal sealed record Opportunity(long Id, string Contents, string Pickup, double Price, double? Parts,

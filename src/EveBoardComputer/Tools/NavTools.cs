@@ -103,14 +103,20 @@ public static class NavTools
         @static = h.Static
     };
 
-    [McpServerTool(Name = "eve_signature"), Description("What a cosmic signature or site is, from WormholeSystems' table of about a thousand site types (MIT): pass a site name or part of it as shown in the probe scanner (e.g. 'Forgotten Perimeter', 'Unsecured Frontier', 'Ordinary Perimeter Deposit', 'Sansha Hideaway'), or a pasted probe-scanner list. Returns the category (combat/data/relic/gas/ore/wormhole/FW/Homefront), where it spawns (security band or wormhole class), and wormhole destination for wormhole signatures.")]
+    [McpServerTool(Name = "eve_signature"), Description("Look up a cosmic signature or site by full or partial name, or paste a probe scanner list. Returns the site category, spawn areas, and wormhole destination. Covers WormholeSystems data and sourced Fractured Skies sites.")]
     public static Task<string> Signature(
         WormholeStore wormholes,
         [Description("Site name (or part), or a probe scanner paste")] string query,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
-            var wh = wormholes.Data ?? throw new InvalidOperationException("Signature data is not downloaded yet (Data → Update static data in the window).");
+            var wh = wormholes.Data;
+            var downloaded = wh?.Sites ?? [];
+            var curated = CurrentSignatureSites.All.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+            var existingNames = downloaded.Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var sites = downloaded.Select(s => curated.TryGetValue(s.Name, out var entry) ? s with { Aliases = entry.Aliases } : s)
+                .Concat(curated.Values.Where(s => !existingNames.Contains(s.Name))).ToList();
+            string Area(int id) => wh?.AreaNames.GetValueOrDefault(id.ToString()) ?? ClassName(id);
             // A probe-scanner paste is tab-separated: ID, group, category, name, signal %, distance
             var lines = query.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var names = lines.Length > 1 || query.Contains('\t')
@@ -120,9 +126,13 @@ public static class NavTools
             {
                 if (string.IsNullOrWhiteSpace(n.name))
                     return (object)new { signature = n.id, group = n.group, note = "Not scanned down yet: probe it to 25%+ to see the name." };
-                var hits = wh.Sites.Where(s => s.Name.Equals(n.name, StringComparison.OrdinalIgnoreCase)).ToList();
+                var hits = sites.Where(s => s.Name.Equals(n.name, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (hits.Count == 0)
-                    hits = wh.Sites.Where(s => s.Name.Contains(n.name, StringComparison.OrdinalIgnoreCase)).Take(8).ToList();
+                    hits = sites.Where(s => s.Aliases?.Contains(n.name, StringComparer.OrdinalIgnoreCase) == true).ToList();
+                if (hits.Count == 0)
+                    hits = sites.Where(s => s.Name.Contains(n.name, StringComparison.OrdinalIgnoreCase)
+                        || s.Aliases?.Any(alias => alias.Contains(n.name, StringComparison.OrdinalIgnoreCase)) == true).Take(8).ToList();
+                var missing = hits.Count == 0;
                 return new
                 {
                     signature = n.id,
@@ -132,12 +142,16 @@ public static class NavTools
                         name = h.Name,
                         category = h.Category,
                         wormhole = h.WormholeCode,
-                        leads_to = h.TargetClass is { } tc ? wh.Area(tc) : null,
-                        spawns_in = h.SpawnAreas.Select(wh.Area).Distinct().ToList()
-                    }).ToList()
+                        leads_to = h.TargetClass is { } tc ? Area(tc) : null,
+                        spawns_in = h.SpawnAreas.Select(Area).Distinct().ToList(),
+                        source = h.Source
+                    }).ToList(),
+                    note = !missing ? null : wh is null
+                        ? "Not in signature data. Update static data for more sites." : "Not in signature data.",
+                    wiki = missing ? "https://wiki.eveuniversity.org/Special:Search?search=" + Uri.EscapeDataString(n.name) : null
                 };
             }).ToList();
-            return Task.FromResult<object?>(new { results, source = "WormholeSystems signature data (MIT)" });
+            return Task.FromResult<object?>(new { results, source = wh is null ? null : "WormholeSystems signature data (MIT)" });
         });
 
     [McpServerTool(Name = "eve_danger"), Description("How dangerous systems are right now compared with their normal level: for each system, ship kills in the last hour (ESI) against what is usual for this UTC hour (from CCP's monthly economic report kill dump), plus last month's total and the quietest and busiest hours of the day. Use before a trip, a ratting session or picking where to run sites.")]

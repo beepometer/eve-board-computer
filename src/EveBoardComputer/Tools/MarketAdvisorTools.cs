@@ -25,66 +25,57 @@ public static partial class MarketAdvisorTools
 
     internal sealed record Line(long TypeId, string Name, long Quantity, bool LoadedCharge);
 
-    /// <summary>
-    /// Parse EFT fits, inventory copy-paste (name TAB qty), "Name x5", "5x Name", or comma lists.
-    /// Unknown names are returned separately.
-    /// </summary>
-    internal static (List<Line> Lines, List<string> Unknown, string? ShipName) ParseItems(string text, SdeLite sde, bool fuzzy = true)
+    internal sealed record ParsedItems(List<Line> Lines, List<string> Unknown, string? ShipName)
+    {
+        internal bool IsFit => ShipName is not null;
+        internal List<FitItemResolution> Resolutions { get; init; } = [];
+    }
+
+    /// <summary>Parse EFT fits, inventory copy-paste, quantities or comma-separated item names.</summary>
+    internal static ParsedItems ParseItems(string text, SdeLite sde, bool fuzzy = true)
     {
         var lines = new List<Line>();
-        var unknown = new List<string>();
-        string? ship = null;
+        if (FitEft.HasHeader(text))
+        {
+            var fit = FitEft.Parse(text, sde);
+            if (fit.Hull is { } hull) lines.Add(new(hull.Id, hull.Name, 1, false));
+            foreach (var line in fit.Lines)
+            {
+                if (line.Item is { } item) lines.Add(new(item.Id, item.Name, line.Quantity, false));
+                if (line.Charge is { } charge) lines.Add(new(charge.Id, charge.Name, line.Quantity, true));
+            }
+            return new(lines, fit.Unknown, fit.Hull?.Name ?? fit.HullName) { Resolutions = fit.Resolutions };
+        }
 
+        var unknown = new List<string>();
         var raw = text.Replace("\r", "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
-        var isEft = raw.Count > 0 && EftHeader().IsMatch(raw[0]);
-        if (!isEft && raw.Any(l => l.Contains(',') && !l.Contains('\t')))
+        if (raw.Any(l => l.Contains(',') && !l.Contains('\t')))
         {
             var maxNameParts = 1 + sde.TypeByName.Keys.Select(n => n.Count(ch => ch == ',')).DefaultIfEmpty().Max();
             raw = raw.SelectMany(l => l.Contains('\t') ? new[] { l } : SplitItems(l, sde, maxNameParts)).ToList();
         }
 
-        void Add(string name, long qty, bool charge)
+        void Add(string name, long qty)
         {
             var hit = sde.TryResolveType(name, fuzzy);
             if (hit is null) { unknown.Add(name); return; }
             if (!fuzzy && qty <= 0) throw new ArgumentException("Quantity must be positive");
-            lines.Add(new Line(hit.Value.Item1, hit.Value.Item2, Math.Max(1, qty), charge));
+            lines.Add(new(hit.Value.Id, hit.Value.Name, Math.Max(1, qty), false));
         }
 
         foreach (var l in raw)
         {
-            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
-                continue;
-            var header = EftHeader().Match(l);
-            if (header.Success)
-            {
-                ship = header.Groups[1].Value.Trim();
-                Add(ship, 1, false);
-                continue;
-            }
+            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase)) continue;
             var tab = l.Split('\t');
             if (tab.Length >= 2 && long.TryParse(tab[1].Replace(",", "").Replace(".", "").Replace(" ", ""), out var tq))
+                Add(tab[0].Trim(), tq);
+            else
             {
-                Add(tab[0].Trim(), tq, false);
-                continue;
+                var (name, quantity) = ItemQuantity(l, sde);
+                Add(name.Replace("/offline", "").Trim(), quantity);
             }
-            var (name, quantity) = ItemQuantity(l, sde);
-            if (name != l || !isEft || sde.TypeByName.ContainsKey(name))
-            {
-                Add(name.Replace("/offline", "").Trim(), quantity, false);
-                continue;
-            }
-            // "Module, Charge" (EFT loaded charge)
-            var comma = l.IndexOf(", ", StringComparison.Ordinal);
-            if (comma > 0 && !sde.TypeByName.ContainsKey(l))
-            {
-                Add(l[..comma].Trim(), 1, false);
-                Add(l[(comma + 2)..].Replace("/offline", "").Trim(), 1, true);
-                continue;
-            }
-            Add(l.Replace("/offline", "").Trim(), 1, false);
         }
-        return (lines, unknown, ship);
+        return new(lines, unknown, null);
     }
 
     private static IEnumerable<string> SplitItems(string line, SdeLite sde, int maxNameParts)
@@ -121,9 +112,6 @@ public static partial class MarketAdvisorTools
     [GeneratedRegex(@",(?!(?<=\d,)\d{3}(?!\d))")]
     private static partial Regex ItemSeparator();
 
-    [GeneratedRegex(@"^\[([^,\]]+),?[^\]]*\]$")]
-    private static partial Regex EftHeader();
-
     [GeneratedRegex(@"^(.+?)\s+x\s?([\d,]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QtySuffix();
 
@@ -143,7 +131,12 @@ public static partial class MarketAdvisorTools
         {
             var sde = await sdeService.GetAsync(ct);
             var h = ResolveHub(hub);
-            var (lines, unknown, _) = ParseItems(items, sde);
+            var input = ParseItems(items, sde);
+            var (lines, unknown, _) = input;
+            var warning = input.IsFit ? FitInput.Warning(unknown, "prices exclude them") : null;
+            var resolutions = FitInput.Notes(input.Resolutions);
+            if (input.IsFit && lines.Count == 0)
+                return new { warning, unknown, resolutions };
             if (lines.Count == 0)
                 throw new ArgumentException("No known item names found.");
             var inventory = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
@@ -174,6 +167,8 @@ public static partial class MarketAdvisorTools
             var fullSell = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.coverage == "complete" && r.instant_sell_quantity == r.quantity);
             return new
             {
+                warning,
+                resolutions,
                 hub = h.Name,
                 lines = rows.Count,
                 omitted = omitted.Count > 0 ? omitted : null,
@@ -202,7 +197,12 @@ public static partial class MarketAdvisorTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            var (lines, unknown, _) = ParseItems(items, sde);
+            var input = ParseItems(items, sde);
+            var (lines, unknown, _) = input;
+            var warning = input.IsFit ? FitInput.Warning(unknown, "prices exclude them") : null;
+            var resolutions = FitInput.Notes(input.Resolutions);
+            if (input.IsFit && lines.Count == 0)
+                return new { warning, unknown, resolutions };
             var types = lines.Select(l => (l.TypeId, l.Name)).Distinct().Take(10).ToList();
             if (types.Count == 0)
                 throw new ArgumentException("No known item names found.");
@@ -214,6 +214,8 @@ public static partial class MarketAdvisorTools
 
             return new
             {
+                warning,
+                resolutions,
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = types.Select(t =>
                 {
@@ -256,9 +258,12 @@ public static partial class MarketAdvisorTools
         {
             var sde = await sdeService.GetAsync(ct);
             var h = ResolveHub(hub);
-            var (lines, unknown, shipName) = ParseItems(eft, sde);
+            var input = ParseItems(eft, sde, fuzzy: false);
+            var (lines, unknown, shipName) = input;
+            var warning = FitInput.Warning(unknown, "cost and skill checks exclude them");
+            var resolutions = FitInput.Notes(input.Resolutions);
             if (lines.Count == 0)
-                throw new ArgumentException("No known items in the fit.");
+                return new { ship = shipName, warning, unknown, resolutions };
 
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
@@ -287,7 +292,7 @@ public static partial class MarketAdvisorTools
                 skills = new
                 {
                     character = who.Name,
-                    can_fly_everything_now = blocked.Count == 0,
+                    can_fly_everything_now = blocked.Count > 0 ? false : unknown.Count == 0 ? true : (bool?)null,
                     blocked_items = blocked.Select(b => new
                     {
                         item = b.Name,
@@ -305,6 +310,8 @@ public static partial class MarketAdvisorTools
 
             return new
             {
+                warning,
+                resolutions,
                 ship = shipName,
                 hub = h.Name,
                 total_cost_buy_now = complete ? Format.IskAmount(cost) : null,

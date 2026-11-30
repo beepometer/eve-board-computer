@@ -186,6 +186,40 @@ public sealed class TradingOrderServiceTests
     }
 
     [Fact]
+    public async Task McpTrading_KeepsObservedFillsAndMatchedGrossInLongWindows()
+    {
+        using var fixture = new TradingFixture();
+        var today = DateTime.UtcNow.Date;
+        var buy = new WalletTransaction
+        {
+            Id = 1, JournalRefId = 101, TypeId = 34, IsPersonal = true, IsBuy = true,
+            Date = today.AddDays(-10), Quantity = 3, UnitPrice = 10, LocationId = 60003760
+        };
+        var sale = new WalletTransaction
+        {
+            Id = 2, JournalRefId = 102, TypeId = 34, IsPersonal = true,
+            Date = today.AddDays(-2), Quantity = 2, UnitPrice = 25, LocationId = 60003760
+        };
+        var span = new LedgerSpan(today.AddDays(-30), today.AddHours(1));
+        fixture.History.MergeTradingArchive(fixture.Pilot.CharacterId, [buy, sale], span, span);
+        fixture.Esi.QueueJsonResponse(new[] { buy, sale }).QueueJsonResponse(Array.Empty<object>());
+
+        using var response = JsonDocument.Parse(await EconomyTools.Trading(fixture.Me,
+            new(fixture.Me, fixture.History), fixture.Sde.Service, days: 3650));
+
+        var root = response.RootElement;
+        Assert.False(root.GetProperty("fills_covered").GetBoolean());
+        Assert.Equal(buy.Date.UtcDateTime, root.GetProperty("oldest_fill_utc").GetDateTime());
+        var item = Assert.Single(root.GetProperty("items").EnumerateArray());
+        Assert.Equal(3, item.GetProperty("bought").GetInt64());
+        Assert.Equal(2, item.GetProperty("sold").GetInt64());
+        Assert.Equal(50, item.GetProperty("sale_proceeds").GetDecimal());
+        Assert.Equal(100, item.GetProperty("sales_with_basis_pct").GetDecimal());
+        Assert.Equal(30, item.GetProperty("matched_gross").GetDecimal());
+        Assert.False(root.TryGetProperty("net_realized", out _));
+    }
+
+    [Fact]
     public void NpcFees_UseUnmodifiedStandingsAndActiveSkills()
     {
         var skills = new CharSkills

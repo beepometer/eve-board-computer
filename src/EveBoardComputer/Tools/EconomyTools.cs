@@ -52,7 +52,8 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var (lines, unknown, _) = MarketAdvisorTools.ParseItems(items, sde);
+            var input = MarketAdvisorTools.ParseItems(items, sde);
+            var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
             var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(Reprocessing)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
@@ -90,6 +91,8 @@ public static class EconomyTools
             var complete = rows.Count > 0 && unknown.Count == 0 && lines.Select(l => l.TypeId).Distinct().Count() == rows.Count;
             return new
             {
+                warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
+                resolutions = FitInput.Notes(input.Resolutions),
                 hub = h.Name,
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),
@@ -155,10 +158,16 @@ public static class EconomyTools
 
     // ---- manufacturing ----
 
+    private const long Tritanium = 34;
+    private const double HighMarginPercent = 1000;
+
+    internal static bool NeedsOwnedBlueprint(SdeBlueprint bp, SdeType blueprint)
+        => blueprint.MarketGroupId is null && bp.Materials is [{ TypeId: Tritanium, Quantity: 1 }];
+
     [McpServerTool(Name = "eve_build_cost"), Description("Manufacturing cost and profit for an item: materials (with blueprint ME), job installation cost from the system's cost index (EIV + SCC surcharge + facility tax), build time (TE + Industry skills), and profit vs selling at a hub. Uses the character's own blueprint ME/TE if they own one.")]
     public static Task<string> BuildCost(
         SdeService sdeService, MarketService market, InfrastructureService infra, CharacterDataService me,
-        [Description("Item to build, e.g. 'Hobgoblin II', 'Gnosis', 'Antimatter Charge S'")] string item,
+        [Description("Item to build, e.g. 'Hobgoblin II', 'Antimatter Charge S'")] string item,
         [Description("Runs (default 1)")] int runs = 1,
         [Description("Blueprint material efficiency 0-10 (default: your blueprint's, else 0)")] int? me_level = null,
         [Description("Blueprint time efficiency 0-20 (default: your blueprint's, else 0)")] int? te_level = null,
@@ -170,10 +179,17 @@ public static class EconomyTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
-            var h = MarketAdvisorTools.ResolveHub(hub);
-            var planner = new SkillPlanner(sde);
             var product = sde.ResolveType(item, fuzzy: true);
             var bp = sde.ManufacturedBy.GetValueOrDefault(product.Id) ?? throw new ArgumentException($"{product.Name} is not manufactured from a blueprint.");
+            var blueprint = sde.Types.GetValueOrDefault(bp.BlueprintId);
+            object Unbuildable(string reason) => new { product = product.Name, blueprint = blueprint?.Name, status = "not_player_buildable", reason };
+            if (blueprint?.Published != true) return Unbuildable("Blueprint is unpublished.");
+            if (bp.Materials.Count == 0 || bp.Materials.Any(m => m.Quantity <= 0))
+                return Unbuildable("Blueprint has no usable material recipe.");
+            var needsOwnedBlueprint = NeedsOwnedBlueprint(bp, blueprint);
+
+            var h = MarketAdvisorTools.ResolveHub(hub);
+            var planner = new SkillPlanner(sde);
             var systemId = sde.ResolveSystem(system);
             runs = Math.Clamp(runs, 1, 10000);
 
@@ -183,13 +199,16 @@ public static class EconomyTools
             try
             {
                 var who = me.ResolveCharacter(character);
-                skills = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
                 var bps = await me.GetAllPagesAsync<OwnedBlueprint>(who, "blueprints", 5, ct);
                 var best = bps.Where(b => b.TypeId == bp.BlueprintId).OrderByDescending(b => b.MaterialEfficiency).FirstOrDefault();
                 ownMe = best?.MaterialEfficiency;
                 ownTe = best?.TimeEfficiency;
+                if (!needsOwnedBlueprint || best is not null)
+                    skills = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
             }
             catch (NotLoggedInException) { /* not logged in */ }
+            if (needsOwnedBlueprint && ownMe is null)
+                return Unbuildable("Off-market 1-Tritanium recipe. Blueprint ownership unconfirmed.");
             var meLevel = Math.Clamp(me_level ?? ownMe ?? 0, 0, 10);
             var teLevel = Math.Clamp(te_level ?? ownTe ?? 0, 0, 20);
 
@@ -226,6 +245,8 @@ public static class EconomyTools
             var total = materialCost + jobCost;
             var sellOrderProfit = sellOrder - total;
             var instantProfit = instant - total;
+            var margin = total is > 0 ? sellOrderProfit / total * 100 : null;
+            var suspiciousMargin = margin is > HighMarginPercent || (total is <= 0 && sellOrder is > 0);
             double? Round(double? amount, int digits = 0) => amount is { } value ? Math.Round(value, digits) : null;
 
             var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
@@ -233,7 +254,7 @@ public static class EconomyTools
             {
                 product = product.Name,
                 units,
-                blueprint = sde.Types.GetValueOrDefault(bp.BlueprintId)?.Name,
+                blueprint = blueprint?.Name,
                 own_blueprint = ownMe is not null ? $"ME {ownMe} / TE {ownTe}" : null,
                 me = meLevel,
                 te = teLevel,
@@ -247,7 +268,8 @@ public static class EconomyTools
                 instant_sell_value = Format.IskAmount(instant),
                 profit_sell_order = Round(sellOrderProfit),
                 profit_instant = Round(instantProfit),
-                margin_pct = total is > 0 ? Round(sellOrderProfit / total * 100, 1) : null,
+                margin_pct = Round(margin, 1),
+                margin_warning = suspiciousMargin ? "Unusually high margin. Check recipe and prices." : null,
                 build_time = Format.Duration(seconds / 60),
                 isk_per_hour_sell_order = seconds > 0 ? Round(sellOrderProfit / (seconds / 3600)) : null,
                 skills_missing = missing is { Count: > 0 } ? missing : null,
@@ -311,7 +333,7 @@ public static class EconomyTools
 
     // ---- trading P&L ----
 
-    [McpServerTool(Name = "eve_me_trading"), Description("Personal market performance over completed UTC days. Uses stored FIFO purchase lots and posted wallet fees. Reports sales with cost basis, net realized P&L, and fees without a confirmed item link.")]
+    [McpServerTool(Name = "eve_me_trading"), Description("Personal market performance over completed UTC days. Reports recorded fills and the oldest stored fill, with coverage flags for the requested period. Uses stored FIFO purchase lots and posted wallet fees.")]
     public static Task<string> Trading(
         CharacterDataService me, TradingLedger ledger, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
@@ -328,6 +350,7 @@ public static class EconomyTools
                 character = who.Name,
                 from_utc = report.From,
                 until_utc = report.Until,
+                oldest_fill_utc = report.OldestFill,
                 fills_covered = report.FillsCovered,
                 fees_covered = report.FeesCovered,
                 unmatched_sale_quantity = report.MissingBasis,
@@ -342,7 +365,8 @@ public static class EconomyTools
                     .ThenBy(i => i.TypeId).Take(40).Select(i => new
                     {
                         item = sde.Types.GetValueOrDefault(i.TypeId)?.Name ?? $"Type {i.TypeId}",
-                        bought = i.Bought, sold = i.Sold, sales_with_basis_pct = i.SalesWithBasisPercent,
+                        bought = i.Bought, sold = i.Sold, sale_proceeds = Format.IskAmount(i.SaleProceeds),
+                        sales_with_basis_pct = i.SalesWithBasisPercent,
                         gross = Format.IskAmount(i.Gross), attributed_fees = Format.IskAmount(i.Fees), net = Format.IskAmount(i.Net),
                         matched_gross = i.Gross is null ? Format.IskAmount(i.MatchedGross) : null
                     }).ToList()
@@ -372,7 +396,7 @@ public static class EconomyTools
 
     // ---- wormhole shortcuts ----
 
-    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Travel shortcuts through Thera and Turnur wormholes (live EVE-Scout data): compares the normal gate route with entering a Thera/Turnur wormhole near the origin and exiting near the destination. Reports jumps saved, ship size limits, entry/exit security and expiry.")]
+    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Travel shortcuts through Thera and Turnur wormholes (live EVE-Scout data). Shows routes that take fewer jumps than the gate route, with jumps saved, ship size limits, entry/exit security and expiry.")]
     public static Task<string> WormholeShortcut(
         SdeService sdeService, CharacterDataService me, IHttpClientFactory httpFactory,
         [Description("Destination system name")] string destination,
@@ -397,8 +421,8 @@ public static class EconomyTools
             var sigs = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(
                 await http.GetStreamAsync("https://api.eve-scout.com/v2/public/signatures", ct), cancellationToken: ct) ?? [];
 
-            var fromDist = Galaxy.Distances(sde, from, 60, highSecOnly);
-            var toDist = Galaxy.Distances(sde, to, 60, highSecOnly);
+            var fromDist = Galaxy.Distances(sde, from, int.MaxValue, highSecOnly);
+            var toDist = Galaxy.Distances(sde, to, int.MaxValue, highSecOnly);
             var direct = fromDist.TryGetValue(to, out var d) ? d : (int?)null;
 
             var options = new List<(int Jumps, object Row)>();
@@ -412,11 +436,12 @@ public static class EconomyTools
                     {
                         if (a.Id == b.Id) continue;
                         var jumps = fromDist[a.InSystemId!.Value] + 2 + toDist[b.InSystemId!.Value];
+                        if (direct is not { } gateJumps || jumps >= gateJumps) continue;
                         options.Add((jumps, new
                         {
                             via = hub.Key,
                             total_jumps = jumps,
-                            saves = direct is { } dd ? dd - jumps : (int?)null,
+                            saves = gateJumps - jumps,
                             enter = $"{a.InSystemName} ({a.InSystemClass}) sig {a.InSignature}, {fromDist[a.InSystemId!.Value]} jumps from origin",
                             exit = $"{b.InSystemName} ({b.InSystemClass}) sig {b.InSignature}, {toDist[b.InSystemId!.Value]} jumps to destination",
                             max_ship = new[] { a.MaxShipSize, b.MaxShipSize }.MinBy(SizeRank),
@@ -433,7 +458,8 @@ public static class EconomyTools
                 routes = highSecOnly ? "high-sec gates only" : "any security",
                 shortcuts = best,
                 worth_it = options.Count > 0 && direct is { } dj && options.Min(o => o.Jumps) < dj - 3,
-                note = "Wormhole space (Thera) is dangerous and unpredictable; Turnur is low-sec. Signatures from EVE-Scout, community-maintained."
+                note = direct is null ? "No stargate route to compare."
+                    : "Wormhole space (Thera) is dangerous and unpredictable; Turnur is low-sec. Signatures from EVE-Scout, community-maintained."
             };
         });
 

@@ -30,7 +30,6 @@ public static class ActionTools
     {
         RequireScope(who, scope);
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-        if (Auth.SsoOptions.AssistantWriteScopes.Contains(scope)) sso.RequireAssistantWrites();
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
@@ -102,7 +101,7 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result." + Auth.EveSsoService.UngatedWriteDescription)]
+    [McpServerTool(Name = "eve_set_destination"), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -116,14 +115,14 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var sde = await TrySde(sdeService, ct);
-            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
+            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct, me, who);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
                 actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise." + Auth.EveSsoService.UngatedWriteDescription)]
+    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
@@ -169,7 +168,7 @@ public static class ActionTools
 
     // ---- fittings ----
 
-    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots." + Auth.EveSsoService.UngatedWriteDescription)]
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots.")]
     public static Task<string> SaveFitting(
         CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService, DogmaService dogmaService,
         [Description("EFT fit text")] string eft,
@@ -178,12 +177,15 @@ public static class ActionTools
         CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var who = me.ResolveCharacter(character);
             var sde = await sdeService.GetCurrentAsync(ct);
             var dogma = await dogmaService.GetAsync(sde, ct);
-            var (shipId, fitName, items, unknown) = EftToFitting(eft, sde, dogma);
+            var fitting = EftToFitting(eft, sde, dogma);
+            var (shipId, fitName, items, unknown) = fitting;
+            var resolutions = FitInput.Notes(fitting.Resolutions);
             if (unknown.Count > 0)
-                throw new ArgumentException($"Unknown items: {string.Join(", ", unknown)}.");
+                return new { status = "not_saved", warning = FitInput.Warning(unknown, "the fitting was not saved"), unknown, resolutions };
+
+            var who = me.ResolveCharacter(character);
             var body = new
             {
                 name = (name ?? fitName ?? "Fit").Length > 50 ? (name ?? fitName ?? "Fit")[..50] : name ?? fitName ?? "Fit",
@@ -221,74 +223,64 @@ public static class ActionTools
                 // A successful ESI response establishes the save even if the response contains no usable ID.
                 receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings", WriteSource.Assistant);
             }
-            return new { saved = body.name, ship, items = items.Count, response = result };
+            return new { saved = body.name, ship, items = items.Count, resolutions, response = result };
         });
 
     internal sealed record FitSlot(long TypeId, string Flag, long Quantity);
 
-    /// <summary>EFT → ESI fitting items with slot flags from dogma and EFT gap markers.</summary>
-    internal static (long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown) EftToFitting(string eft, SdeLite sde, DogmaData dogma)
+    internal sealed record FittingInput(long ShipId, string? Name, List<FitSlot> Items, List<string> Unknown)
     {
-        long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
-        string Bay(long id) => sde.Groups.GetValueOrDefault(sde.Types[id].GroupId)?.CategoryId switch
-        {
-            18 => "DroneBay", 87 => "FighterBay", _ => "Cargo"
-        };
+        internal List<FitItemResolution> Resolutions { get; init; } = [];
+    }
 
-        var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
-        var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
-                     ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
-        var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
-        var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
+    /// <summary>EFT → ESI fitting items with slot flags from dogma and EFT gap markers.</summary>
+    internal static FittingInput EftToFitting(string eft, SdeLite sde, DogmaData dogma)
+    {
+        var input = FitEft.Parse(eft, sde);
+        var resolver = FitItemResolver.For(sde);
         var nextSlot = new Dictionary<string, int>();
-
         var items = new List<FitSlot>();
-        var unknown = new List<string>();
-        foreach (var l in lines.SkipWhile(l => l != header).Skip(1))
+        foreach (var line in input.Lines)
         {
-            if (l.Length == 0) continue;
-            if (Eft.EmptySlotFamily(l) is { } empty)
+            if (line.EmptySlot is { } empty)
             {
                 nextSlot[empty] = nextSlot.GetValueOrDefault(empty) + 1;
                 continue;
             }
+            if (line.Item is not { } item) continue;
+            var category = resolver.Category(item.Id);
+            var family = line.Stack ? null : FitParser.SlotOf(dogma, item.Id);
+            if (!line.Stack && family is null && (category is 7 or 32 or 66))
+            {
+                input.Unknown.Add($"{line.Input} (slot unknown)");
+                continue;
+            }
 
-            var qty = System.Text.RegularExpressions.Regex.Match(l, @"^(.+?)\s+x(\d+)$");
-            if (qty.Success)
+            if (family is null)
             {
-                if (Find(qty.Groups[1].Value) is { } bayId)
-                    items.Add(new FitSlot(bayId, Bay(bayId), long.Parse(qty.Groups[2].Value)));
-                else unknown.Add(qty.Groups[1].Value);
-                continue;
+                var bay = category switch { 18 => "DroneBay", 87 => "FighterBay", _ => "Cargo" };
+                items.Add(new(item.Id, bay, line.Quantity));
             }
-            var comma = l.IndexOf(", ", StringComparison.Ordinal);
-            var module = (comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[..comma] : l).Replace("/offline", "").Trim();
-            var charge = comma > 0 && !sde.TypeByName.ContainsKey(l) ? l[(comma + 2)..].Trim() : null;
-            if (Find(module) is not { } modId) { unknown.Add(module); continue; }
-            var family = FitParser.SlotOf(dogma, modId);
-            if (family is null && sde.Groups.GetValueOrDefault(sde.Types[modId].GroupId)?.CategoryId is 7 or 32)
+            else
             {
-                unknown.Add($"{module} (slot unknown)");
-                continue;
+                for (var i = 0; i < line.Quantity; i++)
+                {
+                    var number = nextSlot.GetValueOrDefault(family);
+                    items.Add(new(item.Id, $"{family}{number}", 1));
+                    nextSlot[family] = number + 1;
+                }
             }
-            var flag = family is null ? Bay(modId) : $"{family}{nextSlot.GetValueOrDefault(family)}";
-            items.Add(new FitSlot(modId, flag, 1));
-            if (family is not null) nextSlot[family] = nextSlot.GetValueOrDefault(family) + 1;
-            if (charge is not null)
-            {
-                if (Find(charge) is { } chId) items.Add(new FitSlot(chId, "Cargo", 1));
-                else unknown.Add(charge);
-            }
+            if (line.Charge is { } charge) items.Add(new(charge.Id, "Cargo", line.Quantity));
         }
         // Merge cargo duplicates
         var merged = items.Where(i => i.Flag != "Cargo").Concat(items.Where(i => i.Flag == "Cargo")
             .GroupBy(i => i.TypeId).Select(g => new FitSlot(g.Key, "Cargo", g.Sum(i => i.Quantity)))).ToList();
-        return (shipId, parts.Length > 1 ? parts[1] : null, merged, unknown);
+        return new(input.Hull?.Id ?? 0, input.Name, merged, input.Unknown) { Resolutions = input.Resolutions };
     }
 
     // ---- mail ----
 
-    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted." + Auth.EveSsoService.GatedWriteDescription)]
+    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
     public static Task<string> SendMail(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
@@ -298,8 +290,8 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
+            RequireScope(who, "esi-mail.send_mail.v1");
             var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var hits = await ResolveAsync(search, null, names, ct);
             var missing = names.Where(n => !hits.TryGetValue(n, out var h) || h.Category is not ("character" or "corporation" or "alliance")).ToList();
@@ -312,17 +304,14 @@ public static class ActionTools
                 body = body.Replace("\n", "<br>"),
                 recipients = names.Select(n => new { recipient_id = hits[n].Id, recipient_type = hits[n].Category }).ToList()
             };
-            if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
-                throw new NotLoggedInException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            sso.RequireAssistantWrites();
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
             return new { sent = true, mail_id = mailId, to = names };
         });
 
     // ---- contacts ----
 
-    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts." + Auth.EveSsoService.GatedWriteDescription)]
+    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated names")] string names,
@@ -333,7 +322,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var found = await ResolveAsync(search, null, list, ct);
@@ -392,7 +380,7 @@ public static class ActionTools
             return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
         });
 
-    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only)." + Auth.EveSsoService.GatedWriteDescription)]
+    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
     public static Task<string> FleetWrite(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("'invite', 'kick', 'motd' or 'clear_motd'")] string action,
@@ -401,7 +389,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var op = action.Trim().ToLowerInvariant();
             if (op is not ("invite" or "kick" or "motd" or "clear_motd"))
                 throw new ArgumentException("Use invite, kick, motd or clear_motd.", nameof(action));
@@ -448,7 +435,7 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () => await me.GetAsync<JsonElement>(me.ResolveCharacter(character), "calendar", ct));
 
-    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling." + Auth.EveSsoService.GatedWriteDescription)]
+    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
     public static Task<string> RespondToCalendar(
         CharacterDataService me, Auth.EveSsoService sso,
         [Description("Event ID")] long eventId,
@@ -457,7 +444,6 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var reply = response.Trim().ToLowerInvariant();
             if (reply is not ("accepted" or "declined" or "tentative"))

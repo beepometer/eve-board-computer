@@ -79,6 +79,28 @@ public sealed class TradingLedgerTests
     }
 
     [Fact]
+    public void Analyze_KeepsFillsAcrossGapsAndOnlyMatchesWithinEachSpan()
+    {
+        var earlierBuy = Fill(1, -10, true, 2, 10);
+        var earlierSale = Fill(2, -9, false, 1, 14);
+        var unverifiedBuy = Fill(3, -5, true, 1, 2);
+        var laterSale = Fill(4, 1, false, 1, 30);
+        var archive = Archive([earlierBuy, earlierSale, unverifiedBuy, laterSale]) with
+        {
+            Fills = [new(From.AddDays(-12), From.AddDays(-6)), new(From.AddDays(-3), Until.AddHours(1))]
+        };
+        var start = From.AddDays(-20);
+        var report = TradingLedger.Combine([TradingLedger.Analyze(archive, [], start, Until)], start, Until);
+        var item = Assert.Single(report.Items);
+        Assert.False(report.FillsCovered);
+        Assert.Equal(3, item.Bought);
+        Assert.Equal(2, item.Sold);
+        Assert.Equal(4, item.MatchedGross);
+        Assert.Null(item.Gross);
+        Assert.Null(report.Net);
+    }
+
+    [Fact]
     public async Task ManualBasis_PersistsAndRepairsTheSelectedSaleWithoutBorrowingFromAnotherStation()
     {
         var path = Directory.CreateTempSubdirectory();

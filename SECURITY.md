@@ -15,7 +15,7 @@ Use GitHub's **Security → Report a vulnerability** for private reports.
 ## Connected assistants and push
 
 - An AI assistant you connect receives what its tools return, including chat lines. MCP uses local stdio between the app and the client. The client and its provider handle any data the client sends onward.
-- `eve_computer` reads board computer state. `eve_computer_write` changes local state. In-game writes use ESI. Mail, contact, fleet and calendar writes are off by default and require opt-in under **Settings → AI assistants** and EVE SSO authorization for the character making the change. Waypoints, opening windows and saving fittings use their own permissions.
+- `eve_computer` reads board computer state. `eve_computer_write` changes local state. In-game writes use ESI and require EVE SSO authorization for the character making the change. The Assistant client handles per-call approval. MCP marks mail, contacts, fleet, calendar responses, and removal of a saved login as destructive.
 - Away push sends the enabled alert payloads to the configured HTTPS ntfy topic. **Preview test** under **Settings → Notifications** shows the title, message and priority before sending.
 
 ## Outgoing connections

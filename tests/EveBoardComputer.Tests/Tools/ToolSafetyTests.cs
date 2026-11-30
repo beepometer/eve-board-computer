@@ -41,7 +41,6 @@ public sealed class ToolSafetyTests
         Assert.Equal(ToolSafety.InGameAction, mail.DeclaringType!.GetCustomAttributes(typeof(ToolSafetyAttribute), false).Cast<ToolSafetyAttribute>().Single().Safety);
         Assert.Equal(ToolSafety.Blocked, ToolSafetyAttribute.Of(mail));
         Assert.True(ToolSafetyAttribute.For(mail)!.Destructive);
-        Assert.True(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer_write"])!.Destructive);
     }
 
     [Fact]
@@ -59,12 +58,11 @@ public sealed class ToolSafetyTests
             Assert.Equal(readOnly, tool.ProtocolTool.Annotations?.ReadOnlyHint);
             Assert.Equal(!readOnly && safety.Destructive, tool.ProtocolTool.Annotations?.DestructiveHint);
         }
-        Assert.True(tools["eve_send_mail"].ProtocolTool.Annotations!.DestructiveHint);
-        Assert.True(tools["eve_set_destination"].ProtocolTool.Annotations!.DestructiveHint);
-        Assert.True(tools["eve_computer_write"].ProtocolTool.Annotations!.DestructiveHint);
-        Assert.False(tools["eve_danger"].ProtocolTool.Annotations!.DestructiveHint);
+        Assert.Equal(["eve_auth_logout", "eve_calendar_respond", "eve_fleet_write", "eve_send_mail", "eve_set_contact"],
+            tools.Where(pair => pair.Value.ProtocolTool.Annotations?.DestructiveHint == true).Select(pair => pair.Key).Order());
         Assert.True(tools["eve_computer"].ProtocolTool.Annotations!.ReadOnlyHint);
-        Assert.False(tools["eve_computer_write"].ProtocolTool.Annotations!.ReadOnlyHint);
+        foreach (var name in new[] { "eve_set_destination", "eve_save_fitting", "eve_open_window", "eve_computer_write" })
+            Assert.False(tools[name].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
@@ -73,9 +71,5 @@ public sealed class ToolSafetyTests
         Assert.True(save.Annotations.IdempotentHint);
         Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
         Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
-        foreach (var name in new[] { "eve_send_mail", "eve_set_contact", "eve_fleet_write", "eve_calendar_respond" })
-            Assert.EndsWith("Requires Settings → Assistant → Mail, contacts, fleet, calendar.", tools[name].ProtocolTool.Description);
-        foreach (var name in new[] { "eve_set_destination", "eve_save_fitting", "eve_open_window", "eve_computer_write" })
-            Assert.EndsWith("Works with the Assistant write setting off.", tools[name].ProtocolTool.Description);
     }
 }

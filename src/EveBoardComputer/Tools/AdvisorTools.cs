@@ -158,7 +158,7 @@ public static class AdvisorTools
 
     // ---- remap ----
 
-    [McpServerTool(Name = "eve_remap_plan"), Description("Best attribute remap for a training plan: by default the character's current skill queue, or given targets (ships/modules/skills). Searches every legal remap (each attribute 17-27), keeps implant bonuses, and reports the time saved versus current attributes, plus remaps available.")]
+    [McpServerTool(Name = "eve_remap_plan"), Description("Compare legal base attribute remaps for the current skill queue or given targets. Returns a faster allocation with estimated savings or recommends keeping current attributes.")]
     public static Task<string> RemapPlan(
         SdeService sdeService,
         CharacterDataService me,
@@ -170,8 +170,9 @@ public static class AdvisorTools
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
             var rawAttrs = await me.GetAsync<CharAttributes>(who, "attributes", ct);
+            if (rawAttrs?.TrainingValues() is not { } current || Enumerable.Range(164, 5).Any(id => current.Get(id) <= 0))
+                throw new ToolUserException($"ESI training attributes for {who.Name} are missing or incomplete.");
             var implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
 
             // (skill, SP) pairs to train
@@ -188,73 +189,80 @@ public static class AdvisorTools
             else
             {
                 var needed = new Dictionary<long, int>();
+                var resolved = false;
                 foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (SkillTarget.Resolve(sde, raw) is not { } target)
                         continue;
+                    resolved = true;
                     foreach (var (s, l) in planner.RequiredSkills(target.Id, target.Level))
                         needed[s] = Math.Max(l, needed.GetValueOrDefault(s));
                 }
-                work = planner.Plan(needed, levels, attrs).Select(s => (s.SkillId, s.Sp)).ToList();
+                if (!resolved)
+                    throw new ToolUserException("No training targets found.");
+                var levels = await SkillService.LoadLevelsAsync(me, who, ct);
+                work = planner.Plan(needed, levels, current).Select(s => (s.SkillId, s.Sp)).ToList();
                 source = $"plan for: {targets}";
             }
-            if (work.Count == 0)
-                throw new ArgumentException("Nothing to train in that plan.");
 
             // Attribute IDs 164..168 ↔ index 0..4 (charisma, intelligence, memory, perception, willpower)
             var bonus = new int[5];
             foreach (var imp in implants)
                 if (sde.ImplantBonuses.TryGetValue(imp, out var b))
                     for (var i = 0; i < 5; i++) bonus[i] += b[i];
-            int[] current = [attrs.Charisma, attrs.Intelligence, attrs.Memory, attrs.Perception, attrs.Willpower];
-            var baseAttrs = current.Select((v, i) => v - bonus[i]).ToArray();
-            var budget = baseAttrs.Sum();
+            var implantBonuses = new TrainingAttributes(bonus[0], bonus[1], bonus[2], bonus[3], bonus[4]);
 
-            double Minutes(int[] baseAlloc) => work.Sum(w =>
-            {
-                if (!sde.Skills.TryGetValue(w.Skill, out var info)) return 0;
-                var p = baseAlloc[info.Primary - 164] + bonus[info.Primary - 164];
-                var s = baseAlloc[info.Secondary - 164] + bonus[info.Secondary - 164];
-                return w.Sp / (p + s / 2.0);
-            });
+            double Minutes(TrainingAttributes effective) => work.Sum(w => sde.Skills.TryGetValue(w.Skill, out var info)
+                ? w.Sp / SkillPlanner.SpPerMinute(effective, info, alpha: false) : 0);
 
-            int[]? best = null;
-            var bestTime = double.MaxValue;
-            for (var c = 17; c <= 27; c++)
-            for (var i = 17; i <= 27; i++)
-            for (var m = 17; m <= 27; m++)
-            for (var p = 17; p <= 27; p++)
+            var now = Minutes(current);
+            TrainingAttributes? best = null;
+            var bestTime = now;
+            const int min = TrainingAttributes.MinBase, max = TrainingAttributes.MaxBase;
+            if (now > 0)
             {
-                var w = budget - c - i - m - p;
-                if (w is < 17 or > 27) continue;
-                int[] alloc = [c, i, m, p, w];
-                var t = Minutes(alloc);
-                if (t < bestTime) { bestTime = t; best = alloc; }
+                for (var c = min; c <= max; c++)
+                for (var i = min; i <= max; i++)
+                for (var m = min; m <= max; m++)
+                for (var p = min; p <= max; p++)
+                {
+                    var w = TrainingAttributes.BaseTotal - c - i - m - p;
+                    if (w is < min or > max) continue;
+                    var allocation = new TrainingAttributes(c, i, m, p, w);
+                    var time = Minutes(allocation.WithBonuses(implantBonuses));
+                    if (time < bestTime)
+                    {
+                        bestTime = time;
+                        best = allocation;
+                    }
+                }
             }
 
-            var now = Minutes(baseAttrs);
-            string[] names = ["charisma", "intelligence", "memory", "perception", "willpower"];
-            Dictionary<string, int> Show(int[] a) => names.Select((n, idx) => (n, v: a[idx] + bonus[idx])).ToDictionary(x => x.n, x => x.v);
-            var regularAvailable = rawAttrs?.RemapAvailable is null || rawAttrs.RemapAvailable <= DateTime.UtcNow;
+            var ids = Enumerable.Range(164, 5);
+            Dictionary<string, int> Show(TrainingAttributes attributes) => ids.ToDictionary(TrainingAttributes.Name, attributes.Get);
+            var savings = now - bestTime;
+            var savingsPercent = now > 0 ? savings / now * 100 : 0;
+            var regularAvailable = rawAttrs.RemapAvailable is null || rawAttrs.RemapAvailable <= DateTime.UtcNow;
             return new
             {
                 character = who.Name,
                 plan = source,
                 sp = work.Sum(w => w.Sp),
-                current_attributes = Show(baseAttrs),
+                recommendation = best is null ? "keep_current" : "remap",
+                current_attributes = Show(current),
                 current_time = Format.Duration(now),
                 best_remap = best is null ? null : Show(best),
                 best_time = Format.Duration(bestTime),
-                saves = Format.Duration(now - bestTime),
-                saves_pct = now > 0 ? Math.Round((now - bestTime) / now * 100, 1) : 0,
-                implant_bonus = bonus.Any(x => x != 0) ? names.Select((n, idx) => (n, v: bonus[idx])).Where(x => x.v != 0).ToDictionary(x => x.n, x => x.v) : null,
+                saves = Format.Duration(savings),
+                saves_pct = savingsPercent < 0.05 ? savingsPercent : Math.Round(savingsPercent, 1),
+                implant_bonus = bonus.Any(x => x != 0) ? ids.Where(id => implantBonuses.Get(id) != 0)
+                    .ToDictionary(TrainingAttributes.Name, implantBonuses.Get) : null,
                 remaps = new
                 {
-                    bonus_remaps = rawAttrs?.BonusRemaps ?? 0,
-                    regular_remap = regularAvailable ? "available now" : $"available {rawAttrs!.RemapAvailable:yyyy-MM-dd}",
-                    note = "A regular remap has a 1-year cooldown; bonus remaps can be used any time. Worth it when the saving is large and the plan is long."
+                    bonus_remaps = rawAttrs.BonusRemaps ?? 0,
+                    regular_remap = regularAvailable ? "available now" : $"available {rawAttrs.RemapAvailable:yyyy-MM-dd}"
                 },
-                note = "Times assume Omega training speed and include current implant bonuses (shown attributes = base + implants)."
+                note = "Omega estimates use current ESI attributes or base remap attributes plus known implants."
             };
         });
 

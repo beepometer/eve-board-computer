@@ -4,13 +4,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
-using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace EveBoardComputer.Tests.Auth;
 
@@ -208,14 +205,8 @@ public sealed class AuthTests : IDisposable
     [Fact]
     public void FleetWriteConsentIncludesTheFleetLookupScope()
     {
-        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        using var http = new HttpClient();
-        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
-            allowAssistantWrites: () => true);
-        Assert.Contains(SsoOptions.FleetReadScope, sso.RequestedScopes);
-        Assert.Contains(SsoOptions.FleetReadScope, SsoOptions.AssistantGrantScopes);
-        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope],
-            sso.AllowedScopes([SsoOptions.FleetWriteScope]));
+        var options = new SsoOptions { Scopes = $"publicData {SsoOptions.FleetWriteScope}" };
+        Assert.Equal(["publicData", SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], options.RequestedScopes);
     }
 
     [Fact]
@@ -249,17 +240,6 @@ public sealed class AuthTests : IDisposable
         Assert.Equal(after, await mcp.GetAuthAsync(1, default));
         Assert.Collection(refreshes, first => Assert.Contains("refresh_token=original", first),
             second => Assert.Contains("refresh_token=desktop", second));
-    }
-
-    [Fact]
-    public void AssistantGrantIncludesFleetReadAlongsideFleetWrite()
-    {
-        var options = new SsoOptions { Scopes = SsoOptions.FleetWriteScope, TokenFile = Path.Combine(_dir, "tokens.bin") };
-        using var http = new HttpClient();
-        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
-            allowAssistantWrites: () => true);
-
-        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedAssistantScopes);
     }
 
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
@@ -513,65 +493,22 @@ public sealed class AuthTests : IDisposable
     [Fact]
     public void DefaultScopes_OnlyFollowPilot()
         => Assert.Equal(["publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1",
-            "esi-location.read_online.v1"], SsoOptions.DefaultScopes);
+            "esi-location.read_online.v1"], new SsoOptions().RequestedScopes);
 
     [Fact]
-    public void AssistantScopesFollowTheCurrentOptIn()
+    public async Task IncrementalEveConsentStoresActionScopes()
     {
-        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var optedIn = false;
-        using var http = new HttpClient();
-        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
-            allowAssistantWrites: () => optedIn);
-
-        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
-        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.ActionScopes));
-        Assert.Equal(["esi-ui.open_window.v1"], sso.AllowedScopes(["esi-ui.open_window.v1", "esi-fleets.write_fleet.v1"]));
-        optedIn = true;
-        Assert.All(SsoOptions.AssistantWriteScopes, scope => Assert.Contains(scope, sso.RequestedScopes));
-
-        options.Scopes = "publicData esi-fleets.write_fleet.v1";
-        Assert.Equal(["publicData", SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedScopes);
-        optedIn = false;
-        Assert.Equal(["publicData"], sso.RequestedScopes);
-    }
-
-    [Fact]
-    public async Task IncrementalAssistantConsentRequiresOptIn()
-    {
-        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
         var store = new TokenStore(options);
-        store.Upsert(new StoredCharacter(1, "Pilot", "token", ["publicData"], DateTimeOffset.UtcNow));
-        using var http = new HttpClient();
+        var original = new StoredCharacter(1, "Demo Pilot", "token", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        var scopes = SsoOptions.WithScopeDependencies(original.Scopes.Concat(SsoOptions.ActionScopes));
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("upgraded", scopes: scopes))));
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
 
-        var result = await AuthTools.Login(sso, character: "Pilot", scope: "esi-fleets.write_fleet.v1");
+        await sso.ExchangeCodeAsync("code", "verifier", default, original.CharacterId, scopes, original.GrantId);
 
-        Assert.Equal("Enable Mail, contacts, fleet, calendar in Settings → Assistant.", result);
-        Assert.Equal(["publicData"], Assert.Single(sso.Characters).Scopes);
-    }
-
-    [Fact]
-    public void AssistantReadsSavedPermissionWithoutAnEngineOrRestart()
-    {
-        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-        {
-            Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
-        });
-        builder.Configuration["Computer:DataPath"] = _dir;
-        builder.AddEveCore();
-        using var services = builder.Services.BuildServiceProvider();
-        var sso = services.GetRequiredService<EveSsoService>();
-        Directory.CreateDirectory(_dir);
-        var path = Path.Combine(_dir, "computer.json");
-        File.WriteAllText(path, """{"AllowAssistantWrites":true}""");
-        using var settings = new SettingsStore(path, watch: false);
-
-        Assert.False(sso.AssistantWritesAllowed);
-        settings.Update(c => c.AllowAssistantWrites = true);
-        Assert.True(sso.AssistantWritesAllowed);
-        settings.Update(c => c.AllowAssistantWrites = false);
-        Assert.False(sso.AssistantWritesAllowed);
+        Assert.Equal(scopes, Assert.Single(sso.Characters).Scopes);
     }
 
     [Fact]

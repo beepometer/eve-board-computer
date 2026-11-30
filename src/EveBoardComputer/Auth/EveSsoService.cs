@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated sign-in scopes. Default: pilot tracking. Assistant writes require opt-in.</summary>
+    /// <summary>Space-separated sign-in scopes. Default: pilot tracking.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Encrypted token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
@@ -37,13 +37,9 @@ public sealed class SsoOptions
         return requested.ToArray();
     }
 
-    internal IReadOnlyList<string> ScopesFor(bool allowAssistantWrites)
-    {
-        if (string.IsNullOrWhiteSpace(Scopes))
-            return allowAssistantWrites ? [.. DefaultScopes, .. AssistantGrantScopes] : DefaultScopes;
-        var configured = Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return allowAssistantWrites ? WithScopeDependencies(configured) : configured.Except(AssistantWriteScopes, StringComparer.Ordinal).ToArray();
-    }
+    internal IReadOnlyList<string> RequestedScopes => string.IsNullOrWhiteSpace(Scopes)
+        ? DefaultScopes
+        : WithScopeDependencies(Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     public static IReadOnlyList<string> DefaultScopes { get; } =
     [
@@ -51,23 +47,15 @@ public sealed class SsoOptions
     ];
 
     /// <summary>In-game actions CCP exposes through ESI (no client automation involved).</summary>
-    public static IReadOnlyList<string> ActionScopes => [.. OnDemandActionScopes, .. AssistantWriteScopes];
-
-    private static readonly IReadOnlyList<string> OnDemandActionScopes =
+    public static IReadOnlyList<string> ActionScopes { get; } =
     [
         "esi-ui.write_waypoint.v1", "esi-ui.open_window.v1",
         "esi-fittings.write_fittings.v1",
-    ];
-
-    internal static readonly IReadOnlyList<string> AssistantWriteScopes =
-    [
         "esi-mail.send_mail.v1", "esi-mail.organize_mail.v1",
         "esi-characters.write_contacts.v1",
         FleetWriteScope,
         "esi-calendar.respond_calendar_events.v1",
     ];
-
-    internal static IReadOnlyList<string> AssistantGrantScopes { get; } = WithScopeDependencies(AssistantWriteScopes);
 
     public static readonly IReadOnlyList<string> DefaultReadScopes =
     [
@@ -121,7 +109,6 @@ public sealed class EveSsoService
     private readonly HttpClient _http;
     private readonly ILogger<EveSsoService> _logger;
     private readonly TimeProvider _time;
-    private readonly Func<bool>? _allowAssistantWrites;
 
     private readonly Dictionary<long, (Guid GrantId, string Token, DateTimeOffset Expires)> _accessTokens = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -130,11 +117,9 @@ public sealed class EveSsoService
     private readonly object _loginLock = new();
     private PendingLogin? _pending;
 
-    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null,
-        Func<bool>? allowAssistantWrites = null)
+    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null)
     {
         _options = options;
-        _allowAssistantWrites = allowAssistantWrites;
         _store = store;
         _http = http;
         _logger = logger;
@@ -144,28 +129,6 @@ public sealed class EveSsoService
     public bool Configured => !string.IsNullOrWhiteSpace(_options.ClientId);
 
     public SsoOptions Options => _options;
-
-    internal bool AssistantWritesAllowed => _allowAssistantWrites?.Invoke() == true;
-
-    internal const string AssistantWritesLabel = "Mail, contacts, fleet, calendar";
-    internal const string GatedWriteDescription = " Requires Settings → Assistant → " + AssistantWritesLabel + ".";
-    internal const string UngatedWriteDescription = " Works with the Assistant write setting off.";
-
-    internal IReadOnlyList<string> RequestedScopes => _options.ScopesFor(AssistantWritesAllowed);
-    internal string[] RequestedAssistantScopes => AllowedScopes(RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
-
-    internal string[] AllowedScopes(IEnumerable<string> scopes)
-    {
-        var allowWrites = AssistantWritesAllowed;
-        return SsoOptions.WithScopeDependencies(
-            scopes.Where(scope => allowWrites || !SsoOptions.AssistantWriteScopes.Contains(scope)));
-    }
-
-    internal void RequireAssistantWrites()
-    {
-        if (!AssistantWritesAllowed)
-            throw new ToolUserException("Enable " + AssistantWritesLabel + " in Settings → Assistant.");
-    }
 
     public IReadOnlyList<StoredCharacter> Characters => ReadLogins().Characters;
 
@@ -184,14 +147,14 @@ public sealed class EveSsoService
     /// browser comes back (or after 5 minutes).
     /// </summary>
     public (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin()
-        => BeginLogin(null, RequestedScopes);
+        => BeginLogin(null, _options.RequestedScopes);
 
     internal (string Url, Task<LoginResult> Completion, bool BrowserOpened) BeginLogin(long? characterId, IEnumerable<string> scopes)
     {
         if (!Configured)
             throw new InvalidOperationException("Set EveSso__ClientId, then sign in again.");
 
-        var requested = AllowedScopes(scopes);
+        var requested = SsoOptions.WithScopeDependencies(scopes);
         Guid? grant = characterId is { } id
             ? Characters.FirstOrDefault(c => c.CharacterId == id)?.GrantId ?? throw new InvalidOperationException("Pilot signed out.")
             : null;
@@ -285,13 +248,6 @@ public sealed class EveSsoService
                 {
                     await Respond(ctx, 400, "No sign-in code. Start again.");
                     continue;
-                }
-
-                if (requested.Any(SsoOptions.AssistantWriteScopes.Contains) && !AssistantWritesAllowed)
-                {
-                    const string message = "Write access is off. Start sign-in again.";
-                    await Respond(ctx, 400, message);
-                    return new LoginResult(false, message, null);
                 }
 
                 StoredCharacter character;
@@ -457,8 +413,6 @@ public sealed class EveSsoService
             throw new SsoException("Different pilot selected.");
         if (requested is not null && requested.Except(claims.Scopes).Any())
             throw new SsoException("EVE permission missing.");
-        if (claims.Scopes.Any(SsoOptions.AssistantWriteScopes.Contains) && !AssistantWritesAllowed)
-            throw new SsoException("Write access is off. Start sign-in again.");
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
         if (!_store.SaveLogin(character, () => CacheAccess(character, tokens), expectedGrant))
             throw new SsoException("Pilot login changed.");

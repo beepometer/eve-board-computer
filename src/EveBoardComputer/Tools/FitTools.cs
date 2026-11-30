@@ -30,17 +30,30 @@ public static class FitTools
         {
             var request = new FitAnalysisRequest(fit, skills, ParseProfile(enemy), compareWith, tacticalMode, character, overheat, environment,
                 (boosters ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), boosterSideEffects);
-            var r = await new FitAnalysisService(dogmaService, sdeService, me).AnalyzeAsync(request, ct);
+            FitAnalysis r;
+            try
+            {
+                r = await new FitAnalysisService(dogmaService, sdeService, me).AnalyzeAsync(request, ct);
+            }
+            catch (FitParser.UnknownHull ex)
+            {
+                return new { warning = FitInput.Warning(ex.Input.Unknown, "the fit could not be simulated"), unknown = ex.Input.Unknown,
+                    resolutions = FitInput.Notes(ex.Input.Resolutions) };
+            }
             const string limitations = "Heat damage and fleet boosts are omitted. Reactive hardeners use settled resistances.";
             if (r.CompareWith is null)
-                return new { skills = r.SkillNote, fit = Project(r.Fit), limitations };
-            return new { skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith), limitations };
+                return new { warning = FitInput.Warning(r.Fit.Unknown, "stats exclude them"),
+                    unknown = r.Fit.Unknown.Count > 0 ? r.Fit.Unknown : null, skills = r.SkillNote, fit = Project(r.Fit), limitations };
+            var unknown = r.Fit.Unknown.Concat(r.CompareWith.Unknown).ToList();
+            return new { warning = FitInput.Warning(unknown, "stats exclude them"), unknown = unknown.Count > 0 ? unknown : null,
+                skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith), limitations };
         });
 
     /// <summary>One fit as eve_fit_stats shows it: name, unknown lines, tactical modes in brief, full stats.</summary>
     private static object Project(FitVariant v)
     {
         var unknown = v.Unknown.Count > 0 ? v.Unknown : null;
+        var resolutions = FitInput.Notes(v.Resolutions);
         var options = new
         {
             overheat = v.Options.Overheat,
@@ -50,11 +63,12 @@ public static class FitTools
             reactive_hardener_adaptation = v.Options.ReactiveHardenerAdaptation
         };
         if (v.Modes is null)
-            return new { name = v.Name, unknown, stats = v.Stats, options };
+            return new { name = v.Name, unknown, resolutions, stats = v.Stats, options };
         return new
         {
             name = v.Name,
             unknown,
+            resolutions,
             mode = v.Mode,
             modes = v.Modes.ToDictionary(m => m.Key, m => (object)new
             {

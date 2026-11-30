@@ -7,7 +7,7 @@
 - Away push lists deadlines first and previews the exact test message before sending.
 - Settings → Alerts offers optional Windows speech for urgent alerts, with volume and a sample.
 - `eve_computer` reads status, alerts, Route Watch, and reviews. `eve_computer_write` handles settings changes, speech, route changes, and accepting proposals.
-- Assistant writes for mail, contacts, fleet, and calendar require opt-in and EVE sign-in. Fleet and calendar each have a separate read tool.
+- Mail, contact, fleet, and calendar tools require EVE permission and advertise destructive writes to the Assistant client for per-call approval. Fleet and calendar each have a separate read tool.
 
 ### Visual workflows
 - The desktop rail opens Ship, Route, Scans, Fights, Trading, Timers, and Settings. Ship shows the pilot, ship, location, and live cue. Readiness moved to Settings → Diagnostics.
@@ -28,7 +28,7 @@
 - Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL and module approval hashes.
 
 ### Data files and caches
-- The push URL, assistant write permission, and optional-module approvals are stored in `computer-private.json`.
+- The push URL and optional-module approvals are stored in `computer-private.json`.
 - After "Update static data" every cache built from it reloads (NPC catalog, epic arcs, wormhole and signature tables, fitting data), in the tray and in Claude's process, without a restart. The danger baseline reloads when refreshed. Contract structure names are looked up again after a few hours.
 - Faster start: the static-data cache is split into a core part (types, groups, categories, skills, map, gates, stations, regions, corporations, wormholes), read at start, and a tools part (missions, agents, reprocessing, manufacturing, masteries, certificates, implants), read the first time a tool needs it. The core loads in about half the time and holds about 16 MB instead of 28 MB. The cache files are now `sde-core.json.gz` and `sde-tools.json.gz`, built once on the first start after the update (the old `sde-lite.json.gz` is left for older versions and can be deleted).
 - The fight assistant's NPC catalog loads in the background on the first combat line instead of at every start.
