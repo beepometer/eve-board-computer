@@ -118,7 +118,7 @@ public static class AdvisorTools
                 attention,
                 wallet = wallet is null && day is null ? null : new
                 {
-                    balance = wallet,
+                    balance = Format.IskAmount(wallet),
                     last_24h_net = day is null ? (double?)null : Math.Round(day.Sum(j => j.Amount ?? 0)),
                     last_24h_by_source = day?.GroupBy(j => j.RefType)
                         .Select(g => new { source = g.Key, isk = Math.Round(g.Sum(j => j.Amount ?? 0)) })

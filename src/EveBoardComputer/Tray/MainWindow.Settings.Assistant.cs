@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
-using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,7 +34,6 @@ internal sealed partial class MainWindow
         RefreshClients();
         _refreshPage = RefreshClients;
         body.Controls.Add(AssistantPrompts());
-        body.Controls.Add(AssistantWrites());
         return body;
 
         void RefreshClients()
@@ -202,30 +200,5 @@ internal sealed partial class MainWindow
                 show.Enabled = copy.Enabled = ready;
             }
         }
-    }
-
-    private Control AssistantWrites()
-    {
-        var writes = Column(card: true);
-        var allowed = _computer.Config.AllowAssistantWrites;
-        writes.Controls.Add(Toggle("Allow mail, contact, fleet and calendar writes", allowed, enabled =>
-        {
-            if (!Set(c => c.AllowAssistantWrites = enabled)) return false;
-            ShowSetting(AssistantSection);
-            return true;
-        }));
-        if (!allowed) return writes;
-
-        IReadOnlyList<StoredCharacter> pilots = _computer.IsDemo ? [] : _sso.Characters;
-        var scopes = _sso.RequestedAssistantScopes;
-        if (pilots.Count == 0)
-            writes.Controls.Add(Action("Grant EVE access", LoginAsync));
-        else
-            foreach (var pilot in pilots.Where(p => scopes.Except(p.Scopes).Any()))
-                writes.Controls.Add(Row(Field(pilot.Name, 170), Action("Grant EVE access", async () =>
-                {
-                    if (await GrantAsync(pilot, scopes)) ShowSetting(AssistantSection);
-                })));
-        return writes;
     }
 }

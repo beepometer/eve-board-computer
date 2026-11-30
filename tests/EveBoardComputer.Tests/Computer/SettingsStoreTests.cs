@@ -89,7 +89,7 @@ public class SettingsStoreTests
     {
         using var store = new SettingsStore(null);
 
-        foreach (var key in new[] { "PushUrl", "AllowAssistantWrites", "ApprovedModules", "OptionalModules", "Voice", "Volume", "WebUi", "WebUiPort" })
+        foreach (var key in new[] { "PushUrl", "ApprovedModules", "OptionalModules", "Voice", "Volume", "WebUi", "WebUiPort" })
             Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { [key] = JsonValue.Create("x"), ["Radius"] = 9 }, SettingsScope.Claude, strict: true));
 
         Assert.Equal(5, store.Current.Radius); // all or nothing

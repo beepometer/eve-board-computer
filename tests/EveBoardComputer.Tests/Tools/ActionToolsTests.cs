@@ -5,6 +5,7 @@ using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -24,8 +25,6 @@ public sealed class ActionToolsTests : IDisposable
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
-    private bool _allowWrites = true;
-
     public ActionToolsTests() : this(SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList()) { }
 
     private ActionToolsTests(List<string> scopes)
@@ -36,8 +35,7 @@ public sealed class ActionToolsTests : IDisposable
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
         _tokens = new TokenStore(options);
         _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
-        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance,
-            allowAssistantWrites: () => _allowWrites);
+        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
         _search = new SearchService(client);
         _me = new CharacterDataService(client, _sso, new UniverseService(client), _search, new MarketService(client));
@@ -463,13 +461,15 @@ public sealed class ActionToolsTests : IDisposable
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
         using var data = new FakeSde();
         var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        var logs = new EveLogService(new EveLogOptions { Path = _dir });
         history.AddSession(bob.CharacterId, PilotView.SessionReport("Bob System"));
 
-        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Bob"));
+        _handler.Queue404();
+        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Bob"));
         Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
         Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
         Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
-        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Test Pilot"));
+        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Test Pilot"));
         Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
@@ -835,21 +835,26 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task OptionalWritesRefusePreviouslyGrantedScopesWhenOptedOut()
+    public async Task MailContactsAndCalendarUseGrantedEveScopes()
     {
-        _allowWrites = false;
-        Assert.All(new[]
-        {
-            await ActionTools.SendMail(_me, _sso, _search, "A Pilot", "Hello", "Body"),
-            await ActionTools.SetContact(_me, _sso, _search, "A Pilot", remove: true),
-            await ActionTools.FleetWrite(_me, _sso, _search, "kick", "A Pilot"),
-            await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted")
-        }, message => Assert.Contains("Settings → Assistant", message));
-        Assert.Empty(_handler.Requests);
+        const string contact = "Demo Contact";
+        var names = new { characters = new[] { new { id = 90000002, name = contact } } };
+        _handler.QueueJsonResponse(names).QueueJsonResponse(42)
+            .QueueJsonResponse(names).QueueResponse(HttpStatusCode.NoContent)
+            .QueueResponse(HttpStatusCode.NoContent);
 
-        _handler.QueueJsonResponse(Array.Empty<object>());
-        Assert.Equal("[]", await ActionTools.Calendar(_me));
-        Assert.Equal(HttpMethod.Get, _handler.LastRequest.Method);
+        using var mail = JsonDocument.Parse(await ActionTools.SendMail(_me, _sso, _search, contact, "Hello", "Body"));
+        using var contacts = JsonDocument.Parse(await ActionTools.SetContact(_me, _sso, _search, contact, remove: true));
+        using var calendar = JsonDocument.Parse(await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted"));
+
+        Assert.True(mail.RootElement.GetProperty("sent").GetBoolean());
+        Assert.Equal("removed", contacts.RootElement.GetProperty("done").GetString());
+        Assert.Equal("accepted", calendar.RootElement.GetProperty("response").GetString());
+        var writes = _handler.Requests.Where(request => request.Headers.Authorization?.Parameter == "access-token");
+        Assert.Collection(writes,
+            request => Assert.Equal((HttpMethod.Post, "/characters/90000001/mail"), (request.Method, request.RequestUri!.AbsolutePath)),
+            request => Assert.Equal((HttpMethod.Delete, "/characters/90000001/contacts"), (request.Method, request.RequestUri!.AbsolutePath)),
+            request => Assert.Equal((HttpMethod.Put, "/characters/90000001/calendar/7"), (request.Method, request.RequestUri!.AbsolutePath)));
     }
 
     [Fact]

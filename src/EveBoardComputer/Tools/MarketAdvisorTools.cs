@@ -172,13 +172,19 @@ public static partial class MarketAdvisorTools
                 hub = h.Name,
                 lines = rows.Count,
                 omitted = omitted.Count > 0 ? omitted : null,
-                total_buy_now = fullBuy ? rows.Sum(r => r.buy_now_total) : null,
-                total_instant_sell = fullSell ? rows.Sum(r => r.instant_sell_total) : null,
-                partial_buy_now_total = !fullBuy && rows.Any(r => r.buy_now_total.HasValue) ? rows.Sum(r => r.buy_now_total) : null,
-                partial_instant_sell_total = !fullSell && rows.Any(r => r.instant_sell_total.HasValue) ? rows.Sum(r => r.instant_sell_total) : null,
+                total_buy_now = fullBuy ? Format.IskAmount(rows.Sum(r => r.buy_now_total)) : null,
+                total_instant_sell = fullSell ? Format.IskAmount(rows.Sum(r => r.instant_sell_total)) : null,
+                partial_buy_now_total = !fullBuy && rows.Any(r => r.buy_now_total.HasValue) ? Format.IskAmount(rows.Sum(r => r.buy_now_total)) : null,
+                partial_instant_sell_total = !fullSell && rows.Any(r => r.instant_sell_total.HasValue) ? Format.IskAmount(rows.Sum(r => r.instant_sell_total)) : null,
                 no_sell_orders = rows.Where(r => r.buy_now_status == "empty").Select(r => r.item).ToList() is { Count: > 0 } ns ? ns : null,
                 unknown = unknown.Count > 0 ? unknown : null,
-                items = rows
+                items = rows.Select(r => new
+                {
+                    r.item, r.quantity, r.coverage, r.buy_now_status, r.instant_sell_status,
+                    sell_each = Format.IskAmount(r.sell_each), buy_each = Format.IskAmount(r.buy_each),
+                    r.buy_now_quantity, r.instant_sell_quantity,
+                    buy_now_total = Format.IskAmount(r.buy_now_total), instant_sell_total = Format.IskAmount(r.instant_sell_total)
+                })
             };
         });
 
@@ -214,7 +220,7 @@ public static partial class MarketAdvisorTools
                 items = types.Select(t =>
                 {
                     if (global.TryGetValue(t.TypeId, out var worldwide))
-                        return (object)new { item = t.Name, market = "global", sell = worldwide.BestSell, buy = worldwide.BestBuy,
+                        return (object)new { item = t.Name, market = "global", sell = Format.IskAmount(worldwide.BestSell), buy = Format.IskAmount(worldwide.BestBuy),
                             coverage = worldwide.Coverage, status = worldwide.EmptyStatus };
                     var q = Hubs.Select(h => (Hub: h.Key, Q: perHub[h.Key][t.TypeId])).ToList();
                     var cheapest = q.Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
@@ -223,7 +229,7 @@ public static partial class MarketAdvisorTools
                     return new
                     {
                         item = t.Name,
-                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy,
+                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = Format.IskAmount(x.Q.BestSell), buy = Format.IskAmount(x.Q.BestBuy),
                             coverage = x.Q.Coverage, status = x.Q.EmptyStatus }),
                         buy_cheapest_at = cheapest.Hub,
                         instant_sell_best_at = bestBid.Hub,
@@ -308,11 +314,14 @@ public static partial class MarketAdvisorTools
                 resolutions,
                 ship = shipName,
                 hub = h.Name,
-                total_cost_buy_now = complete ? cost : null,
-                partial_cost_buy_now = complete ? null : cost,
+                total_cost_buy_now = complete ? Format.IskAmount(cost) : null,
+                partial_cost_buy_now = complete ? null : Format.IskAmount(cost),
                 missing_on_market = priced.Where(p => p.status == "empty").Select(p => p.item).ToList() is { Count: > 0 } x ? x : null,
                 unknown = unknown.Count > 0 ? unknown : null,
-                items = priced,
+                items = priced.Select(p => new
+                {
+                    p.item, p.qty, each = Format.IskAmount(p.each), p.fillable, p.coverage, p.status, cost = Format.IskAmount(p.cost)
+                }),
                 skills
             };
         });

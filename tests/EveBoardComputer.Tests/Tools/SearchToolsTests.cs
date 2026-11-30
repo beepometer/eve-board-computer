@@ -1,5 +1,6 @@
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using System.Text.Json;
 
 namespace EveBoardComputer.Tests.Tools;
 
@@ -45,10 +46,23 @@ public class SearchToolsTests
     }
 
     [Fact]
-    public async Task ResolveIdsToNames_InvalidId_ReturnsErrorMessage()
+    public async Task ResolveIdsToNames_ReportsRejectedInputsAndResolvesValidIds()
     {
-        var result = await SearchTools.ResolveIdsToNames(_svc, "30000142,notanumber,34", CancellationToken.None);
+        _handler.QueueJsonResponse(new[] { new { id = 34, name = "Tritanium", category = "inventory_type" } });
+        using var result = JsonDocument.Parse(await SearchTools.ResolveIdsToNames(_svc, "0,34,notanumber,34"));
 
-        Assert.Contains("Invalid ID value: 'notanumber'", result);
+        Assert.Equal("Tritanium", Assert.Single(result.RootElement.GetProperty("names").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal(["0", "notanumber"], result.RootElement.GetProperty("rejected").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal("[34]", Assert.Single(_handler.RequestBodies));
+    }
+
+    [Fact]
+    public async Task ResolveIdsToNames_RejectsAnInvalidOnlyBatchWithoutARequest()
+    {
+        using var result = JsonDocument.Parse(await SearchTools.ResolveIdsToNames(_svc, "-1,nope"));
+
+        Assert.Empty(result.RootElement.GetProperty("names").EnumerateArray());
+        Assert.Equal(["-1", "nope"], result.RootElement.GetProperty("rejected").EnumerateArray().Select(v => v.GetString()));
+        Assert.Empty(_handler.Requests);
     }
 }

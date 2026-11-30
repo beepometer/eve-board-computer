@@ -24,7 +24,7 @@ public class MarketToolsTests
     {
         _handler.QueueJsonResponse(new[]
         {
-            new { type_id = 34, average_price = 5.5, adjusted_price = 5.2 },
+            new { type_id = 34, average_price = 5.50000000001, adjusted_price = 5.19999999999 },
             new { type_id = 35, average_price = 9.9, adjusted_price = 9.1 }
         });
         _handler.QueueJsonResponse(new[] { new { id = 34, name = "Tritanium", category = "inventory_type" } });
@@ -32,7 +32,10 @@ public class MarketToolsTests
         var result = await MarketTools.GetMarketPrices(_svc, _search, "34", CancellationToken.None);
 
         Assert.Contains("Tritanium", result);
-        Assert.Contains("5.5", result);
+        using var doc = JsonDocument.Parse(result);
+        var item = Assert.Single(doc.RootElement.EnumerateArray());
+        Assert.Equal("5.5", item.GetProperty("average_price").GetRawText());
+        Assert.Equal("5.2", item.GetProperty("adjusted_price").GetRawText());
         Assert.DoesNotContain("9.9", result);
     }
 

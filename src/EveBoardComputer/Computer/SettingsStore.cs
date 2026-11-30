@@ -34,7 +34,7 @@ public sealed class SettingsStore : IDisposable
     /// Settings kept out of computer.json, which is shared in bug reports: the push URL, assistant
     /// write permission, and optional-module approvals.
     /// </summary>
-    public static readonly string[] PrivateKeys = ["PushUrl", "AllowAssistantWrites", "ApprovedModules"];
+    public static readonly string[] PrivateKeys = ["PushUrl", "ApprovedModules"];
 
     private readonly string? _path;
     private readonly string? _privatePath;
@@ -286,7 +286,6 @@ public sealed class SettingsStore : IDisposable
     private sealed class PrivateSettings
     {
         public string? PushUrl { get; set; }
-        public bool AllowAssistantWrites { get; set; }
         public Dictionary<string, string>? ApprovedModules { get; set; }
     }
 
@@ -346,7 +345,6 @@ public sealed class SettingsStore : IDisposable
         var p = secret is null ? null : (JsonSerializer.Deserialize<PrivateSettings>(secret)
             ?? throw new JsonException($"{PrivateFileName} must contain an object."));
         c.PushUrl = p?.PushUrl;
-        c.AllowAssistantWrites = p?.AllowAssistantWrites == true;
         c.ApprovedModules = p?.ApprovedModules ?? [];
         Normalize(c);
         return c;
@@ -367,7 +365,7 @@ public sealed class SettingsStore : IDisposable
             var json = main.ToJsonString(FileJson);
             var secret = JsonSerializer.Serialize(new PrivateSettings
             {
-                PushUrl = c.PushUrl, AllowAssistantWrites = c.AllowAssistantWrites, ApprovedModules = c.ApprovedModules
+                PushUrl = c.PushUrl, ApprovedModules = c.ApprovedModules
             }, FileJson);
             var previous = ReadText(_path);
             var writePublic = previous != json;

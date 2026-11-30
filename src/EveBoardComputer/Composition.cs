@@ -67,14 +67,7 @@ public static class Composition
             sp.GetRequiredService<SsoOptions>(),
             sp.GetRequiredService<TokenStore>(),
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveSsoService)),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>(),
-            allowAssistantWrites: () =>
-            {
-                // Both the tray and the separate MCP process read the current persisted opt-in.
-                var folder = sp.GetRequiredService<ComputerOptions>().Folder;
-                using var settings = new SettingsStore(Path.Combine(folder, "computer.json"), watch: false, engineOwned: true);
-                return settings.Current.AllowAssistantWrites;
-            }));
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EveSsoService>()));
         services.AddSingleton<CharacterDataService>();
         services.AddSingleton<TradingOrderService>();
         services.AddSingleton<TradingLedger>();

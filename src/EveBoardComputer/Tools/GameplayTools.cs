@@ -59,6 +59,10 @@ public static class GameplayTools
             if (ids.Count == 0)
                 throw new ArgumentException("typeIds is required (the full list is ~200 KB).", nameof(typeIds));
             var wanted = ids.ToHashSet();
-            return (await svc.GetInsurancePricesAsync(ct) ?? []).Where(p => wanted.Contains(p.TypeId)).ToList();
+            return (await svc.GetInsurancePricesAsync(ct) ?? []).Where(p => wanted.Contains(p.TypeId)).Select(p => new
+            {
+                type_id = p.TypeId,
+                levels = p.Levels.Select(l => new { cost = Format.IskAmount(l.Cost), name = l.Name, payout = Format.IskAmount(l.Payout) })
+            }).ToList();
         });
 }
