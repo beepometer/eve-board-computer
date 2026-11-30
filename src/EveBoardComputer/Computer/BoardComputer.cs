@@ -85,11 +85,6 @@ public sealed class BoardComputer : BackgroundService
                 alert.Delivery.Live && !CanInterrupt(alert) ? Task.CompletedTask
                     : _voice.PushAlertAsync(alert, WebUiServer.EventOrigin(Config.WebUiPort), ct), _logger);
         };
-        _bus.Interrupt += alert =>
-        {
-            if (Config.HueKey is not null)
-                Settings.Ownership.TryStart(_ => _voice.FlashAlertAsync(alert, CancellationToken.None), _logger);
-        };
     }
 
     /// <summary>A running feature by type (the trust feature for the web page and the tray), or null when it is not registered.</summary>
@@ -244,8 +239,6 @@ public sealed class BoardComputer : BackgroundService
 
     internal Ambient Ambient => _voice.Ambient;
 
-    /// <summary>Available Windows and Piper voices.</summary>
-    public object Voices() => _voice.Voices();
 
     /// <summary>The pilot's current system (0 = unknown).</summary>
     public long SystemId => _pilot.Now.SystemId;
@@ -365,7 +358,6 @@ public sealed class BoardComputer : BackgroundService
         _started = Now;
         OnSettingsChanged();
         _logger.LogInformation("Board computer: active");
-        if (OperatingSystem.IsWindows()) _voice.Ambient.RestoreAfterCrash();
         _activated.TrySetResult();
 
         // Check installed data before the features start, including archives that exist but cannot be rebuilt.

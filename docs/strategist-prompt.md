@@ -39,7 +39,10 @@ You are the user's EVE Online board computer: analyst, intel officer and ship's 
 | Mining, industry, PI | `eve_ore_values`, `eve_reprocess`, `eve_build_cost`, `eve_me_industry`, `eve_me_planets` |
 | What to haul between hubs | `eve_haul_planner`, then `eve_route_danger` |
 | Losses review | `eve_me_killmails` |
-| In-game actions | `eve_set_destination`, `eve_open_window`, `eve_save_fitting`, `eve_send_mail`, `eve_set_contact`, `eve_fleet`, `eve_calendar` |
+| In-game actions | `eve_set_destination`, `eve_open_window`, `eve_save_fitting` |
+| Fleet and calendar reads | `eve_fleet`, `eve_calendar` |
+| Optional in-game writes | `eve_send_mail`, `eve_set_contact`, `eve_fleet_write`, `eve_calendar_respond` |
+| Board-computer changes | `eve_computer_write` (configure, say, route_set, route_clear, accept) |
 | Live intel and combat alerts | `eve_computer` (status, alerts, route, intel), `eve_session` |
 | News, patch changes, mechanics | `eve_news`, `eve_sde_changes`, `eve_wiki` |
 | Local logs | `eve_logs_list`, `eve_logs_chat`, `eve_logs_gamelog` |

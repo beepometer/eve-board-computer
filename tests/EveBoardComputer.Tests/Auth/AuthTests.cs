@@ -4,10 +4,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace EveBoardComputer.Tests.Auth;
 
@@ -311,7 +314,7 @@ public sealed class AuthTests : IDisposable
         using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
         var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
         Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
-        var writes = scopes is null ? SsoOptions.ActionScopes.ToArray() : [];
+        var writes = expected.Intersect(SsoOptions.ActionScopes).ToArray();
         Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
     }
 
@@ -404,6 +407,50 @@ public sealed class AuthTests : IDisposable
     [Fact]
     public void DefaultScopes_IncludeActionScopes()
         => Assert.Contains("esi-ui.write_waypoint.v1", SsoOptions.DefaultScopes);
+
+    [Fact]
+    public void AssistantScopesFollowTheCurrentOptIn()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var optedIn = false;
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => optedIn);
+
+        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
+        Assert.Contains("esi-ui.open_window.v1", sso.RequestedScopes);
+        Assert.Contains("esi-fittings.write_fittings.v1", sso.RequestedScopes);
+        optedIn = true;
+        Assert.All(SsoOptions.AssistantWriteScopes, scope => Assert.Contains(scope, sso.RequestedScopes));
+
+        options.Scopes = "publicData esi-fleets.write_fleet.v1";
+        Assert.Equal(["publicData", "esi-fleets.write_fleet.v1"], sso.RequestedScopes);
+        optedIn = false;
+        Assert.Equal(["publicData"], sso.RequestedScopes);
+    }
+
+    [Fact]
+    public void AssistantReadsSavedPermissionWithoutAnEngineOrRestart()
+    {
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
+        });
+        builder.Configuration["Computer:DataPath"] = _dir;
+        builder.AddEveCore();
+        using var services = builder.Services.BuildServiceProvider();
+        var sso = services.GetRequiredService<EveSsoService>();
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "computer.json");
+        File.WriteAllText(path, """{"AllowAssistantWrites":true}""");
+        using var settings = new SettingsStore(path, watch: false);
+
+        Assert.False(sso.AssistantWritesAllowed);
+        settings.Update(c => c.AllowAssistantWrites = true);
+        Assert.True(sso.AssistantWritesAllowed);
+        settings.Update(c => c.AllowAssistantWrites = false);
+        Assert.False(sso.AssistantWritesAllowed);
+    }
 
     [Fact]
     public void ReadScopes_ContainNoWriteScopes()

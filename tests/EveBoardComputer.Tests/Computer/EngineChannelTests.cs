@@ -414,15 +414,15 @@ public class EngineChannelTests
         var (engine, client, stop, _) = await Start();
         using var _s = stop;
         // The tray set these; Claude never sends them
-        engine.Settings.Update(c => { c.PushUrl = "https://ntfy.sh/secret-topic"; c.WebUi = true; c.Radius = 8; });
+        engine.Settings.Update(c => { c.PushUrl = "https://ntfy.sh/secret-topic"; c.WebUi = true; c.Volume = 0.55; });
 
-        var after = await client.ConfigureAsync(new JsonObject { ["Volume"] = 5.0, ["Killfeed"] = false }, default);
+        var after = await client.ConfigureAsync(new JsonObject { ["Radius"] = 35, ["Killfeed"] = false }, default);
 
-        Assert.Equal(1.0, after.Volume);                     // clamped by the one validation path
+        Assert.Equal(30, after.Radius);                       // clamped by the one validation path
         Assert.False(after.Killfeed);
         Assert.Equal("(set)", after.PushUrl);                // secrets never leave the engine
         Assert.True(engine.Settings.Current.WebUi);          // tray-only fields untouched
-        Assert.Equal(8, engine.Settings.Current.Radius);
+        Assert.Equal(0.55, engine.Settings.Current.Volume);
         Assert.Equal("https://ntfy.sh/secret-topic", engine.Settings.Current.PushUrl);
     }
 
@@ -433,11 +433,11 @@ public class EngineChannelTests
         using var _s = stop;
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
-            client.ConfigureAsync(new JsonObject { ["Volume"] = 0.3, ["PushUrl"] = "https://evil.example/x" }, default));
+            client.ConfigureAsync(new JsonObject { ["Radius"] = 9, ["PushUrl"] = "https://evil.example/x" }, default));
 
         Assert.Contains("PushUrl", ex.Message);
         Assert.Null(engine.Settings.Current.PushUrl);
-        Assert.Equal(0.8, engine.Settings.Current.Volume);   // nothing applied
+        Assert.Equal(5, engine.Settings.Current.Radius);     // nothing applied
     }
 
     [Fact]

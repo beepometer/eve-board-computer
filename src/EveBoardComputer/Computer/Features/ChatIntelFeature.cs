@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
@@ -15,6 +16,18 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private readonly EveClientProbe _client;
 
     private readonly TimeProvider _time;
+    private readonly object _linesLock = new();
+    private readonly Dictionary<string, ChannelLine> _lastLines = new(StringComparer.OrdinalIgnoreCase);
+    private long? _linesPilot;
+
+    internal sealed record ChannelLine(string Channel, DateTime Observed, string Speaker, string Message);
+    internal enum IntelStatus { Raw, Clear, Hostile }
+    internal sealed record IntelTrigger(long SystemId, int Jumps, IntelStatus Status)
+    {
+        internal int Priority => Status == IntelStatus.Clear ? 0 : Jumps == 0 ? 2 : Jumps <= 2 ? 1 : 0;
+        internal string Rule => Status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" };
+    }
+    internal sealed record Preview(string? Problem, DateTime? Expires, IReadOnlyList<IntelTrigger> Triggers);
 
     /// <summary>The engine's clock (a fake one in replay tests).</summary>
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -52,12 +65,12 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     internal void ReadOnce()
     {
         var config = _settings.Current;
-        if (!config.Enabled || !config.ChatIntel || _pilot.Now.Sde is null)
+        if (!config.Enabled || !config.ChatIntel)
             return;
         _reporters?.Expire(Now, config.Killfeed);
         var channels = config.IntelChannels;
         _source ??= _sources.Open(LogKind.Chat);
-        var read = _source.Read(Now, f => f.Channel is { } ch && channels.Any(c => ch.Contains(c, StringComparison.OrdinalIgnoreCase)));
+        var read = _source.Read(Now, f => f.Channel is { } ch && MatchesChannel(ch, channels));
         foreach (var file in read.Lines)
         {
             var who = _pilot.Now.Who;
@@ -73,20 +86,92 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         }
     }
 
-    /// <summary>One chat line ("[ 2026.11.29 12:00:00 ] Pilot > Tama +5 on gate") from an intel channel.</summary>
+    internal static bool MatchesChannel(string channel, IEnumerable<string> matches)
+        => matches.Any(match => channel.Contains(match, StringComparison.OrdinalIgnoreCase));
+
+    internal ChannelLine[] LastLines()
+    {
+        var who = _pilot.Now.Who?.CharacterId;
+        var config = _settings.Current;
+        lock (_linesLock)
+        {
+            if (_linesPilot != who) return [];
+            return _lastLines.Values.Where(line => MatchesChannel(line.Channel, config.IntelChannels))
+                .OrderBy(line => line.Channel, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
     internal void HandleIntel(string channel, string line)
     {
         var fix = _pilot.Now;
-        var m = ChatLine().Match(line);
-        if (!m.Success || fix.Sde is not { } sde)
-            return;
-        var speaker = m.Groups[1].Value.Trim();
-        var message = EveLogService.StripTags(m.Groups[2].Value);
-        if (speaker == "EVE System")
-            return;
-        var near = fix.Near;
-        var mentions = FindSystems(sde, message).Distinct().ToList();
-        if (!mentions.Any(near.ContainsKey)) return;
+        var config = _settings.Current;
+        var now = Now;
+        if (!MatchesChannel(channel, config.IntelChannels) || Parse(channel, line) is not { } parsed
+            || parsed.Observed > now.AddMinutes(1)) return;
+        lock (_linesLock)
+        {
+            if (_linesPilot != fix.Who?.CharacterId)
+            {
+                _linesPilot = fix.Who?.CharacterId;
+                _lastLines.Clear();
+            }
+            if (!_lastLines.TryGetValue(channel, out var last) || parsed.Observed >= last.Observed)
+                _lastLines[channel] = parsed;
+        }
+
+        var preview = Evaluate(parsed, config, fix.Sde?.SystemByName, fix.Near, now);
+        if (fix.Sde is not { } sde) return;
+        foreach (var trigger in preview.Triggers)
+            RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now);
+    }
+
+    private static ChannelLine? Parse(string channel, string line)
+    {
+        var m = ChatLine().Match(line.Trim());
+        if (!m.Success || !DateTime.TryParseExact(m.Groups[1].Value.Trim(), "yyyy.MM.dd HH:mm:ss",
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var observed))
+            return null;
+        var speaker = m.Groups[2].Value.Trim();
+        return new(channel, observed, speaker, EveLogService.StripTags(m.Groups[3].Value));
+    }
+
+    internal static Preview Test(string channel, string paste, ComputerConfig config, IReadOnlyDictionary<string, long>? names,
+        IReadOnlyDictionary<long, int> near, DateTime now)
+    {
+        if (string.IsNullOrWhiteSpace(channel) || !MatchesChannel(channel, config.IntelChannels))
+            return new("Channel excluded", null, []);
+        var text = paste.Trim();
+        if (text.Length == 0 || text.Contains('\r') || text.Contains('\n'))
+            return new("Paste one line", null, []);
+        var line = text.StartsWith('[') ? Parse(channel, text) : new(channel, now, "", EveLogService.StripTags(text));
+        return line is null ? new("Invalid chat line", null, []) : Evaluate(line, config, names, near, now);
+    }
+
+    private static Preview Evaluate(ChannelLine line, ComputerConfig config, IReadOnlyDictionary<string, long>? names,
+        IReadOnlyDictionary<long, int> near, DateTime now)
+    {
+        if (!config.Enabled || !config.ChatIntel || config.Events.GetValueOrDefault("intel")?.Enabled == false)
+            return new("Intel alerts off", null, []);
+        if (line.Observed > now.AddMinutes(1)) return new("Future timestamp", null, []);
+        var expires = line.Observed.AddMinutes(config.IntelExpiryMinutes);
+        if (expires <= now) return new("Expired line", expires, []);
+        if (line.Speaker.Equals("EVE System", StringComparison.OrdinalIgnoreCase)) return new("System message", expires, []);
+        if (names is null || near.Count == 0) return new("Pilot location unavailable", expires, []);
+        var triggers = Analyze(line.Message, names, near, config.IntelAliases);
+        return new(triggers.Count == 0 ? "No nearby report" : null, expires, triggers);
+    }
+
+    private static List<IntelTrigger> Analyze(string message, IReadOnlyDictionary<string, long> names, IReadOnlyDictionary<long, int> near,
+        IReadOnlyDictionary<string, string> aliases)
+    {
+        long? Resolve(string name)
+        {
+            if (names.TryGetValue(name, out var id)) return id;
+            return aliases.TryGetValue(name, out var system) && names.TryGetValue(system, out id) ? id : null;
+        }
+
+        var mentions = FindSystems(message, Resolve).Distinct().ToList();
+        if (!mentions.Any(near.ContainsKey)) return [];
 
         // A gate destination in "Nourvukaiken gate in Tama" is not the sighting's system.
         var reports = new Dictionary<long, IntelStatus>();
@@ -96,9 +181,9 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         {
             var clause = part.Trim();
             var gate = GateIn().Match(clause);
-            if (gate.Success && sde.SystemByName.ContainsKey(gate.Groups[1].Value))
+            if (gate.Success && Resolve(gate.Groups[1].Value) is not null)
                 clause = clause[gate.Length..];
-            var systems = FindSystems(sde, clause).Distinct().ToList();
+            var systems = FindSystems(clause, Resolve).Distinct().ToList();
             reportSystems.UnionWith(systems);
             if (systems.Count != 1)
             {
@@ -115,57 +200,58 @@ public sealed partial class ChatIntelFeature : IBoardFeature
             if ((int)status > (int)reports.GetValueOrDefault(id)) reports[id] = status;
         }
         var nearby = reportSystems.Where(near.ContainsKey).OrderBy(id => near[id]).ToList();
-        if (nearby.Count == 0) return;
+        if (nearby.Count == 0) return [];
 
         // A list such as "Kedama, Tama clear" does not establish which systems are clear.
         if (ambiguous || reportSystems.Any(id => !reports.ContainsKey(id)))
             foreach (var id in reports.Where(kv => kv.Value == IntelStatus.Clear).Select(kv => kv.Key).ToList())
                 reports.Remove(id);
 
-        foreach (var id in nearby)
-            if (reports.TryGetValue(id, out var status))
-                RaiseIntel(channel, speaker, message, id, sde.Systems[id].Name, near[id], status);
+        var triggers = nearby.Where(reports.ContainsKey).Select(id => new IntelTrigger(id, near[id], reports[id])).ToList();
         if (!reports.ContainsKey(nearby[0]))
-        {
-            var nearest = nearby[0];
-            RaiseIntel(channel, speaker, message, nearest, sde.Systems[nearest].Name, near[nearest], IntelStatus.Raw);
-        }
+            triggers.Add(new(nearby[0], near[nearby[0]], IntelStatus.Raw));
+        return triggers;
     }
 
-    private enum IntelStatus { Raw, Clear, Hostile }
-
-    private void RaiseIntel(string channel, string speaker, string message, long nearest, string name, int jumps, IntelStatus status)
+    private void RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now)
     {
-        var clear = status == IntelStatus.Clear;
+        var (systemId, jumps, status) = trigger;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
-        var text = $"{channel}: {name} ({where}) — {speaker}: {(message.Length > 140 ? message[..140] + "…" : message)}";
-        var priority = clear ? 0 : jumps == 0 ? 2 : jumps <= 2 ? 1 : 0;
-        var speech = clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
+        var message = line.Message.Length > 140 ? line.Message[..140] + "…" : line.Message;
+        var text = $"{line.Channel}: {name} ({where}) — {line.Speaker}: {message}";
+        var speech = status == IntelStatus.Clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         if (status == IntelStatus.Hostile)
-            _reporters?.Report(speaker, nearest, Now, _settings.Current.Killfeed);
-        _alerts.Raise(priority, "intel", text, speech, key: $"intel:{nearest}:{status}", cooldown: TimeSpan.FromSeconds(45),
-            facts: new AlertFacts(status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" }, null, nearest, name,
-                new { channel, speaker, jumps }));
+            _reporters?.Report(line.Speaker, systemId, now, config.Killfeed);
+        _alerts.Raise(trigger.Priority, "intel", text, speech, key: $"intel:{systemId}:{status}", cooldown: TimeSpan.FromSeconds(45),
+            facts: new AlertFacts(trigger.Rule, null, systemId, name, new
+            {
+                channel = line.Channel, speaker = line.Speaker, jumps, observed = line.Observed,
+                expires = line.Observed.AddMinutes(config.IntelExpiryMinutes)
+            }));
     }
 
-    /// <summary>System names mentioned in a message (1–3 word names, any case).</summary>
-    internal static IEnumerable<long> FindSystems(SdeLite sde, string message)
+    /// <summary>System names or aliases mentioned in a message (1–3 tokens, any case).</summary>
+    private static IEnumerable<long> FindSystems(string message, Func<string, long?> resolve)
     {
         var words = Word().Matches(message).Select(w => w.Value).ToList();
         for (var i = 0; i < words.Count; i++)
-            for (var n = 3; n >= 1; n--)
+            for (var n = Math.Min(words.Count - i, 3); n >= 1; n--)
             {
-                if (i + n > words.Count) continue;
                 var candidate = string.Join(' ', words.Skip(i).Take(n));
-                if (candidate.Length >= 3 && sde.SystemByName.TryGetValue(candidate, out var id))
-                {
-                    yield return id;
-                    break;
-                }
+                if (resolve(candidate) is not { } id) continue;
+                yield return id;
+                i += n - 1;
+                break;
             }
     }
 
-    [GeneratedRegex(@"^\[\s*[\d\. :]+\]\s*(.+?)\s>\s(.*)$")]
+    internal static IEnumerable<long> FindSystems(SdeLite sde, string message)
+        => FindSystems(message, name => sde.SystemByName.TryGetValue(name, out var id) ? id : null);
+
+    internal static bool ValidAlias(string alias) => string.Join(' ', Word().Matches(alias).Select(m => m.Value)) == alias
+        && alias.Length is > 0 and <= 48 && alias.Count(c => c == ' ') <= 2;
+
+    [GeneratedRegex(@"^\[\s*([\d\. :]+)\]\s*(.+?)\s>\s(.*)$")]
     private static partial Regex ChatLine();
 
     [GeneratedRegex(@"\b(clr|clear|cleared|nv|no visual)\b", RegexOptions.IgnoreCase)]

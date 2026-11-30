@@ -159,7 +159,6 @@ public static class EngineChannel
             case "briefing": return ToNode(await view.BriefingAsync(Get<long?>("characterId"), ct));
             case "fight": return ToNode(await view.FightAsync(ct));
             case "threats": return ToNode(await view.ThreatsAsync(ct));
-            case "voices": return ToNode(await view.VoicesAsync(ct));
             case "config": return ToNode(await view.ConfigAsync(ct));
             case "configure":
                 return ToNode(await view.ConfigureAsync(p["patch"] as JsonObject ?? throw new ArgumentException("configure needs a patch"), ct));
@@ -375,7 +374,6 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         => GetAsync<List<string>>("briefing", new JsonObject { ["characterId"] = characterId }, ct, TimeSpan.FromSeconds(55));
     public Task<object> FightAsync(CancellationToken ct) => RawAsync("fight", ct);
     public Task<object> ThreatsAsync(CancellationToken ct) => RawAsync("threats", ct);
-    public Task<object> VoicesAsync(CancellationToken ct) => RawAsync("voices", ct);
 
     public Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct)
         => CallAsync("say", new JsonObject { ["text"] = text, ["priority"] = priority, ["at"] = raisedAt.ToUniversalTime() }, ct);

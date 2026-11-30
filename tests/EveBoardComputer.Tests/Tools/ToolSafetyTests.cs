@@ -21,13 +21,13 @@ public sealed class ToolSafetyTests
     [Fact]
     public void Blocked_AreTheToolsThatActInThePilotsNameOrHaveTheirOwnPages()
         => Assert.Equal(
-            new HashSet<string> { "eve_send_mail", "eve_set_contact", "eve_fleet", "eve_auth_login", "eve_auth_logout", "eve_sde_update", "eve_computer" },
+            new HashSet<string> { "eve_send_mail", "eve_set_contact", "eve_fleet_write", "eve_calendar_respond", "eve_auth_login", "eve_auth_logout", "eve_sde_update", "eve_computer_write" },
             With(ToolSafety.Blocked));
 
     [Fact]
     public void InGameActions_NeedConfirming()
         => Assert.Equal(
-            new HashSet<string> { "eve_set_destination", "eve_open_window", "eve_save_fitting", "eve_calendar" },
+            new HashSet<string> { "eve_set_destination", "eve_open_window", "eve_save_fitting" },
             With(ToolSafety.InGameAction));
 
     [Fact]
@@ -41,7 +41,7 @@ public sealed class ToolSafetyTests
         Assert.Equal(ToolSafety.InGameAction, mail.DeclaringType!.GetCustomAttributes(typeof(ToolSafetyAttribute), false).Cast<ToolSafetyAttribute>().Single().Safety);
         Assert.Equal(ToolSafety.Blocked, ToolSafetyAttribute.Of(mail));
         Assert.True(ToolSafetyAttribute.For(mail)!.Destructive);
-        Assert.False(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer"])!.Destructive);
+        Assert.False(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer_write"])!.Destructive);
     }
 
     [Fact]
@@ -55,10 +55,16 @@ public sealed class ToolSafetyTests
         foreach (var (name, tool) in tools)
         {
             var safety = ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods[name])!;
-            Assert.Equal(safety.Safety == ToolSafety.ReadOnly, tool.ProtocolTool.Annotations?.ReadOnlyHint);
+            var readOnly = safety.Safety == ToolSafety.ReadOnly;
+            Assert.Equal(readOnly, tool.ProtocolTool.Annotations?.ReadOnlyHint);
+            Assert.Equal(!readOnly && safety.Destructive, tool.ProtocolTool.Annotations?.DestructiveHint);
         }
         Assert.True(tools["eve_send_mail"].ProtocolTool.Annotations!.DestructiveHint);
         Assert.False(tools["eve_set_destination"].ProtocolTool.Annotations!.DestructiveHint);
-        Assert.Null(tools["eve_danger"].ProtocolTool.Annotations!.DestructiveHint);
+        Assert.False(tools["eve_danger"].ProtocolTool.Annotations!.DestructiveHint);
+        Assert.True(tools["eve_computer"].ProtocolTool.Annotations!.ReadOnlyHint);
+        Assert.False(tools["eve_computer_write"].ProtocolTool.Annotations!.ReadOnlyHint);
+        Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
+        Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
     }
 }

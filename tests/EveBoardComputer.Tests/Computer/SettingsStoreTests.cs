@@ -49,17 +49,16 @@ public class SettingsStoreTests
         using var store = new SettingsStore(null);
         var c = store.Update(x =>
         {
-            x.Radius = 99; x.Volume = double.NaN; x.VoiceEngine = "PIPER ";
-            x.ContractWatch = "none"; x.ContractMaxPrice = -5; x.VoiceName = "  ";
+            x.Radius = 99; x.Volume = double.NaN; x.IntelExpiryMinutes = 500;
+            x.ContractWatch = "none"; x.ContractMaxPrice = -5;
             x.IntelChannels = ["", " intel ", "INTEL", "fw"];
         });
 
         Assert.Equal(30, c.Radius);
         Assert.Equal(0.8, c.Volume);
-        Assert.Equal("piper", c.VoiceEngine);
+        Assert.Equal(120, c.IntelExpiryMinutes);
         Assert.Null(c.ContractWatch);
         Assert.Null(c.ContractMaxPrice);
-        Assert.Null(c.VoiceName);
         Assert.Equal(["intel", "fw"], c.IntelChannels);
     }
 
@@ -68,7 +67,7 @@ public class SettingsStoreTests
     {
         using var store = new SettingsStore(null);
 
-        foreach (var key in new[] { "PushUrl", "HueKey", "ApprovedModules", "OptionalModules", "PiperPath", "WebUi", "WebUiPort" })
+        foreach (var key in new[] { "PushUrl", "AllowAssistantWrites", "ApprovedModules", "OptionalModules", "Voice", "Volume", "WebUi", "WebUiPort" })
             Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { [key] = JsonValue.Create("x"), ["Radius"] = 9 }, SettingsScope.Claude, strict: true));
 
         Assert.Equal(5, store.Current.Radius); // all or nothing
@@ -112,12 +111,11 @@ public class SettingsStoreTests
     [Fact]
     public void Redacted_HidesSecretsAndApprovalHashes()
     {
-        var c = new ComputerConfig { PushUrl = "https://ntfy.sh/topic", HueKey = "abc", ApprovedModules = { ["reader"] = "DEADBEEF" } };
+        var c = new ComputerConfig { PushUrl = "https://ntfy.sh/topic", ApprovedModules = { ["reader"] = "DEADBEEF" } };
 
         var r = SettingsStore.Redacted(c);
 
         Assert.Equal("(set)", r.PushUrl);
-        Assert.Equal("(set)", r.HueKey);
         Assert.Equal("(approved)", r.ApprovedModules["READER"]);
         Assert.Equal("https://ntfy.sh/topic", c.PushUrl); // the original is not touched
     }
@@ -408,14 +406,13 @@ public class SettingsStoreTests
     public void ClaudeConfigureTool_BuildsAPatchTheStoreAccepts()
     {
         using var store = new SettingsStore(null);
-        var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", voiceName: "", events: "market=notable, kill=off",
+        var patch = EveBoardComputer.Tools.ComputerTools.Patch(radius: 40, intelChannels: "a, b", events: "market=notable, kill=off",
             contractWatch: "none", contractMaxPrice: 0);
 
         var c = store.Apply(patch, SettingsScope.Claude, strict: true);
 
         Assert.Equal(30, c.Radius);
         Assert.Equal(["a", "b"], c.IntelChannels);
-        Assert.Null(c.VoiceName);
         Assert.Equal("off", EventRule.ModeOf(c.Events["kill"]));
         Assert.Null(c.ContractWatch);
         Assert.Null(c.ContractMaxPrice);

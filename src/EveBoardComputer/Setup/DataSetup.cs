@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using EveBoardComputer.Sde;
 using Microsoft.Extensions.Logging;
@@ -7,8 +6,7 @@ namespace EveBoardComputer.Setup;
 
 /// <summary>
 /// First-run and update downloads: CCP's static data export, the wormhole
-/// statics table, and replacement models for manually installed Piper voices.
-/// Replacement voice files are checked against pinned SHA-256 hashes.
+/// statics table, and danger baseline.
 /// </summary>
 public sealed class DataSetup
 {
@@ -18,74 +16,6 @@ public sealed class DataSetup
     private const string StaticsLicenseUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/LICENSE";
     // WormholeSystems (MIT): wormhole systems, types, effects and signature sites, maintained in 2026
     private const string WormholeSystemsBase = "https://raw.githubusercontent.com/wormholesystems/wormholesystems/main/";
-
-    /// <summary>
-    /// The rhasspy/piper-voices commit the voices are downloaded from (the v1.0.0 tag), never "main":
-    /// on 2026-11-09 jenny_dioco and amy were retrained on main with diphthong phonemes ("aɪ") that the
-    /// pinned Piper 2023.11.14-2 cannot read ("is not a single codepoint"). Models and configs at this
-    /// commit are the ones that Piper build speaks with.
-    /// </summary>
-    internal const string VoiceRevision = "375a0fe641dea077c2a47b4e9a056d6da521eed3";
-    private const string VoiceBaseUrl = $"https://huggingface.co/rhasspy/piper-voices/resolve/{VoiceRevision}/en/";
-
-    /// <summary>A downloadable voice: its folder under the voice repository and the SHA-256 of the model and its config at <see cref="VoiceRevision"/>.</summary>
-    public sealed record PiperVoiceFiles(string Path, string ModelSha, string ConfigSha);
-
-    /// <summary>Voices offered for download (all verified with the pinned Piper build).</summary>
-    public static readonly IReadOnlyDictionary<string, PiperVoiceFiles> Voices = new Dictionary<string, PiperVoiceFiles>
-    {
-        ["en_GB-jenny_dioco-medium"] = new("en_GB/jenny_dioco/medium/", "469c630d209e139dd392a66bf4abde4ab86390a0269c1e47b4e5d7ce81526b01", "a9a7a93a317c9a3cb6563e37eb057df9ef09c06188a8a4341b0fcb58cba54dd4"),
-        ["en_GB-alan-medium"] = new("en_GB/alan/medium/", "0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330", "c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"),
-        ["en_US-amy-medium"] = new("en_US/amy/medium/", "b3a6e47b57b8c7fbe6a0ce2518161a50f59a9cdd8a50835c02cb02bdd6206c18", "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77"),
-        ["en_US-lessac-medium"] = new("en_US/lessac/medium/", "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f", "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"),
-    };
-
-    /// <summary>Download address of a voice file at the pinned revision.</summary>
-    internal static string VoiceUrl(string voice, string extension) => VoiceUrl(voice, extension, Voices[voice]);
-
-    private static string VoiceUrl(string voice, string extension, PiperVoiceFiles pins) => $"{VoiceBaseUrl}{pins.Path}{voice}{extension}";
-
-    private readonly record struct VoiceFileStamp(long Length, DateTime Written, DateTime Created)
-    {
-        public static VoiceFileStamp Read(string path)
-        {
-            var file = new FileInfo(path);
-            return new(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
-        }
-    }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,
-        (PiperVoiceFiles Pins, VoiceFileStamp Model, VoiceFileStamp Config, bool Current)> VoiceChecks = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>True when the model and its config both match the pinned release.</summary>
-    public static bool VoiceCurrent(string folder, string voice)
-        => Voices.TryGetValue(voice, out var pins) && VoiceCurrent(folder, voice, pins);
-
-    internal static bool VoiceCurrent(string folder, string voice, PiperVoiceFiles pins)
-    {
-        var model = Path.Combine(folder, "voices", voice + ".onnx");
-        var config = model + ".json";
-        try
-        {
-            var modelStamp = VoiceFileStamp.Read(model);
-            var configStamp = VoiceFileStamp.Read(config);
-            if (VoiceChecks.TryGetValue(config, out var seen)
-                && seen.Pins == pins && seen.Model == modelStamp && seen.Config == configStamp)
-                return seen.Current;
-
-            var current = HasHash(config, pins.ConfigSha) && HasHash(model, pins.ModelSha);
-            if (VoiceFileStamp.Read(model) != modelStamp || VoiceFileStamp.Read(config) != configStamp) return false;
-            VoiceChecks[config] = (pins, modelStamp, configStamp, current);
-            return current;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
-
-        static bool HasHash(string path, string expected)
-        {
-            using var file = File.OpenRead(path);
-            return Convert.ToHexStringLower(SHA256.HashData(file)) == expected;
-        }
-    }
 
     private readonly SdeService _sde;
     private readonly IHttpClientFactory _http;
@@ -134,7 +64,6 @@ public sealed class DataSetup
     internal int? SdeBuild => _sde.LoadedBuild;
     public bool StaticsInstalled => File.Exists(Path.Combine(_paths.Wormholes, "system_static.csv"))
                                     && WormholeData.Files.All(f => File.Exists(Path.Combine(_paths.Wormholes, f)));
-    private bool PiperInstalled => File.Exists(Path.Combine(_paths.Piper, "piper", "piper.exe"));
 
     private HttpClient Client() => _http.CreateClient(nameof(DataSetup));
 
@@ -205,7 +134,7 @@ public sealed class DataSetup
     private async Task DownloadSdeCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_sde.ZipPath)!);
-        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", null, ct, async (archive, stop) =>
+        await DownloadAsync(SdeZipUrl, _sde.ZipPath, "CCP static data", ct, async (archive, stop) =>
         {
             DownloadPercent = null;
             Progress = "Validating static data…";
@@ -221,11 +150,11 @@ public sealed class DataSetup
     private async Task DownloadStaticsCoreAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(_paths.Wormholes);
-        await DownloadAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", null, ct);
-        await DownloadAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", null, ct);
+        await DownloadAsync(StaticsUrl, Path.Combine(_paths.Wormholes, "system_static.csv"), "wormhole statics", ct);
+        await DownloadAsync(StaticsLicenseUrl, Path.Combine(_paths.Wormholes, "PATHFINDER-LICENSE.txt"), "wormhole statics license", ct);
         foreach (var file in WormholeData.Files)
-            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", null, ct);
-        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", null, ct);
+            await DownloadAsync($"{WormholeSystemsBase}data/static/{file}", Path.Combine(_paths.Wormholes, file), $"wormhole data ({file})", ct);
+        await DownloadAsync($"{WormholeSystemsBase}LICENSE", Path.Combine(_paths.Wormholes, "WORMHOLESYSTEMS-LICENSE.txt"), "wormhole data license", ct);
         RaiseUpdated(StaticDataKind.Wormholes);
     }
 
@@ -248,7 +177,7 @@ public sealed class DataSetup
             var zip = Path.Combine(_paths.Root, "mer.zip");
             try
             {
-                await DownloadAsync(url, zip, $"CCP economic report {month}", null, ct);
+                await DownloadAsync(url, zip, $"CCP economic report {month}", ct);
                 Progress = "Building the danger baseline…";
                 var baseline = await Task.Run(() => DangerBaseline.FromMerZip(zip, month), ct);
                 baseline.SaveTo(_paths.DangerBaseline);
@@ -266,42 +195,8 @@ public sealed class DataSetup
         return current?.Month;
     }
 
-    /// <summary>
-    /// Replace an installed voice that is not the pinned revision (an earlier download from "main"
-    /// crashes the pinned Piper). Runs without the pilot: only for a voice they already installed.
-    /// True when the voice was downloaded again.
-    /// </summary>
-    public Task<bool> RepairVoiceAsync(string voice, CancellationToken ct)
-        => Voices.TryGetValue(voice, out var pins) ? RepairVoiceAsync(voice, pins, ct) : Task.FromResult(false);
-
-    internal async Task<bool> RepairVoiceAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
-    {
-        if (!PiperInstalled || !File.Exists(Path.Combine(_paths.Piper, "voices", voice + ".onnx"))) return false;
-        await _lock.WaitAsync(ct);
-        try
-        {
-            if (VoiceCurrent(_paths.Piper, voice, pins)) return false;
-            _logger.LogInformation("Piper voice {Voice} failed verification; downloading it again", voice);
-            await DownloadVoiceCoreAsync(voice, pins, ct);
-            return true;
-        }
-        finally
-        {
-            Progress = null;
-            _lock.Release();
-        }
-    }
-
-    private async Task DownloadVoiceCoreAsync(string voice, PiperVoiceFiles pins, CancellationToken ct)
-    {
-        if (VoiceCurrent(_paths.Piper, voice, pins)) return;
-        var model = Path.Combine(_paths.Piper, "voices", voice + ".onnx");
-        await DownloadAsync(VoiceUrl(voice, ".onnx", pins), model, $"voice {voice}", pins.ModelSha, ct);
-        await DownloadAsync(VoiceUrl(voice, ".onnx.json", pins), model + ".json", $"voice {voice} config", pins.ConfigSha, ct);
-    }
-
-    /// <summary>Stream a file to disk via a temp name, reporting progress, verifying SHA-256 when given.</summary>
-    private async Task DownloadAsync(string url, string target, string label, string? sha256, CancellationToken ct,
+    /// <summary>Stream a file to disk via a temp name, reporting progress.</summary>
+    private async Task DownloadAsync(string url, string target, string label, CancellationToken ct,
         Func<string, CancellationToken, Task>? install = null)
     {
         // The tray and the MCP process may both be downloading.
@@ -315,13 +210,6 @@ public sealed class DataSetup
             {
                 response.EnsureSuccessStatusCode();
                 await DownloadBodyAsync(response.Content, tmp, label, ct);
-            }
-            if (sha256 is not null)
-            {
-                await using var f = File.OpenRead(tmp);
-                var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(f, ct));
-                if (hash != sha256)
-                    throw new InvalidDataException($"{label}: checksum mismatch (got {hash}); the download was rejected.");
             }
             if (install is not null)
             {

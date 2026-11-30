@@ -24,18 +24,10 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 - **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
 - **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (web control center).
-- **NAudio.Wasapi** — MIT, Mark Heath and contributors (per-app volume for ducking EVE's sound).
 
 ## Optional services the pilot configures
 
-- Phone push through the pilot's own **ntfy** topic or **Discord** webhook; **Philips Hue** lights through the local bridge API. Nothing is sent unless the pilot enters these.
-
-## Optional audio download
-
-Piper is an optional manual installation. When configured, the app can refresh a locally installed model against the pinned voice revision.
-
-- **Piper** text-to-speech engine — [rhasspy/piper](https://github.com/rhasspy/piper), MIT, including espeak-ng data (GPL-3.0, used as a separate program).
-- **Voice models** (`en_GB-jenny_dioco-medium`, `en_GB-alan-medium`, `en_US-amy-medium`, `en_US-lessac-medium`) — from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices); each voice has its own dataset license, listed in its model card there. Downloaded from a pinned commit of that repository (the v1.0.0 release files) and verified against pinned SHA-256 hashes.
+- Away push through the pilot's own **ntfy** topic.
 
 ## Test references (not distributed)
 

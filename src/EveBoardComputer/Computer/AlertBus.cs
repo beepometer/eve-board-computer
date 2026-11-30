@@ -119,7 +119,7 @@ public sealed class AlertBus
                     _cooldowns[cooldownKey] = now + (cooldown ?? TimeSpan.FromMinutes(2));
                 }
                 interrupt = delivery?.Live == true && !_speech.AlertsMuted;
-                var spoken = interrupt && config.Voice && rule?.Speak != false;
+                var spoken = interrupt && config.Voice && config.Volume > 0 && rule?.Speak != false;
                 var said = speech ?? text;
                 if (Wording is { } wording)
                     Deliver("wording", kind, () => said = wording(facts?.RuleId ?? kind, facts?.Confidence, said));

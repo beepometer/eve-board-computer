@@ -1,5 +1,4 @@
 using EveBoardComputer.Computer;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -31,34 +30,15 @@ public sealed class SpeechLatencyTests
     }
 
     [Fact]
-    public void Wav_RoundTrips_AndPiperOutputIsReadOnlyWhenComplete()
+    public void Wav_EncodesMonoPcmForWindowsPlayback()
     {
         short[] pcm = [0, 100, -100, 2000];
         var wav = VoiceOutput.Wav(pcm);
 
-        Assert.Equal(pcm, VoiceOutput.ReadWavMono16(wav));
-        Assert.True(PiperProcess.WavComplete(wav));
-        Assert.False(PiperProcess.WavComplete(wav[..^2])); // Piper still writing
-    }
-
-    [Fact]
-    public void VoiceSpec_KeyFollowsTheSettings()
-    {
-        var hazel = new VoiceOutput.VoiceSpec("windows", "Microsoft Hazel", 0);
-        Assert.Equal(ClipCache.Key("windows", "Microsoft Hazel", 0), hazel.Key);
-        Assert.NotEqual(hazel.Key, (hazel with { Rate = 1 }).Key);
-        Assert.Equal("1.05", hazel.LengthScale);
-        Assert.Equal("0.8", new VoiceOutput.VoiceSpec("piper", "en_GB-alan-medium", 10).LengthScale);
-    }
-
-    [Fact]
-    public void Resolve_FallsBackToWindowsWhenPiperIsMissing()
-    {
-        var folder = Path.Combine(Path.GetTempPath(), "evebc-nopiper-" + Guid.NewGuid().ToString("N"));
-        using var voice = new VoiceOutput(NullLogger.Instance, Path.Combine(folder, "clips"));
-
-        var spec = voice.Resolve(new ComputerConfig { VoiceEngine = "piper", PiperPath = folder, PiperVoice = "en_GB-alan-medium" });
-
-        Assert.Equal("windows", spec!.Engine);
+        Assert.Equal("RIFF"u8.ToArray(), wav[..4]);
+        Assert.Equal("data"u8.ToArray(), wav[36..40]);
+        Assert.Equal(ClipCache.Rate, BitConverter.ToInt32(wav, 24));
+        Assert.Equal(pcm.Length * 2, BitConverter.ToInt32(wav, 40));
+        Assert.Equal(pcm, Enumerable.Range(0, pcm.Length).Select(i => BitConverter.ToInt16(wav, 44 + i * 2)));
     }
 }

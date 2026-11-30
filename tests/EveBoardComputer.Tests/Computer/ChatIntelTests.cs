@@ -39,4 +39,44 @@ public sealed class ChatIntelTests
         replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:01 ] Scout > Tama +5 on gate");
         Assert.Contains(replay.Alerts.All, a => a is { RuleId: "intel.report", Priority: 2, SystemId: ReplayEngine.Tama });
     }
+    [Fact]
+    public void PreviewMatchesLiveParsingWithAliasesAndDoesNotPublish()
+    {
+        var config = new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["tma"] = "Tama" } };
+        using var replay = new ReplayEngine(Now, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var fix = replay.Pilot.Now;
+        const string line = "[ 2026.11.29 19:00:00 ] Scout > TMA +5 on gate, Kedama clr";
+        var test = ChatIntelFeature.Test("Tama Intel", line, config, fix.Sde!.SystemByName, fix.Near, Now);
+
+        Assert.Empty(replay.Alerts.All);
+        Assert.Empty(replay.Chat.LastLines());
+        Assert.Null(test.Problem);
+        Assert.Equal(Now.AddMinutes(15), test.Expires);
+        replay.Chat.HandleIntel("Tama Intel", line);
+        Assert.Equal(test.Triggers.Select(t => (t.SystemId, (string?)t.Rule, t.Priority)),
+            replay.Alerts.All.Select(alert => (alert.SystemId!.Value, alert.RuleId, alert.Priority)));
+        Assert.Equal("TMA +5 on gate, Kedama clr", Assert.Single(replay.Chat.LastLines()).Message);
+    }
+
+    [Fact]
+    public void OldLinesExpireWithoutReplacingNewerChannelActivity()
+    {
+        var config = new ComputerConfig { IntelExpiryMinutes = 2 };
+        using var replay = new ReplayEngine(Now, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var fix = replay.Pilot.Now;
+        const string expired = "[ 2026.11.29 18:58:00 ] Scout > Tama clr";
+
+        Assert.Equal("Expired line", ChatIntelFeature.Test("Tama Intel", expired, config, fix.Sde!.SystemByName, fix.Near, Now).Problem);
+        replay.Chat.HandleIntel("Tama Intel", expired);
+        Assert.Empty(replay.Alerts.All);
+        Assert.Equal("Tama clr", Assert.Single(replay.Chat.LastLines()).Message);
+
+        replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 19:00:00 ] Scout > Tama +5");
+        replay.Chat.HandleIntel("Tama Intel", expired);
+        replay.Chat.HandleIntel("Local", "[ 2026.11.29 19:00:00 ] Scout > Tama clr");
+        Assert.Single(replay.Alerts.All);
+        Assert.Equal("Tama +5", Assert.Single(replay.Chat.LastLines()).Message);
+    }
 }

@@ -23,7 +23,9 @@ public sealed class ActionToolsTests : IDisposable
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
-    public ActionToolsTests() : this(SsoOptions.DefaultScopes.ToList()) { }
+    private bool _allowWrites = true;
+
+    public ActionToolsTests() : this(SsoOptions.DefaultScopes.Concat(SsoOptions.AssistantWriteScopes).ToList()) { }
 
     private ActionToolsTests(List<string> scopes)
     {
@@ -33,7 +35,8 @@ public sealed class ActionToolsTests : IDisposable
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
         _tokens = new TokenStore(options);
         _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
-        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
+        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => _allowWrites);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
         _search = new SearchService(client);
         _me = new CharacterDataService(client, _sso, new UniverseService(client), _search, new MarketService(client));
@@ -352,7 +355,7 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData("kick", null)]
     public async Task Fleet_MissingWriteInputMakesNoRequests(string action, string? value)
     {
-        var response = await ActionTools.Fleet(_me, _sso, _search, _sde, action, value);
+        var response = await ActionTools.FleetWrite(_me, _sso, _search, action, value);
 
         Assert.StartsWith("Invalid parameter", response);
         Assert.Empty(_handler.Requests);
@@ -364,7 +367,7 @@ public sealed class ActionToolsTests : IDisposable
         _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
-        var result = await ActionTools.Fleet(_me, _sso, _search, _sde, "clear_motd");
+        var result = await ActionTools.FleetWrite(_me, _sso, _search, "clear_motd");
 
         Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
         Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
@@ -592,6 +595,24 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("lacks esi-ui.write_waypoint.v1", result);
         Assert.Single(readOnly.Handler.Requests); // only the name lookup
+    }
+
+    [Fact]
+    public async Task OptionalWritesRefusePreviouslyGrantedScopesWhenOptedOut()
+    {
+        _allowWrites = false;
+        Assert.All(new[]
+        {
+            await ActionTools.SendMail(_me, _sso, _search, "A Pilot", "Hello", "Body"),
+            await ActionTools.SetContact(_me, _sso, _search, "A Pilot", remove: true),
+            await ActionTools.FleetWrite(_me, _sso, _search, "kick", "A Pilot"),
+            await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted")
+        }, message => Assert.Contains("Settings → AI assistants", message));
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(Array.Empty<object>());
+        Assert.Equal("[]", await ActionTools.Calendar(_me));
+        Assert.Equal(HttpMethod.Get, _handler.LastRequest.Method);
     }
 
     [Fact]

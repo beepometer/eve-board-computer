@@ -12,18 +12,16 @@ public sealed class ClipCacheTests : IDisposable
     }
 
     [Fact]
-    public void Key_DependsOnEngineVoiceAndRate()
+    public void Key_DependsOnWindowsVoice()
     {
-        var a = ClipCache.Key("windows", "Microsoft Hazel", 0);
-        Assert.Equal(a, ClipCache.Key("windows", "Microsoft Hazel", 0));
-        Assert.NotEqual(a, ClipCache.Key("windows", "Microsoft Hazel", 2));
-        Assert.NotEqual(a, ClipCache.Key("windows", "Microsoft George", 0));
-        Assert.NotEqual(a, ClipCache.Key("piper", "Microsoft Hazel", 0));
+        var a = ClipCache.Key("Microsoft Hazel");
+        Assert.Equal(a, ClipCache.Key("Microsoft Hazel"));
+        Assert.NotEqual(a, ClipCache.Key("Microsoft George"));
 
         var cache = new ClipCache(_root);
-        Assert.NotEqual(cache.Folder(a), cache.Folder(ClipCache.Key("windows", "Microsoft Hazel", 2)));
+        Assert.NotEqual(cache.Folder(a), cache.Folder(ClipCache.Key("Microsoft George")));
         // Odd voice names stay inside the cache folder
-        Assert.StartsWith(_root, Path.GetFullPath(cache.Folder(ClipCache.Key("windows", @"..\..\evil:voice", 0))));
+        Assert.StartsWith(_root, Path.GetFullPath(cache.Folder(ClipCache.Key(@"..\..\evil:voice"))));
     }
 
     [Fact]
@@ -64,7 +62,7 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void PutAndGet_RoundTripThroughDisk_AndOnlyForKnownPhrases()
     {
-        var key = ClipCache.Key("windows", "Microsoft Hazel", 0);
+        var key = ClipCache.Key("Microsoft Hazel");
         var cache = new ClipCache(_root);
         cache.Use(key);
         short[] pcm = [1, -2, 300, short.MaxValue, short.MinValue];
@@ -86,9 +84,8 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void VoiceChange_UsesAnotherSetOfClips()
     {
-        var hazel = ClipCache.Key("windows", "Microsoft Hazel", 0);
-        var george = ClipCache.Key("windows", "Microsoft George", 0);
-        var faster = ClipCache.Key("windows", "Microsoft Hazel", 3);
+        var hazel = ClipCache.Key("Microsoft Hazel");
+        var george = ClipCache.Key("Microsoft George");
         var cache = new ClipCache(_root);
         cache.Use(hazel);
         cache.Put(hazel, "Scrambled.", [5, 6, 7]);
@@ -97,7 +94,6 @@ public sealed class ClipCacheTests : IDisposable
         Assert.False(cache.Use(george)); // already current
         Assert.Equal(george, cache.Current);
         Assert.Null(cache.Get(george, "Scrambled."));
-        Assert.Null(cache.Get(faster, "Scrambled."));
         Assert.Equal(ClipCache.Phrases.Count, cache.Missing(george).Count);
 
         cache.Use(hazel); // switching back finds the old clips again
@@ -107,7 +103,7 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void CorruptClip_IsIgnored()
     {
-        var key = ClipCache.Key("piper", "en_GB-alan-medium", 0);
+        var key = ClipCache.Key("Microsoft Hazel");
         var cache = new ClipCache(_root);
         var path = cache.ClipPath(key, "Player.");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

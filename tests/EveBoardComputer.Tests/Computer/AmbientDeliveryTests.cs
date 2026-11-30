@@ -16,7 +16,7 @@ public sealed class AmbientDeliveryTests
         using var http = new HttpClient(handler);
         var ambient = new Ambient(NullLogger.Instance, http);
 
-        Assert.Equal(delivered, await ambient.PushAsync("https://ntfy.example/topic", "Test", "Alert", false, CancellationToken.None));
+        Assert.Equal(delivered, await ambient.PushAsync("https://ntfy.example/topic", new("Test", "Alert", "default"), CancellationToken.None));
     }
 
     [Fact]
@@ -27,7 +27,7 @@ public sealed class AmbientDeliveryTests
         var ambient = new Ambient(NullLogger.Instance, http);
         const string link = "http://100.64.0.10:8790/#event=16700000000000000000000000000001";
 
-        Assert.True(await ambient.PushAsync("https://ntfy.example/topic", "Scram attempt", "Demo Pilot · Tama", true, default, link));
+        Assert.True(await ambient.PushAsync("https://ntfy.example/topic", new("Scram attempt", "Demo Pilot · Tama", "high", link), default));
         Assert.Equal(link, Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
         Assert.Equal("high", Assert.Single(handler.LastRequest.Headers.GetValues("Priority")));
         Assert.Equal("Demo Pilot · Tama", Assert.Single(handler.RequestBodies));
@@ -73,13 +73,17 @@ public sealed class AmbientDeliveryTests
     }
 
     [Fact]
-    public async Task HueReportsBridgeRejectionEvenWhenHttpSucceeds()
+    public async Task TestPushSendsThePreviewPayload()
     {
-        using var handler = new MockHttpMessageHandler().QueueJsonResponse(new[] { new { error = new { description = "unauthorized user" } } });
+        using var handler = new MockHttpMessageHandler().QueueResponse(HttpStatusCode.OK);
         using var http = new HttpClient(handler);
         var ambient = new Ambient(NullLogger.Instance, http);
+        var preview = PushPayload.Test;
 
-        Assert.False(await ambient.HueFlashAsync("bridge", "key", "0", CancellationToken.None));
-        Assert.Single(handler.Requests);
+        Assert.True(await ambient.PushAsync("https://ntfy.example/topic", preview, default));
+        Assert.Equal(preview.Title, Assert.Single(handler.LastRequest.Headers.GetValues("Title")));
+        Assert.Equal(preview.Priority, Assert.Single(handler.LastRequest.Headers.GetValues("Priority")));
+        Assert.Equal(preview.Body, Assert.Single(handler.RequestBodies));
+        Assert.False(handler.LastRequest.Headers.Contains("Click"));
     }
 }

@@ -7,16 +7,16 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// Pre-rendered speech for the fixed urgent phrases ("Warp out now.", "Scrambled.", "12 seconds."),
-/// one folder per voice (engine + voice name + rate), so the lines that matter most start playing
+/// one folder per Windows voice, so the lines that matter most start playing
 /// without waiting for a synthesizer. Clips are sentence-sized: a line is split into sentences,
 /// known ones come from the cache, the rest (names, ships) are synthesized and spliced in.
-/// Clips are raw 16-bit mono PCM at 22050 Hz, before volume and chime.
+/// Clips are raw 16-bit mono PCM at 22050 Hz, before volume.
 /// </summary>
 public sealed partial class ClipCache
 {
     public const int Rate = 22050;
 
-    /// <summary>Bump when the rendering changes (trim, SSML, Piper options) so old clips are not reused.</summary>
+    /// <summary>Bump when the rendering changes (trim or SSML) so old clips are not reused.</summary>
     internal const int Format = 1;
 
     /// <summary>Fixed sentences of urgent (and frequent combat) lines, most important first.</summary>
@@ -38,10 +38,10 @@ public sealed partial class ClipCache
 
     public static bool IsKnown(string sentence) => Known.Contains(sentence);
 
-    /// <summary>The cache key of a voice: engine, voice name and rate (volume is applied at play time).</summary>
-    public static string Key(string engine, string voice, int rate) => $"{engine}|{voice}|{rate}|v{Format}";
+    /// <summary>The cache key of a voice: Windows voice name (volume is applied at play time).</summary>
+    public static string Key(string voice) => $"windows|{voice}|v{Format}";
 
-    /// <summary>A line split into sentences at ". ", "! " or "? " (the pause points of both engines).</summary>
+    /// <summary>A line split into sentences at ". ", "! " or "? ".</summary>
     internal static List<string> Sentences(string text)
         => SentenceBreak().Split(text.Trim()).Where(s => s.Length > 0).ToList();
 

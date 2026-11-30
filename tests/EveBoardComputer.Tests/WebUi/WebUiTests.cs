@@ -41,19 +41,6 @@ public sealed class WebUiTests
         http.Request.Headers.Authorization = "Bearer good";
         Assert.True(WebUiEndpoints.Authorized(http, s => s == "good"));
     }
-
-    [Fact]
-    public void PiperPath_MustBeALocalFixedDrive_AndHueBridgeABareHost()
-    {
-        Assert.False(VoiceOutput.LocalFixedFolder(@"\\attacker\share"));
-        Assert.False(VoiceOutput.LocalFixedFolder("//attacker/share"));
-        Assert.False(VoiceOutput.LocalFixedFolder(@"relative\piper"));
-        Assert.True(VoiceOutput.LocalFixedFolder(Path.GetTempPath()));
-        Assert.True(Ambient.BridgeAddress("192.168.1.20"));
-        Assert.True(Ambient.BridgeAddress("hue-bridge.local:80"));
-        Assert.False(Ambient.BridgeAddress("evil.example/api?x="));
-        Assert.False(Ambient.BridgeAddress("user@evil.example"));
-    }
 }
 
 /// <summary>Pairing and sessions use the data folder: run alone, in a temporary one.</summary>

@@ -8,7 +8,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Default permissions allow sending and organizing mail, editing contacts, fleets and fittings, responding to calendar events, setting waypoints and opening windows. Review the configured scopes before approving.")]
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Waypoints, windows and saved fittings are allowed by default. Mail, contacts, fleet and calendar writes require opt-in from Settings → AI assistants.")]
     public static Task<string> Login(EveSsoService sso, CancellationToken ct = default)
         => Login(sso, sso.BeginLogin, ct);
 
@@ -17,7 +17,7 @@ public static class AuthTools
         {
             if (!sso.Configured)
                 throw new ArgumentException("Set EveSso__ClientId for the MCP server, then sign in again.");
-            var requested = sso.Options.RequestedScopes;
+            var requested = sso.RequestedScopes;
             var writeScopes = requested.Intersect(SsoOptions.ActionScopes, StringComparer.Ordinal).ToArray();
             var (url, completion, opened) = begin();
             var finished = await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(110), ct));
@@ -50,7 +50,7 @@ public static class AuthTools
     public static Task<string> Status(EveSsoService sso)
         => ToolRunner.RunAsync<object>(() =>
         {
-            var requested = sso.Options.RequestedScopes;
+            var requested = sso.RequestedScopes;
             var logins = sso.ReadLogins();
             return Task.FromResult<object?>(new
             {

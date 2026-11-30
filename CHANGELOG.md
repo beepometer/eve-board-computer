@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Settings and assistants
+- Settings → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
+- Away push lists deadlines first and previews the exact test message before sending.
+- Notifications offers optional Windows speech for urgent alerts, with volume and a sample.
+- `eve_computer` reads status, alerts, Route Watch, and reviews. `eve_computer_write` handles settings changes, speech, route changes, and accepting proposals.
+- Assistant writes for mail, contacts, fleet, and calendar require opt-in and EVE sign-in. Fleet and calendar each have a separate read tool.
+
 ### Visual workflows
 - Now leads with urgent alerts and actionable briefing items. Alerts holds the filterable history, and Contracts holds the watch editor.
 - Fight leads with tackle, the live verdict and the tank estimate. It restores the tracked mission and next wave on reload and keeps the planner collapsed in combat. Mission links prefill the form. Track and Clear are separate actions.
@@ -14,15 +21,14 @@
 - Intel reporters: the board computer learns how often each intel-channel reporter's reports were confirmed (a kill in that system soon after, or another reporter) and gives intel alerts that confidence; reports from someone seldom right interrupt less. `eve_computer action=intel` lists them. The names stay on this PC (`intel-reporters.json`).
 
 ### One engine, one settings path
-- The tray (or `--computer`) is the only host of the board computer. Claude's MCP process no longer runs the engine: it asks the tray over a per-user named pipe (`EveBoardComputer-<your SID>`, current user only). `eve_session`, `eve_computer status/alerts/say/test`, `eve://pilot/now` and `eve://alerts/recent` now show the tray's live state, and `say` speaks through the tray.
+- The tray (or `--computer`) is the only host of the board computer. Claude's MCP process no longer runs the engine: it asks the tray over a per-user named pipe (`EveBoardComputer-<your SID>`, current user only). `eve_session`, `eve_computer status/alerts`, `eve://pilot/now` and `eve://alerts/recent` now show the tray's live state.
 - When no board computer answers, Claude's process starts `eve-board-computer.exe --computer --on-demand` in the background; it exits if another one is already active and hands over when the tray starts.
 - Spoken lines keep the time they were raised; lines that waited too long (urgent 30 s, notable 2 min, `say` 1 min) are dropped instead of spoken late.
-- Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL, Hue key and module approval hashes.
+- Settings: one store with one validation path for the tray, the phone page and Claude. Changes are made on a copy and swapped in whole, so a failed change never leaves half-applied settings. Only the engine host writes `computer.json`; Claude's changes go through the tray, so the tray always wins. Settings shown to Claude hide the push URL and module approval hashes.
 
 ### Data files and caches
-- The push URL, the Hue bridge and key, and optional-module approvals moved out of `computer.json` into `computer-private.json` next to it. Existing settings are moved on the first start (and again if a hand edit puts one back into `computer.json`); nothing to do by hand.
+- The push URL, assistant write permission, and optional-module approvals are stored in `computer-private.json`.
 - After "Update static data" every cache built from it reloads (NPC catalog, epic arcs, wormhole and signature tables, fitting data), in the tray and in Claude's process, without a restart. The danger baseline reloads when refreshed. Contract structure names are looked up again after a few hours.
-- Piper voices download from a pinned revision: the current Jenny and Amy voices crashed the bundled Piper build. An installed voice from the newer revision is downloaded again automatically.
 - Faster start: the static-data cache is split into a core part (types, groups, categories, skills, map, gates, stations, regions, corporations, wormholes), read at start, and a tools part (missions, agents, reprocessing, manufacturing, masteries, certificates, implants), read the first time a tool needs it. The core loads in about half the time and holds about 16 MB instead of 28 MB. The cache files are now `sde-core.json.gz` and `sde-tools.json.gz`, built once on the first start after the update (the old `sde-lite.json.gz` is left for older versions and can be deleted).
 - The fight assistant's NPC catalog loads in the background on the first combat line instead of at every start.
 
@@ -38,7 +44,6 @@
 EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server) (public ESI tools) into a desktop companion for EVE Online.
 
 ### Board computer (tray app)
-- Spoken alerts with chimes (Windows voices, optional Piper natural voices with verified downloads), burst merging, volume and priority settings.
 - Live kills nearby (zKillboard R2Z2), intel channel watching with system-name detection, tackle warnings from the combat log, jump reports with real player-kill activity.
 - Watchers: skill queue, industry jobs, important notifications, undercut market orders, planetary extractors, contract wish list.
 - Hourly history snapshots (wallet, assets, SP, location) and a persistent wallet journal.
@@ -70,7 +75,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 ### Web control center
 - Phone-first dashboard on the local network (opt-in): live alerts over Server-Sent Events, briefing, intel paste, route danger, contract search and watch list, character pages, all settings and alert types, and a console for every tool. In-game actions ask for a second tap; tools that send mail, contacts or fleet invites are not offered.
 - Pairing by QR code or code from the tray window (Phone page): the code is valid 15 minutes and for one device, which gets its own session (HTTP-only cookie, only its hash stored); paired devices are listed and signed out one by one. Never runs in Claude's MCP instance.
-- Hardened: listens only on localhost, the home-network and Tailscale addresses; requests must name this server (no DNS rebinding), changes must be JSON from its own page (no cross-site requests), the page may change only everyday settings (never the voice program, optional modules, push URL, Hue bridge or the web server itself), request size, connection, live-stream and tool-call limits.
+- Hardened: listens only on localhost, the home-network and Tailscale addresses; requests must name this server (no DNS rebinding), changes must be JSON from its own page (no cross-site requests), the page may change only everyday settings (never optional modules, the push URL or the web server itself), request size, connection, live-stream and tool-call limits.
 
 ### MCP server (119 tools, 9 prompts)
 - EVE SSO login (PKCE, DPAPI-encrypted tokens) and character tools: overview, skills, assets, ships and fits, wallet, orders, industry, PI, killmails, notifications, activities, trading P&L.
@@ -86,7 +91,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 - Speech arbiter: urgent lines interrupt, notable ones wait for quiet and never during combat, info goes to briefings, stale lines expire; per-alert-type modes.
 - Live pilot state from the game log (undock, jumps, autopilot, combat), session reports with ISK/hour against your usual and a coaching line, undock briefing.
 - Military Campaigns and Freelance Jobs board (eve_opportunities), fight review (eve_fight_review), danger vs normal (eve_danger, monthly CCP kill baseline), price trends (eve_price_trend), signature lookup (eve_signature), blueprint library and order history.
-- Opt-in clipboard intel and voice commands; EVE sound ducking; phone push when away; Hue lights.
+- Opt-in clipboard intel, voice commands, and phone push when away.
 - Wormhole data from WormholeSystems (class, effect strength, statics, signature strength); EVE-KILL behaviour flags in pilot checks.
 - MCP resources (eve://pilot/now, eve://alerts/recent), prompts where_to_earn and post_fight, Claude Desktop .mcpb bundle.
 - Follows ESI's 2026 changes: renamed fields, static /universe routes served from the local static data, compatibility date 2026-11-19, PLEX in the global market, rate-limit budgets, route health, changelog watch.

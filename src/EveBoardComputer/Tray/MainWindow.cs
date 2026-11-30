@@ -37,7 +37,7 @@ internal sealed partial class MainWindow : Form
     private bool _saving;
     private Action? _refreshPage;
 
-    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "AI assistants", "Diagnostics"];
+    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Intel channels", "AI assistants", "Diagnostics"];
 
     public MainWindow(IServiceProvider services, ClipboardIntel? clipboard = null)
     {
@@ -375,7 +375,7 @@ internal sealed partial class MainWindow : Form
             {
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
                 if (_page == "Home") ShowPage("Home");
-                else if (_page == "Settings" && _setting == "Characters") ShowSetting("Characters");
+                else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
             }
             else Feedback(message, Theme.Bad);
         }

@@ -33,17 +33,4 @@ public class VoiceTests
 
         Assert.Equal(["Hello.", "Kill in your system, Amarr.", "Intel. Sarum Prime, one jump out."], lines.Select(l => l.Text));
     }
-
-    [Theory]
-    [InlineData(0, 1)]
-    [InlineData(1, 2)]
-    [InlineData(2, 3)]
-    public void Chime_HasMoreNotesForHigherPriority(int priority, int notes)
-    {
-        var pcm = VoiceOutput.Chime(priority);
-        Assert.NotEmpty(pcm);
-        Assert.True(pcm.Max(s => Math.Abs((int)s)) < short.MaxValue * 0.35); // soft, never clipping
-        // Rough note count: duration grows with notes
-        Assert.InRange(pcm.Length / 22050.0, 0.2 * notes, 0.36 * notes + 0.1);
-    }
 }

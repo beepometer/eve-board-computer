@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated scopes to request. Default: every read scope plus the in-game action scopes.</summary>
+    /// <summary>Space-separated scopes to request at sign-in. Optional write scopes require opt-in.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Encrypted token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
@@ -26,21 +26,32 @@ public sealed class SsoOptions
 
     public string CallbackUrl => $"http://localhost:{CallbackPort}/callback";
 
-    public IReadOnlyList<string> RequestedScopes =>
-        string.IsNullOrWhiteSpace(Scopes) ? DefaultScopes : Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    internal IReadOnlyList<string> ScopesFor(bool allowAssistantWrites)
+    {
+        if (string.IsNullOrWhiteSpace(Scopes))
+            return allowAssistantWrites ? [.. DefaultScopes, .. AssistantWriteScopes] : DefaultScopes;
+        var configured = Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return allowAssistantWrites ? configured : configured.Except(AssistantWriteScopes, StringComparer.Ordinal).ToArray();
+    }
 
     /// <summary>
-    /// Every read scope plus the action scopes the board-computer tools use.
+    /// Default permissions include read scopes, waypoints, opening windows, and saving fittings.
     /// esi-planets.manage_planets is the only scope for reading planetary
     /// colonies (ESI has no PI write endpoints).
     /// </summary>
-    public static IReadOnlyList<string> DefaultScopes => [.. DefaultReadScopes, .. ActionScopes];
+    public static IReadOnlyList<string> DefaultScopes => [.. DefaultReadScopes, .. DefaultActionScopes];
 
     /// <summary>In-game actions CCP exposes through ESI (no client automation involved).</summary>
-    public static readonly IReadOnlyList<string> ActionScopes =
+    public static IReadOnlyList<string> ActionScopes => [.. DefaultActionScopes, .. AssistantWriteScopes];
+
+    private static readonly IReadOnlyList<string> DefaultActionScopes =
     [
         "esi-ui.write_waypoint.v1", "esi-ui.open_window.v1",
         "esi-fittings.write_fittings.v1",
+    ];
+
+    internal static readonly IReadOnlyList<string> AssistantWriteScopes =
+    [
         "esi-mail.send_mail.v1", "esi-mail.organize_mail.v1",
         "esi-characters.write_contacts.v1",
         "esi-fleets.write_fleet.v1",
@@ -100,6 +111,7 @@ public sealed class EveSsoService
     private readonly HttpClient _http;
     private readonly ILogger<EveSsoService> _logger;
     private readonly TimeProvider _time;
+    private readonly Func<bool>? _allowAssistantWrites;
 
     private readonly Dictionary<long, (string Token, DateTimeOffset Expires)> _accessTokens = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -108,9 +120,11 @@ public sealed class EveSsoService
     private readonly object _loginLock = new();
     private PendingLogin? _pending;
 
-    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null)
+    public EveSsoService(SsoOptions options, TokenStore store, HttpClient http, ILogger<EveSsoService> logger, TimeProvider? time = null,
+        Func<bool>? allowAssistantWrites = null)
     {
         _options = options;
+        _allowAssistantWrites = allowAssistantWrites;
         _store = store;
         _http = http;
         _logger = logger;
@@ -121,6 +135,16 @@ public sealed class EveSsoService
 
     public SsoOptions Options => _options;
 
+    internal bool AssistantWritesAllowed => _allowAssistantWrites?.Invoke() == true;
+
+    internal IReadOnlyList<string> RequestedScopes => _options.ScopesFor(AssistantWritesAllowed);
+
+    internal void RequireAssistantWrites()
+    {
+        if (!AssistantWritesAllowed)
+            throw new ToolUserException("Enable writes in Settings → AI assistants.");
+    }
+
     public IReadOnlyList<StoredCharacter> Characters => ReadLogins().Characters;
 
     internal TokenStore.Snapshot ReadLogins() => _store.Read();
@@ -129,15 +153,7 @@ public sealed class EveSsoService
 
     public sealed record LoginResult(bool Success, string Message, StoredCharacter? Character);
 
-    private sealed class PendingLogin
-    {
-        public required string State { get; init; }
-        public required string Verifier { get; init; }
-        public required string Url { get; init; }
-        public required HttpListener Listener { get; init; }
-        public required Task<LoginResult> Completion { get; init; }
-        public DateTimeOffset Started { get; } = DateTimeOffset.UtcNow;
-    }
+    private sealed record PendingLogin(string Url, IReadOnlyList<string> Scopes, HttpListener Listener, Task<LoginResult> Completion);
 
     /// <summary>
     /// Start (or rejoin) a login: listens on the callback port, opens the
@@ -151,8 +167,12 @@ public sealed class EveSsoService
 
         lock (_loginLock)
         {
-            if (_pending is { } p && !p.Completion.IsCompleted)
-                return (p.Url, p.Completion, false);
+            var scopes = RequestedScopes;
+            if (_pending is { } pending && !pending.Completion.IsCompleted)
+            {
+                if (pending.Scopes.SequenceEqual(scopes)) return (pending.Url, pending.Completion, false);
+                pending.Listener.Close();
+            }
 
             var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
             var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
@@ -161,7 +181,7 @@ public sealed class EveSsoService
                       + "?response_type=code"
                       + "&redirect_uri=" + Uri.EscapeDataString(_options.CallbackUrl)
                       + "&client_id=" + Uri.EscapeDataString(_options.ClientId!)
-                      + "&scope=" + Uri.EscapeDataString(string.Join(' ', _options.RequestedScopes))
+                      + "&scope=" + Uri.EscapeDataString(string.Join(' ', scopes))
                       + "&code_challenge=" + challenge
                       + "&code_challenge_method=S256"
                       + "&state=" + state;
@@ -178,15 +198,15 @@ public sealed class EveSsoService
                 throw new InvalidOperationException($"Cannot use sign-in port {_options.CallbackPort}. Free the port and try again.", ex);
             }
 
-            var completion = RunCallbackAsync(listener, state, verifier);
-            _pending = new PendingLogin { State = state, Verifier = verifier, Url = url, Listener = listener, Completion = completion };
+            var completion = RunCallbackAsync(listener, state, verifier, scopes);
+            _pending = new PendingLogin(url, scopes, listener, completion);
 
             var opened = TryOpenBrowser(url);
             return (url, completion, opened);
         }
     }
 
-    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier)
+    private async Task<LoginResult> RunCallbackAsync(HttpListener listener, string state, string verifier, IReadOnlyList<string> scopes)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         timeout.Token.Register(() => { try { listener.Stop(); } catch { /* already stopped */ } });
@@ -202,6 +222,11 @@ public sealed class EveSsoService
                 catch (Exception) when (timeout.IsCancellationRequested)
                 {
                     return new LoginResult(false, "Sign-in timed out. Start again.", null);
+                }
+
+                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException && !listener.IsListening)
+                {
+                    return new LoginResult(false, "Sign-in replaced. Use the latest link.", null);
                 }
 
                 if (ctx.Request.Url?.AbsolutePath.TrimEnd('/') != "/callback")
@@ -229,6 +254,13 @@ public sealed class EveSsoService
                 {
                     await Respond(ctx, 400, "No sign-in code. Start again.");
                     continue;
+                }
+
+                if (scopes.Intersect(SsoOptions.AssistantWriteScopes).Any() && !AssistantWritesAllowed)
+                {
+                    const string message = "Write access is off. Start sign-in again.";
+                    await Respond(ctx, 400, message);
+                    return new LoginResult(false, message, null);
                 }
 
                 StoredCharacter character;

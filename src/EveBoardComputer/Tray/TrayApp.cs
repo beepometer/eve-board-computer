@@ -161,6 +161,15 @@ public static class TrayApp
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
+            computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
+            window.ShowIntelTestDemo(expired: false);
+            Capture("settings-intel-channels-test");
+            window.ShowIntelTestDemo(expired: true);
+            Capture("settings-intel-channels-expired");
+            computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });
+            window.ShowSetting("AI assistants");
+            Capture("settings-ai-assistants-writes");
+            computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
             Capture("settings-devices-pairing");
             window.ShowPairingNetworkDemo();
@@ -169,7 +178,9 @@ public static class TrayApp
             Capture("settings-devices-paired");
             window.ShowPhoneAlertsSetupDemo();
             Capture("settings-notifications-setup");
-            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Gate | AwayAlerts.Tackle });
+            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate });
+            window.ShowPhoneAlertsSetupDemo(editing: false, preview: true);
+            Capture("settings-notifications-test");
             window.ShowPhoneAlertsSetupDemo(editing: false);
             Capture("settings-notifications-enabled");
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));

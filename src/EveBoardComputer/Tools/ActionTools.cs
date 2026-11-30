@@ -28,6 +28,7 @@ public static class ActionTools
         if (!who.Scopes.Contains(scope))
             throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Run eve_auth_login again to grant the action scopes.");
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+        if (Auth.SsoOptions.AssistantWriteScopes.Contains(scope)) sso.RequireAssistantWrites();
         await me.Client.WriteAsync(method, path, body, auth, ct);
     }
 
@@ -261,6 +262,7 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var hits = await ResolveAsync(search, null, names, ct);
@@ -277,6 +279,7 @@ public static class ActionTools
             if (!who.Scopes.Contains("esi-mail.send_mail.v1"))
                 throw new NotLoggedInException("Login lacks esi-mail.send_mail.v1. Run eve_auth_login again.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            sso.RequireAssistantWrites();
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
             return new { sent = true, mail_id = mailId, to = names };
         });
@@ -294,6 +297,7 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
             var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var found = await ResolveAsync(search, null, list, ct);
@@ -323,18 +327,48 @@ public static class ActionTools
 
     // ---- fleet ----
 
-    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.Blocked), Description("Fleet tools for a character who is in a fleet: 'info' (fleet, role, members with ships and locations when the character is the boss), 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
+    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.ReadOnly), Description("Read the character's fleet and role, with members, ships and locations when they are the fleet boss.")]
     public static Task<string> Fleet(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
-        [Description("'info', 'invite', 'kick', 'motd' or 'clear_motd'")] string action = "info",
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var who = me.ResolveCharacter(character);
+            var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
+                        ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
+            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            object? members = null;
+            try
+            {
+                var m = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct) ?? [];
+                var sde = await TrySde(sdeService, ct);
+                var names = await search.TryGetNamesAsync(m.Select(x => x.CharacterId), ct);
+                members = m.Select(x => new
+                {
+                    pilot = names.GetValueOrDefault(x.CharacterId),
+                    role = x.Role,
+                    ship = sde?.Types.GetValueOrDefault(x.ShipTypeId)?.Name ?? x.ShipTypeId.ToString(),
+                    system = sde?.Systems.GetValueOrDefault(x.SolarSystemId)?.Name ?? x.SolarSystemId.ToString()
+                }).ToList();
+            }
+            catch (EsiApiException) { members = "only the fleet boss can list members"; }
+            return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
+        });
+
+    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
+    public static Task<string> FleetWrite(
+        CharacterDataService me, Auth.EveSsoService sso, SearchService search,
+        [Description("'invite', 'kick', 'motd' or 'clear_motd'")] string action,
         [Description("invite/kick: comma-separated pilot names; motd: the text")] string? value = null,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            sso.RequireAssistantWrites();
             var op = action.Trim().ToLowerInvariant();
-            if (op is not ("info" or "invite" or "kick" or "motd" or "clear_motd"))
-                throw new ArgumentException("Use info, invite, kick, motd or clear_motd.", nameof(action));
+            if (op is not ("invite" or "kick" or "motd" or "clear_motd"))
+                throw new ArgumentException("Use invite, kick, motd or clear_motd.", nameof(action));
             var targets = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (op is "invite" or "kick" && targets.Length == 0)
                 throw new ArgumentException("Give at least one pilot name.", nameof(value));
@@ -344,28 +378,8 @@ public static class ActionTools
             var who = me.ResolveCharacter(character);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
-            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             switch (op)
             {
-                case "info":
-                {
-                    object? members = null;
-                    try
-                    {
-                        var m = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct) ?? [];
-                        var sde = await TrySde(sdeService, ct);
-                        var names = await search.TryGetNamesAsync(m.Select(x => x.CharacterId), ct);
-                        members = m.Select(x => new
-                        {
-                            pilot = names.GetValueOrDefault(x.CharacterId),
-                            role = x.Role,
-                            ship = sde?.Types.GetValueOrDefault(x.ShipTypeId)?.Name ?? x.ShipTypeId.ToString(),
-                            system = sde?.Systems.GetValueOrDefault(x.SolarSystemId)?.Name ?? x.SolarSystemId.ToString()
-                        }).ToList();
-                    }
-                    catch (EsiApiException) { members = "only the fleet boss can list members"; }
-                    return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
-                }
                 case "invite" or "kick":
                 {
                     var hits = await ResolveAsync(search, null, targets, ct);
@@ -389,25 +403,30 @@ public static class ActionTools
 
     // ---- calendar ----
 
-    [McpServerTool(Name = "eve_calendar"), Description("Upcoming calendar events (corp ops, alliance fleets), or respond to one: response 'accepted', 'declined' or 'tentative'.")]
+    [McpServerTool(Name = "eve_calendar"), ToolSafety(ToolSafety.ReadOnly), Description("Read upcoming calendar events for the character (corp ops and alliance fleets).")]
     public static Task<string> Calendar(
+        CharacterDataService me,
+        [Description(CharacterParam)] string? character = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () => await me.GetAsync<JsonElement>(me.ResolveCharacter(character), "calendar", ct));
+
+    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
+    public static Task<string> RespondToCalendar(
         CharacterDataService me, Auth.EveSsoService sso,
-        [Description("Optional: event ID to respond to")] long? eventId = null,
-        [Description("With eventId: accepted, declined or tentative")] string? response = null,
+        [Description("Event ID")] long eventId,
+        [Description("accepted, declined or tentative")] string response,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            sso.RequireAssistantWrites();
             var who = me.ResolveCharacter(character);
-            if (eventId is { } id)
-            {
-                var r = response?.Trim().ToLowerInvariant();
-                if (r is not ("accepted" or "declined" or "tentative"))
-                    throw new ArgumentException("response must be accepted, declined or tentative.", nameof(response));
-                await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/calendar/{id}", new { response = r }, "esi-calendar.respond_calendar_events.v1", ct);
-                return new { event_id = id, response = r };
-            }
-            return (object?)(await me.GetAsync<JsonElement>(who, "calendar", ct));
+            var reply = response.Trim().ToLowerInvariant();
+            if (reply is not ("accepted" or "declined" or "tentative"))
+                throw new ArgumentException("response must be accepted, declined or tentative.", nameof(response));
+            await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/calendar/{eventId}",
+                new { response = reply }, "esi-calendar.respond_calendar_events.v1", ct);
+            return new { event_id = eventId, response = reply };
         });
 
     // ---- models ----
