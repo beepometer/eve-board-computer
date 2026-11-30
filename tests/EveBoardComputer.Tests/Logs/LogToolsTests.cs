@@ -148,7 +148,7 @@ public sealed class LogToolsTests : IDisposable
                     ---------------------------------------------------------------
 
             {Bom}[ {Now(50)} ] EVE System > Channel changed to Local : Amarr
-            {Bom}[ {Now(40)} ] Muenel Charante > best price HyperNet offer: Rattlesnake 18/48
+            {Bom}[ {Now(40)} ] Demo Pilot > best price HyperNet offer: Rattlesnake 18/48
             {Bom}[ {Now(30)} ] Some Pilot > o7
             """;
         File.WriteAllText(Path.Combine(_root, "Chatlogs", "Local_20261128_193506_90000001.txt"), text, Encoding.Unicode);
@@ -159,7 +159,7 @@ public sealed class LogToolsTests : IDisposable
         var root = doc.RootElement;
         Assert.Equal("Local", root.GetProperty("channel").GetString());
         Assert.Equal(3, root.GetProperty("matching_messages").GetInt32());
-        Assert.Equal("Muenel Charante", root.GetProperty("messages")[1].GetProperty("speaker").GetString());
+        Assert.Equal("Demo Pilot", root.GetProperty("messages")[1].GetProperty("speaker").GetString());
         Assert.False(root.GetProperty("speakers").TryGetProperty("EVE System", out _));
     }
 

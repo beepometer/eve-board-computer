@@ -78,11 +78,11 @@ public sealed partial class KillfeedFeature
             return Coverage(system).FirstOrDefault(window => window.From <= from && window.Through >= from)?.Through;
     }
 
-    internal bool Covers(IEnumerable<long> systems, DateTime from, DateTime through)
+    internal bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource = true)
     {
         if (!Listening) return false;
         lock (_coverageGate)
-            return (Current(_r2z2) || Current(_eveKillSource))
+            return (!requireLiveSource || Current(_r2z2) || Current(_eveKillSource))
                 && systems.All(system => Coverage(system).Any(window => window.From <= from && window.Through >= through));
 
         bool Current(Source source) => source.State == "Live" && source.Through >= Now - Freshness;

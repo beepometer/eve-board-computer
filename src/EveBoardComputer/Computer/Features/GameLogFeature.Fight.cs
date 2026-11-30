@@ -150,10 +150,11 @@ public sealed partial class GameLogFeature
     internal void HandleCombat(string line)
     {
         var fix = _pilot.Now;
-        HandleCombat(LiveFor(fix), fix, line, null, null);
+        HandleCombat(LiveFor(fix), fix, line, null, null, fix.Who?.Name);
     }
 
-    private void HandleCombat(LivePilot live, PilotFix fix, string line, PilotSession.Snapshot? session, string? initialSystem)
+    private void HandleCombat(LivePilot live, PilotFix fix, string line, PilotSession.Snapshot? session,
+        string? initialSystem, string? listener)
     {
         var fight = live.Fight;
         var pilot = session?.State == PilotSession.Where.Docked ? null : fix.Who;
@@ -166,13 +167,14 @@ public sealed partial class GameLogFeature
         lock (fight)
         {
             var previous = fight.Recording;
-            calls = fight.Feed(line, Now, site);
+            calls = fight.Feed(line, Now, site, listener);
             if (previous != fight.Recording) live.QueueRecording(previous);
             started = fight.Started;
         }
         RaiseFightCalls(calls, pilot, started, system, place, live.Id);
     }
 
+    /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
     private void TickFight(LivePilot live)
     {
         List<FightState.Call> calls;
@@ -193,13 +195,9 @@ public sealed partial class GameLogFeature
             AlertDelivery? delivery = null;
             if (c.Cue is { } cue && pilot is not null && started is { } fight)
             {
-                var (stage, title) = cue.Kind switch
-                {
-                    "scram" => (3, "Scram attempt"),
-                    "point" => (2, "Warp disruption attempt"),
-                    _ => (1, "Player contact")
-                };
-                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage, title, pilot.CharacterId, pilot.Name,
+                var stage = cue.Kind switch { "scram" => 3, "point" => 2, _ => 1 };
+                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage,
+                    FightState.CueTitle(cue.Kind), pilot.CharacterId, pilot.Name,
                     place, cue.At, cue.Expires, cue.At.AddHours(24), cue.Player && stage > 1 ? AwayAlerts.Tackle : AwayAlerts.None,
                     FromSystem: system, Source: cue.Ship is null ? cue.Source : $"{cue.Source} · {cue.Ship}");
             }

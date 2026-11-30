@@ -40,7 +40,8 @@ public sealed partial class RouteFeature : IBoardFeature
     public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
         ChatIntelFeature? chat = null, ComputerOptions? options = null, CharacterDataService? characters = null,
-        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null, WriteReceipts? receipts = null)
+        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null, WriteReceipts? receipts = null,
+        UniverseService? universe = null)
     {
         _settings = settings;
         _receipts = receipts;
@@ -53,6 +54,7 @@ public sealed partial class RouteFeature : IBoardFeature
         _time = time ?? TimeProvider.System;
         _chat = chat;
         _characters = characters;
+        _universe = universe;
         _logger = logger;
         _routeFolder = options?.Folder;
         _local = new(this, null);

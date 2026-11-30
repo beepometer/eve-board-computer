@@ -18,10 +18,10 @@ public sealed class WebUiDemoTests
         Assert.Equal("Codex", (string?)phone["Route"]!["SetBy"]);
         Assert.Null(phone["Soon"]);
         Assert.Equal("Codex", (string?)phone["Watch"]!["Actor"]);
-        Assert.Equal("Scram attempt", (string?)states["tackle"]!["Cue"]!["Title"]);
+        Assert.Equal("Scrambled", (string?)states["tackle"]!["Cue"]!["Title"]);
         Assert.Null(states["tackle"]!["Cue"]!["Detail"]);
         var combat = Demo["phone-combat-cues"]!;
-        Assert.Equal("Point attempt", (string?)combat["pointed"]!["Title"]);
+        Assert.Equal("Pointed", (string?)combat["pointed"]!["Title"]);
         Assert.Equal(28, (int?)combat["scrambled-fading"]!["HullSeconds"]);
         Assert.Null(combat["under-fire"]!["HullSeconds"]);
         Assert.Equal(8, (int?)combat["under-fire-critical"]!["HullSeconds"]);

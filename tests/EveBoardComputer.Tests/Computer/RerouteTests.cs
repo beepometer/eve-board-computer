@@ -11,6 +11,7 @@ using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using SystemKills = EveBoardComputer.Models.SystemKills;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -38,8 +39,10 @@ public sealed class RerouteTests
         return map;
     }
 
-    [Fact]
-    public async Task SimultaneousRoutesRerouteWithTheirOwnTokensReceiptsAndStop()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SimultaneousRoutesRerouteWithTheirOwnTokensReceiptsAndStop(bool shortFeedGap)
     {
         const long scoutId = PilotId + 1;
         using var test = new Flight();
@@ -67,6 +70,16 @@ public sealed class RerouteTests
         watches.Step();
         Assert.NotNull(watches.CurrentAlert(scoutId, phone: false));
 
+        if (shortFeedGap)
+        {
+            test.ReportIntel($"{Next} gate in {Camp} +3 reds");
+            engine.Pilot.SetRoster([primary, scout], scout);
+            test.ReportIntel($"{Next} gate in {Camp} +3 reds");
+            engine.Pilot.SetRoster([primary, scout], primary);
+            await test.PauseFeed(TimeSpan.FromMinutes(1));
+            test.HourlyKills(new() { SystemId = Camp, ShipKills = 2 });
+        }
+
         test.Accept(4);
         await test.Check();
 
@@ -86,7 +99,8 @@ public sealed class RerouteTests
         await test.Stop(alt.StopRouteId!.Value, scoutId);
         Assert.True(test.Route.View(engine.Pilot.FixFor(scoutId))?.AutoRerouteStopped);
         Assert.False(test.Route.View(engine.Pilot.Now)?.AutoRerouteStopped);
-        Assert.Equal(6, test.Handler.Requests.Count);
+        Assert.Equal(6, test.Handler.Requests.Count(r => r.Method == HttpMethod.Post));
+        Assert.Equal(shortFeedGap ? 1 : 0, test.Handler.Requests.Count(r => r.Method == HttpMethod.Get));
         var receipts = engine.Get<WriteReceipts>();
         Assert.Single(receipts.For(PilotId, "destination"), r => r.Outcome == "Rerouted");
         Assert.Single(receipts.For(scoutId, "destination"), r => r.Outcome == "Rerouted");
@@ -505,6 +519,77 @@ public sealed class RerouteTests
         Assert.Equal([Station, Bypass, Station], test.Writes());
     }
 
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(0, 2)]
+    public async Task MatchingIntelAndHourlyActivityPermitReroutingDuringAShortOutage(int ships, int pods)
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.ReportIntel($"{Next} gate in {Camp} +3 reds");
+        await test.PauseFeed(TimeSpan.FromMinutes(1));
+        test.HourlyKills(new() { SystemId = Camp, ShipKills = ships, PodKills = pods });
+        test.Accept(2);
+
+        await test.Check();
+
+        Assert.Equal([Station, Bypass, Station], test.Writes());
+        Assert.Equal([Start, Next, Bypass, Rejoin, End], test.Route.Watch.Current!.Systems);
+        Assert.Equal("Rerouted", test.View()?.Change?.Title);
+        Assert.False(test.Engine.Killfeed.Covers([Next, Bypass], Now.AddMinutes(1), test.Engine.Time.GetUtcNow().UtcDateTime));
+        Assert.Equal("/universe/system_kills/", Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get).RequestUri!.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData("13 +3 reds", 0, true, 1)]
+    [InlineData("14 gate in 13 +3 reds", 0, true, 1)]
+    [InlineData("12 gate in 13 clear", 0, true, 1)]
+    [InlineData("12 gate in 13 +3 reds", 6, true, 1)]
+    [InlineData("12 gate in 13 +3 reds", 0, false, 1)]
+    [InlineData("12 gate in 13 +3 reds", 0, true, 3)]
+    public async Task UnmatchedIntelOrInsufficientHistoryLeavesTheOutageBlocked(string report, int intelAgeMinutes,
+        bool warm, int outageMinutes)
+    {
+        using var test = new Flight();
+        if (warm) await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.ReportIntel(report, intelAgeMinutes);
+        await test.PauseFeed(TimeSpan.FromMinutes(outageMinutes));
+
+        await test.Check();
+
+        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+        Assert.Single(test.Writes());
+        Assert.DoesNotContain(test.Handler.Requests, request => request.Method == HttpMethod.Get);
+    }
+
+    [Theory]
+    [InlineData(Camp, 0, 30, false)]
+    [InlineData(Bypass, 2, 30, false)]
+    [InlineData(Camp, 2, 61, false)]
+    [InlineData(Camp, 2, 30, true)]
+    public async Task UnconfirmedHourlyActivityLeavesTheOutageBlocked(long system, int ships, int snapshotAge, bool unavailable)
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.ReportIntel($"{Next} gate in {Camp} +3 reds");
+        await test.PauseFeed(TimeSpan.FromMinutes(1));
+        if (unavailable) test.Handler.Queue500();
+        else test.HourlyKills(new() { SystemId = system, ShipKills = ships, NpcKills = 2 }, snapshotAge);
+
+        await test.Check();
+        await test.Check();
+
+        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+        Assert.Single(test.Writes());
+        Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get);
+    }
+
     [Fact]
     public async Task APartialWriteRestoresThePreviousWaypoints()
     {
@@ -861,13 +946,14 @@ public sealed class RerouteTests
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
             long pilotId = PilotId, SdeLite? map = null, bool shortest = false)
         {
-            var (client, handler) = TestEsiClientFactory.Create();
-            Handler = handler;
+            Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
             if (auto is { } enabled) config.AutoReroute = enabled;
             if (shortest) config.ShortestRoutePilots.Add(pilotId);
-            Engine = new ReplayEngine(start ?? Now, config, client, b =>
+            Engine = new ReplayEngine(start ?? Now, config, configure: b =>
             {
+                b.Services.AddSingleton(sp => new EsiClient(new HttpClient(Handler), new EsiClientOptions { CheckRouteHealth = false },
+                    NullLogger<EsiClient>.Instance, sp.GetRequiredService<TimeProvider>()));
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
             });
@@ -909,6 +995,25 @@ public sealed class RerouteTests
             if (catchUp) await Engine.Killfeed.StepAsync(default);
         }
 
+        internal void ReportIntel(string message, int ageMinutes = 0)
+        {
+            var at = Engine.Time.GetUtcNow().AddMinutes(-ageMinutes);
+            Engine.Chat.HandleIntel("intel", $"[ {at:yyyy.MM.dd HH:mm:ss} ] Scout > {message}");
+        }
+
+        internal async Task PauseFeed(TimeSpan gap)
+        {
+            Engine.Feed.BackingOff = true;
+            Engine.EveKill.BackingOff = true;
+            Engine.Time.Advance(gap);
+            await Engine.Killfeed.StepAsync(default);
+            await Engine.Killfeed.StepEveKillAsync(default);
+        }
+
+        internal void HourlyKills(SystemKills row, int ageMinutes = 30)
+            => Handler.QueueResponse(HttpStatusCode.OK, new[] { row }, cacheControl: "max-age=900",
+                lastModified: Engine.Time.GetUtcNow().AddMinutes(-ageMinutes));
+
         internal void Accept(int count)
         {
             for (var i = 0; i < count; i++) Handler.QueueResponse(HttpStatusCode.NoContent);
@@ -931,8 +1036,9 @@ public sealed class RerouteTests
             using var status = JsonDocument.Parse(JsonSerializer.Serialize(Route.Status()));
             return status.RootElement.GetProperty("auto_reroute").GetProperty("route_id").GetGuid();
         }
-        internal long[] Writes() => Handler.Requests.Select(r => long.Parse(r.RequestUri!.Query.Split("destination_id=")[1].Split('&')[0])).ToArray();
-        internal bool[] Clears() => Handler.Requests.Select(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true")).ToArray();
+        private IEnumerable<HttpRequestMessage> WaypointRequests() => Handler.Requests.Where(r => r.Method == HttpMethod.Post);
+        internal long[] Writes() => WaypointRequests().Select(r => long.Parse(r.RequestUri!.Query.Split("destination_id=")[1].Split('&')[0])).ToArray();
+        internal bool[] Clears() => WaypointRequests().Select(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true")).ToArray();
         public void Dispose() => Engine.Dispose();
     }
 }

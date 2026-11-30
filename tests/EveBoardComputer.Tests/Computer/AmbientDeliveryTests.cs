@@ -27,7 +27,7 @@ public sealed class AmbientDeliveryTests
         var ambient = new Ambient(NullLogger.Instance, http);
         const string link = "http://100.64.0.10:8790/";
 
-        Assert.True(await ambient.PushAsync("https://ntfy.example/topic", new("Scram attempt", "Demo Pilot · Tama", "high", link), default));
+        Assert.True(await ambient.PushAsync("https://ntfy.example/topic", new("Scrambled", "Demo Pilot · Tama", "high", link), default));
         Assert.Equal(link, Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
         Assert.Equal("high", Assert.Single(handler.LastRequest.Headers.GetValues("Priority")));
         Assert.Equal("Demo Pilot · Tama", Assert.Single(handler.RequestBodies));

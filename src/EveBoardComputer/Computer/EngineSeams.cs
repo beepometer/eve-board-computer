@@ -107,7 +107,8 @@ public sealed class FolderLogSources(EveLogService logs) : ILogSources
             var info = logs.Describe(f, LogKind.Chat);
             return (info.Channel, info.Listener);
         })
-        : new FolderLogSource(System.IO.Path.Combine(logs.Root, "Gamelogs"), Encoding.UTF8, null);
+        : new FolderLogSource(System.IO.Path.Combine(logs.Root, "Gamelogs"), Encoding.UTF8, null,
+            gameListener: f => logs.Describe(f, LogKind.Game) is { SessionStarted: not null } header ? header.Listener : null);
 }
 
 /// <summary>
@@ -119,17 +120,19 @@ public sealed class FolderLogSource : ILogSource, IDisposable
     private readonly LogFollower _follower;
     private readonly Encoding _encoding;
     private readonly Func<FileInfo, (string? Channel, string? Listener)>? _describe;
+    private readonly Func<FileInfo, string?>? _gameListener;
     private readonly Dictionary<string, LogTail> _tails = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<LogFollower.Tracked> _added = [];
     private readonly List<string> _dropped = [];
     private readonly object _lock = new();
 
-    /// <param name="describe">Reads a file's header (chat logs: channel and listener); null for game logs.</param>
-    public FolderLogSource(string folder, Encoding encoding, Func<FileInfo, (string? Channel, string? Listener)>? describe)
+    public FolderLogSource(string folder, Encoding encoding, Func<FileInfo, (string? Channel, string? Listener)>? describe,
+        Func<FileInfo, string?>? gameListener = null)
     {
         _follower = new LogFollower(folder);
         _encoding = encoding;
         _describe = describe;
+        _gameListener = gameListener;
     }
 
     public LogRead Read(DateTime now, Func<LogSourceFile, bool>? wanted = null)
@@ -161,11 +164,16 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                     if (!LogFollower.Grew(t, now)) continue;
                     (tail.Channel, tail.Listener) = _describe(t.File);
                 }
-                var file = new LogSourceFile(t.File.Name, tail.Channel, tail.Listener);
-                if (wanted is not null && !wanted(file))
-                    continue;
                 try
                 {
+                    if (_gameListener is not null && tail.Listener is null
+                        && EveLogService.GameLogCharacterId(t.File.Name) is not null)
+                    {
+                        t.File.Refresh();
+                        if (t.File.Exists && t.File.Length > tail.Offset) tail.Listener = _gameListener(t.File);
+                    }
+                    var file = new LogSourceFile(t.File.Name, tail.Channel, tail.Listener);
+                    if (wanted is not null && !wanted(file)) continue;
                     var read = LogTail.ReadNew(t.File, tail, _encoding, out var changed, skipRewritten: _describe is null).ToList();
                     if (!changed) available?.Add(file.Name);
                     LogFollower.Grew(t, now);

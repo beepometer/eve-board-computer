@@ -182,10 +182,10 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Demo Pilot · Large Skill Injector · Undercut", RuleId: "market.undercut"),
             new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
-            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Svipul).", RuleId: "fight.tackle",
-                Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scram attempt", 1,
+            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Demo Ship).", RuleId: "fight.tackle",
+                Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scrambled", 1,
                     "Demo Pilot", "Amamake", now.AddMinutes(-3), now.AddMinutes(-3).AddSeconds(20), now.AddHours(24),
-                    AwayAlerts.Tackle, Source: "Hostile Pilot · Svipul")),
+                    AwayAlerts.Tackle, Source: "Hostile Pilot · Demo Ship")),
         });
     }
 

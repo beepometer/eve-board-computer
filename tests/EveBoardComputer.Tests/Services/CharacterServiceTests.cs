@@ -23,7 +23,7 @@ public class CharacterServiceTests
         using var data = new FakeSde();
         var (esi, handler) = TestEsiClientFactory.Create();
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
-        var pilot = new StoredCharacter(96812838, "Gorak", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
         var tokens = new TokenStore(options);
         tokens.Upsert(pilot);
         using var http = new HttpClient();
@@ -35,7 +35,7 @@ public class CharacterServiceTests
         handler.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "" }, expiresIn: TimeSpan.FromMinutes(-1));
         handler.QueueJsonResponse(new[] { new { id = 34317, name = "Confessor", category = "inventory_type" } });
         Assert.Equal("Confessor", await me.CurrentShipAsync(pilot, null, default));
-        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath.Contains("/characters/96812838/ship"));
+        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath.Contains($"/characters/{pilot.CharacterId}/ship"));
         Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath.Contains("/universe/names"));
     }
 
@@ -44,17 +44,17 @@ public class CharacterServiceTests
     {
         var character = new
         {
-            name = "CCP Bartender",
+            name = "Demo Pilot",
             birthday = "2010-03-15T00:00:00Z",
             corporation_id = 98000001,
-            description = "A CCP dev"
+            description = "Demo character"
         };
         _handler.QueueJsonResponse(character);
 
         var result = await _svc.GetCharacterAsync(12345);
 
         Assert.NotNull(result);
-        Assert.Equal("CCP Bartender", result.Name);
+        Assert.Equal("Demo Pilot", result.Name);
     }
 
     [Fact]

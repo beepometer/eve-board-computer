@@ -90,8 +90,8 @@
     "alt-tackle": {
       "Cue": {
         "Tone": "scram",
-        "Title": "Scram attempt",
-        "Source": "Rook Venn · Svipul",
+        "Title": "Scrambled",
+        "Source": "Hostile Pilot · Demo Ship",
         "Pilot": "Demo Hauler",
         "PilotId": 3
       },
@@ -178,8 +178,8 @@
       "Watch": null,
       "Cue": {
         "Tone": "scram",
-        "Title": "Scram attempt",
-        "Source": "Rook Venn · Svipul"
+        "Title": "Scrambled",
+        "Source": "Hostile Pilot · Demo Ship"
       }
     },
     "stopped": {
@@ -222,17 +222,17 @@
   },
   "phone-combat-cues": {
     "pointed": {
-      "Tone": "point", "Title": "Point attempt", "Source": "Rook Venn · Svipul"
+      "Tone": "point", "Title": "Pointed", "Source": "Hostile Pilot · Demo Ship"
     },
     "scrambled-fading": {
-      "Tone": "scram", "Title": "Scram attempt", "Source": "Rook Venn · Svipul",
+      "Tone": "scram", "Title": "Scrambled", "Source": "Hostile Pilot · Demo Ship",
       "HullSeconds": 28, "Webbed": true
     },
     "under-fire": {
-      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul"
+      "Tone": "fire", "Title": "Under fire", "Source": "Hostile Pilot · Demo Ship"
     },
     "under-fire-critical": {
-      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul",
+      "Tone": "fire", "Title": "Under fire", "Source": "Hostile Pilot · Demo Ship",
       "HullSeconds": 8, "Webbed": true, "Neuted": true
     }
   },

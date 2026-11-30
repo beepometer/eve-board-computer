@@ -99,20 +99,21 @@ public sealed class ReplayTests(ITestOutputHelper output)
 
         var primaryLog = Path.Combine(replay.GameLogs, "20261128_205800_1.txt");
         var scoutLog = Path.Combine(replay.GameLogs, "20261128_205800_2.txt");
-        await File.WriteAllTextAsync(primaryLog, "Listener: Demo Pilot\r\n");
-        await File.WriteAllTextAsync(scoutLog, "Listener: Demo Scout\r\n");
+        await File.WriteAllTextAsync(primaryLog, Header(primary.Name));
+        await File.WriteAllTextAsync(scoutLog, Header(scout.Name));
         await replay.GameLog.StepAsync(true, default);
         replay.Time.Advance(TimeSpan.FromSeconds(5));
         await File.AppendAllLinesAsync(primaryLog,
         [
-            "[ 2026.11.28 20:58:01 ] (combat) 350 from Primary Hostile[STAR](Comet) - Railgun - Hits",
-            "[ 2026.11.28 20:58:03 ] (combat) Warp disruption attempt from Primary Hostile[STAR](Comet) to you!"
+            "[ 2026.11.28 20:58:01 ] (combat) 350 from Primary Hostile[STAR](Demo Ship) - Railgun - Hits",
+            "[ 2026.11.28 20:58:03 ] (combat) Warp disruption attempt from Demo Ship [STAR] [Primary Hostile] - to Demo Ship [TEST] [Demo Pilot] -"
         ]);
         await File.AppendAllLinesAsync(scoutLog,
         [
             "[ 2026.11.28 20:58:01 ] (None) Jumping from Tama to Nourvukaiken",
-            "[ 2026.11.28 20:58:02 ] (combat) 450 from Scout Hostile[STAR](Sabre) - Autocannon - Hits",
-            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Scout Hostile[STAR](Sabre) to you!"
+            "[ 2026.11.28 20:58:01 ] (combat) Warp disruption attempt from Demo Ship 3 [TEST] [Bystander Pilot] - to Demo Ship [TEST] [Demo Pilot] -",
+            "[ 2026.11.28 20:58:02 ] (combat) 450 from Scout Hostile[STAR](Demo Ship 2) - Autocannon - Hits",
+            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Demo Ship 2 [STAR] [Scout Hostile] - to Demo Ship [TEST] [Demo Scout] -"
         ]);
         await replay.GameLog.StepAsync(true, default);
         await replay.Trust.StepAsync(default);
@@ -121,9 +122,14 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.FixFor(scout.CharacterId).SystemId);
         var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null);
         Assert.Collection(cues,
-            cue => Assert.Equal(("Scram attempt", "Demo Scout", "Scout Hostile · Sabre"), (cue.Title, cue.Pilot, cue.Source)),
-            cue => Assert.Equal(("Point attempt", "Primary Hostile · Comet"), (cue.Title, cue.Source)));
-        Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Scram attempt", Place: "Nourvukaiken" });
+            cue => Assert.Equal(("Scrambled", "Demo Scout", "Scout Hostile · Demo Ship 2"), (cue.Title, cue.Pilot, cue.Source)),
+            cue => Assert.Equal(("Pointed", "Primary Hostile · Demo Ship"), (cue.Title, cue.Source)));
+        Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Scrambled", Place: "Nourvukaiken" });
+
+        var contact = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.player" && a.CharacterId == scout.CharacterId);
+        Assert.Equal("Under fire", contact.Delivery?.Title);
+        Assert.Equal(Start.AddSeconds(2), contact.Delivery?.Observed);
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Text.Contains("Bystander Pilot"));
 
         replay.Pilot.SetRoster(pilots, scout);
         Assert.Equal("Scout mission", replay.GameLog.Fight.TrackedMission()?.Title);
@@ -143,6 +149,15 @@ public sealed class ReplayTests(ITestOutputHelper output)
             review => Assert.Equal((1L, "Tama", 350L, "jumped out"), (review.Encounter?.CharacterId, review.System, review.DamageIn, review.Ending)),
             review => Assert.Equal((2L, "Nourvukaiken", 450L, "docked"), (review.Encounter?.CharacterId, review.System, review.DamageIn, review.Ending)));
         Assert.Equal("Scout trigger", replay.GameLog.Fight.TrackedMission()?.Next?.Trigger);
+
+        static string Header(string pilot) => $"""
+            ------------------------------------------------------------
+              Gamelog
+              Listener: {pilot}
+              Session Started: 2026.11.28 20:58:00
+            ------------------------------------------------------------
+
+            """;
     }
 
     [Fact]

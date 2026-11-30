@@ -161,7 +161,7 @@ public sealed class WebUiServerTests : IDisposable
         var id = Guid.NewGuid();
         var seen = DateTime.UtcNow.AddHours(-1);
         computer.Journal.Append(new(seen, 2, "intel", "Smartbombs reported on the Kari gate.", Id: id,
-            Delivery: new("gate", 1, "Smartbomb camp ahead", 7, "Gorak", "Kari", seen,
+            Delivery: new("gate", 1, "Smartbomb camp ahead", 7, "Demo Pilot", "Kari", seen,
                 seen.AddMinutes(2), seen.AddMinutes(5), AwayAlerts.Gate, Source: "zKill")));
         using var unpaired = await client.GetAsync($"/api/event/{id:N}", stop.Token);
         Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);

@@ -82,9 +82,8 @@ internal static partial class WebUiEndpoints
     {
         if (pressure is not null)
         {
-            var title = pressure.Kind switch { "scram" => "Scram attempt", "point" => "Point attempt", _ => "Under fire" };
             var source = pressure.Hull is { } hull ? $"{pressure.Attacker} · {hull}" : pressure.Attacker;
-            return new(pressure.Kind, title, Source: source, HullSeconds: pressure.HullSeconds,
+            return new(pressure.Kind, FightState.CueTitle(pressure.Kind), Source: source, HullSeconds: pressure.HullSeconds,
                 Webbed: pressure.Webbed, Neuted: pressure.Neuted);
         }
         if (reroute?.Change is { Title: "Reroute failed" } failure)

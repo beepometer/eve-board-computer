@@ -182,9 +182,9 @@ internal sealed partial class MainWindow
     private static Alert DemoTackle()
     {
         var at = DateTime.UtcNow.AddSeconds(-4);
-        return new(at, 2, "combat", "Scram attempt from Rook Venn (Svipul).", RuleId: "fight.tackle",
-            Delivery: new("demo-alt-tackle", 3, "Scram attempt", 3, "Demo Hauler", "Dal",
-                at, at.AddSeconds(20), at.AddMinutes(5), Source: "Rook Venn · Svipul"));
+        return new(at, 2, "combat", "Scram attempt from Hostile Pilot (Demo Ship).", RuleId: "fight.tackle",
+            Delivery: new("demo-alt-tackle", 3, "Scrambled", 3, "Demo Hauler", "Dal",
+                at, at.AddSeconds(20), at.AddMinutes(5), Source: "Hostile Pilot · Demo Ship"));
     }
 
     private static Alert DemoCamp()

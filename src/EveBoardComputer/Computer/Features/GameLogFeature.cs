@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -33,7 +32,6 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
-
 
     private readonly TimeProvider _time;
 
@@ -142,8 +140,7 @@ public sealed partial class GameLogFeature : IBoardFeature
             if (_pilot.Now.Who is null && _settings.Current.Character is null)
                 Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
             var fix = FixFor(characterId);
-            var matched = fix.Who is not null;
-            var live = matched ? LiveFor(fix) : IsFollowed(characterId) ? _local : null;
+            var live = fix.Who is not null ? LiveFor(fix) : IsFollowed(characterId) ? _local : null;
             if (live?.Log is { } previous && !previous.Equals(file.File.Name, StringComparison.OrdinalIgnoreCase))
             {
                 if (StringComparer.OrdinalIgnoreCase.Compare(previous, file.File.Name) > 0) continue;
@@ -155,13 +152,14 @@ public sealed partial class GameLogFeature : IBoardFeature
             if (live is not null) live.Log = file.File.Name;
             var initialSystem = session.System is null
                 ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
+            var listener = file.File.Listener ?? fix.Who?.Name;
             var events = new List<PilotSession.Event>();
             foreach (var raw in file.Lines)
             {
-                var lineEvents = session.Feed(raw);
+                var lineEvents = session.Feed(raw, listener);
                 events.AddRange(lineEvents);
                 if (live is not null && _settings.Current.CombatAlerts)
-                    HandleCombat(live, fix, EveLogService.StripTags(raw), session.Latest, initialSystem);
+                    HandleCombat(live, fix, EveLogService.StripTags(raw), session.Latest, initialSystem, listener);
                 if (live is not null && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
                     SealFight(live, boundary.DockedAt);
             }
