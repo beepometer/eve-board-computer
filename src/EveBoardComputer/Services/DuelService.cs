@@ -27,7 +27,11 @@ public static class DuelService
     public sealed record Candidate(string Source, DateTime When, string Fit, Side Them, Side Me, double TheyKillMeS, double IKillThemS,
         bool Scram, bool Point, bool Web, bool Neut, string Verdict,
         double? PWin = null, DuelModel.RangePlan? Range = null, double Weight = 1,
-        double TheyKillMeAppliedS = double.NaN, double IKillThemAppliedS = double.NaN);
+        double TheyKillMeAppliedS = double.NaN, double IKillThemAppliedS = double.NaN)
+    {
+        internal List<string> Unknown { get; init; } = [];
+        internal List<FitItemResolution> Resolutions { get; init; } = [];
+    }
 
     /// <param name="PWin">Your win chance, bait penalty included; PWinLow/PWinHigh its spread.</param>
     /// <param name="PWinDuel">The win chance one against one (no bait penalty).</param>
@@ -89,7 +93,7 @@ public static class DuelService
             throw new ArgumentException($"No usable recent {ship} losses on zKillboard.");
 
         var who = me.ResolveCharacter(character);
-        var mine = await StatsAsync(fits, "current", "mine", who.Name, null, ct);
+        var mine = (await fits.CurrentShipAsync(who.Name, null, ct)).Stats;
         var (myScram, myWeb) = await MyTackleAsync(me, who, sde, ct);
         var candidates = new List<Candidate>();
         var priors = new List<DuelModel.Prior>();
@@ -97,8 +101,9 @@ public static class DuelService
         {
             var eft = EftFromKillmail(km.Victim!, sde);
             // Each side's tank against the other's actual damage mix
-            var theirsRaw = await StatsAsync(fits, eft, "all5", who.Name, Mix(mine), ct);
-            var mineVs = await StatsAsync(fits, "current", "mine", who.Name, Mix(theirsRaw), ct);
+            var theirFit = (await fits.AnalyzeAsync(new FitAnalysisRequest(eft, "all5", Mix(mine)), ct)).Fit;
+            var theirsRaw = theirFit.Stats;
+            var mineVs = (await fits.CurrentShipAsync(who.Name, Mix(theirsRaw), ct)).Stats;
             var them = SideOf(theirsRaw);
             var meSide = SideOf(mineVs);
             var modules = eft.Split('\n').Select(l => l.Split(',')[0].Trim()).ToList();
@@ -116,7 +121,7 @@ public static class DuelService
             var plan = DuelModel.PlanRange(meShip, DuelModel.Skilled(themShip, theirSkill ?? 0.95));
             candidates.Add(paper with
             {
-                Range = plan, Weight = weight,
+                Range = plan, Weight = weight, Unknown = theirFit.Unknown, Resolutions = theirFit.Resolutions,
                 TheyKillMeAppliedS = Ttk(meSide.Ehp, plan.TheirDpsApplied, meSide.RepairEhp),
                 IKillThemAppliedS = Ttk(them.Ehp, plan.YourDpsApplied, them.RepairEhp)
             });
@@ -286,9 +291,6 @@ public static class DuelService
 
     private static Side SideOf(FitReport stats)
         => new(stats.Damage.Dps, stats.Tank.Ehp, stats.Tank.ActiveRepEhpPerSecond, stats.Navigation.Speed(), Mix(stats));
-
-    private static async Task<FitReport> StatsAsync(FitAnalysisService fits, string fit, string skills, string character, double[]? enemy, CancellationToken ct)
-        => (await fits.AnalyzeAsync(new FitAnalysisRequest(fit, skills, enemy, Character: character), ct)).Fit.Stats;
 
     /// <summary>A lost ship's fit as EFT text, from the killmail's items and their slot flags.</summary>
     internal static string EftFromKillmail(KillmailVictim victim, SdeLite sde)

@@ -40,6 +40,8 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="WebUi\wwwroot\**" LogicalName="webui/%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- Sample answers for the page in the render-web mode (README screenshots) -->
+    <EmbeddedResource Include="Sde\fit-aliases.json" LogicalName="fit-aliases.json" />
+    <EmbeddedResource Include="Sde\fit-subsystems-2017.json" LogicalName="fit-subsystems-2017.json" />
     <EmbeddedResource Include="WebUi\Demo\demo.json" LogicalName="webui-demo.json" />
   </ItemGroup>
 

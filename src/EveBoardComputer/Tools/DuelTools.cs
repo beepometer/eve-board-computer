@@ -43,8 +43,11 @@ public static class DuelTools
     internal static object Shape(DuelService.Result r)
     {
         static double? Secs(double s) => double.IsInfinity(s) || double.IsNaN(s) ? null : Math.Round(s);
+        var unknown = r.Fits.SelectMany(f => f.Unknown).ToList();
         return new
         {
+            warning = FitInput.Warning(unknown, "stats exclude them"),
+            unknown = unknown.Count > 0 ? unknown : null,
             pilot = r.Pilot, ship = r.Ship, verdict = r.Verdict,
             p_win = Math.Round(r.PWin, 3), p_win_low = Math.Round(r.PWinLow, 3), p_win_high = Math.Round(r.PWinHigh, 3), p_win_one_on_one = Math.Round(r.PWinDuel, 3),
             their_skill_multiplier = r.TheirSkill, their_age_days = r.TheirAgeDays,
@@ -72,7 +75,9 @@ public static class DuelTools
                 } : null,
                 they_kill_you_at_range_s = Secs(f.TheyKillMeAppliedS),
                 you_kill_them_at_range_s = Secs(f.IKillThemAppliedS),
-                fit = f.Fit
+                fit = f.Fit,
+                unknown = f.Unknown.Count > 0 ? f.Unknown : null,
+                resolutions = FitInput.Notes(f.Resolutions)
             }),
             note = "Their skills are assumed all V for the paper numbers (their_dps, they_kill_you_s, you_kill_them_s); the win chance scales them by character age. "
                    + "p_win is a Monte Carlo over the fits (weight), heat on/off, skills, hit quality and who controls range, times the bait penalty; "

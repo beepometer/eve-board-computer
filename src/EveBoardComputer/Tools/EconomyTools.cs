@@ -52,7 +52,8 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var (lines, unknown, _) = MarketAdvisorTools.ParseItems(items, sde);
+            var input = MarketAdvisorTools.ParseItems(items, sde);
+            var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
             var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(Reprocessing)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
@@ -90,6 +91,8 @@ public static class EconomyTools
             var complete = rows.Count > 0 && unknown.Count == 0 && lines.Select(l => l.TypeId).Distinct().Count() == rows.Count;
             return new
             {
+                warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
+                resolutions = FitInput.Notes(input.Resolutions),
                 hub = h.Name,
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),
@@ -392,7 +395,7 @@ public static class EconomyTools
 
     // ---- wormhole shortcuts ----
 
-    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Travel shortcuts through Thera and Turnur wormholes (live EVE-Scout data): compares the normal gate route with entering a Thera/Turnur wormhole near the origin and exiting near the destination. Reports jumps saved, ship size limits, entry/exit security and expiry.")]
+    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Travel shortcuts through Thera and Turnur wormholes (live EVE-Scout data). Shows routes that take fewer jumps than the gate route, with jumps saved, ship size limits, entry/exit security and expiry.")]
     public static Task<string> WormholeShortcut(
         SdeService sdeService, CharacterDataService me, IHttpClientFactory httpFactory,
         [Description("Destination system name")] string destination,
@@ -417,8 +420,8 @@ public static class EconomyTools
             var sigs = await JsonSerializer.DeserializeAsync<List<ScoutSignature>>(
                 await http.GetStreamAsync("https://api.eve-scout.com/v2/public/signatures", ct), cancellationToken: ct) ?? [];
 
-            var fromDist = Galaxy.Distances(sde, from, 60, highSecOnly);
-            var toDist = Galaxy.Distances(sde, to, 60, highSecOnly);
+            var fromDist = Galaxy.Distances(sde, from, int.MaxValue, highSecOnly);
+            var toDist = Galaxy.Distances(sde, to, int.MaxValue, highSecOnly);
             var direct = fromDist.TryGetValue(to, out var d) ? d : (int?)null;
 
             var options = new List<(int Jumps, object Row)>();
@@ -432,11 +435,12 @@ public static class EconomyTools
                     {
                         if (a.Id == b.Id) continue;
                         var jumps = fromDist[a.InSystemId!.Value] + 2 + toDist[b.InSystemId!.Value];
+                        if (direct is not { } gateJumps || jumps >= gateJumps) continue;
                         options.Add((jumps, new
                         {
                             via = hub.Key,
                             total_jumps = jumps,
-                            saves = direct is { } dd ? dd - jumps : (int?)null,
+                            saves = gateJumps - jumps,
                             enter = $"{a.InSystemName} ({a.InSystemClass}) sig {a.InSignature}, {fromDist[a.InSystemId!.Value]} jumps from origin",
                             exit = $"{b.InSystemName} ({b.InSystemClass}) sig {b.InSignature}, {toDist[b.InSystemId!.Value]} jumps to destination",
                             max_ship = new[] { a.MaxShipSize, b.MaxShipSize }.MinBy(SizeRank),
@@ -453,7 +457,8 @@ public static class EconomyTools
                 routes = highSecOnly ? "high-sec gates only" : "any security",
                 shortcuts = best,
                 worth_it = options.Count > 0 && direct is { } dj && options.Min(o => o.Jumps) < dj - 3,
-                note = "Wormhole space (Thera) is dangerous and unpredictable; Turnur is low-sec. Signatures from EVE-Scout, community-maintained."
+                note = direct is null ? "No stargate route to compare."
+                    : "Wormhole space (Thera) is dangerous and unpredictable; Turnur is low-sec. Signatures from EVE-Scout, community-maintained."
             };
         });
 

@@ -10,6 +10,14 @@ public sealed record SkillLevels(Dictionary<long, int> Trained, Dictionary<long,
 /// <summary>The five training attributes, by dogma attribute ID (164 charisma … 168 willpower).</summary>
 public sealed record TrainingAttributes(int Charisma, int Intelligence, int Memory, int Perception, int Willpower)
 {
+    internal const int MinBase = 17;
+    internal const int MaxBase = 27;
+    internal const int BaseTotal = 99;
+
+    internal TrainingAttributes WithBonuses(TrainingAttributes bonuses)
+        => new(Charisma + bonuses.Charisma, Intelligence + bonuses.Intelligence, Memory + bonuses.Memory,
+            Perception + bonuses.Perception, Willpower + bonuses.Willpower);
+
     public int Get(int attributeId) => attributeId switch
     {
         164 => Charisma,

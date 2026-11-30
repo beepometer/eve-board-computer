@@ -308,6 +308,16 @@ public sealed class MarketAdvisorToolsTests
     }
 
     [Fact]
+    public async Task FitCheck_FlagsUnknownItemsBeforeRequestingQuotes()
+    {
+        using var data = new FakeSde();
+        using var result = JsonDocument.Parse(await MarketAdvisorTools.FitCheck(data.Service, null!, null!,
+            "[Imaginary Hull, Test]\nRif"));
+        Assert.Equal("2 not recognised; cost and skill checks exclude them", result.RootElement.GetProperty("warning").GetString());
+        Assert.Equal(["Imaginary Hull", "Rif"], result.RootElement.GetProperty("unknown").EnumerateArray().Select(v => v.GetString()));
+    }
+
+    [Fact]
     public async Task FitCheck_BuysTheFullFitAcrossAskTiers()
     {
         using var data = new FakeSde();

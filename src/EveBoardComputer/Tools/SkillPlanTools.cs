@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Globalization;
+using System.Text.Json;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -12,6 +14,7 @@ public static class SkillPlanTools
     private const string FreshAlpha = "fresh_alpha";
     private const string FreshOmega = "fresh_omega";
     private const string SkillScope = "esi-skills.read_skills.v1";
+    private const string AttributeOrder = "charisma, intelligence, memory, perception, willpower";
     private static readonly TrainingAttributes DefaultAttributes = new(19, 20, 20, 20, 20);
     private static readonly TrainingAttributes NoImplants = new(0, 0, 0, 0, 0);
 
@@ -23,8 +26,8 @@ public static class SkillPlanTools
         [Description("'character', 'fresh_alpha', or 'fresh_omega'. Defaults to character with a login, fresh_omega without one.")] string? baseline = null,
         [Description("Logged-in character name or ID for the character baseline. Required when several are logged in.")] string? character = null,
         [Description("Fresh pilot's starting empire: Amarr (default), Caldari, Gallente, or Minmatar.")] string? empire = null,
-        [Description("Fresh pilot's unimplanted attributes. Supply all five, 17–27 each, totaling 99. Defaults to 19 Charisma and 20 in the other four.")] TrainingAttributes? attributes = null,
-        [Description("Fresh pilot's assumed active implant bonuses per attribute, 0–5 each. Defaults to zero. The estimate assumes these bonuses throughout training.")] TrainingAttributes? implants = null,
+        [Description("Fresh pilot's base attributes as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 17–27, totaling 99. Default: 19,20,20,20,20.")] JsonElement? attributes = null,
+        [Description("Fresh pilot's implant bonuses as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 0–5. Default: 0,0,0,0,0.")] JsonElement? implants = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -40,6 +43,9 @@ public static class SkillPlanTools
                 throw new ToolUserException("Choose fresh_alpha or fresh_omega to set empire, attributes, or implants.");
             if (baseline != Character && character is not null)
                 throw new ToolUserException("Remove character when using a fresh baseline.");
+
+            var implantBonuses = ParseAttributes(implants, nameof(implants));
+            var effective = WithImplants(ParseAttributes(attributes, nameof(attributes)) ?? DefaultAttributes, implantBonuses ?? NoImplants);
 
             SdeLite sde;
             try { sde = await sdeService.GetAsync(ct); }
@@ -77,7 +83,6 @@ public static class SkillPlanTools
                 throw new ToolUserException("CCP static data is missing Alpha skill limits.");
 
             SkillLevels levels;
-            TrainingAttributes effective;
             string? pilot = null;
             string clone;
             if (baseline == Character)
@@ -101,7 +106,6 @@ public static class SkillPlanTools
                 };
                 clone = baseline == FreshAlpha ? "alpha" : "omega";
                 levels = StartingLevels(sde, planner, empire, alpha: baseline == FreshAlpha);
-                effective = WithImplants(attributes ?? DefaultAttributes, implants ?? NoImplants);
             }
 
             var steps = planner.Plan(needed, levels, effective);
@@ -119,7 +123,7 @@ public static class SkillPlanTools
                 sde_build = sde.Build,
                 starting_sp = levels.Sp.Values.Sum(),
                 attributes = effective,
-                implant_bonuses = implants,
+                implant_bonuses = implantBonuses,
                 targets = requirements.Select(target =>
                 {
                     var missing = target.Skills.Where(kv => levels.Active.GetValueOrDefault(kv.Key) < kv.Value).ToList();
@@ -186,14 +190,50 @@ public static class SkillPlanTools
            && skill.Secondary is >= 164 and <= 168 && sde.Types.ContainsKey(id)
             ? skill : throw new ToolUserException($"CCP static data is missing training details for {sde.TypeName(id)}.");
 
+    private static TrainingAttributes? ParseAttributes(JsonElement? input, string parameter)
+    {
+        if (input is not { } value || value.ValueKind == JsonValueKind.Null)
+            return null;
+
+        ToolUserException Invalid() => new($"Enter {parameter} as five comma-separated integers in this order: {AttributeOrder}. A JSON object with those keys also works.");
+        var values = new int[5];
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var parts = value.GetString()!.Split(',');
+            if (parts.Length != values.Length)
+                throw Invalid();
+            for (var i = 0; i < values.Length; i++)
+                if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out values[i]))
+                    throw Invalid();
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            var fields = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in value.EnumerateObject())
+                if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var number)
+                    || !fields.TryAdd(property.Name, number))
+                    throw Invalid();
+            if (fields.Count != values.Length)
+                throw Invalid();
+            for (var i = 0; i < values.Length; i++)
+                if (!fields.TryGetValue(TrainingAttributes.Name(164 + i), out values[i]))
+                    throw Invalid();
+        }
+        else
+        {
+            throw Invalid();
+        }
+        return new(values[0], values[1], values[2], values[3], values[4]);
+    }
+
     private static TrainingAttributes WithImplants(TrainingAttributes attributes, TrainingAttributes implants)
     {
         var ids = Enumerable.Range(164, 5);
-        if (ids.Any(id => attributes.Get(id) is < 17 or > 27) || ids.Sum(attributes.Get) != 99)
+        if (ids.Any(id => attributes.Get(id) is < TrainingAttributes.MinBase or > TrainingAttributes.MaxBase)
+            || ids.Sum(attributes.Get) != TrainingAttributes.BaseTotal)
             throw new ToolUserException("Base attributes must each be 17–27 and total 99.");
         if (ids.Any(id => implants.Get(id) is < 0 or > 5))
             throw new ToolUserException("Implant bonuses must each be 0–5.");
-        return new TrainingAttributes(attributes.Charisma + implants.Charisma, attributes.Intelligence + implants.Intelligence,
-            attributes.Memory + implants.Memory, attributes.Perception + implants.Perception, attributes.Willpower + implants.Willpower);
+        return attributes.WithBonuses(implants);
     }
 }
