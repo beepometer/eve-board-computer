@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -83,6 +84,24 @@ public class MarketToolsTests
     }
 
     [Fact]
+    public async Task GetMarketSummary_DistinguishesEmptyAndUnavailableBooks()
+    {
+        _handler.QueueJsonResponse(Array.Empty<object>()).Queue500().Queue404()
+            .QueueJsonResponse(Array.Empty<object>()); // names lookup
+
+        using var doc = JsonDocument.Parse(await MarketTools.GetMarketSummary(_svc, _search, 10000002, "34,35,36"));
+        var items = doc.RootElement.GetProperty("items");
+        Assert.Equal("no_orders", items[0].GetProperty("status").GetString());
+        Assert.Equal("unavailable", items[1].GetProperty("status").GetString());
+        Assert.Equal("unavailable", items[2].GetProperty("status").GetString());
+        Assert.All(items.EnumerateArray(), item =>
+        {
+            Assert.False(item.TryGetProperty("buy", out _));
+            Assert.False(item.TryGetProperty("sell", out _));
+        });
+    }
+
+    [Fact]
     public async Task GetMarketOrders_PassesParametersAndReportsPages()
     {
         _handler.QueueJsonResponse(Array.Empty<object>(), pages: 7);
@@ -116,6 +135,18 @@ public class MarketToolsTests
         Assert.Equal(5.0, orders[1].GetProperty("price").GetDouble());
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "no_orders_on_page")]
+    [InlineData(HttpStatusCode.NotFound, "unavailable")]
+    public async Task GetMarketOrders_DistinguishesEmptyAndUnavailablePages(HttpStatusCode code, string status)
+    {
+        _handler.QueueResponse(code, Array.Empty<object>());
+
+        using var doc = JsonDocument.Parse(await MarketTools.GetMarketOrders(_svc, 10000002, typeId: 34133));
+        Assert.Equal(status, doc.RootElement.GetProperty("status").GetString());
+        Assert.Empty(doc.RootElement.GetProperty("orders").EnumerateArray());
+    }
+
     [Fact]
     public async Task GetMarketHistory_ReturnsMostRecentDays()
     {
@@ -129,6 +160,32 @@ public class MarketToolsTests
 
         Assert.Contains("2024-01-02", result);
         Assert.DoesNotContain("2024-01-01", result);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "no_market_history")]
+    [InlineData(HttpStatusCode.BadRequest, "no_market_history")]
+    [InlineData(HttpStatusCode.NotFound, "unavailable")]
+    public async Task GetMarketHistory_ReportsMissingHistory(HttpStatusCode code, string status)
+    {
+        object body = code == HttpStatusCode.BadRequest ? new { error = "Type not tradable on market!" } : Array.Empty<object>();
+        _handler.QueueResponse(code, body);
+
+        using var doc = JsonDocument.Parse(await MarketTools.GetMarketHistory(_svc, 10000002, 34133));
+        Assert.Equal(status, doc.RootElement.GetProperty("status").GetString());
+        Assert.Single(doc.RootElement.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task GetMarketHistory_LeavesOtherBadRequestsAsToolErrors()
+    {
+        _handler.QueueResponse(HttpStatusCode.BadRequest, new { error = "Invalid region" });
+
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync(() => new ValueTask<string>(
+            MarketTools.GetMarketHistory(_svc, 10000002, 34133)));
+
+        Assert.True(failed);
+        Assert.StartsWith("ESI request failed", result);
     }
 
     [Fact]

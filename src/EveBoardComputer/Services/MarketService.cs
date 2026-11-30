@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 
@@ -86,7 +87,7 @@ public sealed class MarketService
                 if ((next.ModifiedAt ?? next.ObservedAt) is { } at && (observed is null || at < observed))
                     observed = at;
             }
-            catch (EsiApiException) when (keepPartial)
+            catch (Exception ex) when (keepPartial && ex is (EsiApiException or JsonException))
             {
                 partial = true;
                 break;
@@ -99,8 +100,17 @@ public sealed class MarketService
     private static DateTimeOffset? BookExpiry(EsiPage<List<MarketOrder>> page)
         => page.FreshUntil ?? page.ExpiresAt ?? page.ObservedAt?.AddMinutes(5);
 
-    public Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
-        => _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);
+    public async Task<List<MarketHistory>?> GetHistoryAsync(long regionId, long typeId, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);
+        }
+        catch (EsiApiException ex) when (ex.StatusCode == 400 && ex.Message.Contains("Type not tradable on market!", StringComparison.Ordinal))
+        {
+            return [];
+        }
+    }
 
     internal async Task<double?> GetDailyVolumeAsync(long regionId, long typeId, CancellationToken ct)
     {

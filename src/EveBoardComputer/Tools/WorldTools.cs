@@ -158,10 +158,11 @@ public static class WorldTools
             var ids = shortlist.Ids;
             var asks = await MarketQuotes.QuoteAsync(market, a, ids, ct);
             var bids = await MarketQuotes.QuoteAsync(market, b, ids, ct);
-            var deals = ids.Select(id =>
+            var now = DateTimeOffset.UtcNow;
+            var verified = ids.Where(id => asks[id].Fresh(now) && bids[id].Fresh(now)).ToList();
+            var deals = verified.Select(id =>
             {
                 var volume = CargoVolume(sde, id)!.Value;
-                if (!asks[id].Fresh() || !bids[id].Fresh()) return null;
                 var fill = VerifyHaul(asks[id], bids[id], UnitCapacity(cargo, volume), budget, tax, minMargin, minProfit);
                 if (fill is null) return null;
                 var route = new HaulBoardRoute(a.Key, b.Key, id, fill.Units);
@@ -194,6 +195,7 @@ public static class WorldTools
                 items_scanned = shortlist.Scanned,
                 deals,
                 books_checked = ids.Count,
+                items_with_incomplete_books = ids.Count > verified.Count ? ids.Count - verified.Count : (int?)null,
                 route_risk = "Look up separately with eve_route_danger."
             };
         });
@@ -215,11 +217,13 @@ public static class WorldTools
             haul_route = route,
             origin_at = origin.ObservedAt,
             destination_at = destination.ObservedAt,
-            origin_coverage = origin.Fresh(now) ? buy.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
-            destination_coverage = destination.Fresh(now) ? sell.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
+            origin_coverage = origin.Fresh(now) ? QuoteStatus(origin.SellStatus(route.Units, buy)) : "unavailable",
+            destination_coverage = destination.Fresh(now) ? QuoteStatus(destination.BuyStatus(route.Units, sell)) : "unavailable",
             cost = buy.Quantity == route.Units ? buy.Total : (double?)null,
             gross_proceeds = sell.Quantity == route.Units ? sell.Total : (double?)null
         };
+
+        static string QuoteStatus(string status) => status == "available" ? "executable" : status;
     }
 
     internal static double? CargoVolume(SdeLite sde, long typeId)
