@@ -98,6 +98,24 @@ public sealed class AssistantBoardTests
         Assert.True(ids.Verify(Route, refreshed, evidence, DateTimeOffset.UtcNow));
     }
 
+    [Fact]
+    public async Task RefreshDistinguishesMissingOrdersFromUnavailableBooks()
+    {
+        using var folder = new FakeSde();
+        var ids = new HaulQuoteIds(new ComputerOptions { DataPath = folder.Folder });
+        var old = ids.Issue(Route, Now, Now);
+        var (esi, http) = TestEsiClientFactory.Create();
+        http.QueueJsonResponse(Array.Empty<object>(), expiresIn: TimeSpan.FromMinutes(3)).Queue500();
+
+        var result = JsonSerializer.SerializeToElement(await WorldTools.RefreshHaulQuoteAsync(new MarketService(esi), ids, old, default),
+            CompactJson.Options);
+
+        Assert.Equal("empty", result.GetProperty("origin_coverage").GetString());
+        Assert.Equal("unavailable", result.GetProperty("destination_coverage").GetString());
+        foreach (var field in new[] { "quote_id", "evidence_at", "cost", "gross_proceeds" })
+            Assert.False(result.TryGetProperty(field, out _), field);
+    }
+
     [Theory]
     [InlineData(null, 1000)]
     [InlineData(120, null)]

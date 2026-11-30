@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Models;
 
 namespace EveBoardComputer.Services;
@@ -12,12 +13,16 @@ internal static class MarketQuotes
 
         public double? BestSell => Asks.FirstOrDefault()?.Price;
         public double? BestBuy => Bids.FirstOrDefault()?.Price;
+        public string? EmptyStatus => Coverage == "complete" && Asks.Count == 0 && Bids.Count == 0 ? "no_orders" : null;
 
         public Fill BuyNow(long quantity, double budget = double.PositiveInfinity) => FillOrders(Asks, quantity, budget);
         public Fill InstantSell(long quantity) => FillOrders(Bids, quantity, double.PositiveInfinity);
 
-        public string SellStatus(long requested, Fill fill) => Coverage != "complete" ? Coverage :
-            Asks.Count == 0 ? "empty" : fill.Quantity < requested ? "insufficient_depth" : "available";
+        public string SellStatus(long requested, Fill fill) => SideStatus(Asks, requested, fill);
+        public string BuyStatus(long requested, Fill fill) => SideStatus(Bids, requested, fill);
+
+        private string SideStatus(List<MarketOrder> orders, long requested, Fill fill) => Coverage != "complete" ? Coverage :
+            orders.Count == 0 ? "empty" : fill.Quantity < requested ? "insufficient_depth" : "available";
 
         private static Fill FillOrders(List<MarketOrder> orders, long quantity, double budget)
         {
@@ -64,7 +69,7 @@ internal static class MarketQuotes
                     snapshot.TotalPages == 0 ? "unavailable" : snapshot.Partial ? "partial" : "complete",
                     snapshot.ObservedAt, snapshot.FreshUntil));
             }
-            catch (Esi.EsiApiException)
+            catch (Exception ex) when (ex is Esi.EsiApiException or JsonException)
             {
                 return (id, new Quote([], [], "unavailable"));
             }

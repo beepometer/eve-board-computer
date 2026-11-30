@@ -244,6 +244,7 @@ public static class WorldTools
                 candidate_types = shortlist.Affordable,
                 books_checked = checkedBooks,
                 books_verified = verifiedBooks,
+                items_with_incomplete_books = checkedBooks > verifiedBooks ? checkedBooks - verifiedBooks : (int?)null,
                 deals,
                 no_deal_reason = reason,
                 rejections = reason is not null && rejections.Count > 0 ? rejections : null,
@@ -291,11 +292,13 @@ public static class WorldTools
             haul_route = route,
             origin_at = origin.ObservedAt,
             destination_at = destination.ObservedAt,
-            origin_coverage = origin.Fresh(now) ? buy.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
-            destination_coverage = destination.Fresh(now) ? sell.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
+            origin_coverage = origin.Fresh(now) ? QuoteStatus(origin.SellStatus(route.Units, buy)) : "unavailable",
+            destination_coverage = destination.Fresh(now) ? QuoteStatus(destination.BuyStatus(route.Units, sell)) : "unavailable",
             cost = buy.Quantity == route.Units ? buy.Total : (double?)null,
             gross_proceeds = sell.Quantity == route.Units ? sell.Total : (double?)null
         };
+
+        static string QuoteStatus(string status) => status == "available" ? "executable" : status;
     }
 
     internal static double? CargoVolume(SdeLite sde, long typeId)

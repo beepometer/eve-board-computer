@@ -36,4 +36,30 @@ public sealed class EconomyToolsTests
         Assert.Equal(1500, row.GetProperty("sell_as_is").GetDouble());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefiningTools_OmitRefinedValueWhenOutputHasNoBids(bool oreValues)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.TypeMaterials[587] = [new(34, 100)];
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var opts = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(opts, new TokenStore(opts), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.QueueJsonResponse(new[] { new { price = 1_000, location_id = 60003760, volume_remain = 200, is_buy_order = true } })
+            .QueueJsonResponse(Array.Empty<object>());
+
+        using var result = JsonDocument.Parse(oreValues ? await EconomyTools.OreValues(data.Service, market, me, "Rifter")
+            : await EconomyTools.Reprocess(data.Service, market, me, "Rifter", yield: 1));
+        var row = Assert.Single(result.RootElement.GetProperty(oreValues ? "ores" : "items").EnumerateArray());
+        Assert.Equal("missing_buy_prices", row.GetProperty("status").GetString());
+        Assert.True(row.TryGetProperty(oreValues ? "isk_per_m3_raw" : "sell_as_is", out _));
+        Assert.False(row.TryGetProperty(oreValues ? "isk_per_m3_reprocessed" : "reprocessed_value", out _));
+        Assert.False(row.TryGetProperty(oreValues ? "best" : "better", out _));
+        Assert.False(result.RootElement.TryGetProperty("total_best", out _));
+    }
 }

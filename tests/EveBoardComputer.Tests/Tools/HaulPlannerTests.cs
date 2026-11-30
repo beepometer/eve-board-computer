@@ -48,6 +48,7 @@ public sealed class HaulPlannerTests
 
         Assert.Equal(3, root.GetProperty("books_checked").GetInt32());
         Assert.Equal(3, root.GetProperty("books_verified").GetInt32());
+        Assert.False(root.TryGetProperty("items_with_incomplete_books", out _));
         Assert.Equal(Aeolis, root.GetProperty("deals")[0].GetProperty("haul_route").GetProperty("TypeId").GetInt64());
         Assert.Equal(new long[] { Hardener, Membrane, Aeolis }, replay.OrderRequests.Distinct());
     }
@@ -134,6 +135,7 @@ public sealed class HaulPlannerTests
         Assert.Equal(56, root.GetProperty("candidate_types").GetInt32());
         Assert.Equal(50, root.GetProperty("books_checked").GetInt32());
         Assert.Equal(0, root.GetProperty("books_verified").GetInt32());
+        Assert.Equal(50, root.GetProperty("items_with_incomplete_books").GetInt32());
         Assert.Equal("no_fresh_books", root.GetProperty("no_deal_reason").GetString());
         Assert.Equal(50, root.GetProperty("rejections").GetProperty("books_unavailable").GetInt32());
         Assert.False(root.TryGetProperty("best_near_miss", out _));
