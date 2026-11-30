@@ -97,12 +97,18 @@ function connectEvents() {
   };
 }
 
-const position = { docked: "Docked", space: "In space", offline: "Pilot offline", no_pilot: "No pilot" };
+const position = {
+  docked: { Title: "Docked", Tone: "dock" },
+  space: { Title: "In space" },
+  offline: { Title: "Pilot offline", Tone: "offline" },
+  no_pilot: { Title: "No pilot" }
+};
 const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
 const gateState = { camp: "CAMP", kill: "KILL", clear: "CLEAR" };
 
 const marks = {
   dock: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
+  offline: [["path", { d: "M18 3v13M9 9a14 14 0 1 0 18 0" }]],
   clear: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
   reroute: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
   warning: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
@@ -170,11 +176,9 @@ function render() {
     const route = current?.Route;
     const clear = current?.Enabled && current.Position === "space"
       && route?.Gates[0]?.State === "clear" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
-    const idle = current?.Enabled ? position[current.Position] ?? "Position unknown" : current ? "Paused" : label;
-    const cue = current?.Cue ?? {
-      Tone: current?.Position === "docked" && current.Enabled ? "dock" : clear ? "clear" : "",
-      Title: clear ? "Clear" : idle
-    };
+    const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
+      : { Title: current ? "Paused" : label };
+    const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
     const stop = cue.Tone === "reroute" ? current?.StopRouteId : null;
     fill("#flight", [cue, current?.System, stop, Boolean(stopping), stopError], () => [cueSlab(cue, current, stop)]);
     $("#route").hidden = !route;
@@ -226,21 +230,21 @@ function routePanel(route, cue) {
         : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
     route.Gates.length ? h("div", {
       class: passed + route.Gates.length > 48 ? "strip compact" : "strip", role: "img",
-      "aria-label": `${passed} jumps completed, ${route.Gates.length} remaining, ${route.Gates.filter(gate => gate.Checked).length} checked, ${route.Gates.filter(gate => gate.State === "camp").length} camps`
+      "aria-label": `${passed} jumps completed, ${route.Gates.length} remaining, ${route.Gates.filter(gate => gate.DisplayState === "clear").length} checked, ${route.Gates.filter(gate => gate.DisplayState === "camp").length} camps`
     }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
     route.Gates.map((gate, index) => h("i", {
-      class: [gate.State === "camp" ? "camp" : gate.Checked ? "checked" : "", index === 0 ? "here" : ""].join(" ")
+      class: [gate.DisplayState, index === 0 ? "here" : ""].join(" ")
     }))) : null,
     ...rows.map(({ gate, jump }) => gateRow(gate, jump))
   ];
 }
 
 function gateRow(gate, jump) {
-  const status = gateState[gate.State];
+  const status = gateState[gate.DisplayState];
   const row = h("div", { class: "gate" },
     h("span", { class: "num" }, String(jump).padStart(2, "0")),
     h("span", { class: "name" }, gate.System),
-    status ? h("span", { class: "status " + gate.State }, status) : null);
+    status ? h("span", { class: "status " + gate.DisplayState }, status) : null);
   if (!gate.Camp) return row;
   const { Kills, SpanMinutes, At, Side } = gate.Camp;
   const metric = (value, unit) => h("b", {}, value ?? "–", h("small", {}, unit));

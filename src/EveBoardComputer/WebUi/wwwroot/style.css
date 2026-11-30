@@ -119,7 +119,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .strip i { height: 12px; min-width: 0; flex: 1; border: 1px solid #4a5143; position: relative; }
 .strip.compact { gap: 1px; }
 .strip.compact i { border-inline: 0; }
-.strip .checked { background: var(--green); border-color: var(--green); }
+.strip .clear { background: var(--green); border-color: var(--green); }
 .strip .passed { background: #42483a; border-color: #42483a; }
 .strip .camp { background: var(--amber); border-color: var(--amber); }
 .strip i:last-child { outline: 2px solid var(--ink); outline-offset: -2px; }

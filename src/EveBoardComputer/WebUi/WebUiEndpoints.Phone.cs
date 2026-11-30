@@ -11,7 +11,10 @@ internal static partial class WebUiEndpoints
         bool Webbed = false, bool Neuted = false);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record CampEvidence(int? Kills, int? SpanMinutes, DateTime? At, string Side);
-    internal sealed record Gate(string System, string State, bool Checked = false, CampEvidence? Camp = null);
+    internal sealed record Gate(string System, string State, bool Checked = false, CampEvidence? Camp = null)
+    {
+        public string DisplayState => State == "unreported" && Checked ? "clear" : State;
+    }
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         int Passed = 0, string? SetBy = null, int? WatchCrossing = null);
     internal sealed record PhoneWatchRule(int MaxJumps, string Actor);

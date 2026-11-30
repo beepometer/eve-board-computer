@@ -35,13 +35,31 @@ public sealed class PhoneSnapshotTests
     }
 
     [Fact]
-    public void ClearRequiresReportsFromBothSidesAndNoThreatEvidence()
+    public void ReportedClearRequiresReportsFromBothSidesAndNoThreatEvidence()
     {
         var departure = Report(0, "departure", "intel_clear");
         var arrival = Report(1, "arrival", "intel_clear");
         Assert.Equal("unreported", WebUiEndpoints.NextGates(Route(departure))[0].State);
         Assert.Equal("clear", WebUiEndpoints.NextGates(Route(departure, arrival))[0].State);
         Assert.Equal("kill", WebUiEndpoints.NextGates(Route(departure, arrival, Report(1, "arrival", "gate_kill")))[0].State);
+    }
+
+    [Fact]
+    public void CheckedGatesWithNoThreatEvidenceShareTheClearDisplayState()
+    {
+        var gates = WebUiEndpoints.NextGates(Route() with { Checked = [true, false, true] });
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(gates, WebUiEndpoints.Json));
+        Assert.Equal(["clear", "unreported", "clear"],
+            json.RootElement.EnumerateArray().Select(gate => gate.GetProperty("DisplayState").GetString()));
+    }
+
+    [Theory]
+    [InlineData("likely_camp", "camp")]
+    [InlineData("gate_kill", "kill")]
+    public void ThreatEvidenceTakesPrecedenceOverCheckedCoverage(string report, string expected)
+    {
+        var route = Route(Report(1, "arrival", report)) with { Checked = [true] };
+        Assert.Equal(expected, WebUiEndpoints.NextGates(route)[0].DisplayState);
     }
 
     [Fact]
