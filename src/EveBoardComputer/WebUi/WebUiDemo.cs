@@ -40,6 +40,8 @@ internal static class WebUiDemo
     [
         new("web-docked", "docked"),
         new("web-flight"),
+        new("web-assistant-watch-armed", "assistant-watch-armed"),
+        new("web-assistant-watch-match", "assistant-watch-match"),
         new("web-route-unattributed", "route-unattributed"),
         new("web-tackle", "tackle"),
         new("web-contact", "contact"),

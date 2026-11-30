@@ -185,6 +185,7 @@ public static class Composition
         services.TryAddSingleton<IPilotKillmails, EsiPilotKillmails>();
         services.AddBoardFeature<TrustFeature>();
         services.AddBoardFeature<AssistantBoard>();
+        services.AddBoardFeature<AssistantWatches>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
         services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>(),

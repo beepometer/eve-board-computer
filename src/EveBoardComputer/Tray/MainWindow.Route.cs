@@ -17,6 +17,8 @@ internal sealed partial class MainWindow
     private RouteService.Preview? _routeConfirmation;
     private bool _routeSaving;
     private bool _routeUseDetour;
+    private Galaxy.RoutePreference _publicRoutePreference = Galaxy.RoutePreference.Safer;
+    private Galaxy.RoutePreference _demoRoutePreference = Galaxy.RoutePreference.Safer;
     private (long CharacterId, string Destination, string Issue)? _routeWarning;
     private RouteFeature.WatchedRoute? _demoRoute;
 
@@ -64,6 +66,8 @@ internal sealed partial class MainWindow
         page.Controls.Add(Row(Heading("Route"), Action("Mission", ShowMission)
             .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
         var pilot = Followed(Characters());
+        var preference = _computer.IsDemo ? _demoRoutePreference : pilot is null ? _publicRoutePreference
+            : RouteService.Preference(_computer.Config, pilot.CharacterId);
         var liveFix = _computer.FollowedPilot;
         var from = pilot is not null && liveFix.Who?.CharacterId == pilot.CharacterId ? liveFix.SystemName : null;
         if (pilot is not null) page.Controls.Add(RerouteCards(pilot.CharacterId));
@@ -90,12 +94,13 @@ internal sealed partial class MainWindow
             launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), pilotControl, check));
         }
         page.Controls.Add(launch);
+        if (pilot is not null) page.Controls.Add(AssistantWatchCards(pilot.CharacterId));
         Control? haulCard = null;
         if (haul is not null)
         {
-            var preview = progressPreview ?? _routeResult ?? _haulWatchedPreview;
+            var preview = progressPreview ?? _routeResult;
             if (preview?.CharacterId is { } owner && owner != pilot?.CharacterId) preview = null;
-            page.Controls.Add(haulCard = BuildHaulCard(haul, preview, _routeUseDetour));
+            page.Controls.Add(haulCard = BuildHaulCard(haul, preview));
         }
 
         var watch = Column(card: true);
@@ -113,6 +118,7 @@ internal sealed partial class MainWindow
         var routeHint = Caption("", color: Theme.Warn);
         var previewReports = new List<GateEvidenceRow>();
         var previewCoverage = new List<(Label Label, RouteService.Option Option)>();
+        var routeChoices = new List<Button>();
         var liveReports = new List<GateEvidenceRow>();
         RouteService.Option? selected = null;
         Control? results = null;
@@ -176,6 +182,7 @@ internal sealed partial class MainWindow
             check.Text = checkingRoute ? "Checking…" : "Check";
             check.Enabled = !checkingRoute && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
                 && (origin.Text.Trim().Length > 0 || current?.SystemId > 0));
+            foreach (var choice in routeChoices) choice.Enabled = !checkingRoute && !_routeSaving;
             if (selected is { } option && (progressPreview ?? _routeResult) is not null)
             {
                 var why = pilot is null || option.Path.Count < 2 ? null : Blocked(option);
@@ -188,7 +195,7 @@ internal sealed partial class MainWindow
             foreach (var row in previewReports) row.RefreshAge(_computer.UtcNow);
 
             armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);
-            if (armed?.State == "off_route") _haulWatchedPreview = null;
+            if (armed?.State == "off_route") _haulWatchedRoute = null;
             updateHaul?.Invoke();
             var warning = _routeWarning is { } issue && issue.CharacterId == pilot?.CharacterId ? issue : ((long, string, string)?)null;
             watch.Visible = armed is not null || warning is not null;
@@ -260,7 +267,7 @@ internal sealed partial class MainWindow
                     var sde = cachedMap ?? await _services.GetRequiredService<SdeService>().GetAsync(ct);
                     return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
                         _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
-                        haul is null ? null : (haul.Origin, haul.Destination), progress);
+                        haul is null ? null : (haul.Origin, haul.Destination), progress, preference);
                 }, checkLifetime.Token);
                 if (!page.IsDisposed)
                 {
@@ -291,10 +298,17 @@ internal sealed partial class MainWindow
             }
         }
 
-        Control BuildHaulCard(HaulTrip trip, RouteService.Preview? preview, bool useDetour)
-            => HaulRouteCard(trip, preview, useDetour,
-                () => preview is not null && (progressPreview == preview || _routeResult == preview || _haulWatchedPreview == preview
-                    && armed is { State: "watching" } && armed.Destination == preview.Target.Name), out updateHaul);
+        Control BuildHaulCard(HaulTrip trip, RouteService.Preview? preview)
+        {
+            var baseline = preview?.For(preference);
+            var watched = preview is null && _haulWatchedRoute is { } saved && saved.Preview.CharacterId == pilot?.CharacterId
+                ? saved : ((RouteService.Preview Preview, RouteService.Option Baseline, RouteService.Option Selected)?)null;
+            var option = (_routeUseDetour ? baseline?.Detour : null) ?? baseline;
+            return HaulRouteCard(trip, baseline ?? watched?.Baseline, option ?? watched?.Selected,
+                () => preview is not null && (progressPreview == preview || _routeResult == preview)
+                    || watched is { } route && _haulWatchedRoute == route
+                    && armed is { State: "watching" } && armed.Destination == route.Preview.Target.Name, out updateHaul);
+        }
 
         void PaintPreview(RouteService.Preview preview)
         {
@@ -304,6 +318,7 @@ internal sealed partial class MainWindow
                 results?.Dispose();
                 previewReports.Clear();
                 previewCoverage.Clear();
+                routeChoices.Clear();
                 arm = set = null;
                 // The hint belongs to the previous card and is recreated with each update.
                 routeHint = Caption("", color: Theme.Warn);
@@ -315,7 +330,7 @@ internal sealed partial class MainWindow
                 {
                     var index = page.Controls.GetChildIndex(haulCard);
                     haulCard.Dispose();
-                    haulCard = BuildHaulCard(haul, preview, false);
+                    haulCard = BuildHaulCard(haul, preview);
                     haulCard.Scale(new SizeF(S, S));
                     Theme.Apply(haulCard);
                     page.Controls.Add(haulCard);
@@ -341,23 +356,18 @@ internal sealed partial class MainWindow
         Control PreviewCard(RouteService.Preview route)
         {
             var results = Column(card: true);
-            var option = selected = _routeUseDetour && route.Detour is { } detour ? detour : route.Shortest;
+            var baseline = route.For(preference);
+            var other = preference == Galaxy.RoutePreference.Shortest ? route.Safer : route.Shortest;
+            var bypass = baseline.Detour is { } detour && !detour.Path.SequenceEqual(other.Path) ? detour : null;
+            var usingDetour = _routeUseDetour && bypass is not null;
+            var option = selected = usingDetour ? bypass! : baseline;
             if (haul is null) results.Controls.Add(RouteTitle($"{option.Stops[0].Name} → {route.Target.Name}"));
-            if (route.Detour is { } alternative)
-            {
-                results.Controls.Add(Row(Field("Route", 110), Field("Distance", 104), Field("Worst observed gate", 185), Field("Coverage", 166)));
-                results.Controls.Add(Compare("Shortest", route.Shortest, false, Jumps(route.Shortest)));
-                results.Controls.Add(Compare("Detour", alternative, true,
-                    $"{Jumps(alternative)} (+{alternative.Path.Count - route.Shortest.Path.Count:N0})"));
-            }
-            else
-            {
-                results.Controls.Add(Caption($"Shortest · {Jumps(option)}"));
-                if (option.Path.Count > 1)
-                    results.Controls.Add(route.Checking
-                        ? Caption($"Kills · {option.Stops.Count(s => s.Checked):N0}/{option.Stops.Count:N0} systems checked")
-                        : Coverage(option, Caption("")));
-            }
+            results.Controls.Add(Row(Compare(Galaxy.RoutePreference.Shortest), Compare(Galaxy.RoutePreference.Safer)));
+            if (bypass is not null)
+                results.Controls.Add(Row(Choose("Detour", usingDetour, () => SelectRoute(preference, detour: true), 108),
+                    Field(Jumps(bypass), 74), SecurityCounts(bypass).Also(c => c.Margin = new Padding(0, 9, 0, 0)),
+                    Coverage(bypass, Field("", 154))));
+
             foreach (var report in option.Reports)
             {
                 if (haul is not null && report == option.Worst) continue;
@@ -365,52 +375,89 @@ internal sealed partial class MainWindow
                 previewReports.Add(row);
                 results.Controls.Add(row.Control);
             }
-            if (option.Path.Count > 1 && option.Reports.Count == 0 && option.Complete && !route.Checking && route.Detour is null)
+            if (option.Path.Count > 1 && option.Reports.Count == 0 && option.Complete && !route.Checking)
                 results.Controls.Add(Caption("0 observed gate kills"));
 
             if (pilot is not null && option.Path.Count > 1)
             {
-                if (_routeConfirmation == route && !_routeUseDetour)
+                if (_routeConfirmation == route && !usingDetour)
                 {
                     results.Controls.Add(Section("Replace waypoints"));
                     results.Controls.Add(Caption($"{pilot.Name} · {route.Target.Name}", color: Theme.Text));
-                    results.Controls.Add(Row(set = Action("Replace & watch", () => ArmAsync(route, option, true), primary: true),
+                    results.Controls.Add(Row(set = Action(ReplaceLabel(option.Security), () => ArmAsync(route, option, true), primary: true),
                         Action("Cancel", () => { _routeConfirmation = null; ShowPage("Route"); })));
                 }
                 else
                 {
                     arm = Action("Watch only", () => ArmAsync(route, option, false), primary: true);
                     if (haul is not null) arm.Name = "haul-watch";
-                    results.Controls.Add(_routeUseDetour ? Row(arm) : Row(arm, set = Action("Set destination & watch",
+                    results.Controls.Add(usingDetour ? Row(arm) : Row(arm, set = Action("Set destination & watch",
                         () => { _routeConfirmation = route; ShowPage("Route"); })));
                 }
                 results.Controls.Add(routeHint);
             }
 
             if (option.Stops.Count > 1)
-                results.Controls.Add(Row(Field("System", 210), Field("Security", 70)));
-            foreach (var stop in option.Stops.Skip(1))
-                results.Controls.Add(Row(
-                    Field(stop.Name, 210).Also(l => l.ForeColor = Theme.Text),
-                    Field(stop.Security.ToString("0.0"), 70),
-                    Field(stop.Pending ? "Checking…" : stop.Checked ? "" : stop.Observed is null ? "Unavailable" : "Partial", 170)));
+            {
+                var hints = new ToolTip();
+                results.Disposed += (_, _) => hints.Dispose();
+                results.Controls.Add(Row(StopField("System", 210), StopField("Security", 70), StopField("Kills", 70)));
+                foreach (var stop in option.Stops.Skip(1))
+                {
+                    var (mark, status) = stop.Pending ? ("…", "Checking") : stop.Checked ? ("✓", "Checked")
+                        : stop.Observed is null ? ("—", "Unavailable") : ("◐", "Partial");
+                    var killStatus = StopField(mark, 70).Also(l => l.AccessibleName = $"{stop.Name} kills: {status}");
+                    hints.SetToolTip(killStatus, status);
+                    results.Controls.Add(Row(StopField(stop.Name, 210).Also(l => l.ForeColor = Theme.Text),
+                        StopField(stop.Security.ToString("0.0"), 70), killStatus));
+                }
+            }
             return results;
 
-            Control Compare(string label, RouteService.Option path, bool detour, string distance)
+            static Label StopField(string text, int width) => Field(text, width).Also(l => l.Height = 24);
+
+            Control Compare(Galaxy.RoutePreference choice)
             {
-                var choice = Action(label, () =>
+                var path = route.For(choice);
+                var column = Column();
+                column.Margin = new Padding(0, 0, 12, 4);
+                var active = choice == preference && !usingDetour;
+                column.Controls.Add(Choose(choice.ToString(), active, () => SelectRoute(choice), 268));
+                column.Controls.Add(Caption(Jumps(path), color: active && route.Checking ? Theme.Gold : Theme.Text)
+                    .Also(label => label.Font = Theme.Heading));
+                column.Controls.Add(SecurityCounts(path));
+                if (path.Path.Count > 1)
+                    column.Controls.Add(route.Checking
+                        ? Caption($"Kills · {path.Stops.Count(s => s.Checked):N0}/{path.Stops.Count:N0} systems checked", 268)
+                        : Coverage(path, Caption("", 268)));
+                if (path.Worst is { } gate && !path.Path.SequenceEqual(option.Path))
+                    column.Controls.Add(Caption($"{gate.System} · {GateKind(gate.Kind)}", 268, Theme.Warn));
+                return column;
+            }
+
+            Button Choose(string label, bool active, Action pick, int width)
+            {
+                var button = Action(label, pick, width, primary: active);
+                button.Name = $"route-{label.ToLowerInvariant()}";
+                button.AccessibleName = active ? $"{label}, selected" : label;
+                button.Enabled = !checkingRoute && !_routeSaving;
+                routeChoices.Add(button);
+                return button;
+            }
+
+            void SelectRoute(Galaxy.RoutePreference choice, bool detour = false)
+            {
+                if (checkingRoute || _routeSaving) return;
+                if (_computer.IsDemo) _demoRoutePreference = choice;
+                else if (pilot is null) _publicRoutePreference = choice;
+                else if (choice != preference && !Set(config =>
                 {
-                    _routeUseDetour = detour;
-                    _routeConfirmation = null;
-                    ShowPage("Route");
-                }, 110, primary: _routeUseDetour == detour);
-                choice.AccessibleName = _routeUseDetour == detour ? $"{label}, selected" : label;
-                var worstGate = path.Worst is { } gate ? $"{gate.System} / {GateName(gate)} · {GateKind(gate.Kind)}"
-                    : path.Complete ? "0 observed gate kills" : "—";
-                var gateLabel = Caption(worstGate, 185, path.Worst is null ? Theme.Dim : Theme.Warn);
-                gateLabel.MinimumSize = new Size(185, 0);
-                gateLabel.Margin = new Padding(0, 8, 8, 4);
-                return Row(choice, Field(distance, 104), gateLabel, Coverage(path, Field("", 166)));
+                    if (choice == Galaxy.RoutePreference.Shortest) config.ShortestRoutePilots.Add(pilot.CharacterId);
+                    else config.ShortestRoutePilots.Remove(pilot.CharacterId);
+                })) return;
+                _routeUseDetour = detour;
+                _routeConfirmation = null;
+                ShowPage("Route");
             }
         }
 
@@ -420,7 +467,7 @@ internal sealed partial class MainWindow
                 || Blocked(option) is not null || pilot is null) return;
             if (_computer.IsDemo)
             {
-                if (haul is not null && !write) ShowHaulWatchDemo(preview, option);
+                if (haul is not null && !write) ShowHaulWatchDemo(preview, preview.For(preference), option);
                 return;
             }
             _routeSaving = true;
@@ -439,12 +486,13 @@ internal sealed partial class MainWindow
                 var engine = _services.GetRequiredService<IBoardComputerView>();
                 var outcome = write
                     ? await RouteService.SetAndWatchAsync(_services.GetRequiredService<CharacterDataService>(),
-                        engine, pilot.CharacterId, preview.Target, _lifetime.Token, path: option.Path)
+                        engine, pilot.CharacterId, preview.Target, _lifetime.Token, path: option.Path,
+                        allowInsecureRoute: option.Security != default)
                     : await RouteService.WatchAsync(engine, pilot.CharacterId, preview.Target, option.Path, _lifetime.Token);
                 if (page.IsDisposed && (haul is not null || _haulTrip is not null)) return;
                 if (outcome is RouteService.WatchFailure error)
                     _routeWarning = (pilot.CharacterId, preview.Target.Name, error.Note);
-                if (haul is not null) _haulWatchedPreview = preview;
+                if (haul is not null) _haulWatchedRoute = (preview, preview.For(preference), option);
                 _routeResult = _routeConfirmation = null;
                 _routeOrigin = null;
                 accepted = true;
@@ -488,6 +536,24 @@ internal sealed partial class MainWindow
     }
 
     private static Label RouteTitle(string text) => Section(text).Also(l => l.MaximumSize = new Size(PageWidth - 40, 0));
+
+    private static Control SecurityCounts(RouteService.Option option)
+    {
+        var counts = option.Security;
+        return Row(Band(option.Path.Count - 1 - counts.Low - counts.Null, "high-sec", Theme.Good),
+            Band(counts.Low, "low-sec", Theme.Warn), Band(counts.Null, "null-sec", Theme.Bad));
+
+        static Label Band(int count, string band, Color color) => Caption($"{count:N0} {band}", color: count == 0 ? Theme.Dim : color)
+            .Also(label => label.Margin = new Padding(0, 2, 12, 5));
+    }
+
+    private static string ReplaceLabel(Galaxy.SecurityCounts security) => (security.Low > 0, security.Null > 0) switch
+    {
+        (true, true) => "Replace via low/null-sec",
+        (true, false) => "Replace via low-sec",
+        (false, true) => "Replace via null-sec",
+        _ => "Replace & watch"
+    };
 
     private static string GateKind(string kind) => kind switch
     {
@@ -562,7 +628,7 @@ internal sealed partial class MainWindow
         return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview", string? setBy = null)
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -571,28 +637,54 @@ internal sealed partial class MainWindow
         _routeDestination = "Rens";
         _routeResult = _routeConfirmation = null;
         _routeUseDetour = state == "detour";
+        _demoRoutePreference = state is "shortest" or "detour" or "confirm-low-sec"
+            ? Galaxy.RoutePreference.Shortest : Galaxy.RoutePreference.Safer;
         _demoRoute = null;
+        ShowAssistantWatchDemo(assistantWatch);
         RouteService.Preview? progress = null;
         var now = DateTime.UtcNow;
         var coverage = now.AddSeconds(-20);
         var camp = new GateReport("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
             now.AddMinutes(-12), now.AddMinutes(-10), "zKill", GateReport.KillWindow,
             "7 observed kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5), 12);
-        if (state is "preview" or "confirm" or "public" or "detour" or "checking")
+        if (state is "preview" or "shortest" or "confirm" or "confirm-low-sec" or "public" or "detour" or "checking")
         {
             var complete = state != "checking";
-            var shortest = new RouteService.Option([30002544, 30002537, 30002510],
-                [new("Amamake", 0.4, true, state == "public" ? coverage.AddMinutes(-4) : coverage),
-                    new("Auga", 0.4, true, coverage), new("Rens", 0.9, complete, complete ? coverage : null, Pending: !complete)], [camp], complete);
-            var detour = new RouteService.Option([30002544, 30002546, 30002505, 30002510],
-                [new("Amamake", 0.4, true, coverage), new("Osoggur", 0.5, true, coverage),
-                    new("Lustrevik", 0.9, true, coverage), new("Rens", 0.9, true, coverage)],
-                [], true);
-            var preview = new RouteService.Preview(state == "public" ? null : 1, new(30002510, 30002510, "Rens"), shortest,
-                state is "preview" or "detour" ? detour : null, Checking: !complete);
+            var shortest = DemoOption(
+                [(30002537, "Amamake", .44), (30002517, "Gulmorogod", .38), (30002514, "Bosboger", .32), (30002513, "Dammalin", .48)],
+                camp with { System = "Gulmorogod" });
+            var safer = DemoOption(
+                [(30002537, "Amamake", .44), (30002506, "Osoggur", .53), (30002507, "Abudban", .73),
+                    (30002512, "Alakgur", .56), (30002513, "Dammalin", .48)]);
+            if (state == "detour")
+            {
+                shortest = DemoOption(
+                    [(30002537, "Amamake", .44), (30002538, "Vard", .38), (30002962, "Ezzara", .18), (30002960, "Starkman", .22),
+                        (30002959, "Sifilar", .26), (30002958, "Raa", .31), (30002974, "Mehatoor", .66), (30002969, "Eredan", .70)],
+                    camp with { System = "Vard" }) with
+                {
+                    Detour = DemoOption(
+                        [(30002537, "Amamake", .44), (30002542, "Auga", .39), (30003068, "Kourmonen", .36), (30003063, "Lamaa", .36),
+                            (30002957, "Tzvi", .28), (30002958, "Raa", .31), (30002974, "Mehatoor", .66), (30002969, "Eredan", .70)])
+                };
+                safer = DemoOption(
+                    [(30002537, "Amamake", .44), (30002506, "Osoggur", .53), (30002507, "Abudban", .73), (30002509, "Odatrik", .82),
+                        (30000004, "Jark", .82), (30000005, "Sasta", .81), (30000002, "Lashesih", .75), (30002973, "Lisudeh", .76), (30002969, "Eredan", .70)]);
+            }
+            _routeDestination = safer.Stops[^1].Name;
+            var destination = safer.Path[^1];
+            var preview = new RouteService.Preview(state == "public" ? null : 1, new(destination, destination, _routeDestination),
+                shortest, safer, Checking: !complete);
             if (complete) _routeResult = preview;
             else progress = preview;
-            if (state == "confirm") _routeConfirmation = _routeResult;
+            if (state is "confirm" or "confirm-low-sec") _routeConfirmation = _routeResult;
+
+            RouteService.Option DemoOption((long Id, string Name, double Security)[] path, GateReport? report = null)
+                => new(path.Select(stop => stop.Id).ToList(), path.Select((stop, index) =>
+                {
+                    var pending = !complete && index == path.Length - 1;
+                    return new RouteService.Stop(stop.Name, stop.Security, !pending, pending ? null : coverage, pending);
+                }).ToList(), report is null ? [] : [report], complete);
         }
         else
         {

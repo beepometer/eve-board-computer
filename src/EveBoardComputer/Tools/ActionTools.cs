@@ -109,6 +109,7 @@ public static class ActionTools
         [Description("Add as a waypoint instead of replacing the route (default false)")] bool addWaypoint = false,
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
+        [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
         Computer.IBoardComputerView? computer = null,
         CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
@@ -117,7 +118,7 @@ public static class ActionTools
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
-                actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant);
+                actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });

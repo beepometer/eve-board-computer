@@ -47,6 +47,8 @@ public class EngineChannelTests
         public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(Settings.Current));
         public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
             => throw new NotSupportedException();
+        public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
+            => throw new NotSupportedException();
 
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
             => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
@@ -385,6 +387,39 @@ public class EngineChannelTests
             Assert.Equal(id, answer.Result.Id);
             Assert.Equal("Codex", answer.Result.Actor);
             Assert.Equal("current", answer.State);
+        }
+        finally
+        {
+            stop.Cancel();
+            await server;
+        }
+    }
+
+    [Fact]
+    public async Task AssistantProposesAWatchOverThePipeForLocalArming()
+    {
+        const long pilot = 42;
+        var now = new DateTime(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
+        using var replay = new ReplayEngine(now, new());
+        replay.Pilot.SetWho(new(pilot, "Hauler", "", [], now));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Get<RouteFeature>().Apply(new(ReplayEngine.Okkamon, WatchOnly: true));
+        var pipe = NewPipe();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var server = EngineChannel.ServeAsync(pipe, replay.Get<IBoardComputerView>(), null, null, stop.Token);
+        var client = new RemoteBoardComputer(pipe, startEngine: null);
+        try
+        {
+            var route = Assert.IsType<JsonElement>(await client.RouteAsync(null, stop.Token));
+            Assert.Equal(pilot, route.GetProperty("pilot_id").GetInt64());
+            var result = await WatchTools.Propose(client, pilot, route.GetProperty("trip_id").GetGuid(),
+                "fresh_camp", 2, "both", ct: stop.Token);
+            using var reply = JsonDocument.Parse(result);
+            var watch = Assert.Single(replay.Get<AssistantWatches>().Views(pilot));
+            Assert.Equal(watch.Id, reply.RootElement.GetProperty("Id").GetGuid());
+            Assert.Equal("proposed", watch.State);
+            Assert.Equal("Assistant", watch.Actor);
+            Assert.Equal("Okkamon", watch.Destination);
         }
         finally
         {

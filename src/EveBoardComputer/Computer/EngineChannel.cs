@@ -184,6 +184,9 @@ public static class EngineChannel
             case "board_save":
                 return ToNode(await view.BoardSaveAsync(Get<BoardResultDraft>("draft") ?? throw new ArgumentException("A board result is required."),
                     Get<string>("actor") ?? "Assistant", ct));
+            case "watch_propose":
+                return ToNode(await view.WatchProposeAsync(Get<WatchRuleDraft>("draft") ?? throw new ArgumentException("A watch rule is required."),
+                    Get<string>("actor") ?? "Assistant", ct));
             default:
                 throw new ArgumentException($"unknown method '{method}' (the engine host may be an older version)");
         }
@@ -407,6 +410,12 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 
     public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
         => GetAsync<Guid>("board_save", new JsonObject
+        {
+            ["draft"] = JsonSerializer.SerializeToNode(draft, EngineChannel.Wire), ["actor"] = actor
+        }, ct);
+
+    public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
+        => GetAsync<WatchRuleView>("watch_propose", new JsonObject
         {
             ["draft"] = JsonSerializer.SerializeToNode(draft, EngineChannel.Wire), ["actor"] = actor
         }, ct);

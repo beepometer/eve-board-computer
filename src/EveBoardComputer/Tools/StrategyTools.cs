@@ -1,8 +1,6 @@
 using System.ComponentModel;
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using EveBoardComputer.Auth;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -12,95 +10,12 @@ namespace EveBoardComputer.Tools;
 
 /// <summary>
 /// Decision tools that combine the character's data with CCP's static data
-/// (SDE) and kill activity: skill plans with Alpha/Omega timing, which
-/// agents the character can use nearby, and how dangerous a route is.
+/// (SDE) and kill activity: ship skills, nearby agents, and route danger.
 /// </summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class StrategyTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
-
-    // ---- skill plan ----
-
-    [McpServerTool(Name = "eve_skill_plan"), Description("Skill plan to use ships, modules or reach skill levels: every missing level in training order (prerequisites first) with SP and time at the character's attributes, for Omega and for Alpha (half speed), marking levels Alpha cannot train and skills already trained but capped by the Alpha clone. Targets by name: 'Gnosis', 'Heavy Pulse Laser II', 'Drones 5', 'Amarr Cruiser IV'.")]
-    public static Task<string> SkillPlan(
-        SdeService sdeService,
-        CharacterDataService me,
-        [Description("Comma-separated targets: ship/module/drone names, or skill names with a level ('Drones 5', 'Gunnery IV')")] string targets,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            var sde = await sdeService.GetAsync(ct);
-            var planner = new SkillPlanner(sde);
-            var who = me.ResolveCharacter(character);
-            var (levels, attrs) = await SkillService.LoadSkillsAsync(me, who, ct);
-            var isAlpha = SkillService.LooksAlpha(levels);
-
-            var needed = new Dictionary<long, int>();
-            var resolved = new List<object>();
-            var unknown = new List<string>();
-            foreach (var raw in targets.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                var hit = SkillTarget.Resolve(sde, raw);
-                if (hit is null)
-                {
-                    unknown.Add(raw);
-                    continue;
-                }
-                var level = hit.Value.Level;
-                var req = planner.RequiredSkills(hit.Value.Id, level);
-                foreach (var (skill, lvl) in req)
-                    needed[skill] = Math.Max(lvl, needed.GetValueOrDefault(skill));
-
-                var missing = req.Where(kv => levels.Active.GetValueOrDefault(kv.Key) < kv.Value).ToList();
-                var cappedOnly = missing.All(kv => levels.Trained.GetValueOrDefault(kv.Key) >= kv.Value);
-                var alphaPossible = req.All(kv => planner.AlphaCap(kv.Key) >= kv.Value);
-                resolved.Add(new
-                {
-                    target = level is { } skillLevel ? $"{hit.Value.Name} {Format.Roman(skillLevel)}" : hit.Value.Name,
-                    can_use_now = missing.Count == 0,
-                    usable_as_alpha = alphaPossible,
-                    blocked_only_by_alpha_cap = missing.Count > 0 && cappedOnly ? true : (bool?)null,
-                    missing = missing.Count == 0 ? null : missing.Select(kv =>
-                        $"{planner.Name(kv.Key)} {Format.Roman(kv.Value)} (trained {levels.Trained.GetValueOrDefault(kv.Key)}, active {levels.Active.GetValueOrDefault(kv.Key)}, Alpha max {planner.AlphaCap(kv.Key)})").ToList()
-                });
-            }
-
-            var steps = planner.Plan(needed, levels, attrs);
-            var omega = steps.Sum(s => s.OmegaMinutes);
-            // Past 5M total SP an Alpha clone does not train at all (only injectors add SP)
-            var alphaCanTrain = levels.TotalSp < SkillLevels.AlphaFreeTrainingLimit;
-            var alphaSteps = alphaCanTrain ? steps.Where(s => !s.OmegaOnly).ToList() : [];
-            return new
-            {
-                character = who.Name,
-                clone = isAlpha ? "Alpha (detected: some skills are capped)" : "Omega, or Alpha with nothing capped",
-                attributes = attrs,
-                targets = resolved,
-                unknown = unknown.Count > 0 ? unknown : null,
-                training = new
-                {
-                    steps = steps.Count,
-                    sp = steps.Sum(s => s.Sp),
-                    omega_time = Format.Duration(omega),
-                    alpha_time_for_alpha_trainable_steps = alphaSteps.Count > 0 ? Format.Duration(alphaSteps.Sum(s => s.AlphaMinutes ?? 0)) : null,
-                    alpha_training = alphaCanTrain
-                        ? "free Alpha training available (below 5M total SP)"
-                        : $"none: {Format.Number(levels.TotalSp)} SP is past the 5,000,000 SP Alpha training limit — only Omega or skill injectors add skills",
-                    omega_only_steps = steps.Count(s => s.OmegaOnly)
-                },
-                steps = steps.Select(s => new
-                {
-                    skill = $"{s.Skill} {Format.Roman(s.Level)}",
-                    sp = s.Sp,
-                    omega = Format.Duration(s.OmegaMinutes),
-                    alpha = !alphaCanTrain ? "no Alpha training (over 5M SP)" : s.AlphaMinutes is { } m ? Format.Duration(m) : "Omega only",
-                    attributes = s.Attributes
-                }).ToList(),
-                note = "Times use the attributes ESI reports; +attribute implants and boosters in the game may shorten them."
-            };
-        });
 
     // ---- ships the character can use ----
 
