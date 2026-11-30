@@ -1,6 +1,7 @@
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.Services.Abyss;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -29,6 +30,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly NpcCatalogStore _npcs;
     private readonly ILogger _logger;
     private readonly ScanMemory? _scans;
+    private readonly AbyssHistory? _abyss;
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
@@ -41,9 +43,10 @@ public sealed partial class GameLogFeature : IBoardFeature
     public GameLogFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
         BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
         CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null,
-        ScanMemory? scans = null)
+        ScanMemory? scans = null, AbyssHistory? abyss = null)
     {
         _scans = scans;
+        _abyss = abyss;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;
@@ -106,6 +109,19 @@ public sealed partial class GameLogFeature : IBoardFeature
                 live.LogAvailable = false;
                 live.Fight.ObserveLogCoverage(Now, gap: true);
             }
+        if (_settings.Current.Enabled && _abyss is not null && _pilot.Now is { Who: { } followed } fix)
+        {
+            try
+            {
+                _abyss.RememberFollowed(followed.CharacterId);
+                if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, Now) is { } opened)
+                    CaptureAbyssFit(followed.CharacterId, opened);
+                _abyss.MarkIdle(followed.CharacterId, Now);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
+        }
+
         List<(long, List<PilotSession.Event>)> idle;
         lock (_sessions)
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
@@ -140,6 +156,18 @@ public sealed partial class GameLogFeature : IBoardFeature
             if (_pilot.Now.Who is null && _settings.Current.Character is null)
                 Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
             var fix = FixFor(characterId);
+            if (_abyss is not null && IsFollowed(characterId))
+            {
+                try
+                {
+                    _abyss.RememberFollowed(characterId);
+                    if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now)
+                        is { } opened)
+                        CaptureAbyssFit(characterId, opened);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
+            }
             var live = fix.Who is not null ? LiveFor(fix) : IsFollowed(characterId) ? _local : null;
             if (live?.Log is { } previous && !previous.Equals(file.File.Name, StringComparison.OrdinalIgnoreCase))
             {
@@ -172,6 +200,25 @@ public sealed partial class GameLogFeature : IBoardFeature
             live.Fight.ObserveLogCoverage(now, gap);
             if (_settings.Current.CombatAlerts) TickFight(live);
         }
+    }
+
+    private void CaptureAbyssFit(long characterId, DateTime started)
+    {
+        var history = _abyss;
+        if (_dogma is null || history is null || Now - started > TimeSpan.FromSeconds(45)) return;
+        _settings.TryStartEngineWork(async ct =>
+        {
+            var active = history.ForCapture(characterId, started);
+            if (active is null) return;
+            var prepare = await new FitAnalysisService(_dogma, _sdeService, _me).PrepareAsync(
+                new FitAnalysisRequest("current", "mine", [0, 0, 0, 0],
+                    TacticalMode: active.Mode, Character: characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                requireLogin: true, ct);
+            var context = await prepare("current");
+            if (context.Unknown.Count == 0 && context.Fit.Modules.Count > 0 &&
+                Now - started <= TimeSpan.FromSeconds(45) && AbyssHistory.Trace(context.Sde, context.Fit.ShipTypeId) is { } trace)
+                history.SaveFit(characterId, started, AbyssLoadout.Capture(context, context.BuildChosen(context.Fit), trace));
+        }, _logger);
     }
 
     private PilotFix FixFor(long characterId) => _pilot is PilotTracker tracker

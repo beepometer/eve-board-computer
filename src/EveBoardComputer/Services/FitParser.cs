@@ -8,11 +8,12 @@ namespace EveBoardComputer.Services;
 /// <summary>Fit input for the fitting engine: EFT text, the ship being flown, system effects.</summary>
 public static class FitParser
 {
-    public sealed record ParsedModule(long TypeId, string Flag, ModuleState State, long? ChargeTypeId);
+    public sealed record ParsedModule(long TypeId, string Flag, ModuleState State, long? ChargeTypeId, long? LoadedQuantity = null);
     public sealed record ParsedDrone(long TypeId, int Quantity);
     public sealed record ParsedFit(long ShipTypeId, string Name, List<ParsedModule> Modules, List<ParsedDrone> Drones, List<string> Unknown)
     {
         public List<FitItemResolution> Resolutions { get; init; } = [];
+        internal Dictionary<long, long> Cargo { get; } = [];
         public List<long> Implants { get; } = [];
         public List<long> Boosters { get; } = [];
     }
@@ -78,7 +79,12 @@ public static class FitParser
                 fit.Drones.Add(new(item.Id, checked((int)Math.Min(line.Quantity, int.MaxValue))));
                 continue;
             }
-            if (line.Stack) continue; // EFT cargo, not part of the simulation
+            if (line.Stack || category == 8)
+            {
+                var existing = fit.Cargo.GetValueOrDefault(item.Id);
+                fit.Cargo[item.Id] = existing + Math.Min(line.Quantity, long.MaxValue - existing);
+                continue;
+            }
             if (category == 20 && dogma?.TypeAttributes.GetValueOrDefault(item.Id) is { } attributes)
             {
                 if (attributes.ContainsKey(331)) fit.Implants.Add(item.Id); // implantness
@@ -116,10 +122,13 @@ public static class FitParser
     }
 
     /// <summary>The ship the character is flying, from assets (modules, loaded charges, drones).</summary>
-    public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct)
+    public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct, bool requireComplete = false)
     {
         var ship = await me.GetAsync<CharShip>(who, "ship", ct) ?? throw new ArgumentException("Could not read the current ship.");
-        var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+        var assets = requireComplete
+            ? (await me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct))?.Data
+                ?? throw new InvalidDataException("Current ship inventory is incomplete.")
+            : await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
         var inside = assets.Where(a => a.LocationId == ship.ShipItemId).ToList();
         bool IsCharge(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 8;
         var slots = inside.Where(a => a.LocationFlag.StartsWith("HiSlot") || a.LocationFlag.StartsWith("MedSlot") || a.LocationFlag.StartsWith("LoSlot")
@@ -129,10 +138,13 @@ public static class FitParser
         {
             var module = g.FirstOrDefault(a => !IsCharge(a.TypeId));
             var charge = g.FirstOrDefault(a => IsCharge(a.TypeId));
-            return module is null ? null : new ParsedModule(module.TypeId, g.Key, ModuleState.Active, charge?.TypeId);
+            return module is null ? null : new ParsedModule(module.TypeId, g.Key, ModuleState.Active, charge?.TypeId, charge?.Quantity);
         }).OfType<ParsedModule>().ToList();
         var drones = inside.Where(a => a.LocationFlag == "DroneBay").GroupBy(a => a.TypeId)
             .Select(g => new ParsedDrone(g.Key, (int)g.Sum(a => Math.Max(1, a.Quantity)))).ToList();
-        return new ParsedFit(ship.ShipTypeId, ship.ShipName, modules, drones, []);
+        var fit = new ParsedFit(ship.ShipTypeId, ship.ShipName, modules, drones, []);
+        foreach (var stack in inside.Where(a => a.LocationFlag == "Cargo").GroupBy(a => a.TypeId))
+            fit.Cargo[stack.Key] = stack.Sum(a => Math.Max(0, a.Quantity));
+        return fit;
     }
 }

@@ -1,0 +1,230 @@
+# Abyss encounter data
+
+The tool reads combat dogma, weathers and hull eligibility from the installed
+Tranquility JSONL export. The room pack is tied to build 3754864. A different
+build returns an unknown assessment until the encounter pack is reviewed against
+that export.
+
+## Rebuilding the pack
+
+Download the [numbered CCP export](https://developers.eveonline.com/static-data/tranquility/eve-online-static-data-3754864-jsonl.zip)
+as `sde.zip`. The [source manifest](../tools/abyss-room-sources.json) lists each
+MediaWiki API URL, revision date, wikitext SHA-256 and licence. Download the
+responses and rebuild offline.
+
+```sh
+mkdir -p wiki-snapshots
+python3 - <<'PY'
+import json
+import pathlib
+import urllib.request
+
+sources = json.loads(pathlib.Path("tools/abyss-room-sources.json").read_text())["sources"]
+for source in sources:
+    request = urllib.request.Request(source["api"], headers={
+        "User-Agent": "EVE Board Computer room audit (github.com/beepometer/eve-board-computer)"
+    })
+    with urllib.request.urlopen(request, timeout=30) as response:
+        pathlib.Path(f"wiki-snapshots/{source['revision']}.json").write_bytes(response.read())
+PY
+python3 tools/import-abyss.py sde.zip wiki-snapshots/232812.json \
+  src/EveBoardComputer/Services/Abyss/rooms.json --source-dir wiki-snapshots --audit abyss-sde-audit.json
+```
+
+The optional audit holds local CCP dogma for NPCs, missile charges, weather
+beacons, filaments and eligibility lists. To update the pack, review changes to
+NPC types and effects, beacon operations, rosters, counts and starting HP
+before updating the source locks.
+
+Each recovered roster records its revision and the ordinal of its source table
+within the tier. Member starting states link to the corresponding profile in
+the manifest. Starting percentages are approximate guide values. The
+Firestorm-specific percentages apply only to members with a documented
+Firestorm value. Recorded structures in archived tables are evidence for the
+hazard gap.
+
+## Coverage audit, 2026-12-01
+
+| Tier | Previous variants | Current variants | Previous pending | Current pending |
+| --- | ---: | ---: | ---: | ---: |
+| T0 | 25 | 26 | 3 | 2 |
+| T1 | 25 | 47 | 15 | 13 |
+| T2 | 17 | 19 | 6 | 5 |
+| T3 | 10 | 15 | 12 | 10 |
+| T4 | 2 | 10 | 11 | 10 |
+| T5 | 9 | 11 | 5 | 4 |
+| T6 | 2 | 2 | 4 | 4 |
+| Total | 90 | 130 | 56 | 48 |
+
+Eight source tables are now represented in full within their documented scope.
+These are T0 Lucid Escort/Aegis, T1 Grip Tessera and solo Drekavacs, T2 Twilit
+Overmind, T3 Bathyic Overmind and Scylla/Ephialtes, T4 Deepwatcher escorts and
+T5 Deepwatchers. The 40 additions include 32 variants from archived tables. The licensed roster sources leave observed weather and
+entry class unspecified. The model runs its existing conditional scenarios for
+all five weathers, leaves coverage scopes unverified, and retains the existing
+verdict policy.
+
+### Tables still pending
+
+- **T0** — Needle Tessella swarm, mixed Needle and Lance Tessellas.
+- **T1** — Pacifier/Skybreaker group, Needle/Lance swarm, Photic Overmind, Lucifer frigate trio, Cynabal escort, Ixion escort, Lucid/Ephialtes mixed swarm, Lucid cruiser escort, Karybdis Foothold escort and starting HP, Damavik trio, Vila fleet, Leshak with optional drone escort, Devoted frigate trio.
+- **T2** — EDENCOM battleship/cruiser/frigate mix, Embergrip/Blastgrip escorts, Lucifer cruiser/frigate mix, Striking/Tangling Leshak starting HP, Sansha.
+- **T3** — EDENCOM mix, Lance/Rodiva roster, Grip Tessera escorts, Elite Cynabal escorts, Deepwatcher escorts, Lucid Firewatcher/cruiser mix, Karybdis Frontline escort and starting HP, Kikimora/Rodiva/Drekavac combinations, Leshak/Gazedimmer and Renewing Leshak starting HP, Sansha.
+- **T4** — EDENCOM mix, five Grip Tessera escorts, Elite Cynabal/Ixion escorts, Karybdis Vanguard escort, Lucid/Drifter cruiser and frigate alternatives, Vedmak/Damavik mix, Leshak mix, Vila mix, Kikimora/Rodiva/Drekavac combinations, Sansha.
+- **T5** — Lance Tessella swarm, Angels, the empty Sleeper table header, Sansha.
+- **T6** — EDENCOM, Angels, Sleepers, Sansha. The old room table lists four Deepwatchers. The newer mechanics page describes trios. The records leave this conflict and possible escorts open.
+
+### Other evidence checked
+
+- The room page history ends at revision 232812 in the inspected API response.
+  Its talk page is absent. The older general Abyss talk page covers mechanics
+  and rewards. EveCraft revision 25505 is a translation of the same room list
+  with the same empty high-tier tabs. [UniWiki history](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&action=history) · [General talk page](https://wiki.eveuniversity.org/index.php?title=Talk:Abyssal_Deadspace&oldid=165888) · [EveCraft revision](https://wiki.evecraft.ru/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=25505)
+- Abyssal.Space exposes room-level observations. QSNA groups observations
+  into per-NPC minimums and maxima. Those marginals do not establish which
+  NPCs appeared together. No dataset redistribution grant was located. Abyss
+  Tracker's public run details supply timing and loot. Its ingestion schema
+  accepts rosters. [Abyssal.Space](https://abyssal.space/) · [QSNA](https://www.qsna.eu/eve/abyss) · [Abyss Tracker API](https://api.eveworkbench.com/swagger/v1/swagger.json)
+- The linked NPC spreadsheet supplies combat stats. Lurker resources, public
+  forum and Reddit discussions, and video or fleet guides help identify room
+  families. The available evidence did not establish complete licensed
+  compositions for the blank tabs. [NPC spreadsheet](https://docs.google.com/spreadsheets/d/1SsYX2utsKnMxGBUA8cDuLsoE7XHy20lqIJJ6AFAocQU/edit) · [Lurker public topics](https://discord.com/topics/529383934350458891) · [Room overview](https://www.youtube.com/watch?v=LJBCZ4fwxKA) · [T6 Dark guide](https://my.minmatar.org/learning/guides/abyss-duo-jackdaws-t6-dark/)
+- CCP's dungeon metadata provides entry restrictions and archetypes.
+  The SDE-based NPC reference, fitting datasets and Hoboleaks complements
+  contain NPC stats and attributes. The inspected tables contain no server
+  composition or selection rules. [CCP static-data guide](https://developers.eveonline.com/docs/guides/staticdata/) · [SDE-derived NPC catalogue](https://pkg.go.dev/eve-cyno.dev/go/data/abyss) · [Hoboleaks complements](https://sde.hoboleaks.space/) · [Pyfa v2.70.1](https://github.com/pyfa-org/Pyfa/tree/v2.70.1)
+
+## Runtime evidence
+
+`eve_abyss_check` checks one tier and weather. It reports known rooms where
+the modeled fit loses a ship or reaches the 1,200-second timer on fresh entry.
+Each warning identifies the full NPC roster, source, weather strength and
+entry policy. Its breakdown comes from that same pocket. It includes the
+entry and end state, layer damage, damage by NPC type, capacitor and repair
+events, and timestamps relative to the pocket or run as labeled. An empty
+warning list means the tested fresh entries did not trigger either failure.
+Solo viability remains unknown.
+
+Set `stress: true` to also see separate warnings from hypothetical repeated
+and mixed three-pocket sequences. Their entry snapshots include carry-over
+from earlier pockets. The tool also reports hull eligibility, the filament
+requirement, fit and skill assumptions, and fit stats for both weather rolls.
+The entry rules describe the hull and trace. Activation location and
+inventory require separate evidence.
+
+Coverage counts distinct EVE University family/table keys and known variants.
+Pending entries can include partially filled tables that also contribute to
+the known count. Runtime roster observations are counted separately.
+Unmodeled hazards and simulation limitations appear in coverage, even when
+there are no warnings. A newer SDE generation without a matching room pack
+still supplies fit stats and entry rules. Fits with active Assault Damage
+Controls receive passive-module stats and an explicit encounter-coverage gap.
+
+The engine keeps a local ledger for the followed pilot. It uses confirmed
+entry, exit and transfer messages from the gamelog, plus the SDE-mapped
+in-pocket ESI position as a fallback for a late or missed entry. A filament
+label requires a matching activation message. A lower-class entry needs
+explicit solo evidence to count as a confirmed matching solo run. Each entry records its
+ESI fit when an authorized snapshot can be captured at entry. The matching
+signature includes skills, implants, tactical mode, loaded ammunition, cargo
+and SDE build. A tactical destroyer needs observed mode to count as a
+comparable attempt.
+
+Repeated combat lines establish at least one NPC with that name. Damage
+and timing are recorded for each marked room. Optional HP anchors supply
+per-layer sampled minima. A confirmed ship loss establishes zero hull.
+A missing transfer or exit marker leaves timing or outcome unresolved.
+The history result includes observed first-room family labels and the
+denominator of reached rooms. These are local observations of partial logs.
+
+Personal history reports recorded outcomes in the requested tier and
+weather, with a separate count of confirmed solo runs matching the loadout.
+Public telemetry and killmail evidence are separate sources.
+
+The existing CCP/zKillboard and EVE-KILL feeds supply in-pocket ship losses
+with Abyss NPC attackers. The cache stores the victim hull, attacker type IDs
+and date. Pods and out-of-pocket losses are excluded. NPC participation
+indicates lethal evidence for a hull class. The killmail remains an incomplete
+view of the room, and provides neither a tier nor a weather by itself.
+
+### Abyssal.Space and QSNA
+
+Checked on 2026-12-01. Abyssal.Space's robots file has an empty `Disallow`
+directive for `User-agent: *`. The about, terms and privacy URLs returned
+the same app shell. The published footer reserves CCP's rights and describes
+the site's use as limited permission from CCP. I found no explicit prohibition
+on the public API reads reviewed. The MIT licence on the recorder covers its
+code. The app uses only public roster observations and credits [Abyssal.Space
+by ShiVAs](https://abyssal.space/). [Crawler rules](https://abyssal.space/robots.txt) · [Published footer](https://abyssal.space/telemetry/67f171c23ec1ff86f9065ab7) · [Recorder](https://github.com/shivas/abyss-blackbox)
+
+On lookup, the app requests one public results page and up to three run
+details for the selected tier, weather and entry class. Requests are spaced
+by one second per host. The normal cache lasts 24 hours with a one-hour
+retry delay after a partial or failed request. Results discard test-server
+entries, zero-duration records and ambiguous NPC counts. The cache retains
+normalized NPC types, counts, room position and timing, capture date and
+scope. Raw recordings, combat logs and API snapshots are excluded from the
+repository and the cache.
+
+On 2026-12-01 the QSNA response with SHA-256
+`602d57ed05a411fb0302c3074468c2d71e27d86292ba1b987735acde62437eab`
+listed 47 T0 Angel rooms with one enemy apiece. Elite Lucifer Dramiel
+(type 56347) appeared in two, and the per-NPC occurrence counts summed to
+47. The T0 lookup checks that single-enemy condition before adding the
+roster. Its observed weather and entry class remain unspecified.
+[QSNA statistics](https://www.qsna.eu/api/eve/custom/abyss/stats)
+
+## Tactical simulation and public-run calibration
+
+The trace rules use CCP SDE type lists 92, 233, and 57, including their type and
+ship-group exclusions. A solo frigate or destroyer still creates a fleet and
+opens its trace with three or two identical filaments respectively. One ship
+can enter. Cruisers use one filament and have one seat. A Gnosis is a
+battlecruiser and has no eligible trace. The filament type comes from SDE
+weather and tier attributes 2760 and 2761. [CCP support](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace) · [CCP frigate patch notes](https://www.eveonline.com/news/view/patch-notes-for-eve-online-onslaught) · [CCP destroyer patch notes](https://www.eveonline.com/news/view/patch-notes-for-version-18-09)
+
+The simulation steers the fit and the NPCs independently, applies relative
+angular velocity, and uses NPC dogma for approach speed, orbit speed, weapon
+range and EWAR range. The initial NPC positions and short aggro delays are
+scenario assumptions. Roster data does not establish per-NPC activation or
+respawn schedules. The fit kites where its weapon range and speed allow,
+spirals into a close orbit against suitable slow-tracking weapons and
+prioritizes capacitor and propulsion threats. It can switch to compatible
+ammo from the supplied cargo, pulse the prop module and reserve heat for
+pressure. T3D mode bonuses come from dogma with a 10-second switch cooldown.
+New module attributes apply on the next cycle. Remaining heat, consumables,
+HP and capacitor carry over. The model allows a bounded recovery pause before
+an intermediate gate. [Tactical Destroyers](https://wiki.eveuniversity.org/Tactical_Destroyers) · [Pocket geometry](https://wiki.eveuniversity.org/Abyssal_Deadspace)
+
+The [calibration fixture](../tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json)
+contains 19 fit, tier and weather cohorts from the first two public Abyss
+Tracker pages for each sampled cell. It includes deduplicated submissions with
+a public fit ID and a reported ship count of one. The fixture retains
+normalized fitting selections and derived counts and medians with source page
+hashes, submission dates and reported loot categories. Fit labels, character names, raw run records and
+Abyssal.Space rosters are excluded. A fitting's equipment and ammunition are
+reported facts. The public API does not publish a data licence. [Abyss Tracker](https://developers.eveonline.com/docs/community/abyss-tracker/) · [EVE Workbench API](https://api.eveworkbench.com/swagger/v1/swagger.json)
+
+The harness evaluates 24 equally sampled documented three-room sequences
+across both permitted weather strengths and initial distances from 35 to 70
+km. It models all-V skills and the
+published EFT's fitted implants. Timing uses the median of simulated clears
+and compares it with the reported median for survives with durations in
+1–1,200 seconds. The acceptance band is the greater of 90 seconds and 25%
+of the source median. A cohort also requires agreement on majority survival.
+The samples cannot establish population loss rates. The source records do
+not pair skills, piloting, loot travel, room sequence or weather strength
+with the fit and outcome. The two high-tier Retribution exports carry remote
+armor repairers and lack local repairs. Their one-ship labels do not establish
+that those runs received no fleet repairs. The public Abyssal.Space sample
+returned no paired solo Firestorm Confessor fit and outcome. The T1
+public listing independently showed frigate hulls in results with cruiser and
+destroyer trace labels, so those labels alone cannot establish solo evidence.
+
+On a Windows test host with the pinned SDE, run the report with
+`dotnet test --filter FullyQualifiedName~AbyssCalibrationTests --logger "console;verbosity=detailed"`.
+Set `ABYSS_REQUIRE_CALIBRATION=1` to require every cohort to meet the acceptance
+band. Run `python3 tools/import-abyss-calibration.py
+ tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json` to
+refresh the same cohort IDs from the current public pages. Pass
+`--snapshots` and `--captured` to regenerate from retained source responses.

@@ -213,7 +213,14 @@ public sealed partial class GameLogFeature
     public void FightAnchor(double? shield, double? armor, double? hull, string source)
     {
         var fight = Fight;
-        lock (fight) fight.Anchor(Now, shield, armor, hull, source);
+        var at = Now;
+        lock (fight) fight.Anchor(at, shield, armor, hull, source);
+        if (_pilot.Now.Who is { } who)
+        {
+            try { _abyss?.SampleHp(who.CharacterId, at, shield, armor, hull); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { _logger.LogWarning(ex, "Abyss HP sample could not be saved"); }
+        }
     }
 
     public void FightMission(string title, List<FightState.MissionWave>? waves) => Fight.SetMission(title, waves);

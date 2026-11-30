@@ -182,10 +182,7 @@ public sealed partial class EveLogService
             var rest = m.Groups[2].Value;
             if (kind == LogKind.Game)
             {
-                var g = GameCategory().Match(rest);
-                current = g.Success
-                    ? new LogLine(time, g.Groups[1].Value.ToLowerInvariant(), null, StripTags(g.Groups[2].Value))
-                    : new LogLine(time, null, null, StripTags(rest));
+                current = ParseGameEntry(time, rest);
             }
             else
             {
@@ -253,6 +250,21 @@ public sealed partial class EveLogService
 
     internal static string StripTags(string text)
         => System.Net.WebUtility.HtmlDecode(Tag().Replace(text, "")).Trim();
+
+    internal static LogLine? ParseGameLine(string raw)
+    {
+        var line = EntryLine().Match(raw);
+        return line.Success && ParseTime(line.Groups[1].Value) is { } time
+            ? ParseGameEntry(time, line.Groups[2].Value) : null;
+    }
+
+    private static LogLine ParseGameEntry(DateTime time, string rest)
+    {
+        var category = GameCategory().Match(rest);
+        return category.Success
+            ? new LogLine(time, category.Groups[1].Value.ToLowerInvariant(), null, StripTags(category.Groups[2].Value))
+            : new LogLine(time, null, null, StripTags(rest));
+    }
 
     internal static DateTime? ParseTime(string text)
         => DateTime.TryParseExact(text.Trim(), "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture,

@@ -1,0 +1,3281 @@
+{
+  "schema": 1,
+  "sde_build": 3754864,
+  "revision": 232812,
+  "source": "https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812",
+  "wikitext_sha256": "7c41a159b5fae4f671b28011140deaf801fc08047038f66fe286968f6d0b843d",
+  "attribution": "EVE University Wiki contributors",
+  "license": "CC BY-SA 4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "changes": "Selected encounter variants, normalized counts, recovered older tables, resolved CCP type IDs and recorded gaps.",
+  "class_scope": "unverified",
+  "weather_scope": "unverified",
+  "hazard_scope": "unverified",
+  "sequence_scope": "unverified",
+  "sources": [
+    {
+      "title": "Possible rooms in Abyssal Deadspace",
+      "revision": 232812,
+      "date": "2026-11-05",
+      "url": "https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812",
+      "api": "https://wiki.eveuniversity.org/api.php?action=parse&oldid=232812&prop=wikitext&format=json&formatversion=2",
+      "attribution": "EVE University Wiki contributors",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "wikitext_sha256": "7c41a159b5fae4f671b28011140deaf801fc08047038f66fe286968f6d0b843d"
+    },
+    {
+      "title": "Possible rooms in Abyssal Deadspace",
+      "revision": 213993,
+      "date": "2024-03-16",
+      "url": "https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=213993",
+      "api": "https://wiki.eveuniversity.org/api.php?action=parse&oldid=213993&prop=wikitext&format=json&formatversion=2",
+      "attribution": "EVE University Wiki contributors",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "wikitext_sha256": "fefe46cd80ed0a04a0c3b4428c40b60e499268caa58ef7d45c8703eb4b4ae0f2"
+    },
+    {
+      "title": "Possible rooms in Abyssal Deadspace",
+      "revision": 211663,
+      "date": "2024-01-10",
+      "url": "https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=211663",
+      "api": "https://wiki.eveuniversity.org/api.php?action=parse&oldid=211663&prop=wikitext&format=json&formatversion=2",
+      "attribution": "EVE University Wiki contributors",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "wikitext_sha256": "52b9028029a34e110daffeac8b452a7acf8dd6a952fca75c7cfb1fe48b8d989d"
+    },
+    {
+      "title": "Possible rooms in Abyssal Deadspace",
+      "revision": 165921,
+      "date": "2020-12-27",
+      "url": "https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=165921",
+      "api": "https://wiki.eveuniversity.org/api.php?action=parse&oldid=165921&prop=wikitext&format=json&formatversion=2",
+      "attribution": "EVE University Wiki contributors",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "wikitext_sha256": "94c504f71ab98aec99a242ce6e5e357f5a99706b16866a383cd4e2a65548fce1"
+    },
+    {
+      "title": "Abyssal Deadspace",
+      "revision": 233224,
+      "date": "2026-11-29",
+      "url": "https://wiki.eveuniversity.org/index.php?title=Abyssal_Deadspace&oldid=233224",
+      "api": "https://wiki.eveuniversity.org/api.php?action=parse&oldid=233224&prop=wikitext&format=json&formatversion=2",
+      "attribution": "EVE University Wiki contributors",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "wikitext_sha256": "ebb93cb8393d29331cf3e5f8656db00342bd99a2fe0bc2a76f7a3ea001561947"
+    }
+  ],
+  "starting_hp_sources": [
+    {
+      "id": "drifter_cruiser",
+      "npcs": [
+        "Drifter Entanglement Cruiser",
+        "Drifter Nullwarp Cruiser",
+        "Drifter Nullcharge Cruiser"
+      ],
+      "source_revision": 233224,
+      "section": "Drifters and Seekers",
+      "start": [
+        0.24,
+        0.14,
+        0.3
+      ],
+      "firestorm_start": [
+        0.24,
+        0.5,
+        0.3
+      ]
+    },
+    {
+      "id": "deepwatcher",
+      "npcs": [
+        "Lucid Deepwatcher"
+      ],
+      "source_revision": 233224,
+      "section": "Sleeper Drones",
+      "start": [
+        0,
+        0.5,
+        0.65
+      ],
+      "firestorm_start": [
+        0,
+        0.65,
+        0.65
+      ]
+    },
+    {
+      "id": "edencom_marshal",
+      "npcs": [
+        "Attacker Marshal Disparu Troop",
+        "Arrester Marshal Disparu Troop",
+        "Drainer Marshal Disparu Troop"
+      ],
+      "source_revision": 233224,
+      "section": "CONCORD",
+      "start": [
+        0,
+        0.28,
+        1
+      ]
+    },
+    {
+      "id": "edencom_thunderchild",
+      "npcs": [
+        "Thunderchild Disparu Troop"
+      ],
+      "source_revision": 233224,
+      "section": "CONCORD",
+      "start": [
+        0.08,
+        0,
+        0.4
+      ]
+    },
+    {
+      "id": "drekavac",
+      "npcs": [
+        "Striking Drekavac",
+        "Shining Drekavac"
+      ],
+      "source_revision": 233224,
+      "section": "Triglavian Collective",
+      "start": [
+        0.37,
+        0.69,
+        0.11
+      ]
+    },
+    {
+      "id": "ordinary_leshak",
+      "npcs": [
+        "Striking Leshak",
+        "Blinding Leshak",
+        "Starving Leshak"
+      ],
+      "source_revision": 233224,
+      "section": "Triglavian Collective",
+      "start": [
+        0,
+        0,
+        0.46
+      ],
+      "firestorm_start": [
+        0,
+        0.4,
+        0.46
+      ]
+    },
+    {
+      "id": "karybdis_vanguard",
+      "npcs": [
+        "Drifter Vanguard Battleship"
+      ],
+      "source_revision": 232812,
+      "section": "Tier 4 Abyssal Deadspace / Sleepers",
+      "start": [
+        0.62,
+        0.37,
+        0.41
+      ]
+    }
+  ],
+  "completed_tables": [
+    {
+      "tier": 0,
+      "family": "sleepers",
+      "table": 1,
+      "name": "Lucid Escort or Aegis",
+      "source_revisions": [
+        232812
+      ],
+      "basis": "The source table lists one escort or one aegis. Both alternatives are represented."
+    },
+    {
+      "tier": 1,
+      "family": "drones",
+      "table": 1,
+      "name": "Grip Tessera solo",
+      "source_revisions": [
+        213993,
+        232812,
+        233224
+      ],
+      "basis": "The table describes one battlecruiser. The four named Grip variants are represented."
+    },
+    {
+      "tier": 1,
+      "family": "triglavians",
+      "table": 4,
+      "name": "Drekavac solo",
+      "source_revisions": [
+        213993,
+        232812,
+        233224
+      ],
+      "basis": "The newer table names both solo Drekavacs. The archive gives the Striking roster, and the mechanics guide gives Drekavac starting percentages."
+    },
+    {
+      "tier": 2,
+      "family": "drones",
+      "table": 3,
+      "name": "Twilit Overmind and Gazedimmers",
+      "source_revisions": [
+        232812
+      ],
+      "basis": "Both counts of Gazedimmer in the documented table are represented."
+    },
+    {
+      "tier": 3,
+      "family": "drones",
+      "table": 2,
+      "name": "Bathyic Overmind and EWAR escorts",
+      "source_revisions": [
+        211663,
+        232812
+      ],
+      "basis": "Both Fogcaster counts in the documented table are represented. The older six-frigate escort is a separate recorded example."
+    },
+    {
+      "tier": 3,
+      "family": "sleepers",
+      "table": 4,
+      "name": "Scylla Nullcharge and Ephialtes EWAR cruisers",
+      "source_revisions": [
+        232812,
+        233224
+      ],
+      "basis": "The explicit neutralizer annotation and the NPC role table resolve the Scylla as Nullcharge."
+    },
+    {
+      "tier": 4,
+      "family": "sleepers",
+      "table": 1,
+      "name": "Two Deepwatchers with Dissipators and Lucid frigates",
+      "source_revisions": [
+        213993,
+        232812,
+        233224
+      ],
+      "basis": "The newer table specifies three fixed groups and a single 1\u20133 Dissipator range. The archive independently records the one-Dissipator variant."
+    },
+    {
+      "tier": 5,
+      "family": "sleepers",
+      "table": 3,
+      "name": "Three Deepwatchers and optional Escort",
+      "source_revisions": [
+        232812,
+        233224
+      ],
+      "basis": "Both counts of the optional Escort are represented with the three Deepwatchers."
+    }
+  ],
+  "rooms": [
+    {
+      "id": "t0-edencom-1-1",
+      "tier": 0,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56188,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-edencom-2-1",
+      "tier": 0,
+      "family": "edencom",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56170,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-1",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47847,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-2",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47847,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-3",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-4",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-5",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47849,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-6",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47849,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-7",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47855,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-1-8",
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47855,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-2-1",
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47847,
+          "count": 1
+        },
+        {
+          "type_id": 47856,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-2-2",
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 1
+        },
+        {
+          "type_id": 47857,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-2-3",
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47849,
+          "count": 1
+        },
+        {
+          "type_id": 47858,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-2-4",
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47855,
+          "count": 1
+        },
+        {
+          "type_id": 47859,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-drones-2-5",
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 1
+        },
+        {
+          "type_id": 47856,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 4
+    },
+    {
+      "id": "t0-angels-1-1",
+      "tier": 0,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56348,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-angels-2-1",
+      "tier": 0,
+      "family": "angels",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56349,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-angels-3-1",
+      "tier": 0,
+      "family": "angels",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 56352,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-angels-4-1",
+      "tier": 0,
+      "family": "angels",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 56350,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-angels-5-1",
+      "tier": 0,
+      "family": "angels",
+      "table": 5,
+      "members": [
+        {
+          "type_id": 56346,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-sleepers-1-1",
+      "tier": 0,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48241,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-sleepers-1-2",
+      "tier": 0,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48245,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-sleepers-2-1",
+      "tier": 0,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-triglavians-1-1",
+      "tier": 0,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48092,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-triglavians-2-1",
+      "tier": 0,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48256,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t0-sansha-1-1",
+      "tier": 0,
+      "family": "sansha",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56138,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-edencom-1-1",
+      "tier": 1,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56188,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-edencom-1-2",
+      "tier": 1,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56170,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-edencom-1-3",
+      "tier": 1,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56170,
+          "count": 2
+        },
+        {
+          "type_id": 56172,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-edencom-1-4",
+      "tier": 1,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56188,
+          "count": 1
+        },
+        {
+          "type_id": 56170,
+          "count": 2
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 28
+    },
+    {
+      "id": "t1-edencom-2-1",
+      "tier": 1,
+      "family": "edencom",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56176,
+          "count": 1,
+          "start": [
+            0,
+            0.28,
+            1
+          ]
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-1-1",
+      "tier": 1,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48263,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-1-2",
+      "tier": 1,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48265,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-1-3",
+      "tier": 1,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48262,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-1-4",
+      "tier": 1,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48264,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 8
+    },
+    {
+      "id": "t1-drones-2-1",
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47855,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-2-2",
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 6
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-2-3",
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47847,
+          "count": 3
+        },
+        {
+          "type_id": 47856,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-2-4",
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47847,
+          "count": 6
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 6
+    },
+    {
+      "id": "t1-drones-2-5",
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47848,
+          "count": 4
+        },
+        {
+          "type_id": 47854,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 7,
+      "documented_hazards": [
+        "Short-Range Deviant Automata Suppressor"
+      ]
+    },
+    {
+      "id": "t1-drones-3-1",
+      "tier": 1,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47876,
+          "count": 1
+        },
+        {
+          "type_id": 47855,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-3-2",
+      "tier": 1,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47876,
+          "count": 1
+        },
+        {
+          "type_id": 47855,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-drones-3-3",
+      "tier": 1,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47876,
+          "count": 1
+        },
+        {
+          "type_id": 47847,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 15
+    },
+    {
+      "id": "t1-drones-3-4",
+      "tier": 1,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47876,
+          "count": 1
+        },
+        {
+          "type_id": 47847,
+          "count": 2
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 15
+    },
+    {
+      "id": "t1-angels-1-1",
+      "tier": 1,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56346,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-angels-1-2",
+      "tier": 1,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56349,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-angels-1-3",
+      "tier": 1,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56350,
+          "count": 3
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 4
+    },
+    {
+      "id": "t1-angels-1-4",
+      "tier": 1,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56346,
+          "count": 1
+        },
+        {
+          "type_id": 56350,
+          "count": 2
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 5
+    },
+    {
+      "id": "t1-angels-2-1",
+      "tier": 1,
+      "family": "angels",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56295,
+          "count": 1
+        },
+        {
+          "type_id": 56349,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-angels-2-2",
+      "tier": 1,
+      "family": "angels",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56295,
+          "count": 1
+        },
+        {
+          "type_id": 56352,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 24
+    },
+    {
+      "id": "t1-angels-3-1",
+      "tier": 1,
+      "family": "angels",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 56316,
+          "count": 1
+        },
+        {
+          "type_id": 56346,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sleepers-1-1",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48247,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sleepers-1-2",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sleepers-1-3",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 2
+        },
+        {
+          "type_id": 48237,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 2
+    },
+    {
+      "id": "t1-sleepers-1-4",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48241,
+          "count": 2
+        },
+        {
+          "type_id": 48245,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 10,
+      "documented_hazards": [
+        "Medium-Range Multibody Tracking Pylon"
+      ]
+    },
+    {
+      "id": "t1-sleepers-1-5",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48245,
+          "count": 1
+        },
+        {
+          "type_id": 48234,
+          "count": 1
+        },
+        {
+          "type_id": 48237,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 11
+    },
+    {
+      "id": "t1-sleepers-1-6",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48245,
+          "count": 2
+        },
+        {
+          "type_id": 48246,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 19
+    },
+    {
+      "id": "t1-sleepers-1-7",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48236,
+          "count": 2
+        },
+        {
+          "type_id": 48234,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 27
+    },
+    {
+      "id": "t1-sleepers-2-1",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48250,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sleepers-2-2",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48249,
+          "count": 1
+        },
+        {
+          "type_id": 48246,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sleepers-2-3",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 1
+        },
+        {
+          "type_id": 48248,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 9
+    },
+    {
+      "id": "t1-sleepers-3-1",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47959,
+          "count": 1,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 48234,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 18
+    },
+    {
+      "id": "t1-sleepers-4-1",
+      "tier": 1,
+      "family": "sleepers",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-triglavians-1-1",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56150,
+          "count": 1
+        },
+        {
+          "type_id": 48092,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-triglavians-2-1",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48092,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-triglavians-2-2",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48092,
+          "count": 1
+        },
+        {
+          "type_id": 48089,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-triglavians-3-1",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48256,
+          "count": 2
+        },
+        {
+          "type_id": 48253,
+          "count": 6,
+          "non_blocking": true
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 21
+    },
+    {
+      "id": "t1-triglavians-4-1",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 56161,
+          "count": 1,
+          "start": [
+            0.37,
+            0.69,
+            0.11
+          ],
+          "start_profile": "drekavac"
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-triglavians-4-2",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 56160,
+          "count": 1,
+          "start": [
+            0.37,
+            0.69,
+            0.11
+          ],
+          "start_profile": "drekavac"
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 23
+    },
+    {
+      "id": "t1-triglavians-5-1",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 5,
+      "members": [
+        {
+          "type_id": 48122,
+          "count": 1,
+          "start": [
+            0,
+            0,
+            0.46
+          ],
+          "firestorm_start": [
+            0,
+            0.4,
+            0.46
+          ],
+          "start_profile": "ordinary_leshak"
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 22
+    },
+    {
+      "id": "t1-triglavians-5-2",
+      "tier": 1,
+      "family": "triglavians",
+      "table": 5,
+      "members": [
+        {
+          "type_id": 48122,
+          "count": 1,
+          "start": [
+            0,
+            0,
+            0.46
+          ],
+          "firestorm_start": [
+            0,
+            0.4,
+            0.46
+          ],
+          "start_profile": "ordinary_leshak"
+        },
+        {
+          "type_id": 47847,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 22
+    },
+    {
+      "id": "t1-sansha-1-1",
+      "tier": 1,
+      "family": "sansha",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56138,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t1-sansha-2-1",
+      "tier": 1,
+      "family": "sansha",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56148,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-edencom-1-1",
+      "tier": 2,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56176,
+          "count": 1
+        },
+        {
+          "type_id": 56189,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-edencom-1-2",
+      "tier": 2,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56200,
+          "count": 1,
+          "start": [
+            0.08,
+            0,
+            0.4
+          ],
+          "start_profile": "edencom_thunderchild"
+        },
+        {
+          "type_id": 56175,
+          "count": 1
+        }
+      ],
+      "source_revision": 211663,
+      "source_table": 16
+    },
+    {
+      "id": "t2-drones-1-1",
+      "tier": 2,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47855,
+          "count": 5
+        },
+        {
+          "type_id": 47847,
+          "count": 3
+        },
+        {
+          "type_id": 47852,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-drones-2-1",
+      "tier": 2,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48263,
+          "count": 1
+        },
+        {
+          "type_id": 48265,
+          "count": 1
+        },
+        {
+          "type_id": 47851,
+          "count": 3
+        }
+      ],
+      "source_revision": 165921,
+      "source_table": 4
+    },
+    {
+      "id": "t2-drones-3-1",
+      "tier": 2,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47877,
+          "count": 1
+        },
+        {
+          "type_id": 47853,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-drones-3-2",
+      "tier": 2,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47877,
+          "count": 1
+        },
+        {
+          "type_id": 47853,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-angels-1-1",
+      "tier": 2,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56295,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-1-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 2
+        },
+        {
+          "type_id": 48238,
+          "count": 4
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-2-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48241,
+          "count": 2
+        },
+        {
+          "type_id": 48246,
+          "count": 3
+        },
+        {
+          "type_id": 48247,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-3-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 1
+        },
+        {
+          "type_id": 48239,
+          "count": 1
+        },
+        {
+          "type_id": 48241,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-4-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48248,
+          "count": 1
+        },
+        {
+          "type_id": 48250,
+          "count": 1
+        },
+        {
+          "type_id": 47958,
+          "count": 2,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-5-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 5,
+      "members": [
+        {
+          "type_id": 47954,
+          "count": 1
+        },
+        {
+          "type_id": 48239,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-sleepers-6-1",
+      "tier": 2,
+      "family": "sleepers",
+      "table": 6,
+      "members": [
+        {
+          "type_id": 48235,
+          "count": 2
+        },
+        {
+          "type_id": 48245,
+          "count": 3
+        },
+        {
+          "type_id": 48251,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-1-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56161,
+          "count": 2
+        },
+        {
+          "type_id": 48092,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-2-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 56150,
+          "count": 1
+        },
+        {
+          "type_id": 56159,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-3-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48092,
+          "count": 1
+        },
+        {
+          "type_id": 56150,
+          "count": 1
+        },
+        {
+          "type_id": 56160,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-5-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 5,
+      "members": [
+        {
+          "type_id": 48091,
+          "count": 1
+        },
+        {
+          "type_id": 48092,
+          "count": 1
+        },
+        {
+          "type_id": 48088,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-6-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 6,
+      "members": [
+        {
+          "type_id": 48256,
+          "count": 2
+        },
+        {
+          "type_id": 48257,
+          "count": 2
+        },
+        {
+          "type_id": 48253,
+          "count": 12,
+          "non_blocking": true
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t2-triglavians-7-1",
+      "tier": 2,
+      "family": "triglavians",
+      "table": 7,
+      "members": [
+        {
+          "type_id": 48092,
+          "count": 1
+        },
+        {
+          "type_id": 48090,
+          "count": 2
+        },
+        {
+          "type_id": 56150,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-edencom-1-1",
+      "tier": 3,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56176,
+          "count": 2
+        },
+        {
+          "type_id": 56200,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-drones-1-1",
+      "tier": 3,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47857,
+          "count": 3
+        },
+        {
+          "type_id": 47858,
+          "count": 4
+        },
+        {
+          "type_id": 47850,
+          "count": 2
+        },
+        {
+          "type_id": 47854,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-drones-2-1",
+      "tier": 3,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47878,
+          "count": 1
+        },
+        {
+          "type_id": 47855,
+          "count": 2
+        },
+        {
+          "type_id": 47853,
+          "count": 1
+        },
+        {
+          "type_id": 47852,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-drones-2-2",
+      "tier": 3,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47878,
+          "count": 1
+        },
+        {
+          "type_id": 47855,
+          "count": 2
+        },
+        {
+          "type_id": 47853,
+          "count": 1
+        },
+        {
+          "type_id": 47852,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-drones-2-3",
+      "tier": 3,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47878,
+          "count": 1
+        },
+        {
+          "type_id": 47855,
+          "count": 2
+        },
+        {
+          "type_id": 47853,
+          "count": 3
+        },
+        {
+          "type_id": 47852,
+          "count": 3
+        }
+      ],
+      "source_revision": 211663,
+      "source_table": 3
+    },
+    {
+      "id": "t3-drones-3-1",
+      "tier": 3,
+      "family": "drones",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 47857,
+          "count": 5
+        },
+        {
+          "type_id": 47852,
+          "count": 2
+        },
+        {
+          "type_id": 47853,
+          "count": 2
+        },
+        {
+          "type_id": 56159,
+          "count": 1
+        }
+      ],
+      "source_revision": 211663,
+      "source_table": 4
+    },
+    {
+      "id": "t3-drones-4-1",
+      "tier": 3,
+      "family": "drones",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        }
+      ],
+      "source_revision": 211663,
+      "source_table": 5
+    },
+    {
+      "id": "t3-angels-1-1",
+      "tier": 3,
+      "family": "angels",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56295,
+          "count": 2
+        },
+        {
+          "type_id": 56315,
+          "count": 2
+        },
+        {
+          "type_id": 56352,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-sleepers-1-1",
+      "tier": 3,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-sleepers-1-2",
+      "tier": 3,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2
+        },
+        {
+          "type_id": 48234,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-sleepers-2-1",
+      "tier": 3,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48262,
+          "count": 2
+        },
+        {
+          "type_id": 48264,
+          "count": 1
+        },
+        {
+          "type_id": 48263,
+          "count": 1
+        },
+        {
+          "type_id": 47860,
+          "count": 2
+        },
+        {
+          "type_id": 47854,
+          "count": 3
+        }
+      ],
+      "source_revision": 211663,
+      "source_table": 6
+    },
+    {
+      "id": "t3-sleepers-4-1",
+      "tier": 3,
+      "family": "sleepers",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48234,
+          "count": 2
+        },
+        {
+          "type_id": 47960,
+          "count": 1,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 48240,
+          "count": 4
+        },
+        {
+          "type_id": 48237,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-triglavians-3-1",
+      "tier": 3,
+      "family": "triglavians",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48091,
+          "count": 1
+        },
+        {
+          "type_id": 48087,
+          "count": 1
+        },
+        {
+          "type_id": 48086,
+          "count": 2
+        },
+        {
+          "type_id": 48092,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-triglavians-4-1",
+      "tier": 3,
+      "family": "triglavians",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48255,
+          "count": 1
+        },
+        {
+          "type_id": 48256,
+          "count": 1
+        },
+        {
+          "type_id": 48258,
+          "count": 3
+        },
+        {
+          "type_id": 48253,
+          "count": 16,
+          "non_blocking": true
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t3-sansha-1-1",
+      "tier": 3,
+      "family": "sansha",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56148,
+          "count": 3
+        },
+        {
+          "type_id": 56138,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-drones-1-1",
+      "tier": 4,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47879,
+          "count": 1
+        },
+        {
+          "type_id": 47854,
+          "count": 2
+        },
+        {
+          "type_id": 47852,
+          "count": 2
+        },
+        {
+          "type_id": 47850,
+          "count": 2
+        },
+        {
+          "type_id": 47848,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-drones-2-1",
+      "tier": 4,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47859,
+          "count": 10
+        },
+        {
+          "type_id": 47851,
+          "count": 2
+        },
+        {
+          "type_id": 47854,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-sleepers-1-1",
+      "tier": 4,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        },
+        {
+          "type_id": 48238,
+          "count": 1
+        },
+        {
+          "type_id": 48247,
+          "count": 1
+        },
+        {
+          "type_id": 48245,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-sleepers-1-2",
+      "tier": 4,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        },
+        {
+          "type_id": 48238,
+          "count": 2
+        },
+        {
+          "type_id": 48247,
+          "count": 1
+        },
+        {
+          "type_id": 48245,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-sleepers-1-3",
+      "tier": 4,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 2,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        },
+        {
+          "type_id": 48238,
+          "count": 3
+        },
+        {
+          "type_id": 48247,
+          "count": 1
+        },
+        {
+          "type_id": 48245,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t4-sleepers-2-1",
+      "tier": 4,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47956,
+          "count": 1
+        },
+        {
+          "type_id": 47959,
+          "count": 3,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 48239,
+          "count": 4
+        },
+        {
+          "type_id": 47958,
+          "count": 2,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 5
+    },
+    {
+      "id": "t4-sleepers-3-1",
+      "tier": 4,
+      "family": "sleepers",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48248,
+          "count": 2
+        },
+        {
+          "type_id": 48250,
+          "count": 1
+        },
+        {
+          "type_id": 48241,
+          "count": 4
+        },
+        {
+          "type_id": 48246,
+          "count": 2
+        },
+        {
+          "type_id": 48247,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 7
+    },
+    {
+      "id": "t4-triglavians-1-1",
+      "tier": 4,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48091,
+          "count": 2
+        },
+        {
+          "type_id": 48089,
+          "count": 2
+        },
+        {
+          "type_id": 48092,
+          "count": 1
+        },
+        {
+          "type_id": 48086,
+          "count": 2
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 1
+    },
+    {
+      "id": "t4-triglavians-2-1",
+      "tier": 4,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48122,
+          "count": 1,
+          "start": [
+            0,
+            0,
+            0.46
+          ],
+          "firestorm_start": [
+            0,
+            0.4,
+            0.46
+          ],
+          "start_profile": "ordinary_leshak"
+        },
+        {
+          "type_id": 48127,
+          "count": 2,
+          "start": [
+            0,
+            0,
+            0.46
+          ],
+          "firestorm_start": [
+            0,
+            0.4,
+            0.46
+          ],
+          "start_profile": "ordinary_leshak"
+        },
+        {
+          "type_id": 48125,
+          "count": 2,
+          "start": [
+            0,
+            0,
+            0.46
+          ],
+          "firestorm_start": [
+            0,
+            0.4,
+            0.46
+          ],
+          "start_profile": "ordinary_leshak"
+        },
+        {
+          "type_id": 47851,
+          "count": 1
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 3
+    },
+    {
+      "id": "t4-triglavians-3-1",
+      "tier": 4,
+      "family": "triglavians",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48255,
+          "count": 2
+        },
+        {
+          "type_id": 48259,
+          "count": 1
+        },
+        {
+          "type_id": 48261,
+          "count": 3
+        },
+        {
+          "type_id": 48258,
+          "count": 1
+        },
+        {
+          "type_id": 48253,
+          "count": 23,
+          "non_blocking": true
+        }
+      ],
+      "source_revision": 213993,
+      "source_table": 6
+    },
+    {
+      "id": "t5-edencom-1-1",
+      "tier": 5,
+      "family": "edencom",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 56172,
+          "count": 2
+        },
+        {
+          "type_id": 56174,
+          "count": 2
+        },
+        {
+          "type_id": 56200,
+          "count": 1
+        },
+        {
+          "type_id": 56177,
+          "count": 2
+        },
+        {
+          "type_id": 56178,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-drones-1-1",
+      "tier": 5,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47880,
+          "count": 1
+        },
+        {
+          "type_id": 47851,
+          "count": 4
+        },
+        {
+          "type_id": 47852,
+          "count": 3
+        },
+        {
+          "type_id": 47850,
+          "count": 4
+        },
+        {
+          "type_id": 47854,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-drones-2-1",
+      "tier": 5,
+      "family": "drones",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48263,
+          "count": 2
+        },
+        {
+          "type_id": 48265,
+          "count": 1
+        },
+        {
+          "type_id": 48262,
+          "count": 3
+        },
+        {
+          "type_id": 47860,
+          "count": 4
+        },
+        {
+          "type_id": 47851,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-sleepers-1-1",
+      "tier": 5,
+      "family": "sleepers",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47960,
+          "count": 4,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 48236,
+          "count": 3
+        },
+        {
+          "type_id": 48248,
+          "count": 2
+        },
+        {
+          "type_id": 48234,
+          "count": 2
+        },
+        {
+          "type_id": 48249,
+          "count": 3
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-sleepers-2-1",
+      "tier": 5,
+      "family": "sleepers",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 47957,
+          "count": 1
+        },
+        {
+          "type_id": 48238,
+          "count": 3
+        },
+        {
+          "type_id": 47958,
+          "count": 2,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 47959,
+          "count": 1,
+          "start": [
+            0.24,
+            0.14,
+            0.3
+          ],
+          "firestorm_start": [
+            0.24,
+            0.5,
+            0.3
+          ],
+          "start_profile": "drifter_cruiser"
+        },
+        {
+          "type_id": 48235,
+          "count": 3
+        },
+        {
+          "type_id": 48237,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-sleepers-3-1",
+      "tier": 5,
+      "family": "sleepers",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 3,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-sleepers-3-2",
+      "tier": 5,
+      "family": "sleepers",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48252,
+          "count": 3,
+          "start": [
+            0,
+            0.5,
+            0.65
+          ],
+          "firestorm_start": [
+            0,
+            0.65,
+            0.65
+          ],
+          "start_profile": "deepwatcher"
+        },
+        {
+          "type_id": 48241,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-triglavians-1-1",
+      "tier": 5,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48091,
+          "count": 1
+        },
+        {
+          "type_id": 48087,
+          "count": 2
+        },
+        {
+          "type_id": 48090,
+          "count": 3
+        },
+        {
+          "type_id": 48088,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-triglavians-2-1",
+      "tier": 5,
+      "family": "triglavians",
+      "table": 2,
+      "members": [
+        {
+          "type_id": 48124,
+          "count": 1
+        },
+        {
+          "type_id": 48126,
+          "count": 1
+        },
+        {
+          "type_id": 48123,
+          "count": 4
+        },
+        {
+          "type_id": 47860,
+          "count": 3
+        },
+        {
+          "type_id": 47854,
+          "count": 4
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-triglavians-3-1",
+      "tier": 5,
+      "family": "triglavians",
+      "table": 3,
+      "members": [
+        {
+          "type_id": 48255,
+          "count": 3
+        },
+        {
+          "type_id": 48261,
+          "count": 2
+        },
+        {
+          "type_id": 48258,
+          "count": 3
+        },
+        {
+          "type_id": 48256,
+          "count": 1
+        },
+        {
+          "type_id": 48253,
+          "count": 30,
+          "non_blocking": true
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t5-triglavians-4-1",
+      "tier": 5,
+      "family": "triglavians",
+      "table": 4,
+      "members": [
+        {
+          "type_id": 48088,
+          "count": 3
+        },
+        {
+          "type_id": 56150,
+          "count": 1
+        },
+        {
+          "type_id": 56160,
+          "count": 5
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t6-drones-1-1",
+      "tier": 6,
+      "family": "drones",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 47854,
+          "count": 2
+        },
+        {
+          "type_id": 47853,
+          "count": 1
+        },
+        {
+          "type_id": 47851,
+          "count": 3
+        },
+        {
+          "type_id": 47852,
+          "count": 1
+        },
+        {
+          "type_id": 56213,
+          "count": 1
+        }
+      ],
+      "source_revision": 232812
+    },
+    {
+      "id": "t6-triglavians-1-1",
+      "tier": 6,
+      "family": "triglavians",
+      "table": 1,
+      "members": [
+        {
+          "type_id": 48091,
+          "count": 5
+        },
+        {
+          "type_id": 48092,
+          "count": 3
+        },
+        {
+          "type_id": 48088,
+          "count": 1
+        },
+        {
+          "type_id": 48090,
+          "count": 2
+        }
+      ],
+      "source_revision": 232812
+    }
+  ],
+  "pending": [
+    {
+      "tier": 0,
+      "family": "drones",
+      "table": 1,
+      "name": "Needle Tessella swarm",
+      "reason": "partial_table",
+      "conditional_variants": 8
+    },
+    {
+      "tier": 0,
+      "family": "drones",
+      "table": 2,
+      "name": "Needle and Lance Tessellas",
+      "reason": "partial_table",
+      "conditional_variants": 5
+    },
+    {
+      "tier": 1,
+      "family": "edencom",
+      "table": 1,
+      "name": "Pacifier and Skybreaker group",
+      "reason": "partial_table",
+      "conditional_variants": 4
+    },
+    {
+      "tier": 1,
+      "family": "drones",
+      "table": 2,
+      "name": "Needle and Lance Tessella swarm",
+      "reason": "partial_table",
+      "conditional_variants": 5
+    },
+    {
+      "tier": 1,
+      "family": "drones",
+      "table": 3,
+      "name": "Photic Overmind and Needles",
+      "reason": "partial_table",
+      "conditional_variants": 4
+    },
+    {
+      "tier": 1,
+      "family": "angels",
+      "table": 1,
+      "name": "Lucifer frigate trio",
+      "reason": "partial_table",
+      "conditional_variants": 4
+    },
+    {
+      "tier": 1,
+      "family": "angels",
+      "table": 2,
+      "name": "Lucifer Cynabal and frigate",
+      "reason": "partial_table",
+      "conditional_variants": 2
+    },
+    {
+      "tier": 1,
+      "family": "angels",
+      "table": 3,
+      "name": "Lucifer Ixion and frigate",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 1,
+      "family": "sleepers",
+      "table": 1,
+      "name": "Lucid frigates and Ephialtes seekers",
+      "reason": "partial_table",
+      "conditional_variants": 7
+    },
+    {
+      "tier": 1,
+      "family": "sleepers",
+      "table": 2,
+      "name": "Lucid cruiser and optional escort",
+      "reason": "partial_table",
+      "conditional_variants": 3
+    },
+    {
+      "tier": 1,
+      "family": "sleepers",
+      "table": 3,
+      "name": "Karybdis Foothold and Drifter/Seeker escort",
+      "reason": "unresolved_roster",
+      "note": "Exact older scram composition. Older and newer reports differ on Karybdis starting HP. Only the cruiser-and-Lancer example has a usable starting state here.",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 1,
+      "family": "triglavians",
+      "table": 2,
+      "name": "Damavik trio",
+      "reason": "partial_table",
+      "conditional_variants": 2
+    },
+    {
+      "tier": 1,
+      "family": "triglavians",
+      "table": 3,
+      "name": "Vila Damaviks and Swarmers",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 1,
+      "family": "triglavians",
+      "table": 5,
+      "name": "Leshak and optional rogue drone",
+      "reason": "unresolved_roster",
+      "conditional_variants": 2
+    },
+    {
+      "tier": 1,
+      "family": "sansha",
+      "table": 1,
+      "name": "Devoted frigate trio",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 2,
+      "family": "edencom",
+      "table": 1,
+      "name": "Marshal, Thunderchild, Enforcer, Stormbringer and/or EDENCOM frigates",
+      "reason": "partial_table",
+      "conditional_variants": 2
+    },
+    {
+      "tier": 2,
+      "family": "drones",
+      "table": 2,
+      "name": "Embergrip and Blastgrip with web/repair escort",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 2,
+      "family": "angels",
+      "table": 1,
+      "name": "Lucifer cruiser and frigate mix",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 2,
+      "family": "triglavians",
+      "table": 4,
+      "name": "Striking and Tangling Leshaks",
+      "reason": "starting_hp_unverified",
+      "note": "Tangling Leshak starts with a different amount of hull damage. Its starting fraction remains unspecified."
+    },
+    {
+      "tier": 2,
+      "family": "sansha",
+      "table": 0,
+      "name": "Devoted Knights and frigate groups",
+      "reason": "empty_family",
+      "note": "Public telemetry confirms the family. No licensed joint roster found."
+    },
+    {
+      "tier": 3,
+      "family": "edencom",
+      "table": 1,
+      "name": "Marshal, Thunderchild, Enforcer and Pacifier mix",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 3,
+      "family": "drones",
+      "table": 3,
+      "name": "Lance swarm and Renewing Rodivas",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 3,
+      "family": "drones",
+      "table": 4,
+      "name": "Grip Tessera and repair/web frigates",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 3,
+      "family": "angels",
+      "table": 1,
+      "name": "Elite Cynabal and Lucifer escort mix",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 3,
+      "family": "sleepers",
+      "table": 1,
+      "name": "Two Deepwatchers and optional escorts",
+      "reason": "partial_table",
+      "conditional_variants": 2
+    },
+    {
+      "tier": 3,
+      "family": "sleepers",
+      "table": 2,
+      "name": "Lucid Firewatcher and Sleeper cruiser mix",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 3,
+      "family": "sleepers",
+      "table": 3,
+      "name": "Karybdis Frontline and Drifter/Seeker escort",
+      "reason": "unresolved_roster",
+      "note": "Historical escort is explicit, but the latest table gives conflicting starting HP estimates for the Frontline battleship."
+    },
+    {
+      "tier": 3,
+      "family": "triglavians",
+      "table": 1,
+      "name": "Kikimora with Rodivas or Drekavacs",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 3,
+      "family": "triglavians",
+      "table": 2,
+      "name": "Leshaks and Gazedimmers",
+      "reason": "unresolved_roster",
+      "note": "Renewing Leshak hull damage remains unspecified."
+    },
+    {
+      "tier": 3,
+      "family": "sansha",
+      "table": 1,
+      "name": "Devoted Knights and frigate swarm",
+      "reason": "partial_table",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "edencom",
+      "table": 1,
+      "name": "Marshal/Thunderchild or Enforcer-led group",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 4,
+      "family": "drones",
+      "table": 3,
+      "name": "Five Grip Tessera and support frigates",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 4,
+      "family": "angels",
+      "table": 1,
+      "name": "Elite Cynabals, Ixion and Lucifer frigates",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 4,
+      "family": "sleepers",
+      "table": 2,
+      "name": "Karybdis Vanguard and Drifter/Obfuscator escort",
+      "reason": "unresolved_roster",
+      "note": "The archive records four Obfuscators. The later table lists two with unresolved alternatives. Keep the archived encounter distinct.",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "sleepers",
+      "table": 3,
+      "name": "Lucid and Drifter cruiser or frigate swarm",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "triglavians",
+      "table": 1,
+      "name": "Vedmak and Damavik mix",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "triglavians",
+      "table": 2,
+      "name": "Striking, Blinding and Starving Leshaks",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "triglavians",
+      "table": 3,
+      "name": "Vila Vedmaks and Damaviks",
+      "reason": "unresolved_roster",
+      "conditional_variants": 1
+    },
+    {
+      "tier": 4,
+      "family": "triglavians",
+      "table": 4,
+      "name": "Kikimora with Rodivas or Drekavacs",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 4,
+      "family": "sansha",
+      "table": 1,
+      "name": "Devoted Knights and frigate swarm",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 5,
+      "family": "drones",
+      "table": 3,
+      "name": "Lance Tessella swarm and paints/damps",
+      "reason": "unresolved_roster"
+    },
+    {
+      "tier": 5,
+      "family": "angels",
+      "table": 0,
+      "name": "Lucifer cruiser and frigate groups",
+      "reason": "empty_family"
+    },
+    {
+      "tier": 5,
+      "family": "sleepers",
+      "table": 4,
+      "name": "Sleeper tab placeholder with no roster",
+      "reason": "unresolved_roster",
+      "note": "The source contains a table header without any rows or description."
+    },
+    {
+      "tier": 5,
+      "family": "sansha",
+      "table": 0,
+      "name": "Devoted Knights and frigate groups",
+      "reason": "empty_family"
+    },
+    {
+      "tier": 6,
+      "family": "edencom",
+      "table": 0,
+      "name": "Marshal, Thunderchild and CONCORD/EDENCOM support groups",
+      "reason": "empty_family"
+    },
+    {
+      "tier": 6,
+      "family": "angels",
+      "table": 0,
+      "name": "Lucifer cruiser and frigate groups",
+      "reason": "empty_family"
+    },
+    {
+      "tier": 6,
+      "family": "sleepers",
+      "table": 0,
+      "name": "Deepwatcher and Lucid/Drifter/Seeker groups",
+      "reason": "empty_family",
+      "note": "Revision 213993 describes four Deepwatchers. Revision 233224 describes trios. Escort counts and applicability of the conflicting observations remain unresolved."
+    },
+    {
+      "tier": 6,
+      "family": "sansha",
+      "table": 0,
+      "name": "Devoted Knights and frigate groups",
+      "reason": "empty_family"
+    }
+  ]
+}

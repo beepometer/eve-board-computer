@@ -31,6 +31,7 @@ public static class ThirdPartyHttp
     /// <summary>Least time between the starts of two requests to one host. Free services first.</summary>
     internal static TimeSpan GapFor(string host) => host switch
     {
+        "abyssal.space" or "www.qsna.eu" => TimeSpan.FromSeconds(1),
         "market.fuzzwork.co.uk" => TimeSpan.FromMilliseconds(150),
         "eve-kill.com" => TimeSpan.FromMilliseconds(120),
         "mokaam.dk" or "evetycoon.com" => TimeSpan.FromMilliseconds(100),

@@ -51,14 +51,8 @@ public static partial class GamelogAnalyzer
                     break;
 
                 case "combat":
-                    var hit = CombatHit().Match(line.Text);
-                    if (hit.Success)
-                    {
-                        var amount = long.Parse(hit.Groups[1].Value, CultureInfo.InvariantCulture);
-                        var who = hit.Groups[3].Value.Trim();
-                        var quality = hit.Groups[4].Success ? LastSegment(hit.Groups[4].Value) : "";
-                        (hit.Groups[2].Value == "to" ? dealt : taken).Hit(who, amount, quality);
-                    }
+                    if (TryReadHit(line.Text) is { } hit)
+                        (hit.Incoming ? taken : dealt).Hit(hit.Actor, hit.Amount, hit.Quality);
                     else if (line.Text.Contains("misses you", StringComparison.OrdinalIgnoreCase))
                         taken.Miss();
                     else if (line.Text.StartsWith("Your ", StringComparison.OrdinalIgnoreCase)
@@ -135,6 +129,14 @@ public static partial class GamelogAnalyzer
             _hits == 0 ? 0 : Math.Round((double)_total / _hits, 1),
             _by.OrderByDescending(kv => kv.Value).Take(10).ToDictionary(kv => kv.Key, kv => kv.Value),
             _quality);
+    }
+
+    internal static (long Amount, bool Incoming, string Actor, string Quality)? TryReadHit(string text)
+    {
+        var hit = CombatHit().Match(text);
+        return hit.Success && long.TryParse(hit.Groups[1].Value, CultureInfo.InvariantCulture, out var amount)
+            ? (amount, hit.Groups[2].Value == "from", hit.Groups[3].Value.Trim(),
+                hit.Groups[4].Success ? LastSegment(hit.Groups[4].Value) : "") : null;
     }
 
     // "52 to Guristas Despoiler - Light Missile - Hits" / "34 from Guristas Despoiler - Smashes"

@@ -61,7 +61,7 @@ internal static class ToolRunner
         return (result, flag.Failed);
     }
 
-    public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null)
+    public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null, Func<Exception, object?>? errorPayload = null)
     {
         // Only the outermost run of a call reports: a tool that calls another tool and handles its error has not failed
         var flag = CurrentCall.Value;
@@ -77,7 +77,7 @@ internal static class ToolRunner
         {
             if (flag is not null)
                 flag.Failed = true;
-            return message;
+            return errorPayload?.Invoke(ex) is { } payload ? JsonSerializer.Serialize(payload, OutputOptions) : message;
         }
     }
 
@@ -93,7 +93,7 @@ internal static class ToolRunner
         JsonException => $"A web service sent something unreadable: {ex.Message}",
         Auth.SsoException => $"EVE login problem: {ex.Message}",
         InvalidOperationException when ex.Source == typeof(ToolRunner).Assembly.GetName().Name => $"Cannot do that right now: {ex.Message}",
-        IOException or UnauthorizedAccessException => $"Could not read local file: {ex.Message}",
+        IOException or InvalidDataException or UnauthorizedAccessException => $"Could not read local file: {ex.Message}",
         _ => null
     };
 }

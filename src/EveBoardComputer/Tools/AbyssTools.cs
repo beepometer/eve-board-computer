@@ -1,0 +1,329 @@
+using System.ComponentModel;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using EveBoardComputer.Dogma;
+using EveBoardComputer.Esi;
+using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
+using EveBoardComputer.Services.Abyss;
+using ModelContextProtocol.Server;
+
+namespace EveBoardComputer.Tools;
+
+[McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
+public static class AbyssTools
+{
+    private static readonly string[] Tiers = AbyssData.Tiers;
+    private static readonly string[] Sizes = AbyssTrace.All.Select(t => t.Name).ToArray();
+
+    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats and modeled hazards in known rooms for one tier and weather.")]
+    public static Task<string> Check(
+        DogmaService dogmaService, SdeService sdeService, CharacterDataService me, EveLogService logs,
+        [Description("EFT fit including loaded charges and spare cargo, or 'current'")] string fit,
+        [Description("Tier 0–6 or tier name (e.g. agitated)")] JsonElement tier,
+        [Description("dark, electrical, exotic, firestorm, or gamma")] string weather,
+        [Description("frigate, destroyer, or cruiser")] string filament_size,
+        [Description("mine, trained, or all5 for an explicit EFT fit")] string skills = "mine",
+        [Description("Optional logged-in character ID or name")] string? character = null,
+        [Description("Initial tactical destroyer mode: defense, sharpshooter, or propulsion")] string? tactical_mode = null,
+        [Description("Spare cargo overrides by type ID, excluding loaded quantities")] Dictionary<long, int>? supplies = null,
+        [Description("Also test hypothetical repeated and mixed three-pocket sequences")] bool stress = false,
+        [Description("Optional local gamelog comparison for a modeled room or repeated sequence")] AbyssReviewInput? review = null,
+        AbyssHistory? history = null, AbyssTelemetry? telemetry = null,
+        CancellationToken ct = default) => ToolRunner.RunAsync<object>(async () =>
+    {
+        var n = ParseTier(tier.ValueKind switch
+        {
+            JsonValueKind.String => tier.GetString()!,
+            JsonValueKind.Number => tier.GetRawText(),
+            _ => ""
+        });
+        var size = EnumOf(filament_size, "filament_size", Sizes);
+        var trace = AbyssTrace.All.Single(t => t.Name == size);
+        var w = EnumOf(weather, "weather", AbyssWeather.Names);
+        var skillMode = EnumOf(skills, "skills", ["mine", "trained", "all5"]);
+        var mode = tactical_mode is null ? null : EnumOf(tactical_mode, "tactical_mode", ["defense", "sharpshooter", "propulsion"]);
+        if (string.IsNullOrWhiteSpace(fit)) throw new AbyssInputException("invalid_input", "fit");
+        var current = fit.Trim().Equals("current", StringComparison.OrdinalIgnoreCase);
+        if (current && skillMode == "all5") throw new AbyssInputException("invalid_input", "skills", allowed: new[] { "mine", "trained" });
+        if (supplies?.Any(kv => kv.Key <= 0 || kv.Value < 0) == true)
+            throw new AbyssInputException("invalid_input", "supplies");
+
+        if (!File.Exists(sdeService.ZipPath)) throw new FileNotFoundException("Install CCP static data.");
+        var analyzer = new FitAnalysisService(dogmaService, sdeService, me);
+        var prepare = await analyzer.PrepareAsync(new(fit, skillMode, [0, 0, 0, 0], TacticalMode: mode, Character: character),
+            requireLogin: true, ct);
+        var context = await prepare(fit);
+        var parsed = context.Fit;
+        var sde = context.Sde;
+        var dogma = context.Dogma;
+        var engine = context.BuildChosen(parsed);
+        if (context.Unknown.Count > 0) throw new AbyssInputException("unresolved_fit_item", "fit", context.Unknown[0]);
+        if (supplies?.Keys.Any(id => !sde.Types.ContainsKey(id)) == true)
+            throw new AbyssInputException("unresolved_fit_item", "supplies");
+        if (mode is not null && context.Mode is null) throw new AbyssInputException("invalid_input", "tactical_mode");
+        using var archive = SdeService.OpenArchive(sdeService.ZipPath);
+        if (FileStamp.OfOpenFile(archive) != sde.Source) throw new SdeGenerationChangedException();
+        using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
+        var allowed = AbyssData.AllowedTraces(zip, parsed.ShipTypeId, engine.Ship.GroupId);
+        if (!allowed.Contains(size)) throw new AbyssInputException("ineligible_hull", "filament_size", allowed: allowed);
+        if (current && parsed.Modules.Count == 0) throw new AbyssInputException("incomplete_current_fit", "fit");
+        AbyssFit.Validate(context, engine, parsed, supplies);
+        var loadout = AbyssLoadout.Capture(context, engine, size, supplies);
+        var pack = AbyssRoomPack.Current;
+        var documented = pack.Rooms.Where(r => r.Tier == n).ToArray();
+        var pending = pack.Pending.Where(r => r.Tier == n).ToArray();
+        var adc = engine.Modules.Where(m => m.State >= ModuleState.Active && engine.HasEffect(m, "moduleBonusAssaultDamageControl"))
+            .ToArray();
+        if (adc.Length > 0)
+        {
+            // Report the fitted module's passive state. Its temporary activation is outside the encounter model.
+            foreach (var module in adc) module.State = ModuleState.Online;
+            engine.Wire();
+        }
+        var scope = sde.Build != pack.SdeBuild ? "sde_generation" :
+            adc.Length > 0 ? "assault_damage_control_activation" : null;
+        var observed = telemetry is not null && scope is null
+            ? await telemetry.LookupAsync(n, w, size, sde, ct) : null;
+        var extra = new List<AbyssRoom>();
+        var knownRosters = documented.Select(r => Signature(r.Members)).ToHashSet();
+        var observedRosters = new HashSet<(string, int?)>();
+        if (observed is not null)
+        {
+            foreach (var run in observed.Runs)
+            {
+                foreach (var room in run.Rooms)
+                {
+                    var signature = Signature(room.Members);
+                    if (knownRosters.Contains(signature) || !observedRosters.Add((signature, run.Roll))) continue;
+                    var families = room.Members.Select(m => AbyssData.Family(sde.TypeName(m.TypeId))).Distinct().ToArray();
+                    extra.Add(new(room.Id, n, families.Length == 1 ? families[0] : "mixed", -1,
+                        room.Members, Label: Label(room.Members), ObservationSource: room.Source, ObservedAt: room.CapturedAt,
+                        ObservedRoll: run.Roll));
+                }
+            }
+            if (n == 0 && observed.EliteDramiel && !knownRosters.Contains(Signature([new(56347, 1)])) &&
+                observedRosters.Add((Signature([new(56347, 1)]), null)))
+                extra.Add(new("t0-angels-elite-dramiel-observed", 0, "angels", -1, [new(56347, 1)],
+                    Label: sde.TypeName(56347), ObservationSource: "QSNA / " + AbyssTelemetry.Credit));
+        }
+
+        string Label(IEnumerable<AbyssMember> members) => string.Join(", ", members
+            .OrderByDescending(m => m.Count)
+            .Select(m => m.Count == 1 ? sde.TypeName(m.TypeId) : $"{m.Count}× {sde.TypeName(m.TypeId)}"));
+        static string Signature(IEnumerable<AbyssMember> members) => string.Join(",", members.GroupBy(m => m.TypeId)
+            .OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Sum(m => m.Count)}"));
+
+        var gaps = new SortedSet<string>(StringComparer.Ordinal)
+        {
+            "approximate_npc_aggro_and_movement", "ewar_cycles", "missile_intercept", "rack_heat", "volley_variance"
+        };
+        if (pack.HazardScope != "verified") gaps.Add("pylons_clouds_boundary");
+        if (pack.SequenceScope != "verified") gaps.Add("room_sequence");
+        if (adc.Length > 0) gaps.Add("assault_damage_control_activation");
+
+        var scenarios = new List<AbyssScenario>();
+        var stats = new List<object>();
+        long filament = 0;
+        foreach (var roll in AbyssWeather.Rolls(n))
+        {
+            var model = AbyssWeather.Resolve(w, n, roll, sde, dogma, zip);
+            filament = model.FilamentTypeId;
+            var ship = scope is null ? AbyssFit.Project(context, engine, parsed, model, supplies)
+                : AbyssFit.Read(engine, parsed, model, supplies);
+            stats.Add(Stats(model, ship));
+            gaps.UnionWith(ship.Gaps);
+            if (ship.Modules.Count(m => m.Hardener) > 1) gaps.Add("independent_hardener_dropout");
+            if (scope is not null) continue;
+
+            var npcs = new Dictionary<long, AbyssNpc>();
+            var encounters = documented.Concat(extra.Where(r => r.ObservedRoll is null || r.ObservedRoll == roll))
+                .Select(r => new AbyssEncounter(r.Label is null ? r with { Label = Label(r.Members) } : r,
+                    r.Members.Select(member =>
+                    {
+                        if (!npcs.TryGetValue(member.TypeId, out var npc))
+                            npcs[member.TypeId] = npc = AbyssNpc.Read(member.TypeId, sde, dogma, model);
+                        return (npc, member.InWeather(w));
+                    }).ToArray())).ToArray();
+            gaps.UnionWith(npcs.Values.SelectMany(npc => npc.Gaps));
+            scenarios.AddRange(AbyssAssessment.Assess(model, ship, encounters, stress, ct));
+        }
+        var warnings = AbyssAssessment.Warnings(scenarios).ToArray();
+        var knownTypes = documented.Select(r => (r.Family, r.Table)).Distinct().ToArray();
+        var pendingTypes = pending.Select(r => (r.Family, r.Table)).Distinct().ToArray();
+
+        long? pilot = context.CharacterId ?? (character is null ? history?.FollowedPilot() : null);
+        if (pilot is null && history is not null && me is not null)
+        {
+            try { pilot = me.ResolveCharacter(character).CharacterId; }
+            catch (NotLoggedInException) { }
+        }
+        var personalRuns = pilot is { } characterId && history is not null ? history.Runs(characterId) : [];
+        var local = AbyssHistory.Summarize(personalRuns, n, w, loadout, AbyssData.Family);
+        var killEvidence = history?.Losses(size, parsed.ShipTypeId);
+        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
+            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll }), stress, model = "known_rooms_v1"
+        })))[..24].ToLowerInvariant();
+
+        return new
+        {
+            dangerous_rooms = warnings.Where(r => r.Scenario.Plan == AbyssPlan.Fresh).Select(Warning),
+            stress_dangerous_rooms = stress ? warnings.Where(r => r.Scenario.Plan != AbyssPlan.Fresh).Select(Warning) : null,
+            tier = n, weather = w, hull = engine.Ship.Name, solo_viability = "unknown",
+            entry = new
+            {
+                hull_eligible = true, filament_size = size, filament_type_id = filament, filament_count = trace.Filaments,
+                fleet_required = trace.RequiresFleet, max_ships = trace.MaxShips, modeled_ships = 1
+            },
+            assumptions = new
+            {
+                fit = current ? "current" : "eft", skills = context.SkillSource, initial_mode = context.Mode,
+                fresh_entry = "full_hp_and_cap",
+                mode_cooldown_s = context.Mode is null ? (double?)null : AbyssMovement.ModeCooldown,
+                spare_cargo = supplies is null ? "fit" : "fit_with_overrides", implants = engine.Implants.Count,
+                tank = adc.Length > 0 ? "assault_damage_control_passive" : "fitted_tank_modules_active"
+            },
+            weather_fit = stats,
+            coverage = new
+            {
+                status = scope ?? (scenarios.Count == 0 ? "no_known_rooms" : "partial"),
+                known_room_types = knownTypes.Length, pending_room_types = pendingTypes.Length,
+                total_listed = knownTypes.Union(pendingTypes).Count(), known_variants = documented.Length,
+                observed_extra_rosters = extra.Count,
+                checked_rosters = scenarios.Where(s => s.Plan == AbyssPlan.Fresh).Select(s => s.Sequence[0].Room.Id).Distinct().Count(),
+                trace_scope = pack.ClassScope, weather_scope = pack.WeatherScope,
+                pending = pending.Select(p => new { p.Name, p.Family, p.Table, p.Reason }),
+                unmodeled_hazards = gaps
+            },
+            your_runs = new
+            {
+                recorded = local.Runs, outcomes = local.Outcomes, matching_solo = local.Comparable,
+                reached_rooms = local.ReachedRooms, identified_rooms = local.IdentifiedRooms,
+                first_room_families = local.FirstRoomTypes
+            },
+            lethal_evidence = killEvidence is { Count: > 0 } ? killEvidence.Take(3).Select(k => new
+            {
+                hull = sde.TypeName(k.Hull), npc_attackers = k.Npcs.Select(sde.TypeName), source = k.Source, at = k.At.Date
+            }) : null,
+            telemetry = observed is null ? null : new
+            {
+                source = AbyssTelemetry.Credit, url = AbyssTelemetry.Url, status = observed.Status,
+                public_runs = observed.Runs.Length
+            },
+            prediction_id = fingerprint,
+            data = new { sde = sde.Build, rooms_revision = pack.Revision },
+            resolutions = FitInput.Notes(context.Resolutions),
+            review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
+        };
+    }, errorPayload: Error);
+
+    private static object Stats(AbyssWeather weather, AbyssFit ship)
+    {
+        var guns = ship.Modules.Select(m => m.Weapon).OfType<AbyssWeapon>().ToArray();
+        return new
+        {
+            roll_pct = weather.Roll,
+            hp = Hitpoints(ship.Hp),
+            resist_pct = new
+            {
+                shield = Resist(ship.Resonance[0]), armor = Resist(ship.Resonance[1]), hull = Resist(ship.Resonance[2])
+            },
+            cap_gj = R(ship.Cap), peak_cap_recharge_gj_s = ship.CapRecharge > 0 ? R(2.5 * ship.Cap / ship.CapRecharge) : 0,
+            speed_m_s = R(ship.Speed), prop_speed_m_s = R(ship.PropSpeed), signature_m = R(ship.Signature),
+            prop_signature_m = R(ship.PropSignature), lock_range_km = R(ship.LockRange / 1000),
+            paper_weapon_dps = R(guns.Sum(w => w.Volley.Sum() / w.Cycle)),
+            paper_drone_dps = R(ship.Drones.Sum(d => d.Volley.Sum() * d.Count / d.Cycle)),
+            tank_repair_hp_s = ship.Modules.Where(m => m.RepairLayer >= 0).GroupBy(m => m.RepairLayer)
+                .ToDictionary(g => FitStats.Layers[g.Key].Layer, g => R(g.Sum(m => m.Repair / m.Cycle)))
+        };
+    }
+
+    internal static object Warning(AbyssWarning warning)
+    {
+        var scenario = warning.Scenario;
+        var r = warning.Room;
+        var e = r.Encounter;
+        var room = e.Room;
+        return new
+        {
+            room_id = room.Id, room = room.Label ?? room.Id, room.Family,
+            failure = r.Outcome == "timeout" ? "timer_exceeded" : r.Outcome,
+            pocket = warning.Pocket, pocket_elapsed_s = r.Elapsed, run_elapsed_s = scenario.Run.Elapsed,
+            roll_pct = scenario.Roll, adverse = scenario.Policy.Adverse, entry_km = R(scenario.Policy.EntryM / 1000),
+            failed_cases = warning.FailedCases, tested_cases = warning.TestedCases,
+            stress = scenario.Plan switch { AbyssPlan.Repeat => "repeat", AbyssPlan.Mixed => "mixed", _ => null },
+            sequence = scenario.Plan == AbyssPlan.Fresh ? null : scenario.Sequence.Select(p => p.Room.Id),
+            source = room.ObservationSource ?? "EVE University", source_revision = room.SourceRevision, source_table = room.SourceTable,
+            observed_at = room.ObservedAt, documented_hazards = room.DocumentedHazards,
+            roster = e.Members.Select(m => new
+            {
+                type_id = m.Npc.Id, npc = m.Npc.Name, count = m.Member.Count,
+                start_hp_fraction = m.Member.Start is { } hp ? Hitpoints(hp) : null,
+                nonblocking = m.Member.NonBlocking ? true : (bool?)null
+            }),
+            breakdown = new
+            {
+                entry = r.Entry is { } entry ? new { hp = Hitpoints(entry.Hp), cap_gj = R(entry.Cap),
+                    booster_charges = entry.Boosters, ammo_charges = entry.Ammo, mode = entry.Mode } : null,
+                paper_dps = R(e.Paper.Sum()), neut_ceiling_gj_s = R(e.Neut),
+                first_incoming_s = r.FirstIncoming, first_cap_empty_s = r.FirstCapEmpty,
+                first_missed_repair_s = r.FirstMissedRep, first_armor_gone_s = r.FirstArmorGone,
+                cap_min_pct = R(r.MinCap * 100), booster_charges_used = r.Boosters,
+                damage_received_hp = Hitpoints(r.DamageByLayer),
+                damage_by_npc = r.DamageByNpc.Select(p => new { type_id = p.Key, hp = R(p.Value) }),
+                largest_modeled_hit_hp = R(r.LargestHit), repair_delivered_hp = R(r.DeliveredRepair),
+                targets_clear_s = r.Combat, gate_reached_s = r.GateReached,
+                tank_repair_hp_s = R(r.RepUncapped),
+                kills = r.Kills.Count, last_kill_intervals = r.Kills.Count == 0 ? null : r.Kills.TakeLast(3).Select(k => new
+                    { type_id = k.TypeId, since_entry_or_previous_kill_s = k.Seconds }),
+                end = new { hp = Hitpoints(r.EndHp), cap_gj = R(r.EndCap), booster_charges = r.BoosterChargesLeft,
+                    mode = r.LastMode, speed_m_s = R(r.LastSpeed), signature_m = R(r.LastSignature),
+                    range_km = r.LastRangeM is { } range ? R(range / 1000) : (double?)null },
+                mode_switches = r.Modes.Count,
+                last_mode_changes = r.Modes.Count == 0 ? null : r.Modes.TakeLast(3).Select(m => new { m.Mode, at_run_s = m.Seconds }),
+                overheated_cycles = r.HeatedCycles, ammo_used = r.AmmoSpent,
+                threats = r.Threats
+            }
+        };
+    }
+
+    private static double R(double x) => Math.Round(x, 2);
+    private static object Hitpoints(double[] hp) => new { shield = R(hp[0]), armor = R(hp[1]), hull = R(hp[2]) };
+    private static object Resist(double[] r) => new
+    {
+        em = R((1 - r[0]) * 100), thermal = R((1 - r[1]) * 100),
+        kinetic = R((1 - r[2]) * 100), explosive = R((1 - r[3]) * 100)
+    };
+
+    internal static int ParseTier(string value)
+    {
+        var normalized = value.Trim().ToLowerInvariant();
+        var n = Array.IndexOf(Tiers, normalized);
+        if (n >= 0) return n;
+        if (normalized.StartsWith('t')) normalized = normalized[1..];
+        if (int.TryParse(normalized, out n) && n is >= 0 and <= 6) return n;
+        throw new AbyssInputException("invalid_input", "tier", allowed: Tiers);
+    }
+
+    private static string EnumOf(string value, string field, string[] allowed)
+    {
+        var normalized = value.Trim().ToLowerInvariant();
+        return allowed.Contains(normalized) ? normalized : throw new AbyssInputException("invalid_input", field, allowed: allowed);
+    }
+
+    private static object Error(Exception ex) => ex switch
+    {
+        AbyssInputException input => input.Payload,
+        NotLoggedInException => new { verdict = "error", code = "needs_login" },
+        EsiApiException { StatusCode: 403 } => new { verdict = "error", code = "missing_scope" },
+        EsiApiException or HttpRequestException => new { verdict = "error", code = "esi_unavailable", retryable = true },
+        FitParser.UnknownHull => new { verdict = "error", code = "unresolved_fit_item", field = "fit" },
+        IOException or InvalidDataException or JsonException => new { verdict = "error", code = "data_unavailable", retryable = true },
+        ArgumentException => new { verdict = "error", code = "invalid_input", message = ex.Message },
+        _ => new { verdict = "error", code = "unavailable" }
+    };
+}

@@ -101,7 +101,13 @@ public sealed record DamageReport(
     [property: JsonPropertyName("weapon_volley")] double? WeaponVolley,
     [property: JsonPropertyName("by_type_dps")] DamageSplit ByTypeDps,
     [property: JsonPropertyName("weapons")] List<WeaponReport> Weapons,
-    [property: JsonPropertyName("drones_launched")] List<string>? DronesLaunched);
+    [property: JsonPropertyName("drones_launched")] List<string>? DronesLaunched)
+{
+    [JsonIgnore] internal IReadOnlyList<DroneWeaponReport> DroneWeapons { get; init; } = [];
+}
+
+internal sealed record DroneWeaponReport(string Name, int Count, double[] Volley, double Cycle,
+    WeaponApplication Application, double TravelSpeed, double OrbitSpeed, double OrbitM);
 
 public sealed record WeaponReport(
     [property: JsonPropertyName("weapon")] string Weapon,
@@ -111,6 +117,12 @@ public sealed record WeaponReport(
     [property: JsonPropertyName("range")] string Range)
 {
     /// <summary>How the weapon applies damage (for the duel's range model); not part of eve_fit_stats' output.</summary>
+    [JsonIgnore] internal double[] DamageByType { get; init; } = [];
+    [JsonIgnore] internal double CycleSeconds { get; init; }
+    [JsonIgnore] internal WeaponSpool Spool { get; init; }
+    [JsonIgnore] internal double ChainRangeM { get; init; }
+    [JsonIgnore] internal int ChainTargets { get; init; }
+    [JsonIgnore] internal string Slot { get; init; } = "";
     [JsonIgnore] public WeaponApplication? Application { get; init; }
 }
 
