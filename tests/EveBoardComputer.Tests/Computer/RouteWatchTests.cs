@@ -985,6 +985,7 @@ public sealed class RouteWatchTests
         route.Step();
         Assert.Empty(replay.Alerts.All);
         var status = System.Text.Json.JsonSerializer.Serialize(await replay.Get<IBoardComputerView>().RouteAsync(null, default));
-        Assert.Contains("ESI does not expose the in-game autopilot route", status);
+        Assert.Contains("\"state\":\"idle\"", status);
+        Assert.Contains("\"auto_reroute\":null", status);
     }
 }

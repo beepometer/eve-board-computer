@@ -9,9 +9,76 @@ public static class Galaxy
     public static bool IsHighSec(SdeLite sde, long systemId)
         => sde.Systems.TryGetValue(systemId, out var s) && s.Security >= 0.45;
 
+    internal readonly record struct SecurityCounts(int Low, int Null)
+    {
+        internal SecurityCounts Enter(double security) => security switch
+        {
+            <= 0 => this with { Null = Null + 1 },
+            < 0.45 => this with { Low = Low + 1 },
+            _ => this
+        };
+
+        internal bool FitsWithin(SecurityCounts limit) => Low <= limit.Low && Null <= limit.Null;
+
+        public static SecurityCounts operator -(SecurityCounts left, SecurityCounts right)
+            => new(left.Low - right.Low, left.Null - right.Null);
+    }
+
+    internal static SecurityCounts CountSecurity(SdeLite sde, IEnumerable<long> arrivals)
+        => arrivals.Aggregate(new SecurityCounts(), (counts, system) => counts.Enter(sde.Systems[system].Security));
+
+    private sealed record SecurityStep(long System, SecurityCounts Counts, SecurityStep? Previous);
+
+    /// <summary>The fewest jumps that stay within separate low-sec and null-sec limits.</summary>
+    internal static List<long>? RouteWithinSecurity(SdeLite sde, long origin, long destination, long? zarzakhExitSystem,
+        IReadOnlySet<(long, long)> avoidJumps, SecurityCounts limit)
+    {
+        var queue = new Queue<SecurityStep>();
+        queue.Enqueue(new(origin, default, null));
+        var visits = new Dictionary<long, List<SecurityCounts>> { [origin] = [default] };
+        while (queue.TryDequeue(out var step))
+        {
+            if (step.System == destination)
+            {
+                var path = new List<long>();
+                for (SecurityStep? entry = step; entry is not null; entry = entry.Previous)
+                    path.Add(entry.System);
+                path.Reverse();
+                return path;
+            }
+
+            foreach (var next in Exits(sde, origin, step.System, zarzakhExitSystem))
+            {
+                if (avoidJumps.Contains((step.System, next)) || !sde.Systems.TryGetValue(next, out var system)) continue;
+                var counts = step.Counts.Enter(system.Security);
+                if (!counts.FitsWithin(limit)) continue;
+
+                // An earlier visit took at most as many jumps. Keep this one only if it
+                // leaves more room in at least one security band.
+                if (!visits.TryGetValue(next, out var prior)) visits[next] = prior = [];
+                else if (prior.Any(seen => seen.FitsWithin(counts))) continue;
+                prior.Add(counts);
+                queue.Enqueue(new(next, counts, step));
+            }
+        }
+        return null;
+    }
+
     /// <summary>Jumps from origin to every reachable system within maxJumps. highSecOnly never routes through low/null.</summary>
     /// <param name="zarzakhExitSystem">The only allowed gate destination when starting under an active lock.</param>
     public static Dictionary<long, int> Distances(SdeLite sde, long origin, int maxJumps, bool highSecOnly, long? zarzakhExitSystem = null)
+        => Distances(sde, origin, maxJumps, highSecOnly, zarzakhExitSystem, ties: null);
+
+    internal static Dictionary<long, int> UniqueShortestDistances(SdeLite sde, long origin, int maxJumps, long? zarzakhExitSystem)
+    {
+        var ties = new HashSet<long>();
+        var distances = Distances(sde, origin, maxJumps, false, zarzakhExitSystem, ties);
+        foreach (var system in ties) distances.Remove(system);
+        return distances;
+    }
+
+    private static Dictionary<long, int> Distances(SdeLite sde, long origin, int maxJumps, bool highSecOnly,
+        long? zarzakhExitSystem, HashSet<long>? ties)
     {
         var dist = new Dictionary<long, int> { [origin] = 0 };
         var queue = new Queue<long>();
@@ -24,9 +91,14 @@ public static class Galaxy
                 continue;
             foreach (var next in Exits(sde, origin, cur, zarzakhExitSystem))
             {
-                if (dist.ContainsKey(next) || (highSecOnly && !IsHighSec(sde, next)))
+                if (highSecOnly && !IsHighSec(sde, next)) continue;
+                if (dist.TryGetValue(next, out var known))
+                {
+                    if (known == d + 1) ties?.Add(next);
                     continue;
+                }
                 dist[next] = d + 1;
+                if (ties?.Contains(cur) == true) ties.Add(next);
                 queue.Enqueue(next);
             }
         }

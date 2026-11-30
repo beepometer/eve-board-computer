@@ -1,0 +1,81 @@
+using EveBoardComputer.Computer;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace EveBoardComputer.Tray;
+
+internal sealed partial class MainWindow
+{
+    private RouteFeature.RerouteState? _demoReroute;
+
+    private Control RerouteCards(long pilotId)
+    {
+        var cards = Column();
+        RouteFeature.RerouteState? drawn = null;
+        cards.Visible = false;
+        _refreshPage += () =>
+        {
+            var state = PilotReroute(pilotId);
+            if (state == drawn) return;
+            drawn = state;
+            cards.SuspendLayout();
+            foreach (Control previous in cards.Controls.Cast<Control>().ToArray()) previous.Dispose();
+            if (state?.Warning is { } warning) cards.Controls.Add(Card(warning, Theme.Warn));
+            if (state?.AvoidedCamp is { } camp) cards.Controls.Add(Card(camp, Theme.Warn));
+            if (state?.Change is { } change) cards.Controls.Add(Card(change, change.StopRouteId is null ? Theme.Text : Theme.Cyan));
+            cards.Visible = state is not null;
+            cards.ResumeLayout();
+        };
+        return cards;
+
+        Control Card(RouteFeature.RouteNotice cue, Color color)
+        {
+            var card = Column(card: true);
+            card.Controls.Add(Section(cue.Title).Also(title => title.ForeColor = color));
+            if (cue.Place is { } place) card.Controls.Add(Caption(place, color: Theme.Text));
+            if (cue.Detail is { } detail) card.Controls.Add(Caption(detail));
+            if (cue.StopRouteId is not null)
+                card.Controls.Add(Action("Stop", () =>
+                {
+                    if (_computer.IsDemo) return;
+                    try { StopReroute(_computer, cue); }
+                    catch (InvalidOperationException) { Feedback("Stop unavailable", Theme.Warn); }
+                    _refreshPage?.Invoke();
+                }));
+            card.Scale(new SizeF(S, S));
+            Theme.Apply(card);
+            return card;
+        }
+    }
+
+    private RouteFeature.RerouteState? PilotReroute(long pilotId)
+        => _computer.IsDemo ? _demoReroute
+            : _computer.FollowedPilot is { } fix && fix.Who?.CharacterId == pilotId
+                ? _computer.Feature<RouteFeature>()?.RerouteView(fix) : null;
+
+    internal static void StopReroute(BoardComputer computer, RouteFeature.RouteNotice cue)
+    {
+        if (!computer.Summary.Active || computer.Feature<RouteFeature>() is not { } route || cue.StopRouteId is not { } id)
+            throw new InvalidOperationException("Stop unavailable");
+        route.StopReroute(cue.PilotId, id);
+    }
+
+    internal static RouteFeature.RouteNotice DemoReroute(string state) => state switch
+    {
+        "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
+            StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
+        "security" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead · Detour +3 · 2 low-sec"),
+        _ => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead")
+    };
+
+    internal void ShowRerouteDemo(string? state)
+    {
+        _demoReroute = state switch
+        {
+            null => null,
+            "auto" => new(null, DemoReroute(state)),
+            _ => new(DemoReroute(state), null)
+        };
+        ShowPage("Home");
+    }
+}

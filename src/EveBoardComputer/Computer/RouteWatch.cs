@@ -81,6 +81,24 @@ public sealed class RouteWatch
         lock (_lock) ClearPlan();
     }
 
+    internal void Replace(long origin, IReadOnlyList<long> destinations, IReadOnlyList<long>? path,
+        bool secure, Func<long, long, bool, List<long>?> plan, DateTime now)
+    {
+        var systems = path ?? Build(origin, destinations, secure, plan);
+        Restore(new(destinations, systems ?? [], 0, secure, path is null ? "planned" : "set",
+            systems is not null, now, now));
+    }
+
+    internal void Restore(State route)
+    {
+        lock (_lock)
+        {
+            ClearPlan();
+            _off = 0;
+            _state = route;
+        }
+    }
+
     private void ClearPlan()
     {
         _state = null;
@@ -91,6 +109,12 @@ public sealed class RouteWatch
     internal bool PositionPending(long system)
     {
         lock (_lock) return _positionEdges.Any(edge => edge.From == system);
+    }
+
+    internal bool WaypointVisitPending()
+    {
+        lock (_lock)
+            return _state is { } route && _positionEdges.Any(edge => edge.ArrivalIndex == NextDestinationIndex(route));
     }
 
     internal Change Moved(PilotTracker.Movement move, Func<long, long, bool, List<long>?> plan)
@@ -267,6 +291,20 @@ public sealed class RouteWatch
             while (at >= 0 && route.Systems[at] != destination)
                 at--;
         return at;
+    }
+
+    internal static int[]? WaypointIndices(IReadOnlyList<long> path, IReadOnlyList<long> destinations)
+    {
+        if (path.Count == 0 || destinations.Count == 0 || path[^1] != destinations[^1]) return null;
+        var stops = new int[destinations.Count];
+        var at = path.Count - 1;
+        for (var i = stops.Length - 1; i >= 0; i--)
+        {
+            while (at >= 0 && path[at] != destinations[i]) at--;
+            if (at < 0) return null;
+            stops[i] = at;
+        }
+        return stops;
     }
 
     private static IReadOnlyList<long> Reach(IReadOnlyList<long> destinations, long system)

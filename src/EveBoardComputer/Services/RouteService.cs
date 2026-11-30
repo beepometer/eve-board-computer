@@ -10,7 +10,12 @@ namespace EveBoardComputer.Services;
 
 internal static class RouteService
 {
-    internal sealed record Destination(long Id, long? SystemId, string Name);
+    internal sealed record Destination(long Id, long? SystemId, string Name, bool Via = false);
+    internal sealed record Diversion(List<long> Path, List<Destination> Waypoints, int ExtraJumps,
+        Galaxy.SecurityCounts PreviousSecurity, Galaxy.SecurityCounts Security)
+    {
+        internal bool WithinSecurityLimit => Security.FitsWithin(PreviousSecurity);
+    }
     internal sealed record Stop(string Name, double Security, bool Checked, DateTime? Observed = null, bool Pending = false);
     private sealed record Observation(bool Complete, DateTime? Cutoff, List<ThreatField.Kill> Kills, List<long> Untimed);
     private const int SystemCheckLimit = 20;
@@ -193,7 +198,7 @@ internal static class RouteService
         Dictionary<(long, long), int> KnownGates() => ObservedCamps()
             .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
             .GroupBy(camp => (camp.SystemId, sde.GateDestinations[camp.GateId]))
-            .ToDictionary(group => group.Key, group => group.Max(camp => camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1));
+            .ToDictionary(group => group.Key, group => group.Max(CampRank));
 
         bool Comparable(Option baseline, Option candidate)
         {
@@ -248,9 +253,12 @@ internal static class RouteService
 
     private static int Rank(string kind) => kind == "likely_camp" ? 3 : kind == "possible_camp" ? 2 : 1;
 
+    internal static int CampRank(ThreatField.Camp camp) => camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1;
+
     internal static List<long>? Detour(SdeLite sde, IReadOnlyList<long> shortest,
         IReadOnlyDictionary<(long System, long Other), int> gates, long? zarzakhExit,
-        IReadOnlyList<List<long>>? attempted = null)
+        IReadOnlyList<List<long>>? attempted = null, IReadOnlySet<(long, long)>? excluded = null,
+        Galaxy.SecurityCounts? securityLimit = null)
     {
         var edges = shortest.Zip(shortest.Skip(1)).ToList();
         var worst = edges.Select(edge => Math.Max(gates.GetValueOrDefault(edge), gates.GetValueOrDefault((edge.Second, edge.First))))
@@ -258,7 +266,8 @@ internal static class RouteService
         if (worst == 0) return null;
         var avoid = gates.Where(g => g.Value >= worst)
             .SelectMany(g => new[] { g.Key, (g.Key.Other, g.Key.System) }).ToHashSet();
-        var first = Galaxy.Route(sde, shortest[0], shortest[^1], zarzakhExitSystem: zarzakhExit, avoidJumps: avoid);
+        if (excluded is not null) avoid.UnionWith(excluded);
+        var first = Find(shortest[0], zarzakhExit, avoid, securityLimit);
         if (first is null || attempted is not { Count: > 0 } || !attempted.Any(path => path.SequenceEqual(first)))
             return first;
 
@@ -281,12 +290,105 @@ internal static class RouteService
                     foreach (var next in sde.Gates.GetValueOrDefault(system) ?? [])
                         blocked.Add((system, next));
 
-                if (Galaxy.Route(sde, fork, shortest[^1], zarzakhExitSystem: split == 0 ? zarzakhExit : null,
-                        avoidJumps: blocked) is { } suffix && (best is null || split + suffix.Count < best.Count))
+                var remaining = securityLimit is { } limit
+                    ? limit - Galaxy.CountSecurity(sde, prefix.Skip(1)) : (Galaxy.SecurityCounts?)null;
+                if (Find(fork, split == 0 ? zarzakhExit : null, blocked, remaining) is { } suffix
+                    && (best is null || split + suffix.Count < best.Count))
                     best = [.. prefix.Take(split), .. suffix];
             }
         }
         return best;
+
+        List<long>? Find(long origin, long? exit, HashSet<(long, long)> blocked, Galaxy.SecurityCounts? limit)
+            => limit is { } counts
+                ? Galaxy.RouteWithinSecurity(sde, origin, shortest[^1], exit, blocked, counts)
+                : Galaxy.Route(sde, origin, shortest[^1], zarzakhExitSystem: exit, avoidJumps: blocked);
+    }
+
+    /// <summary>Divert after the next hop, while keeping the ordered destinations the pilot set.</summary>
+    internal static Diversion? Divert(SdeLite sde, IReadOnlyList<long> path, IReadOnlyList<Destination> waypoints,
+        IReadOnlyDictionary<(long System, long Other), int> gates, int crossing, long? zarzakhExit = null)
+    {
+        if (crossing < 2 || crossing >= path.Count || path[1] == Galaxy.Zarzakh) return null;
+
+        if (RouteWatch.WaypointIndices(path, waypoints.Select(w => w.SystemId ?? 0).ToArray()) is not { } stops)
+            return null;
+        var segmentEnd = Array.FindIndex(stops, stop => stop >= crossing);
+        if (segmentEnd < 0) return null;
+        var start = Math.Max(1, segmentEnd == 0 ? 0 : stops[segmentEnd - 1]);
+        var end = stops[segmentEnd];
+        var segment = path.Skip(start).Take(end - start + 1).ToList();
+        var excluded = path.Take(start).Concat(waypoints.Select(w => w.SystemId.GetValueOrDefault()))
+            .Where(system => !segment.Contains(system)).Distinct()
+            .SelectMany(system => (sde.Gates.GetValueOrDefault(system) ?? []).Select(next => (system, next))).ToHashSet();
+        var baselineRisk = Risk(path);
+        if (baselineRisk == 0) return null;
+        var dangerous = (path[crossing - 1], path[crossing]);
+        excluded.Add(dangerous);
+        excluded.Add((dangerous.Item2, dangerous.Item1));
+
+        var previousSecurity = Galaxy.CountSecurity(sde, path.Skip(1));
+        // The prefix and suffix are unchanged. Apply the limit to arrivals in the replaced leg.
+        return FindDiversion(Galaxy.CountSecurity(sde, segment.Skip(1))) ?? FindDiversion(securityLimit: null);
+
+        Diversion? FindDiversion(Galaxy.SecurityCounts? securityLimit)
+        {
+            var attempted = new List<List<long>>();
+            while (attempted.Count < DetourCandidateLimit
+                && Detour(sde, segment, gates, null, attempted, excluded, securityLimit) is { } detour)
+            {
+                attempted.Add(detour);
+                List<long> candidate = [.. path.Take(start), .. detour, .. path.Skip(end + 1)];
+                if (Risk(candidate) >= baselineRisk || candidate.Zip(candidate.Skip(1)).Any(edge =>
+                    edge == dangerous || edge == (dangerous.Item2, dangerous.Item1))) continue;
+
+                var offset = candidate.Count - path.Count;
+                var required = waypoints.Select((point, i) => (Point: point, Hop: stops[i] <= start ? stops[i] : stops[i] + offset))
+                    .Where(stop => !stop.Point.Via);
+                if (DetourWaypoints(sde, candidate, required, zarzakhExit) is { } points)
+                    return new(candidate, points, offset, previousSecurity, Galaxy.CountSecurity(sde, candidate.Skip(1)));
+            }
+            return null;
+        }
+
+        int Risk(IReadOnlyList<long> systems) => systems.Zip(systems.Skip(1))
+            .Select(edge => Math.Max(gates.GetValueOrDefault(edge), gates.GetValueOrDefault((edge.Second, edge.First))))
+            .DefaultIfEmpty().Max();
+    }
+
+    private static List<Destination>? DetourWaypoints(SdeLite sde, List<long> path,
+        IEnumerable<(Destination Point, int Hop)> required, long? zarzakhExit)
+    {
+        var points = new List<Destination>();
+        var start = 0;
+        foreach (var (point, end) in required)
+        {
+            // Try each split and minimize the number of legs. A leg must have a single shortest
+            // path so the client's choice at equal costs cannot take it off the detour.
+            var next = new int[end - start];
+            var legs = new int[end - start + 1];
+            for (var from = end - 1; from >= start; from--)
+            {
+                var distances = Galaxy.UniqueShortestDistances(sde, path[from], end - from, from == 0 ? zarzakhExit : null);
+                var best = -1;
+                for (var to = from + 1; to <= end; to++)
+                    if ((best < 0 || legs[to - start] < legs[best - start])
+                        && distances.GetValueOrDefault(path[to], -1) == to - from)
+                        best = to;
+                if (best < 0) return null;
+                next[from - start] = best;
+                legs[from - start] = legs[best - start] + 1;
+            }
+            for (var hop = start; hop < end && next[hop - start] < end;)
+            {
+                hop = next[hop - start];
+                var system = path[hop];
+                points.Add(new(system, system, sde.Systems[system].Name, Via: true));
+            }
+            points.Add(point);
+            start = end;
+        }
+        return start == path.Count - 1 ? points : null;
     }
 
     internal static async Task<object> WatchAsync(IBoardComputerView computer, long characterId, Destination target,
@@ -298,25 +400,13 @@ internal static class RouteService
     internal static async Task<object> SetAndWatchAsync(CharacterDataService me, IBoardComputerView? computer, long characterId,
         Destination target, CancellationToken ct, bool addWaypoint = false, bool first = false, List<long>? path = null)
     {
-        await me.SetWaypointAsync(characterId, target.Id, addWaypoint, first, ct);
-        if (computer is null) return new WatchFailure(false, "unavailable", "Watch unavailable");
-        try
+        me.RequireCharacter(characterId);
+        if (computer is null)
         {
-            // Once ESI accepts the waypoint, finish arming even if the caller closes the page.
-            return await computer.RouteAsync(new RouteRequest(target.SystemId ?? 0, addWaypoint, first, path,
-                DestinationName: target.Name), CancellationToken.None, characterId);
-        }
-        catch (EngineOutcomeUncertainException ex)
-        {
-            return new WatchFailure(false, "uncertain", ex.Message);
-        }
-        catch (EngineCharacterMismatchException)
-        {
-            return new WatchFailure(false, "unavailable", "Followed pilot changed");
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TimeoutException or IOException)
-        {
+            await me.SetWaypointAsync(characterId, target.Id, addWaypoint, first, ct);
             return new WatchFailure(false, "unavailable", "Watch unavailable");
         }
+        return await computer.RouteAsync(new RouteRequest(target.SystemId ?? 0, addWaypoint, first, path,
+            DestinationName: target.Name, WaypointId: target.Id, RequireFollowed: path is not null), ct, characterId);
     }
 }

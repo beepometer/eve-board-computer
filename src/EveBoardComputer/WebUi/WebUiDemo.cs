@@ -40,6 +40,9 @@ internal static class WebUiDemo
     [
         new("web-now", "now", Scenario: "tackle"),
         new("web-now-mission", "now", Scenario: "mission"),
+        new("web-reroute-auto", "now", Scenario: "reroute-auto"),
+        new("web-reroute-stopped", "now", Scenario: "reroute-stopped"),
+        new("web-reroute-security", "now", Scenario: "reroute-security"),
         new("web-intel", "intel"),
         new("web-intel-evidence", "intel", Scenario: "gate-evidence"),
         new("web-intel-off-route", "intel", Route: "route-off"),
@@ -96,6 +99,12 @@ internal static class WebUiDemo
             if (scenario is "tackle" or "gate") snapshot["Cue"] = demo[scenario]!.DeepClone();
             if (scenario == "mission") snapshot["Mission"] = demo["mission"]!.DeepClone();
             if (scenario == "muted") snapshot["MutedUntil"] = "@1500";
+            if (scenario is "reroute-auto" or "reroute-stopped" or "reroute-security")
+            {
+                snapshot["Reroute"] = demo[scenario]!.DeepClone();
+                snapshot["System"] = "Vard";
+                snapshot["Gate"] = "Amamake";
+            }
         }));
         app.MapGet("/api/intel", () => Demo("intel", snapshot => snapshot["Scans"] =
             JsonSerializer.SerializeToNode(WebUiEndpoints.ScansForPage(ScanDetails(demo, computer.UtcNow)), WebUiEndpoints.Json)));

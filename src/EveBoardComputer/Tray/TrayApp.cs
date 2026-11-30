@@ -165,6 +165,18 @@ public static class TrayApp
             Capture("route-off-route");
             window.ShowRouteDemo("unavailable");
             Capture("route-partial");
+            foreach (var state in new[] { "auto", "stopped", "security" })
+            {
+                window.ShowRerouteDemo(state);
+                Capture($"home-reroute-{state}");
+                using var popup = new RerouteNotification(MainWindow.DemoReroute(state), _ => { });
+                popup.Show();
+                Application.DoEvents();
+                using var shot = new Bitmap(popup.Width, popup.Height);
+                popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
+                shot.Save(Path.Combine(dir, $"tray-reroute-{state}.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            window.ShowRerouteDemo(null);
             window.ShowInbox();
             Capture("inbox");
             ActivateInboxRow("inbox-order-1-1");
@@ -197,6 +209,9 @@ public static class TrayApp
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
+            computer.Settings.Freeze(new ComputerConfig { AutoReroute = false });
+            window.ShowSetting("Notifications");
+            Capture("settings-notifications-auto-reroute-off");
             computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
             window.ShowIntelTestDemo(expired: false);
             Capture("settings-intel-channels-test");
@@ -290,6 +305,7 @@ public static class TrayApp
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
+            _computer.AlertRaised += OnRerouteAlert;
             var web = _services.GetRequiredService<WebUi.WebUiServer>();
             web.TradingOrderRequested += OnTradingOrderRequested;
             web.TradingContractRequested += OnTradingContractRequested;
@@ -300,6 +316,7 @@ public static class TrayApp
 
         private MainWindow? _window;
         private Alert? _balloonEvent;
+        private RerouteNotification? _rerouteNotification;
         private readonly RegisteredWaitHandle _showWait;
         private readonly ClipboardIntel _clipboard;
         private readonly IServiceProvider _services;
@@ -368,6 +385,37 @@ public static class TrayApp
             }, null);
         }
 
+        private void OnRerouteAlert(Alert alert)
+        {
+            if (alert.RuleId is not (RouteFeature.RerouteWarning or RouteFeature.RerouteResult or RouteFeature.RerouteStopped)) return;
+            _ui.Post(_ =>
+            {
+                if (_disposed) return;
+                if (alert.RuleId == RouteFeature.RerouteStopped)
+                {
+                    if (_rerouteNotification is { IsDisposed: false, CanStop: true }) _rerouteNotification.Close();
+                }
+                if (!_computer.Config.Notifications || _computer.AlertsMutedUntil is not null) return;
+                var state = _computer.Feature<RouteFeature>()?.RerouteView(_computer.FollowedPilot);
+                var cue = alert.RuleId switch
+                {
+                    RouteFeature.RerouteStopped => state?.AvoidedCamp ?? state?.Warning,
+                    RouteFeature.RerouteWarning => state?.Warning,
+                    _ => state?.Change
+                };
+                if (cue is null || cue.PilotId != alert.CharacterId) return;
+                if (alert.RuleId == RouteFeature.RerouteWarning
+                    && _rerouteNotification is { IsDisposed: false } reminder && reminder.Notice == state?.AvoidedCamp)
+                {
+                    Balloon(cue.Title, string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Detail }.OfType<string>()), ToolTipIcon.Warning);
+                    return;
+                }
+                _rerouteNotification?.Dispose();
+                _rerouteNotification = new(cue, action => MainWindow.StopReroute(_computer, action));
+                _rerouteNotification.Show();
+            }, null);
+        }
+
         private void Balloon(string title, string text, ToolTipIcon icon, Alert? alert = null)
         {
             if (_disposed) return;
@@ -398,6 +446,8 @@ public static class TrayApp
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
                 _computer.Interrupt -= OnAlert;
+                _computer.AlertRaised -= OnRerouteAlert;
+                _rerouteNotification?.Dispose();
                 var web = _services.GetRequiredService<WebUi.WebUiServer>();
                 web.TradingOrderRequested -= OnTradingOrderRequested;
                 web.TradingContractRequested -= OnTradingContractRequested;

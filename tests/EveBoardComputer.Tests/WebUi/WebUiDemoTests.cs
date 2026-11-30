@@ -24,7 +24,8 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverTheTabsAndPairing()
     {
-        Assert.Equal(["web-now", "web-now-mission", "web-intel", "web-intel-evidence", "web-intel-off-route", "web-intel-partial", "web-scan-share", "web-inbox",
+        Assert.Equal(["web-now", "web-now-mission", "web-reroute-auto", "web-reroute-stopped", "web-reroute-security",
+            "web-intel", "web-intel-evidence", "web-intel-off-route", "web-intel-partial", "web-scan-share", "web-inbox",
             "web-inbox-orders", "web-inbox-matches",
             "web-contract", "web-contract-partial", "web-contract-expired", "web-fight", "web-fight-timeline", "web-fight-partial", "web-fight-killmail",
             "web-gate-alert", "web-muted", "web-notification-event", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
@@ -46,7 +47,9 @@ public sealed class WebUiDemoTests
         Assert.Equal(paths, ApiRoutes(demo).Where(r => r != "/api/events"));
 
         static IEnumerable<string?> ApiRoutes(WebApplication app) => ((IEndpointRouteBuilder)app).DataSources
-            .SelectMany(source => source.Endpoints).OfType<RouteEndpoint>().Select(endpoint => endpoint.RoutePattern.RawText)
+            .SelectMany(source => source.Endpoints).OfType<RouteEndpoint>()
+            .Where(endpoint => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Contains("GET") == true)
+            .Select(endpoint => endpoint.RoutePattern.RawText)
             .Where(path => path?.StartsWith("/api/", StringComparison.Ordinal) == true).Order();
     }
 }

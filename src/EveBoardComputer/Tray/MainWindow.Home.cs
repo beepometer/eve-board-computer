@@ -89,7 +89,8 @@ internal sealed partial class MainWindow
             {
                 var summary = _computer.Summary;
                 var matches = string.Equals(summary.Character, pilot.Name, StringComparison.OrdinalIgnoreCase);
-                location.Text = !summary.Active ? "Inactive instance"
+                location.Text = _computer.IsDemo && _demoReroute is not null ? "Vard"
+                    : !summary.Active ? "Inactive instance"
                     : !matches ? "Locating pilot…"
                     : summary.System is { } system ? (summary.Online ? system : $"{system} · Last known")
                     : summary.Online ? "Online" : "Offline";
@@ -97,6 +98,7 @@ internal sealed partial class MainWindow
             page.Controls.Add(profile);
         }
 
+        if (pilot is not null) page.Controls.Add(RerouteCards(pilot.CharacterId));
         var readiness = Column(card: true);
 
         var dataStatus = Caption("Checking…").Also(l => l.Margin = new Padding(0, 12, 14, 0));
@@ -133,6 +135,7 @@ internal sealed partial class MainWindow
                 cue.ForeColor = alert is null ? Theme.Dim : Theme.Warn;
                 evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow) }.OfType<string>());
                 evidence.Visible = warningAction.Visible = alert is not null;
+                warning.Visible = alert is not null || PilotReroute(pilot.CharacterId) is null;
             };
         }
 
@@ -223,7 +226,8 @@ internal sealed partial class MainWindow
     }
 
     private Alert? TopWarning(StoredCharacter pilot)
-        => _computer.IsDemo ? DemoCamp() : _computer.LiveAlert is { Delivery: { } cue } alert && cue.PilotId == pilot.CharacterId ? alert : null;
+        => _computer.IsDemo ? _demoReroute is null ? DemoCamp() : null
+            : _computer.LiveAlert is { Delivery: { } cue } alert && cue.PilotId == pilot.CharacterId ? alert : null;
 
     private static Alert DemoCamp()
     {
@@ -637,7 +641,7 @@ internal sealed partial class MainWindow
                     : await RouteService.WatchAsync(engine, pilot.CharacterId, preview.Target, option.Path, _lifetime.Token);
                 if (page.IsDisposed && (haul is not null || _haulTrip is not null)) return;
                 if (outcome is RouteService.WatchFailure error)
-                    _routeWarning = (pilot.CharacterId, preview.Target.Name, error.Outcome == "uncertain" ? "Watch unconfirmed" : error.Note);
+                    _routeWarning = (pilot.CharacterId, preview.Target.Name, error.Note);
                 if (haul is not null) _haulWatchedPreview = preview;
                 _routeResult = _routeConfirmation = null;
                 _routeOrigin = null;

@@ -8,6 +8,7 @@ using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Tools;
@@ -231,7 +232,7 @@ public sealed class ActionToolsTests : IDisposable
 
     public class PilotView : DispatchProxy
     {
-        public RouteRequest? Route { get; private set; }
+        public RouteFeature? Route { get; set; }
         private static readonly DateTime Now = new(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
         public static PilotSession.Report SessionReport(string system) => new(Now.AddHours(-1), Now,
             system, 1000, 1, 10, 20, "NPC", 1, 0, 10);
@@ -240,17 +241,14 @@ public sealed class ActionToolsTests : IDisposable
         {
             if (method?.Name == nameof(IBoardComputerView.BriefingAsync))
                 return Task.FromResult(new List<string> { $"Briefing for {args![0]}" });
+            if (method?.Name == nameof(IBoardComputerView.RouteAsync) && Route is not null)
+                return Route.ApplyAsync((RouteRequest)args![0]!, (long?)args[2], (CancellationToken)args[1]!);
             if (args![^1] is not 90000001L)
                 throw new EngineCharacterMismatchException("The board computer follows another pilot.");
 
             if (method?.Name == nameof(IBoardComputerView.PilotAsync))
                 return Task.FromResult(new PilotNow("Test Pilot", "InSpace", "Alice System", null, false,
                     true, Now, SessionReport("Alice System"), 90000001));
-            if (method?.Name == nameof(IBoardComputerView.RouteAsync))
-            {
-                Route = (RouteRequest?)args[0];
-                return Task.FromResult<object>(new { watching = true });
-            }
             throw new NotSupportedException(method?.Name);
         }
     }
@@ -275,10 +273,15 @@ public sealed class ActionToolsTests : IDisposable
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         var pilotView = (PilotView)(object)view;
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: b => b.Services.AddSingleton(_me));
+        replay.Pilot.SetWho(_me.RequireCharacter(90000001));
+        replay.Pilot.MoveTo(30002806, 5);
+        pilotView.Route = replay.Get<RouteFeature>();
         var aliceDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30002813",
             character: "Test Pilot", computer: view);
         Assert.Contains("\"watching\":true", aliceDestination);
-        Assert.Equal(30002813, pilotView.Route!.DestinationSystemId);
+        Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
 
         var bobDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30000142",
             character: "Bob", computer: view);
@@ -286,7 +289,7 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Contains("\"watching\":false", bobDestination);
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
         Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
-        Assert.Equal(30002813, pilotView.Route.DestinationSystemId);
+        Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
     }
 
     [Fact]

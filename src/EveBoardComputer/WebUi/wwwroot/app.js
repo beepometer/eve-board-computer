@@ -137,7 +137,7 @@ const combatLabels = { paused: "Monitoring paused", off: "Combat logs off", unav
 function drawNow() {
   const pilot = h("section", { class: "card pilot", id: "pilot" });
   const watch = h("section", { class: "card", id: "watch", hidden: true });
-  return [pilot, cueSlot(), watch];
+  return [pilot, cueSlot(), h("aside", { id: "reroute", class: "stack", "aria-live": "polite", hidden: true }), watch];
 }
 
 function updateNow() {
@@ -177,7 +177,53 @@ function cueSlot(sticky = false) {
   return h("aside", { class: sticky ? "cue-sticky" : "", id: "cue", "aria-live": "assertive", hidden: true });
 }
 
+let routePending;
+let routeError;
+
+function updateReroute() {
+  const slot = $("#reroute");
+  if (!slot) return;
+  const route = status?.Reroute;
+  const now = status ? timestamp(status.At) + performance.now() - statusReceived : 0;
+  const cues = [route?.Warning, route?.AvoidedCamp, route?.Change].filter(cue => cue && cue.PilotId === status?.CharacterId
+    && (!cue.Expires || timestamp(cue.Expires) > now));
+  const key = JSON.stringify([cues, routePending, routeError]);
+  if (slot.dataset.key === key) return;
+  slot.dataset.key = key;
+  slot.hidden = !cues.length;
+  slot.replaceChildren(...cues.map(cue => {
+    const button = cue.StopRouteId ? h("button", {
+      class: "btn stop-route", disabled: routePending === cue.StopRouteId
+    }, "Stop") : null;
+    button?.addEventListener("click", () => stopReroute(cue));
+    return h("section", { class: cue === route.Change ? "card route-change" : "card cue" },
+      h("h2", {}, cue.Title), h("strong", {}, cue.Place),
+      cue.Detail ? muted(cue.Detail) : null,
+      button, cue.StopRouteId && routeError === cue.StopRouteId
+        ? h("p", { class: "warn", role: "status" }, "Stop unavailable") : null);
+  }));
+}
+
+async function stopReroute(cue) {
+  if (routePending != null || cue.PilotId !== status?.CharacterId) return;
+  routePending = cue.StopRouteId;
+  routeError = null;
+  updateReroute();
+  try {
+    const stopped = await api("/api/route/stop", { pilotId: cue.PilotId, routeId: cue.StopRouteId });
+    if (cue.PilotId === status?.CharacterId && status.Reroute?.Change?.StopRouteId === cue.StopRouteId)
+      status.Reroute = stopped;
+  } catch (error) {
+    if (error instanceof Unauthorized) showPair();
+    else routeError = cue.StopRouteId;
+  } finally {
+    routePending = null;
+    updateReroute();
+  }
+}
+
 function updateCue() {
+  updateReroute();
   const now = status ? timestamp(status.At) + performance.now() - statusReceived : 0;
   const mutedUntil = status?.MutedUntil;
   $("#delivery-mute").hidden = !mutedUntil || now >= timestamp(mutedUntil);
