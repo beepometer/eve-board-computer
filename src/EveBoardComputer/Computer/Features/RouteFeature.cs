@@ -111,7 +111,7 @@ public sealed class RouteFeature : IBoardFeature
                 var issue = request.DestinationSystemId == 0 || fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId)
                     ? "Destination system unknown" : null;
                 var previous = Watch.Current;
-                if (request.WatchOnly && (fix.SystemId == 0 || path is not { Count: > 1 }
+                if (request.WatchOnly && request.Systems is not null && (fix.SystemId == 0 || path is not { Count: > 1 }
                     || path[0] != fix.SystemId || path[^1] != request.DestinationSystemId
                     || fix.Sde is not { } map || path.Zip(path.Skip(1)).Any(jump =>
                         map.Gates.GetValueOrDefault(jump.First)?.Contains(jump.Second) != true)))
@@ -324,16 +324,26 @@ public sealed class RouteFeature : IBoardFeature
                 _lastCrossing = move;
                 if (_settings.Current.WarningLeadTime) _leadTime?.Move(move);
             }
+            var before = Watch.Current;
             var change = Watch.Moved(move.To, Plan, move.At ?? now);
             if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
             if (change == RouteWatch.Change.Left) _ended = "off_route";
-            if (change == RouteWatch.Change.Arrived) _ended = "arrived";
+            if (change == RouteWatch.Change.Arrived)
+            {
+                _ended = "arrived";
+                if (!move.GateCrossing && before is { Following: true, JumpsLeft: 1 } && before.Here == move.From)
+                    _leadTime?.Arrived(move);
+            }
             if (change is not RouteWatch.Change.None) _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
         if (!_settings.Current.WarningLeadTime) _leadTime?.Reset();
         else _leadTime?.Prune(now, Watch.Current);
         if (fix.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
+        {
+            if (Watch.Current is null) _ended = "off_route";
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+            _leadTime?.Prune(now, Watch.Current);
+        }
     }
 
     private bool WarnCampOnRoute(ThreatField.Camp camp, long? characterId) => _pilot.ForCharacter(null, fix =>

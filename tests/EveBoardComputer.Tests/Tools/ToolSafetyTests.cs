@@ -41,7 +41,7 @@ public sealed class ToolSafetyTests
         Assert.Equal(ToolSafety.InGameAction, mail.DeclaringType!.GetCustomAttributes(typeof(ToolSafetyAttribute), false).Cast<ToolSafetyAttribute>().Single().Safety);
         Assert.Equal(ToolSafety.Blocked, ToolSafetyAttribute.Of(mail));
         Assert.True(ToolSafetyAttribute.For(mail)!.Destructive);
-        Assert.False(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer_write"])!.Destructive);
+        Assert.True(ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods["eve_computer_write"])!.Destructive);
     }
 
     [Fact]
@@ -60,7 +60,8 @@ public sealed class ToolSafetyTests
             Assert.Equal(!readOnly && safety.Destructive, tool.ProtocolTool.Annotations?.DestructiveHint);
         }
         Assert.True(tools["eve_send_mail"].ProtocolTool.Annotations!.DestructiveHint);
-        Assert.False(tools["eve_set_destination"].ProtocolTool.Annotations!.DestructiveHint);
+        Assert.True(tools["eve_set_destination"].ProtocolTool.Annotations!.DestructiveHint);
+        Assert.True(tools["eve_computer_write"].ProtocolTool.Annotations!.DestructiveHint);
         Assert.False(tools["eve_danger"].ProtocolTool.Annotations!.DestructiveHint);
         Assert.True(tools["eve_computer"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.False(tools["eve_computer_write"].ProtocolTool.Annotations!.ReadOnlyHint);

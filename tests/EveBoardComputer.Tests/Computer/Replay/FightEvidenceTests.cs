@@ -30,6 +30,25 @@ public sealed class FightEvidenceTests
         await replay.Trust.StepAsync(CancellationToken.None);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastFightLoadsDiskDebriefsOnlyForTheirPilot(bool attributed)
+    {
+        using var replay = Create();
+        var beforeLoad = new JsonLineStore<Debrief>(replay.Get<ComputerOptions>().Folder, TrustFeature.DebriefsFile, d => d.Id);
+        var previous = DebriefBuilder.Build("20261129195900", T0.AddMinutes(-1), T0.AddSeconds(-24), "Rifter", "Tama",
+            null, null, [], [], false, "quiet", null);
+        beforeLoad.Put(previous);
+        var owned = previous with { Id = $"{Pilot}-{ReplayEngine.Tama}-20261129195900",
+            Encounter = new(Pilot, ReplayEngine.Tama, previous.Start) };
+        if (attributed) beforeLoad.Put(owned);
+
+        Assert.NotNull(replay.Trust.Review(previous.Id));
+        Assert.Equal(attributed ? owned.Id : null, replay.Trust.LatestReview(Pilot)?.Id);
+        Assert.Null(replay.Trust.LatestReview(Pilot + 1));
+    }
+
     private static void Hit(ReplayEngine replay, int second)
     {
         var at = T0.AddSeconds(second);

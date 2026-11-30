@@ -178,6 +178,50 @@ public sealed class AuthTests : IDisposable
         AssertPersistedGrant(options, grant.GrantId, "rotated-token");
     }
 
+    [Fact]
+    public async Task RunningMcpRefreshesAccessAfterDesktopReplacesTheGrant()
+    {
+        const string scope = "esi-ui.write_waypoint.v1";
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        using var desktopHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("desktop", scope: scope))));
+        var desktop = new EveSsoService(options, new TokenStore(options), desktopHttp, NullLogger<EveSsoService>.Instance);
+        var refreshes = new List<string>();
+        using var mcpHttp = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            var form = await request.Content!.ReadAsStringAsync(ct);
+            refreshes.Add(form);
+            return form.Contains("refresh_token=desktop", StringComparison.Ordinal) ? TokenResponse("mcp-new", scope: scope)
+                : TokenResponse("mcp-old");
+        }));
+        var mcp = new EveSsoService(options, store, mcpHttp, NullLogger<EveSsoService>.Instance);
+
+        var before = await mcp.GetAuthAsync(1, default);
+        var granted = await desktop.ExchangeCodeAsync("code", "verifier", default, 1, [scope], original.GrantId);
+        Assert.NotEqual(original.GrantId, granted.GrantId);
+        Assert.Contains(scope, Assert.Single(mcp.Characters).Scopes);
+
+        var after = await mcp.GetAuthAsync(1, default);
+        Assert.NotEqual(before.AccessToken, after.AccessToken);
+        Assert.Contains(scope, JwtClaims.Parse(after.AccessToken, options.ClientId!).Scopes);
+        Assert.Equal(after, await mcp.GetAuthAsync(1, default));
+        Assert.Collection(refreshes, first => Assert.Contains("refresh_token=original", first),
+            second => Assert.Contains("refresh_token=desktop", second));
+    }
+
+    [Fact]
+    public void AssistantGrantIncludesFleetReadAlongsideFleetWrite()
+    {
+        var options = new SsoOptions { Scopes = SsoOptions.FleetWriteScope, TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => true);
+
+        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedAssistantScopes);
+    }
+
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
     {
         var store = new TokenStore(options);
@@ -361,11 +405,11 @@ public sealed class AuthTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1) => new(HttpStatusCode.OK)
+    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1, string scope = "publicData") => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(new
         {
-            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = "publicData" }),
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = scope }),
             refresh_token = refreshToken,
             expires_in = 1200
         }))

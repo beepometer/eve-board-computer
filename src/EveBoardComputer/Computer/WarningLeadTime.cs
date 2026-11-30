@@ -5,7 +5,10 @@ namespace EveBoardComputer.Computer;
 /// <summary>Local observations matched to logged jumps on their arrival side. Departure-side gate approach has no log timestamp.</summary>
 internal sealed class WarningLeadTime(string folder)
 {
+    internal static readonly TimeSpan FinalLogGrace = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan WarningLifetime = TimeSpan.FromMinutes(30);
     private readonly List<Warning> _pending = [];
+    private PilotTracker.Movement? _arrival;
     internal string Path { get; } = System.IO.Path.Combine(folder, "warning-lead-time.jsonl");
 
     private sealed record Warning(Guid Id, long Pilot, long PilotSystem, long From, long To, string Side,
@@ -32,11 +35,18 @@ internal sealed class WarningLeadTime(string folder)
     internal void Move(PilotTracker.Movement move)
     {
         if (!move.GateCrossing || move.At is not { } at) return;
-        foreach (var row in _pending.Where(w => Matches(w, move)).ToList())
+        if (_arrival is { } arrival && (move.Observed > arrival.Observed + FinalLogGrace || at > arrival.Observed)) return;
+        foreach (var row in _pending.Where(w => Matches(w, move) && move.Observed - w.Cue <= WarningLifetime).ToList())
         {
             Resolve(row, at);
             _pending.Remove(row);
         }
+    }
+
+    internal void Arrived(PilotTracker.Movement move)
+    {
+        _arrival = move;
+        _pending.RemoveAll(w => !Matches(w, move));
     }
 
     private static bool Matches(Warning warning, PilotTracker.Movement move)
@@ -53,15 +63,21 @@ internal sealed class WarningLeadTime(string folder)
     {
         if (route is null || !route.Following)
         {
-            _pending.Clear();
+            if (_arrival is { } arrival && now <= arrival.Observed + FinalLogGrace)
+                _pending.RemoveAll(w => now - w.Cue > WarningLifetime);
+            else Reset();
             return;
         }
         var remaining = route.Systems.Skip(Math.Max(0, route.Index - 1)).ToList();
         var edges = remaining.Zip(remaining.Skip(1)).ToHashSet();
-        _pending.RemoveAll(w => now - w.Cue > TimeSpan.FromMinutes(30) || !edges.Contains((w.From, w.To)));
+        _pending.RemoveAll(w => now - w.Cue > WarningLifetime || !edges.Contains((w.From, w.To)));
     }
 
-    internal void Reset() => _pending.Clear();
+    internal void Reset()
+    {
+        _arrival = null;
+        _pending.Clear();
+    }
 
     internal Summary ReadSummary()
     {

@@ -32,7 +32,7 @@ public static class ComputerTools
             };
         });
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
@@ -71,7 +71,7 @@ public static class ComputerTools
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name), ct);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true), ct);
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>

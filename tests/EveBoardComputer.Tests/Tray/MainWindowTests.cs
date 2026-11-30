@@ -1,10 +1,26 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tray;
 
 namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public void ReturningFromHaulKeepsTheQuoteBoundToTheTaxPilot()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var quote = new TradingOpportunities.Haul("Tritanium", 34, 500, 5, 1_000, 1_500, 500,
+            new(now.AddMinutes(-1), now.AddMinutes(5)), 5, 5);
+        var trip = new MainWindow.HaulTrip(TradeHubs.All[0], TradeHubs.All[1], quote, 2, "Trading Alt");
+
+        Assert.True(trip.Fresh(now));
+        Assert.Equal("Trading Alt", trip.PilotName);
+        Assert.True(trip.MatchesPilot(2));
+        Assert.False(trip.MatchesPilot(1));
+        Assert.False(trip.MatchesPilot(null));
+    }
+
     [Theory]
     [InlineData(true, 1, "1 job ready")]
     [InlineData(true, 3, "3 jobs ready")]

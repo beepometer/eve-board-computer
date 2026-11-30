@@ -329,6 +329,58 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
+    public void CheckedWatchOnlyRouteStaysOffRouteAfterMatchingTheOtherPreference()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], T0));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Alpha, Lima, Delta], WatchOnly: true));
+        Assert.Equal(Bravo, Plan(Alpha, Delta, true)![1]);
+
+        replay.Pilot.MoveTo(Bravo, 5);
+        route.Step();
+        var deviated = route.View(replay.Pilot.Now)!;
+        Assert.Equal("off_route", deviated.State);
+        Assert.True(deviated.WatchOnly);
+        Assert.Empty(deviated.Ahead);
+        Assert.Empty(deviated.Reports);
+
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal("off_route", route.View(replay.Pilot.Now)?.State);
+        route.Apply(new(Delta, Systems: [Charlie, Delta], WatchOnly: true));
+        Assert.Equal("watching", route.View(replay.Pilot.Now)?.State);
+    }
+
+    [Theory]
+    [InlineData(15, 1)]
+    [InlineData(121, 0)]
+    public void FinalEdgeWarningWaitsForTheLogAfterEsiArrival(int logDelay, int matched)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { WarningLeadTime = true });
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], T0));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Charlie, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Charlie, Delta], WatchOnly: true));
+        replay.Killfeed.Threats.Add(GateKill(T0.AddMinutes(-2), Delta, DeltaToCharlie));
+        route.Step();
+
+        replay.Time.Advance(TimeSpan.FromSeconds(20));
+        replay.Pilot.MoveTo(Delta, 5);
+        route.Step();
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)?.State);
+        Assert.Equal(0, route.LeadTimeSummary().Matched);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(logDelay));
+        replay.Pilot.MoveTo(Delta, 5, T0.AddSeconds(10), Charlie);
+        route.Step();
+        Assert.Equal(new WarningLeadTime.Summary(matched, matched), route.LeadTimeSummary());
+    }
+
+    [Fact]
     public void FailedReplacementRemovesTheOldWatchAndReportsTheAcceptedDestination()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig());

@@ -116,20 +116,43 @@ public sealed class TradingLedgerTests
     }
 
     [Fact]
-    public void RecentFills_RequiresAContinuousRecentWeek()
+    public void RestingPace_UsesObservedOrderDecreasesAfterPlacement()
     {
-        var stamp = Until.AddMinutes(-10);
-        var fill = Fill(1, 1, true, 5, 10);
-        var archive = Archive([fill]) with { Fills = [new(stamp.AddDays(-7), stamp)] };
-        var recent = TradingLedger.RecentFills(archive, Until);
-        Assert.Equal(5, Assert.Single(recent!).Value);
-        Assert.Null(TradingLedger.RecentFills(archive, Until.AddMinutes(21)));
-        archive.Fills[0] = new(stamp.AddDays(-6), stamp);
-        Assert.Null(TradingLedger.RecentFills(archive, Until));
+        var path = Directory.CreateTempSubdirectory();
+        try
+        {
+            var options = new ComputerOptions { DataPath = path.FullName };
+            var store = new HistoryStore(options);
+            var order = new CharOrder { OrderId = 1, Issued = From.AddDays(-1), IsBuyOrder = true,
+                Price = 5, VolumeTotal = 7_100, VolumeRemain = 100 };
+            var outbid = new TradingOrderReview(1, 34, 1, "Trader", 60003760, "Jita", "Tritanium", true,
+                5, 95, new(Until.AddDays(10)), TradingOrderStatus.Outbid, TradingBookCoverage.Complete,
+                RivalPrice: 5.01m, Fees: new(0.03m, 0.5m, 0.075m), UnitsAhead: 1);
+            var observed = store.ObserveRestingOrders(1, [order], From);
+            Assert.Null(TradingLedger.RecentRestingFills(observed, order, From));
+            observed = store.ObserveRestingOrders(1, [order], Until);
+            Assert.Equal(0, TradingLedger.RecentRestingFills(observed, order, Until)?.Units);
+            Assert.Equal(TradingVerdict.Hold, outbid.Suggest(Until, 20m).Verdict);
+
+            order.VolumeRemain = 95;
+            var later = Until.AddMinutes(5);
+            observed = new HistoryStore(options).ObserveRestingOrders(1, [order], later);
+            var pace = TradingLedger.RecentRestingFills(observed, order, later);
+            Assert.Equal(new TradingFillPace(5, later), pace);
+            Assert.Equal(TradingVerdict.Reprice, (outbid with { RecentFills = pace }).Suggest(later, 20m).Verdict);
+            Assert.Null(TradingLedger.RecentRestingFills(observed, order, later.AddMinutes(31)));
+
+            order.Price = 6;
+            order.VolumeRemain = 80;
+            later = later.AddMinutes(5);
+            observed = store.ObserveRestingOrders(1, [order], later);
+            Assert.Null(TradingLedger.RecentRestingFills(observed, order, later));
+        }
+        finally { path.Delete(recursive: true); }
     }
 
     [Fact]
-    public void ManualOpeningLot_IsReservedOnceAcrossOrdersAndFollowsTheUnitsIntoASale()
+    public void OrderReservationsStayAssignedWhenAnUnlinkedSaleArrives()
     {
         var now = From.AddDays(4);
         var opening = new DateTimeOffset(From.AddDays(1));
@@ -137,17 +160,24 @@ public sealed class TradingLedgerTests
         var laterSale = Fill(2, 2, false, 1, 20);
         var archive = Archive([priorSale, laterSale]) with { Fills = [new(From.AddDays(-4), now)] };
         archive.BasisLots.Add(new(34, 0, opening, 3, 5, TradingLotSource.OlderLot, null, 43));
+        archive.BasisLots.Add(new(34, 0, opening, 1, 12, TradingLotSource.OlderLot, null, 42));
         var pilot = new StoredCharacter(1, "Trader", "", [], new(now));
-        var orders = new[] { new CharOrder { OrderId = 42, TypeId = 34, Issued = From, VolumeRemain = 1 },
-            new CharOrder { OrderId = 43, TypeId = 34, Issued = From.AddDays(1), VolumeRemain = 2 } };
+        var orders = new[] { new CharOrder { OrderId = 42, TypeId = 34, Issued = From, Price = 20, VolumeRemain = 0 },
+            new CharOrder { OrderId = 43, TypeId = 34, Issued = From.AddDays(1), Price = 21, VolumeRemain = 3 },
+            new CharOrder { OrderId = 44, TypeId = 34, Issued = From.AddDays(2), Price = 22, VolumeRemain = 1 } };
 
         var bases = TradingLedger.SellBases(pilot, archive, orders, now);
-        Assert.Null(bases[42].Cost);
-        Assert.Equal(1, bases[42].Gap!.Units);
-        Assert.Equal(10, bases[43].Cost);
+        Assert.Equal(15, bases[43].Cost);
+        Assert.Null(bases[44].Cost);
+        Assert.Equal(1, bases[44].Gap!.Units);
         var report = TradingLedger.Analyze(archive, [Market(priorSale), Market(laterSale)], From, now);
+        Assert.Equal([priorSale.Id, laterSale.Id], report.BasisGaps.Select(g => g.SaleId!.Value));
+        Assert.Equal(0m, Assert.Single(report.Items).Gross);
+
+        archive.BasisLots.Add(new(34, 0, laterSale.Date, 1, 12, TradingLotSource.OlderLot, laterSale.Id, null));
+        report = TradingLedger.Analyze(archive, [Market(priorSale), Market(laterSale)], From, now);
         Assert.Equal(priorSale.Id, Assert.Single(report.BasisGaps).SaleId);
-        Assert.Equal(15m, Assert.Single(report.Items).Gross);
+        Assert.Equal(8m, Assert.Single(report.Items).Gross);
     }
 
     private static TradingArchive Archive(IEnumerable<WalletTransaction> trades)

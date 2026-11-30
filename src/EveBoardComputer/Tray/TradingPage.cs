@@ -181,15 +181,15 @@ internal sealed partial class MainWindow
         var updatingRows = false;
         var resizingRows = false;
         long? followedId = null;
-        IReadOnlyList<StoredCharacter> target = [];
-        var hasTarget = false;
+        var initialRoster = TradingRoster();
+        IReadOnlyList<StoredCharacter> target = _allTraders ? initialRoster
+            : SelectedPilot(TradingPilot(), initialRoster) is { } initial ? [initial] : [];
+        var hasTarget = target.Count > 0;
         (long, long)? exitOrder = null;
         long lastMinute = -1;
         var firstLoad = true;
 
-        var demoPilot = _computer.IsDemo
-            ? TradingDemoRoster().FirstOrDefault(c => c.CharacterId == (_tradingPilotId ?? TradingPilot()?.CharacterId)) : null;
-        var opportunities = CreateOpportunities(() => _allTraders ? null : target.FirstOrDefault() ?? demoPilot, ct,
+        var opportunities = CreateOpportunities(() => _allTraders ? null : target.FirstOrDefault(), ct,
             out var openOpportunityMatch, out var tickOpportunities, out var invalidateOpportunityPilot);
         opportunities.Visible = false;
         list.Controls.Add(opportunities);
@@ -372,16 +372,20 @@ internal sealed partial class MainWindow
         void CenterEmpty() => empty.Location = new Point(Math.Max(12, (list.Width - empty.Width) / 2),
             Math.Max(12, (list.Height - empty.Height) / 2));
 
+        IReadOnlyList<StoredCharacter> TradingRoster() => _computer.IsDemo ? TradingDemoRoster()
+            : _computer.Feature<Computer.PositionFeature>()?.TradingPilots() ?? [];
+
+        StoredCharacter? SelectedPilot(StoredCharacter? followed, IReadOnlyList<StoredCharacter> roster) => _tradingPilotId is { } id
+            ? roster.FirstOrDefault(c => c.CharacterId == id) ?? service.TradingCharacters.FirstOrDefault(c => c.CharacterId == id)
+            : followed;
+
         async Task Load()
         {
             if (loading || page.IsDisposed) return;
             var followed = TradingPilot();
             followedId = followed?.CharacterId;
-            var roster = _computer.IsDemo ? TradingDemoRoster() : _computer.Feature<Computer.PositionFeature>()?.TradingPilots() ?? [];
-            var selectedPilot = _tradingPilotId is { } id
-                ? roster.FirstOrDefault(c => c.CharacterId == id)
-                    ?? service.TradingCharacters.FirstOrDefault(c => c.CharacterId == id)
-                : followed;
+            var roster = TradingRoster();
+            var selectedPilot = SelectedPilot(followed, roster);
             target = _allTraders ? roster : selectedPilot is null ? [] : [selectedPilot];
             hasTarget = target.Count > 0;
             var focusOrder = _tradingSelection?.Order;
@@ -693,7 +697,7 @@ internal sealed partial class MainWindow
             var station = stationParts.Length == 3 ? string.Join(" - ", stationParts.Take(2)) : row.Station;
             var (status, tone) = DisplayStatus(row.Status);
             var bookAge = row.BookAt is { } at ? Age(now - at) : "—";
-            var coverage = row.Coverage switch
+            var coverage = !row.OwnershipComplete ? "Ownership unknown" : row.Coverage switch
             {
                 TradingBookCoverage.Partial => "Partial book",
                 TradingBookCoverage.Unchecked => "Unchecked",
@@ -971,6 +975,11 @@ internal sealed partial class MainWindow
             "unchecked" =>
             [
                 Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked)
+            ],
+            "ownership" =>
+            [
+                Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown)
+                    with { OwnershipComplete = false, UnitsAhead = null, RecentFills = null }
             ],
             "alt" =>
             [

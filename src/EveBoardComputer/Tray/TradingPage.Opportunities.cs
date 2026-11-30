@@ -101,6 +101,7 @@ internal sealed partial class MainWindow
         var cache = new Dictionary<OpportunityMode, OpportunityResult>();
         var returnTo = _haulReturn;
         _haulReturn = null;
+        if (returnTo is { } previous && !previous.Trip.MatchesPilot(pilot()?.CharacterId)) returnTo = null;
         if (returnTo is { } saved) cache[OpportunityMode.Haul] = saved.Result;
         var lookup = _services.GetRequiredService<TradingOpportunities>();
         var busy = false;
@@ -312,7 +313,7 @@ internal sealed partial class MainWindow
                         case OpportunityMode.Haul:
                             var haul = await lookup.HaulAsync(item, from, to, Read(budget, "Budget", positive: true),
                                 Read(cargo, "Cargo", positive: true), Read(freight, "Freight"), who, ct);
-                            return new OpportunityResult(haul.Rows.Select(row => HaulRow(row, from, to)).ToArray(), haul.Coverage);
+                            return new OpportunityResult(haul.Rows.Select(row => HaulRow(row, from, to, who)).ToArray(), haul.Coverage);
                         case OpportunityMode.Contracts:
                             var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
                             var region = focus is { SystemId: > 0 } ? sde.Systems.GetValueOrDefault(focus.SystemId)?.RegionId : from.RegionId;
@@ -421,7 +422,7 @@ internal sealed partial class MainWindow
             action.Enabled = !busy && !opening && (_opportunityMode switch
             {
                 OpportunityMode.Hubs => row is not null,
-                OpportunityMode.Haul => row?.Trip?.Fresh(DateTimeOffset.UtcNow) == true,
+                OpportunityMode.Haul => CanCheckRoute(row?.Trip),
                 OpportunityMode.Contracts => row?.ContractId is not null && row.Expires > DateTimeOffset.UtcNow && pilot() is not null,
                 _ => false
             });
@@ -440,7 +441,7 @@ internal sealed partial class MainWindow
                 SelectMode(OpportunityMode.Haul);
                 await Search();
             }
-            else if (_opportunityMode == OpportunityMode.Haul && Selected()?.Trip is { } trip && trip.Fresh(DateTimeOffset.UtcNow))
+            else if (_opportunityMode == OpportunityMode.Haul && Selected()?.Trip is { } trip && CanCheckRoute(trip))
             {
                 if (result is not null) _haulReturn = (result, trip);
                 OpenHaulRoute(trip);
@@ -465,6 +466,9 @@ internal sealed partial class MainWindow
                 finally { opening = false; if (!pane.IsDisposed) UpdateAction(); }
             }
         }
+
+        bool CanCheckRoute(HaulTrip? trip) => trip is not null && trip.MatchesPilot(pilot()?.CharacterId)
+            && trip.Fresh(DateTimeOffset.UtcNow);
     }
 
     private void PaintOpportunityCell(object? sender, DataGridViewCellPaintingEventArgs e)
@@ -545,10 +549,10 @@ internal sealed partial class MainWindow
             Money(row.Difference, profit: true, decimals: 2), new(row.UnitsPerDay?.ToString("#,0.#") ?? "—", Quoted: false,
                 Detail: "Regional volume · 30 days")], row.Books, Origin: row.Origin, Destination: row.Destination, Item: row.Item.Name);
 
-    private static OpportunityRow HaulRow(TradingOpportunities.Haul row, TradeHub from, TradeHub to) => new(
+    private static OpportunityRow HaulRow(TradingOpportunities.Haul row, TradeHub from, TradeHub to, StoredCharacter? pilot) => new(
         [new(row.Item, Quoted: false), new(Units(row.Units), row.CubicMetres is { } size ? $"{size:N1} m³" : ""),
             Money(row.Cost), Money(row.Net), Money(row.Profit, profit: true), Money(row.PerCubicMetre, profit: true)],
-        row.Books, Item: row.Item, Trip: new(from, to, row));
+        row.Books, Item: row.Item, Trip: pilot is null ? null : new(from, to, row, pilot.CharacterId, pilot.Name));
 
     private static OpportunityRow ContractRow(ContractFinder.Opportunity row) => new(
         [new(row.Contents, row.Flags, false, Detail: row.Detail, SubTone: Theme.Warn), new(row.Pickup, row.PickupFlag, false, SubTone: Theme.Warn),
@@ -576,6 +580,8 @@ internal sealed partial class MainWindow
         var stale = new Books(now.AddMinutes(-24), now.AddMinutes(-19));
         var from = TradeHubs.All[0];
         var to = TradeHubs.All[1];
+        var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().LastOrDefault() : TradingPilot();
+        if (_opportunityMode == OpportunityMode.Haul) _tradingPilotId = pilot?.CharacterId;
         var input = OpportunityInputs(_opportunityMode);
         input.Items = _opportunityMode == OpportunityMode.Hubs ? "Nanite Repair Paste, Hobgoblin II" : "";
         input.Origin = 0;
@@ -591,10 +597,10 @@ internal sealed partial class MainWindow
                 GapRow(new(new(3, "Warp Disruptor II", 1, false), from, to, 1_380_000, null, 178, partial)),
                 GapRow(new(new(4, "Oxygen Isotopes", 1, false), from, to, 991.5, 1085, 740172, stale))]),
             OpportunityMode.Haul => Sample([
-                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860), from, to),
-                HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh, 280, 125), from, to),
-                HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial), from, to),
-                HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")), from, to)],
+                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860), from, to, pilot),
+                HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh, 280, 125), from, to, pilot),
+                HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial), from, to, pilot),
+                HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")), from, to, pilot)],
                 "Shortlist · 4 books"),
             OpportunityMode.Contracts => Sample([
                 ContractRow(new(1, "1× Cerberus + 4 types", "Jita IV - Moon 4", 114_000_000, 142_300_000, 19.9,

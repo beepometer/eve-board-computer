@@ -1,6 +1,10 @@
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Text.Json;
 
 namespace EveBoardComputer.Tests.Services;
 
@@ -70,6 +74,115 @@ public sealed class TradingOrderServiceTests
         order.IsBuyOrder = false;
         order.LocationId = SearchService.FirstPlayerItemId;
         Assert.Equal(TradingBookCoverage.Unchecked, TradingOrderService.Compare(Pilot, order, book, own, Now).Coverage);
+    }
+
+    [Fact]
+    public async Task ReviewWithholdsVerdictWhenAFlightOnlyAltMayOwnTheRival()
+    {
+        using var fixture = new TradingFixture();
+        fixture.Store.Upsert(new(2, "Flight alt", "refresh-alt", SsoOptions.DefaultScopes.ToList(), Now));
+        var issued = DateTime.UtcNow.AddHours(-1);
+        var order = Sell();
+        order.Issued = issued;
+        order.RegionId = 10000002;
+        fixture.Esi.QueueJsonResponse(new[] { order });
+        var listings = new[] { Listing(1, 100), Listing(2, 90) };
+        foreach (var listing in listings) listing.Issued = issued;
+        fixture.Esi.QueueJsonResponse(listings);
+
+        var review = await fixture.Service.ReviewAsync([fixture.Pilot], default, includePricing: false);
+
+        var row = Assert.Single(review.Orders);
+        Assert.Equal(TradingBookCoverage.Complete, row.Coverage);
+        Assert.False(row.OwnershipComplete);
+        Assert.Equal(TradingOrderStatus.Unknown, row.Status);
+        Assert.Null(row.RivalPrice);
+        Assert.Null(row.UnitsAhead);
+        Assert.Equal(TradingVerdict.Hold, row.Suggest(DateTimeOffset.UtcNow).Verdict);
+        Assert.DoesNotContain(fixture.Esi.Requests, r => r.RequestUri!.AbsolutePath.Contains("/characters/2/"));
+    }
+
+    [Fact]
+    public async Task ReviewDoesNotUseImmediateWalletPurchasesForARestingBuy()
+    {
+        using var fixture = new TradingFixture();
+        var now = DateTime.UtcNow;
+        var order = Sell();
+        order.Issued = now.AddHours(-1);
+        order.Duration = 2;
+        order.RegionId = 10000002;
+        order.IsBuyOrder = true;
+        order.VolumeTotal = 100;
+        fixture.History.MergeTradingArchive(fixture.Pilot.CharacterId,
+            [new() { Id = 1, JournalRefId = 2, TypeId = 34, LocationId = order.LocationId, Date = now.AddDays(-1),
+                IsPersonal = true, IsBuy = true, Quantity = 7_000, UnitPrice = 100 }], new(now.AddDays(-8), now), null);
+        fixture.Esi.QueueJsonResponse(new[] { order });
+        var listings = new[] { Listing(1, 100, buy: true), Listing(2, 105, buy: true) };
+        foreach (var listing in listings) listing.Issued = order.Issued;
+        fixture.Esi.QueueJsonResponse(listings).Queue404(); // no fee data
+
+        var review = await fixture.Service.ReviewAsync([fixture.Pilot], default);
+
+        var row = Assert.Single(review.Orders);
+        Assert.Equal(TradingOrderStatus.Outbid, row.Status);
+        Assert.Null(row.RecentFills);
+        Assert.Equal(TradingVerdict.Hold, (row with { Fees = new(0.03m, 0.5m, 0.075m) }).Suggest(now, 200m).Verdict);
+    }
+
+    [Fact]
+    public async Task LegacySalesLedgerLoadsInMcpAndDesktopSummary()
+    {
+        using var fixture = new TradingFixture();
+        var now = DateTime.UtcNow;
+        var today = now.Date;
+        var trades = Enumerable.Range(1, 24).Select(i => new WalletTransaction
+        {
+            Id = i, JournalRefId = 200 + i, IsPersonal = true, TypeId = 34, Quantity = 2,
+            Date = i == 1 ? today.AddHours(-1) : today, UnitPrice = 20, LocationId = 60003760
+        }).ToArray();
+        var journal = trades.Select(sale => new WalletJournalEntry
+        {
+            Id = sale.JournalRefId, Date = sale.Date.UtcDateTime, RefType = "market_transaction", Amount = 40
+        }).Concat(Enumerable.Range(400, 49).Select(i => new WalletJournalEntry
+        {
+            Id = i, Date = today.AddHours(-2), RefType = "bounty_prizes", Amount = 200
+        })).Append(new() { Id = 500, Date = today.AddHours(-3), RefType = "brokers_fee", Amount = -25 }).ToArray();
+        LedgerSpan[] coverage = [new(today.AddDays(-30), now)];
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Sde.Folder, "history"));
+        File.WriteAllText(Path.Combine(folder.FullName, $"{fixture.Pilot.CharacterId}-trades.json"), JsonSerializer.Serialize(new
+        {
+            Transactions = trades.ToDictionary(t => t.Id), Fills = coverage, Journal = coverage
+        }));
+        fixture.History.Add(new(now, fixture.Pilot.CharacterId, 1_099_968_329.73, null, null, 20_000, null, null,
+            BuyEscrow: 0, SellStock: 0));
+        fixture.Esi.QueueJsonResponse(trades).QueueJsonResponse(journal);
+
+        var reply = await EconomyTools.Trading(fixture.Me, new(fixture.Me, fixture.History), fixture.Sde.Service);
+        using var json = JsonDocument.Parse(reply);
+        var mcp = json.RootElement;
+        Assert.True(mcp.GetProperty("fills_covered").GetBoolean());
+        Assert.True(mcp.GetProperty("fees_covered").GetBoolean());
+        Assert.Equal(2, mcp.GetProperty("unmatched_sale_quantity").GetInt64());
+        Assert.Equal(25, mcp.GetProperty("unallocated_fees").GetDecimal());
+        var item = Assert.Single(mcp.GetProperty("items").EnumerateArray());
+        Assert.Equal(0, item.GetProperty("bought").GetInt64());
+        Assert.Equal(2, item.GetProperty("sold").GetInt64());
+
+        var sell = Sell();
+        sell.Issued = now.AddMinutes(-1);
+        sell.RegionId = 10000002;
+        fixture.Esi.QueueJsonResponse(new[] { sell }).QueueJsonResponse(Array.Empty<object>())
+            .QueueJsonResponse(trades).QueueJsonResponse(journal).QueueJsonResponse(1_099_968_329.73m);
+        var desktop = await fixture.Service.ReviewAsync([fixture.Pilot], default, includeSummary: true, days: 7);
+        var summary = Assert.IsType<TradingSummary>(desktop.Summary);
+        Assert.Equal(1_099_968_329.73m, summary.Wallet);
+        Assert.Equal(0, summary.BuyEscrow);
+        Assert.Equal(1_099_988_329.73, summary.NetWorth);
+        Assert.Equal(100, Assert.Single(desktop.Orders).BasisGap?.Units);
+        Assert.True(summary.Performance.FillsCovered);
+        Assert.Equal(2, summary.Performance.MissingBasis);
+        Assert.Null(summary.Performance.Net);
+        Assert.Null(summary.Performance.PerDay);
     }
 
     [Fact]
@@ -159,4 +272,37 @@ public sealed class TradingOrderServiceTests
         OrderId = id, LocationId = station, Price = price, IsBuyOrder = buy,
         VolumeRemain = 100, Issued = Now.UtcDateTime, Duration = 1
     };
+
+    private sealed class TradingFixture : IDisposable
+    {
+        internal readonly FakeSde Sde = new();
+        internal readonly StoredCharacter Pilot = new(1, "Trader", "refresh", SsoOptions.DefaultReadScopes.ToList(), Now);
+        internal readonly MockHttpMessageHandler Esi;
+        internal readonly TokenStore Store;
+        internal readonly HistoryStore History;
+        internal readonly CharacterDataService Me;
+        internal readonly TradingOrderService Service;
+        private readonly HttpClient _ssoHttp = new();
+
+        internal TradingFixture()
+        {
+            var (client, handler) = TestEsiClientFactory.Create();
+            Esi = handler;
+            var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(Sde.Folder, "tokens.bin") };
+            Store = new TokenStore(options);
+            Store.Upsert(Pilot);
+            var sso = new EveSsoService(options, Store, _ssoHttp, NullLogger<EveSsoService>.Instance);
+            sso.SeedAccessToken(Pilot.CharacterId, "trader", TimeSpan.FromMinutes(20));
+            Me = new CharacterDataService(client, sso, new UniverseService(client, Sde.Tables, Sde.Service),
+                new SearchService(client), new MarketService(client));
+            History = new HistoryStore(new ComputerOptions { DataPath = Sde.Folder });
+            Service = new(Me, sso, History);
+        }
+
+        public void Dispose()
+        {
+            _ssoHttp.Dispose();
+            Sde.Dispose();
+        }
+    }
 }
