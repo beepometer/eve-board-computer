@@ -240,21 +240,30 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
-    public void DetourAvoidsTheObservedArrivalSide()
+    public void DetourAvoidsTheObservedGateOnEitherSide()
     {
         var shortest = new long[] { Alpha, Lima, Delta };
         var gates = new Dictionary<(long, long), int> { [(Lima, Alpha)] = 3 };
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], RouteService.Detour(Sde, shortest, gates, null));
+        gates = new() { [(Alpha, Lima)] = 3 };
         Assert.Equal([Alpha, Bravo, Charlie, Delta], RouteService.Detour(Sde, shortest, gates, null));
         gates[(Bravo, Charlie)] = 3;
         Assert.Null(RouteService.Detour(Sde, shortest, gates, null));
     }
 
-    [Fact]
-    public async Task PublicPreviewComparesTheShortestRouteWithACheckedDetour()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RoutePreviewPricesTheDetourAndRequiresEvidenceToOfferIt(bool haul, bool partial)
     {
         var (esi, handler) = TestEsiClientFactory.Create();
         using var _ = esi;
         var map = Map();
+        var pickup = TradeHubs.All[0];
+        var dropoff = TradeHubs.All[1];
+        map.StationSystem[pickup.StationId] = Alpha;
+        map.StationSystem[dropoff.StationId] = Delta;
         const long limaGate = 50_000_051;
         map.GateDestinations[limaGate] = Alpha;
         var at = DateTime.UtcNow.AddMinutes(-5);
@@ -262,20 +271,32 @@ public sealed class RouteWatchTests
         var zkill = new MockHttpMessageHandler().QueueJsonResponse(empty).QueueJsonResponse(new[]
         {
             new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = limaGate }, KillmailTime = at }
-        }).QueueJsonResponse(empty).QueueJsonResponse(empty).QueueJsonResponse(empty);
+        }).QueueJsonResponse(empty);
+        if (partial)
+            zkill.QueueResponse(System.Net.HttpStatusCode.TooManyRequests);
+        else
+            zkill.QueueJsonResponse(empty).QueueJsonResponse(empty);
         using var http = new HttpClient(zkill);
 
-        var preview = await RouteService.CheckAsync(PilotFix.Unknown, "Alpha", "Delta", map, new SearchService(esi),
-            new ZkillClient(http), new GameplayService(esi), default);
+        var preview = await RouteService.CheckAsync(PilotFix.Unknown, haul ? "Ignored" : "Alpha", haul ? "Ignored" : "Delta",
+            map, new SearchService(esi), new ZkillClient(http), new GameplayService(esi), default, haul ? (pickup, dropoff) : null);
 
         Assert.Null(preview.CharacterId);
+        Assert.Equal(haul ? dropoff.StationId : Delta, preview.Target.Id);
+        Assert.Equal(haul ? dropoff.Name : "Delta", preview.Target.Name);
         Assert.Equal([Alpha, Lima, Delta], preview.Shortest.Path);
         Assert.Equal("Lima", preview.Shortest.Worst?.System);
-        Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Detour?.Path);
-        Assert.True(preview.Detour?.Complete);
-        Assert.Null(preview.Detour?.Worst);
+        Assert.Equal(1, preview.DetourExtraJumps);
+        if (partial)
+            Assert.Null(preview.Detour);
+        else
+        {
+            Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Detour?.Path);
+            Assert.True(preview.Detour?.Complete);
+            Assert.Null(preview.Detour?.Worst);
+        }
         Assert.Empty(handler.Requests);
-        Assert.Equal(5, zkill.Requests.Count);
+        Assert.Equal(partial ? 4 : 5, zkill.Requests.Count);
     }
 
     [Fact]

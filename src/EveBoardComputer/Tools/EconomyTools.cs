@@ -307,6 +307,10 @@ public static class EconomyTools
                 unallocated_fees = report.UnallocatedFees,
                 net_realized = report.Net,
                 net_per_day = report.PerDay,
+                missing_lots = report.BasisGaps.Take(20).Select(g => new
+                {
+                    sale_id = g.SaleId, type_id = g.TypeId, location_id = g.LocationId, sold_at = g.At, units = g.Units
+                }).ToArray(),
                 items = report.Items.OrderByDescending(i => Math.Abs(i.Net ?? i.MatchedGross ?? 0))
                     .ThenBy(i => i.TypeId).Take(40).Select(i => new
                     {

@@ -16,7 +16,8 @@ internal static class RouteService
         internal GateReport? Worst => Reports.FirstOrDefault();
     }
 
-    internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option? Detour);
+    internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option? Detour,
+        int? DetourExtraJumps = null);
     internal sealed record WatchFailure(
         [property: JsonPropertyName("watching")] bool Watching,
         [property: JsonPropertyName("outcome")] string Outcome,
@@ -48,13 +49,21 @@ internal static class RouteService
     }
 
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
-        SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct)
+        SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
+        (TradeHub Origin, TradeHub Destination)? haul = null)
     {
-        var from = string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
-        if (!sde.Systems.ContainsKey(from)) throw new ToolUserException("Unknown origin.");
-        var target = await ResolveAsync(destination, sde, search, nameRequired: true, ct);
+        var from = haul is { } pickup ? sde.StationSystem.GetValueOrDefault(pickup.Origin.StationId)
+            : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
+        if (!sde.Systems.ContainsKey(from))
+            throw new ToolUserException(haul is null ? "Unknown origin." : "Origin station unavailable.");
+        var target = haul is { } dropoff
+            ? new Destination(dropoff.Destination.StationId, sde.StationSystem.GetValueOrDefault(dropoff.Destination.StationId),
+                dropoff.Destination.Name)
+            : await ResolveAsync(destination, sde, search, nameRequired: true, ct);
+        if (target.SystemId is not { } targetSystem || !sde.Systems.ContainsKey(targetSystem))
+            throw new ToolUserException("Destination station unavailable.");
         var exit = from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null;
-        var path = Galaxy.Route(sde, from, target.SystemId!.Value, zarzakhExitSystem: exit)
+        var path = Galaxy.Route(sde, from, targetSystem, zarzakhExitSystem: exit)
             ?? throw new ToolUserException("No stargate route.");
         if (path.Count == 1) return new(fix.Who?.CharacterId, target,
             new(path, [new(sde.Systems[from].Name, sde.Systems[from].Security, true)], [], true), null);
@@ -70,8 +79,10 @@ internal static class RouteService
         await ObserveAsync(path);
         var shortest = Build(path);
         Option? detour = null;
+        int? detourExtraJumps = null;
         if (Detour(sde, path, knownGates, exit) is { } alternative)
         {
+            detourExtraJumps = alternative.Count - path.Count;
             await ObserveAsync(alternative);
             shortest = Build(path);
             var candidate = Build(alternative);
@@ -79,7 +90,7 @@ internal static class RouteService
             if (candidate.Complete && Risk(candidate) < Risk(shortest))
                 detour = candidate;
         }
-        return new(fix.Who?.CharacterId, target, shortest, detour);
+        return new(fix.Who?.CharacterId, target, shortest, detour, detourExtraJumps);
 
         static int Risk(Option option) => option.Worst is { } report
             ? Rank(report.Kind) : 0;

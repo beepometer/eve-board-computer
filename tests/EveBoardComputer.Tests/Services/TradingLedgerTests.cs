@@ -1,5 +1,6 @@
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
+using EveBoardComputer.Auth;
 
 namespace EveBoardComputer.Tests.Services;
 
@@ -77,10 +78,82 @@ public sealed class TradingLedgerTests
         Assert.Null(report.Net);
     }
 
+    [Fact]
+    public async Task ManualBasis_PersistsAndRepairsTheSelectedSaleWithoutBorrowingFromAnotherStation()
+    {
+        var path = Directory.CreateTempSubdirectory();
+        try
+        {
+            var options = new ComputerOptions { DataPath = path.FullName };
+            var history = new HistoryStore(options);
+            var purchase = Fill(1, -1, true, 3, 50);
+            purchase.LocationId = 60003760;
+            var sale = Fill(2, 1, false, 3, 20);
+            sale.LocationId = 60008494;
+            var span = new LedgerSpan(From.AddDays(-2), Until);
+            var archive = history.MergeTradingArchive(42, [purchase, sale], span, span);
+            var report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
+            var gap = Assert.Single(report.BasisGaps);
+            Assert.Equal(3, gap.Units);
+            Assert.Equal(sale.Id, gap.SaleId);
+            var ledger = new TradingLedger(null!, history);
+            await ledger.AddBasisAsync(gap, 2, 5, TradingLotSource.Transfer, default);
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => ledger.AddBasisAsync(gap, 2, 5, TradingLotSource.Transfer, default));
+
+            archive = new HistoryStore(options).ReadTradingArchive(42);
+            Assert.Equal(TradingLotSource.Transfer, Assert.Single(archive.BasisLots).Source);
+            report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
+            gap = Assert.Single(report.BasisGaps);
+            Assert.Equal(1, gap.Units);
+            await ledger.AddBasisAsync(gap, 1, 8, TradingLotSource.Manufactured, default);
+            archive = new HistoryStore(options).ReadTradingArchive(42);
+            report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
+            Assert.Empty(report.BasisGaps);
+            Assert.Equal(42m, Assert.Single(report.Items).Gross);
+        }
+        finally { path.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void RecentFills_RequiresAContinuousRecentWeek()
+    {
+        var stamp = Until.AddMinutes(-10);
+        var fill = Fill(1, 1, true, 5, 10);
+        var archive = Archive([fill]) with { Fills = [new(stamp.AddDays(-7), stamp)] };
+        var recent = TradingLedger.RecentFills(archive, Until);
+        Assert.Equal(5, Assert.Single(recent!).Value);
+        Assert.Null(TradingLedger.RecentFills(archive, Until.AddMinutes(21)));
+        archive.Fills[0] = new(stamp.AddDays(-6), stamp);
+        Assert.Null(TradingLedger.RecentFills(archive, Until));
+    }
+
+    [Fact]
+    public void ManualOpeningLot_IsReservedOnceAcrossOrdersAndFollowsTheUnitsIntoASale()
+    {
+        var now = From.AddDays(4);
+        var opening = new DateTimeOffset(From.AddDays(1));
+        var priorSale = Fill(1, 0, false, 2, 15);
+        var laterSale = Fill(2, 2, false, 1, 20);
+        var archive = Archive([priorSale, laterSale]) with { Fills = [new(From.AddDays(-4), now)] };
+        archive.BasisLots.Add(new(34, 0, opening, 3, 5, TradingLotSource.OlderLot, null, 43));
+        var pilot = new StoredCharacter(1, "Trader", "", [], new(now));
+        var orders = new[] { new CharOrder { OrderId = 42, TypeId = 34, Issued = From, VolumeRemain = 1 },
+            new CharOrder { OrderId = 43, TypeId = 34, Issued = From.AddDays(1), VolumeRemain = 2 } };
+
+        var bases = TradingLedger.SellBases(pilot, archive, orders, now);
+        Assert.Null(bases[42].Cost);
+        Assert.Equal(1, bases[42].Gap!.Units);
+        Assert.Equal(10, bases[43].Cost);
+        var report = TradingLedger.Analyze(archive, [Market(priorSale), Market(laterSale)], From, now);
+        Assert.Equal(priorSale.Id, Assert.Single(report.BasisGaps).SaleId);
+        Assert.Equal(15m, Assert.Single(report.Items).Gross);
+    }
+
     private static TradingArchive Archive(IEnumerable<WalletTransaction> trades)
     {
         var span = new LedgerSpan(From.AddDays(-3), Until.AddHours(1));
-        return new(trades.ToDictionary(t => t.Id), [span], [span]);
+        return new(trades.ToDictionary(t => t.Id), [span], [span], []);
     }
 
     private static WalletTransaction Fill(long id, int day, bool buy, long quantity, decimal price) => new()

@@ -34,7 +34,7 @@ internal sealed record LedgerSpan(DateTime From, DateTime Until)
 }
 
 internal sealed record TradingArchive(Dictionary<long, WalletTransaction> Transactions,
-    List<LedgerSpan> Fills, List<LedgerSpan> Journal);
+    List<LedgerSpan> Fills, List<LedgerSpan> Journal, List<TradingBasisLot> BasisLots);
 
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
@@ -83,7 +83,23 @@ public sealed class HistoryStore
         if (!changed && mergedFills.SequenceEqual(archive.Fills) && mergedJournal.SequenceEqual(archive.Journal))
             return archive;
 
-        archive = new(archive.Transactions, mergedFills, mergedJournal);
+        archive = archive with { Fills = mergedFills, Journal = mergedJournal };
+        WriteTradingArchive(path, archive);
+        return archive;
+    });
+
+    internal void AddTradingBasis(TradingBasisGap gap, TradingBasisLot lot) => WithFileLock(TradePath(gap.PilotId), path =>
+    {
+        var archive = ReadTradingArchive(path);
+        if (archive.BasisLots.Where(gap.Matches).Sum(l => l.Quantity) != gap.RecordedUnits)
+            throw new InvalidOperationException("Lot changed. Refresh trading.");
+        archive.BasisLots.Add(lot);
+        WriteTradingArchive(path, archive);
+        return true;
+    });
+
+    private void WriteTradingArchive(string path, TradingArchive archive)
+    {
         Directory.CreateDirectory(Dir);
         var temp = path + ".tmp";
         try
@@ -96,12 +112,11 @@ public sealed class HistoryStore
             File.Move(temp, path, overwrite: true);
         }
         finally { File.Delete(temp); }
-        return archive;
-    });
+    }
 
     private static TradingArchive ReadTradingArchive(string path)
     {
-        if (!File.Exists(path)) return new([], [], []);
+        if (!File.Exists(path)) return new([], [], [], []);
         using var file = File.OpenRead(path);
         return JsonSerializer.Deserialize<TradingArchive>(file) ?? throw new IOException("Wallet ledger is unreadable.");
     }

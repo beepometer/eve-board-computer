@@ -402,7 +402,7 @@ public static class MeTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including rival prices, book coverage and fee-aware repricing. Excludes linked pilots' orders as rivals.")]
+    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, seven-day personal fill pace and a Reprice, Wait or Hold verdict. Excludes linked pilots' orders as rivals.")]
     public static Task<string> Orders(
         CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
@@ -418,15 +418,17 @@ public static class MeTools
             if (review.UnavailablePilots.Count > 0)
                 throw new ToolUserException($"Open orders are unavailable for {who.Name}.");
             var rows = review.Orders.Where(o => orderId is null || o.OrderId == orderId).ToArray();
+            var now = DateTimeOffset.UtcNow;
             return new
             {
                 character = who.Name,
                 open_orders = review.Orders.Count,
                 sell_value = review.Orders.Where(o => !o.Buy).Sum(o => o.RemainingValue),
                 buy_escrow = review.BuyEscrow,
-                orders = rows.Select(o =>
+                orders = rows.Select(row =>
                 {
-                    var suggestion = o.Suggest(buyExitPrice);
+                    var o = row.At(now);
+                    var suggestion = o.Suggest(now, buyExitPrice);
                     return new
                     {
                         order_id = o.OrderId,
@@ -440,11 +442,18 @@ public static class MeTools
                         book_at = o.BookAt,
                         price = o.Price,
                         rival_price = o.RivalPrice,
+                        units_ahead = o.UnitsAhead,
+                        filled_units_7d = o.RecentFills?.Units,
+                        fills_through = o.RecentFills?.Through,
+                        fill_units_per_day_7d = o.RecentFills is { } pace ? Math.Round(pace.UnitsPerDay, 2) : (decimal?)null,
                         remaining = o.Remaining,
                         expires = o.ExpiresAt,
                         suggested = suggestion.Price,
-                        relist_fee = suggestion.RelistFee,
-                        hold = suggestion.Hold ? true : (bool?)null
+                        verdict = suggestion.Verdict.ToString().ToLowerInvariant(),
+                        estimated_relist_fee = suggestion.RelistFee,
+                        estimated_remaining_profit_at_current_price = suggestion.ProfitAtCurrentPrice,
+                        estimated_remaining_profit_after_relist = suggestion.ProfitAfterRelist,
+                        missing_lot_units = o.BasisGap?.Units
                     };
                 }).ToArray()
             };

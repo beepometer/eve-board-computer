@@ -81,11 +81,13 @@ main {
 .identity { padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .identity + .dim { margin-top: 6px; }
 .order-group + .order-group { margin-top: 8px; }
-.order-item { position: relative; padding-inline-end: 28px; }
+.order-item { position: relative; }
 .order-open {
   display: block; border: 0; padding: 0; color: var(--text); background: none; text-align: left;
 }
 .order-item .order-open::after { content: ""; position: absolute; inset: 0; }
+.order-item .order-open { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; width: 100%; }
+.order-item .order-arrow { position: static; flex: none; font-size: .75rem; }
 .order-arrow { position: absolute; right: 1px; top: 6px; color: var(--mint); }
 .contract-match .order-open, .contract-open .order-open {
   position: relative; width: 100%; min-height: 28px; padding-inline-end: 24px;

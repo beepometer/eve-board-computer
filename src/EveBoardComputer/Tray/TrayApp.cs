@@ -104,6 +104,12 @@ public static class TrayApp
             Capture("trading-orders");
             window.ShowTradingDemo("buy");
             Capture("trading-buy");
+            window.ShowTradingDemo("unchecked");
+            Capture("trading-unchecked");
+            window.ShowTradingDemo("basis");
+            Capture("trading-missing-basis");
+            ActivateInboxRow("order-lot-basis");
+            Capture("trading-add-basis");
             window.ShowTradingDemo("all");
             Capture("trading-all");
             window.ShowTradingDemo("alt");
@@ -114,12 +120,23 @@ public static class TrayApp
             Capture("trading-performance");
             window.ShowTradingDemo("partial");
             Capture("trading-partial");
+            ActivateInboxRow("performance-lot-basis");
+            Capture("trading-sale-basis");
+            window.ShowTradingDemo("journal");
+            Capture("trading-missing-journal");
             window.ShowTradingDemo("closed");
             Capture("trading-closed");
             foreach (var mode in new[] { "hubs", "haul", "contracts" })
             {
                 window.ShowOpportunityDemo(mode);
                 Capture($"trading-{mode}");
+                if (mode == "haul")
+                {
+                    ActivateInboxRow("opportunity-action");
+                    Capture("trading-haul-route");
+                    ActivateInboxRow("haul-watch");
+                    Capture("trading-haul-watch");
+                }
             }
             window.ShowOpportunityMatchDemo();
             Capture("trading-contract-match");

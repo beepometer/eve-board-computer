@@ -35,7 +35,8 @@ public sealed class TradingFeeService(CharacterDataService me)
             if (!_loadedNpcInputs)
             {
                 _sde = await TryReadAsync(() => me.Universe.LiteAsync(ct), ct);
-                _standings = await TryReadAsync(() => me.GetAsync<List<StrategyTools.Standing>>(who, "standings", ct), ct);
+                var page = await TryReadAsync(() => me.GetPageAsync<List<StrategyTools.Standing>>(who, "standings", ct), ct);
+                _standings = page is not null && IsFresh(page) ? page.Data : null;
                 _loadedNpcInputs = true;
             }
             if (_sde is null || _standings is null) return null;

@@ -94,9 +94,11 @@
     "Orders": [
       { "PilotId": 1, "Pilot": "Demo Pilot", "LastSuccess": "@-130", "State": "ready", "Items": [
         { "OrderId": 1, "Item": "Large Skill Injector", "Station": "Jita IV - Moon 4", "Status": "Undercut",
-          "Price": 921500000, "RivalPrice": 919900000, "At": "@-242", "Coverage": "ready" }
+          "Price": 921500000, "RivalPrice": 919900000, "At": "@-242", "BookAt": "@-130", "Coverage": "ready" }
       ] },
-      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": "@-428", "State": "ready", "Items": [
+      { "PilotId": 2, "Pilot": "Demo Trader", "LastSuccess": "@-428", "State": "partial", "Items": [
+        { "OrderId": 10, "Item": "Hobgoblin II", "Station": "Amarr VIII (Oris)", "Status": "Outbid",
+          "Price": 331600, "RivalPrice": 332000, "At": "@-81", "BookAt": "@-81", "Coverage": "ready" },
         { "OrderId": 6, "Item": "Nanite Repair Paste", "Station": "Jita IV - Moon 4", "Status": "Outbid",
           "Price": 38500, "RivalPrice": null, "At": "@-724", "BookAt": "@-428", "Coverage": "stale" },
         { "OrderId": 8, "Item": "Core Scanner Probe I", "Station": "Jita IV - Moon 4", "Status": "Undercut",

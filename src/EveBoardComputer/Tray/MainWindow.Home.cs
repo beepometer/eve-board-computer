@@ -108,7 +108,7 @@ internal sealed partial class MainWindow
         if (pilot is not null) readiness.Controls.Add(Row(Field("Combat logs"), logStatus));
         page.Controls.Add(readiness);
 
-        var route = Action("Check route", () => ShowPage("Route"), primary: true);
+        var route = Action("Check route", () => { ClearHaulRoute(); ShowPage("Route"); }, primary: true);
         if (pilot is null) page.Controls.Add(Row(route, Action("Follow pilot", LoginAsync)));
         if (pilot is not null)
         {
@@ -264,6 +264,8 @@ internal sealed partial class MainWindow
     private Control RoutePage()
     {
         var page = Page();
+        var haul = _haulTrip;
+        Action? updateHaul = null;
         var checkOnOpen = _checkRouteOnOpen;
         _checkRouteOnOpen = false;
         page.Controls.Add(Heading("Check route"));
@@ -274,10 +276,24 @@ internal sealed partial class MainWindow
         var origin = Input("Origin", _routeOrigin ?? from, 340);
         var destination = Input("Destination", _routeDestination, 340);
         var check = ActionButton("Check", primary: true);
-        launch.Controls.Add(Row(Field("Origin"), origin));
-        launch.Controls.Add(Row(Field("Destination"), destination, check));
-        if (pilot is null) launch.Controls.Add(Action("Follow pilot", LoginAsync));
+        if (haul is null)
+        {
+            launch.Controls.Add(Row(Field("Origin"), origin));
+            launch.Controls.Add(Row(Field("Destination"), destination, check));
+            if (pilot is null) launch.Controls.Add(Action("Follow pilot", LoginAsync));
+        }
+        else
+        {
+            Control pilotControl = pilot is null ? Action("Follow pilot", LoginAsync) : Field(pilot.Name, 170);
+            launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), pilotControl, check));
+        }
         page.Controls.Add(launch);
+        if (haul is not null)
+        {
+            var preview = _routeResult ?? _haulWatchedPreview;
+            if (preview?.CharacterId is { } owner && owner != pilot?.CharacterId) preview = null;
+            page.Controls.Add(HaulRouteCard(haul, preview, _routeUseDetour, out updateHaul));
+        }
 
         var watch = Column(card: true);
         var watchTitle = RouteTitle("");
@@ -348,11 +364,12 @@ internal sealed partial class MainWindow
 
         void Update()
         {
+            updateHaul?.Invoke();
             var current = CurrentFix();
-            if (_routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
+            if (haul is null && _routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
                 origin.Text = known;
-            check.Enabled = origin.Enabled && !_routeSaving && destination.Text.Trim().Length > 0
-                && (origin.Text.Trim().Length > 0 || current?.SystemId > 0);
+            check.Enabled = origin.Enabled && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
+                && (origin.Text.Trim().Length > 0 || current?.SystemId > 0));
             if (selected is { } option && _routeResult is not null)
             {
                 var why = pilot is null || option.Path.Count < 2 ? null : Blocked(option);
@@ -402,10 +419,13 @@ internal sealed partial class MainWindow
         async Task CheckAsync()
         {
             var fix = CurrentFix() ?? PilotFix.Unknown;
-            _routeOrigin = origin.Text.Trim();
-            _routeDestination = destination.Text.Trim();
-            var from = _routeOrigin;
-            var to = _routeDestination;
+            var from = origin.Text.Trim();
+            var to = destination.Text.Trim();
+            if (haul is null)
+            {
+                _routeOrigin = from;
+                _routeDestination = to;
+            }
             origin.Enabled = destination.Enabled = check.Enabled = false;
             if (results is not null) results.Visible = false;
             Feedback("Checking route…");
@@ -416,7 +436,8 @@ internal sealed partial class MainWindow
                     var ct = _lifetime.Token;
                     var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
                     return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
-                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct);
+                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
+                        haul is null ? null : (haul.Origin, haul.Destination));
                 }, _lifetime.Token);
                 if (page.IsDisposed) return;
                 _routeUseDetour = false;
@@ -445,7 +466,7 @@ internal sealed partial class MainWindow
         {
             var results = Column(card: true);
             var option = selected = _routeUseDetour && route.Detour is { } detour ? detour : route.Shortest;
-            results.Controls.Add(RouteTitle($"{option.Stops[0].Name} → {route.Target.Name}"));
+            if (haul is null) results.Controls.Add(RouteTitle($"{option.Stops[0].Name} → {route.Target.Name}"));
             if (route.Detour is { } alternative)
             {
                 results.Controls.Add(Row(Field("Route", 110), Field("Distance", 112), Field("Worst observed gate", 310)));
@@ -457,6 +478,7 @@ internal sealed partial class MainWindow
                 results.Controls.Add(Caption($"Shortest · {Jumps(option)} · {(option.Complete ? "Last hour" : "Partial coverage")}"));
             foreach (var report in option.Reports)
             {
+                if (haul is not null && report == option.Worst) continue;
                 var row = new GateEvidenceRow(report);
                 previewReports.Add(row);
                 results.Controls.Add(row.Control);
@@ -476,6 +498,7 @@ internal sealed partial class MainWindow
                 else
                 {
                     arm = Action("Watch only", () => ArmAsync(route, option, false), primary: true);
+                    if (haul is not null) arm.Name = "haul-watch";
                     results.Controls.Add(_routeUseDetour ? Row(arm) : Row(arm, set = Action("Set destination & watch",
                         () => { _routeConfirmation = route; ShowPage("Route"); })));
                 }
@@ -515,7 +538,12 @@ internal sealed partial class MainWindow
         async Task ArmAsync(RouteService.Preview preview, RouteService.Option option, bool write)
         {
             if (_routeSaving || _routeResult != preview || write && _routeConfirmation != preview
-                || Blocked(option) is not null || _computer.IsDemo || pilot is null) return;
+                || Blocked(option) is not null || pilot is null) return;
+            if (_computer.IsDemo)
+            {
+                if (haul is not null && !write) ShowHaulWatchDemo(preview, option);
+                return;
+            }
             _routeSaving = true;
             _routeWarning = null;
             origin.Enabled = destination.Enabled = false;
@@ -535,8 +563,10 @@ internal sealed partial class MainWindow
                     ? await RouteService.SetAndWatchAsync(_services.GetRequiredService<CharacterDataService>(),
                         engine, pilot.CharacterId, preview.Target, _lifetime.Token, path: option.Path)
                     : await RouteService.WatchAsync(engine, pilot.CharacterId, preview.Target, option.Path, _lifetime.Token);
+                if (page.IsDisposed && (haul is not null || _haulTrip is not null)) return;
                 if (outcome is RouteService.WatchFailure error)
                     _routeWarning = (pilot.CharacterId, preview.Target.Name, error.Outcome == "uncertain" ? "Watch unconfirmed" : error.Note);
+                if (haul is not null) _haulWatchedPreview = preview;
                 _routeResult = _routeConfirmation = null;
                 _routeOrigin = null;
                 accepted = true;
@@ -605,14 +635,15 @@ internal sealed partial class MainWindow
         private readonly Label _ages = Caption("");
         private readonly Label _dispersal = Caption("", color: Theme.Cyan);
 
-        internal GateEvidenceRow(GateReport report)
+        internal GateEvidenceRow(GateReport report, bool worst = false)
         {
             Report = report;
             var quiet = report.Kind is "crossing" or "intel_clear";
             var text = $"{report.System} / {GateName(report)}";
             var group = Column();
             group.Margin = new Padding(0, 6, 0, 5);
-            group.Controls.Add(Caption($"{text} · {GateKind(report.Kind)}", color: quiet ? Theme.Text : Theme.Warn));
+            var title = worst ? $"Worst observed · {text}" : text;
+            group.Controls.Add(Caption($"{title} · {GateKind(report.Kind)}", color: quiet ? Theme.Text : Theme.Warn));
             group.Controls.Add(_ages);
             if (report.Evidence.Length > 0) group.Controls.Add(Caption(report.Evidence, color: Theme.Text));
             group.Controls.Add(_dispersal);
@@ -642,6 +673,7 @@ internal sealed partial class MainWindow
 
     internal void ShowRouteDemo(string state = "preview")
     {
+        ClearHaulRoute();
         _demoFirstRun = state == "public";
         _routeOrigin = "Amamake";
         _routeDestination = "Rens";
