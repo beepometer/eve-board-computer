@@ -4,10 +4,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace EveBoardComputer.Tests.Auth;
 
@@ -75,7 +78,7 @@ public sealed class AuthTests : IDisposable
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1b", ["a"], DateTimeOffset.UtcNow));
 
         var all = store.Load();
-        Assert.Equal(2, all.Count);
+        Assert.Equal([1L, 2L], all.Select(c => c.CharacterId));
         Assert.Equal("refresh-secret-1b", all.Single(c => c.CharacterId == 1).RefreshToken);
 
         // Not readable as plain text on disk
@@ -85,6 +88,28 @@ public sealed class AuthTests : IDisposable
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
+    }
+
+    [Theory]
+    [InlineData(2L, "publicData", false, "Different pilot selected.")]
+    [InlineData(1L, "esi-ui.write_waypoint.v1", false, "EVE permission missing.")]
+    [InlineData(1L, "publicData", true, "Pilot login changed.")]
+    public async Task AdditionalConsentStaysBoundToTheOriginalPilotGrant(long selected, string scope, bool logout, string error)
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Alpha", "old", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("new", selected))));
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        if (logout) sso.Logout(original.CharacterId);
+
+        var ex = await Assert.ThrowsAsync<SsoException>(() => sso.ExchangeCodeAsync("code", "verifier",
+            CancellationToken.None, original.CharacterId, [scope], original.GrantId));
+
+        Assert.Equal(error, ex.Message);
+        if (logout) Assert.Empty(store.Load());
+        else Assert.Equal("old", Assert.Single(store.Load()).RefreshToken);
     }
 
     [Fact]
@@ -151,6 +176,90 @@ public sealed class AuthTests : IDisposable
         await restarted.GetAuthAsync(grant.CharacterId, CancellationToken.None);
 
         AssertPersistedGrant(options, grant.GrantId, "rotated-token");
+    }
+
+    [Fact]
+    public async Task CachedAccessFollowsAConsentUpgradeFromAnotherProcess()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        var scopes = new[] { "publicData", "esi-wallet.read_character_wallet.v1" };
+        using var mcpHttp = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            Assert.Contains("refresh_token=upgraded", await request.Content!.ReadAsStringAsync(ct));
+            return TokenResponse("upgraded-rotated", scopes: scopes);
+        }));
+        var mcp = new EveSsoService(options, store, mcpHttp, NullLogger<EveSsoService>.Instance);
+        mcp.SeedAccessToken(1, "old-access", TimeSpan.FromMinutes(20));
+        Assert.Equal("old-access", (await mcp.GetAuthAsync(1, default)).AccessToken);
+
+        using var trayHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("upgraded", scopes: scopes))));
+        var tray = new EveSsoService(options, new TokenStore(options), trayHttp, NullLogger<EveSsoService>.Instance);
+        var upgraded = await tray.ExchangeCodeAsync("code", "verifier", default, 1, scopes, original.GrantId);
+
+        var access = await mcp.GetAuthAsync(1, default);
+        Assert.Equal(scopes, JwtClaims.Parse(access.AccessToken, "client-123").Scopes);
+        Assert.Equal(upgraded.GrantId, Assert.Single(store.Load()).GrantId);
+        Assert.Equal(access.AccessToken, (await mcp.GetAuthAsync(1, default)).AccessToken);
+    }
+
+    [Fact]
+    public void FleetWriteConsentIncludesTheFleetLookupScope()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => true);
+        Assert.Contains(SsoOptions.FleetReadScope, sso.RequestedScopes);
+        Assert.Contains(SsoOptions.FleetReadScope, SsoOptions.AssistantGrantScopes);
+        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope],
+            sso.AllowedScopes([SsoOptions.FleetWriteScope]));
+    }
+
+    [Fact]
+    public async Task RunningMcpRefreshesAccessAfterDesktopReplacesTheGrant()
+    {
+        const string scope = "esi-ui.write_waypoint.v1";
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        using var desktopHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("desktop", scopes: [scope]))));
+        var desktop = new EveSsoService(options, new TokenStore(options), desktopHttp, NullLogger<EveSsoService>.Instance);
+        var refreshes = new List<string>();
+        using var mcpHttp = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            var form = await request.Content!.ReadAsStringAsync(ct);
+            refreshes.Add(form);
+            return form.Contains("refresh_token=desktop", StringComparison.Ordinal) ? TokenResponse("mcp-new", scopes: [scope])
+                : TokenResponse("mcp-old");
+        }));
+        var mcp = new EveSsoService(options, store, mcpHttp, NullLogger<EveSsoService>.Instance);
+
+        var before = await mcp.GetAuthAsync(1, default);
+        var granted = await desktop.ExchangeCodeAsync("code", "verifier", default, 1, [scope], original.GrantId);
+        Assert.NotEqual(original.GrantId, granted.GrantId);
+        Assert.Contains(scope, Assert.Single(mcp.Characters).Scopes);
+
+        var after = await mcp.GetAuthAsync(1, default);
+        Assert.NotEqual(before.AccessToken, after.AccessToken);
+        Assert.Contains(scope, JwtClaims.Parse(after.AccessToken, options.ClientId!).Scopes);
+        Assert.Equal(after, await mcp.GetAuthAsync(1, default));
+        Assert.Collection(refreshes, first => Assert.Contains("refresh_token=original", first),
+            second => Assert.Contains("refresh_token=desktop", second));
+    }
+
+    [Fact]
+    public void AssistantGrantIncludesFleetReadAlongsideFleetWrite()
+    {
+        var options = new SsoOptions { Scopes = SsoOptions.FleetWriteScope, TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => true);
+
+        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedAssistantScopes);
     }
 
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
@@ -311,7 +420,7 @@ public sealed class AuthTests : IDisposable
         using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
         var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
         Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
-        var writes = scopes is null ? SsoOptions.ActionScopes.ToArray() : [];
+        var writes = expected.Intersect(SsoOptions.ActionScopes).ToArray();
         Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
     }
 
@@ -336,11 +445,11 @@ public sealed class AuthTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1) => new(HttpStatusCode.OK)
+    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1, string[]? scopes = null) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(new
         {
-            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = "publicData" }),
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = scopes ?? ["publicData"] }),
             refresh_token = refreshToken,
             expires_in = 1200
         }))
@@ -402,8 +511,68 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void DefaultScopes_IncludeActionScopes()
-        => Assert.Contains("esi-ui.write_waypoint.v1", SsoOptions.DefaultScopes);
+    public void DefaultScopes_OnlyFollowPilot()
+        => Assert.Equal(["publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1",
+            "esi-location.read_online.v1"], SsoOptions.DefaultScopes);
+
+    [Fact]
+    public void AssistantScopesFollowTheCurrentOptIn()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var optedIn = false;
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => optedIn);
+
+        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
+        Assert.Empty(sso.RequestedScopes.Intersect(SsoOptions.ActionScopes));
+        Assert.Equal(["esi-ui.open_window.v1"], sso.AllowedScopes(["esi-ui.open_window.v1", "esi-fleets.write_fleet.v1"]));
+        optedIn = true;
+        Assert.All(SsoOptions.AssistantWriteScopes, scope => Assert.Contains(scope, sso.RequestedScopes));
+
+        options.Scopes = "publicData esi-fleets.write_fleet.v1";
+        Assert.Equal(["publicData", SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedScopes);
+        optedIn = false;
+        Assert.Equal(["publicData"], sso.RequestedScopes);
+    }
+
+    [Fact]
+    public async Task IncrementalAssistantConsentRequiresOptIn()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(new StoredCharacter(1, "Pilot", "token", ["publicData"], DateTimeOffset.UtcNow));
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+
+        var result = await AuthTools.Login(sso, character: "Pilot", scope: "esi-fleets.write_fleet.v1");
+
+        Assert.Equal("Enable writes in Settings → AI assistants.", result);
+        Assert.Equal(["publicData"], Assert.Single(sso.Characters).Scopes);
+    }
+
+    [Fact]
+    public void AssistantReadsSavedPermissionWithoutAnEngineOrRestart()
+    {
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
+        });
+        builder.Configuration["Computer:DataPath"] = _dir;
+        builder.AddEveCore();
+        using var services = builder.Services.BuildServiceProvider();
+        var sso = services.GetRequiredService<EveSsoService>();
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "computer.json");
+        File.WriteAllText(path, """{"AllowAssistantWrites":true}""");
+        using var settings = new SettingsStore(path, watch: false);
+
+        Assert.False(sso.AssistantWritesAllowed);
+        settings.Update(c => c.AllowAssistantWrites = true);
+        Assert.True(sso.AssistantWritesAllowed);
+        settings.Update(c => c.AllowAssistantWrites = false);
+        Assert.False(sso.AssistantWritesAllowed);
+    }
 
     [Fact]
     public void ReadScopes_ContainNoWriteScopes()

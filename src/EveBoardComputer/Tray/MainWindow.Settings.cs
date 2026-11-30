@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Modules;
@@ -17,13 +18,14 @@ internal sealed partial class MainWindow
     private bool _pairing;
     private bool _lan;
     private bool _editPush;
+    private bool _demoPushPreview;
     private bool _demoPaired;
     private HashSet<string> _devicesAtPin = [];
 
     private Control SettingsPage()
     {
         var page = Page();
-        page.Controls.Add(Heading("Settings"));
+        page.Controls.Add(Heading("Settings", utc: _setting == "Intel channels"));
         var tabs = Row(SettingsSections.Select(name => (Control)Action(name, () => ShowSetting(name), primary: name == _setting)).ToArray());
         tabs.Margin = new Padding(0, 0, 0, 12);
         page.Controls.Add(tabs);
@@ -32,6 +34,7 @@ internal sealed partial class MainWindow
             "Characters" => CharactersSettings(),
             "Devices" => DevicesSettings(),
             "Notifications" => NotificationsSettings(),
+            "Intel channels" => IntelChannelSettings(),
             "AI assistants" => AssistantSettings(),
             "Diagnostics" => DiagnosticsSettings(),
             _ => throw new ArgumentOutOfRangeException(nameof(_setting))
@@ -50,7 +53,7 @@ internal sealed partial class MainWindow
         foreach (var pilot in characters)
         {
             var active = pilot.CharacterId == followed?.CharacterId;
-            var name = Field(pilot.Name, 205);
+            var name = Field(pilot.Name, 170);
             name.ForeColor = Theme.Text;
             Control follow = active ? Field("Following", 118).Also(l => l.ForeColor = Theme.Good)
                 : Action("Follow", () =>
@@ -72,7 +75,12 @@ internal sealed partial class MainWindow
             trading.Enabled = pilot.Scopes.Contains(TradingOrderService.OrdersScope);
             trading.MinimumSize = new Size(105, 0);
             trading.AccessibleName = $"Trading alt · {pilot.Name}";
-            card.Controls.Add(Row(name, follow, trading, Action("Remove", () =>
+            var access = Action("Data access", async () =>
+            {
+                if (await GrantAsync(pilot, SsoOptions.DefaultReadScopes.ToArray())) ShowSetting("Characters");
+            });
+            access.Enabled = !SsoOptions.DefaultReadScopes.All(pilot.Scopes.Contains);
+            card.Controls.Add(Row(name, follow, trading, access, Action("Remove", () =>
             {
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
@@ -89,7 +97,7 @@ internal sealed partial class MainWindow
                 ShowSetting("Characters");
             })));
         }
-        card.Controls.Add(Action(characters.Count == 0 ? "Connect EVE" : "Add character", LoginAsync, primary: true));
+        card.Controls.Add(Action(characters.Count == 0 ? "Follow pilot" : "Add character", LoginAsync, primary: true));
         return card;
     }
 
@@ -116,9 +124,10 @@ internal sealed partial class MainWindow
         ShowSetting("Devices");
     }
 
-    internal void ShowPhoneAlertsSetupDemo(bool editing = true)
+    internal void ShowPhoneAlertsSetupDemo(bool editing = true, bool preview = false)
     {
         _editPush = editing;
+        _demoPushPreview = preview;
         ShowSetting("Notifications");
     }
 
@@ -201,7 +210,7 @@ internal sealed partial class MainWindow
             {
                 var deviceInfo = Column();
                 deviceInfo.Controls.Add(Caption(device.Device, 300, Theme.Text));
-                deviceInfo.Controls.Add(Caption($"Last seen · {Age(device.LastSeen)}", 300));
+                deviceInfo.Controls.Add(Caption($"Last seen · {EveTime.Age(device.LastSeen, _computer.UtcNow)}", 300));
                 paired.Controls.Add(Row(deviceInfo, Action("Revoke", () =>
                 {
                     if (!_computer.IsDemo) WebUiAccess.SignOut(device.Hash);
@@ -297,7 +306,7 @@ internal sealed partial class MainWindow
         {
             var muted = _computer.AlertsMutedUntil;
             muteStatus.Visible = muted is not null;
-            muteStatus.Text = muted is { } until ? $"Muted until {until.ToLocalTime():HH:mm}" : "";
+            muteStatus.Text = muted is { } until ? $"Muted until {EveTime.Clock(until)} UTC" : "";
         };
         body.Controls.Add(windows);
 
@@ -316,7 +325,7 @@ internal sealed partial class MainWindow
                 phone.Controls.Add(Caption(Ambient.IsPushUrl(saved) ? new Uri(saved).Host : "Invalid URL", color: Theme.Dim));
                 phone.Controls.Add(PushChoices(config.PushEvents, (flag, value) =>
                     Set(c => c.PushEvents = Select(c.PushEvents, flag, value))));
-                phone.Controls.Add(Row(TestPushButton(saved), Action("Edit", () =>
+                phone.Controls.Add(PushTest(() => saved, null, Action("Edit", () =>
                 {
                     _editPush = true;
                     ShowSetting("Notifications");
@@ -328,7 +337,7 @@ internal sealed partial class MainWindow
             else
             {
                 var url = Input("HTTPS topic URL", config.PushUrl ?? (_computer.IsDemo ? "https://ntfy.sh/demo" : null), 342);
-                var selected = _computer.IsDemo ? AwayAlerts.Gate | AwayAlerts.Tackle : config.PushEvents;
+                var selected = config.PushEvents;
                 var save = Action("Save", () =>
                 {
                     if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c =>
@@ -352,7 +361,7 @@ internal sealed partial class MainWindow
                     UpdateSave();
                     return true;
                 }));
-                phone.Controls.Add(Row(save, Action("Cancel", () =>
+                phone.Controls.Add(PushTest(() => url.Text.Trim(), url, save, Action("Cancel", () =>
                 {
                     _editPush = false;
                     ShowSetting("Notifications");
@@ -375,22 +384,25 @@ internal sealed partial class MainWindow
                 AccessibleName = "Volume percent", Minimum = 0, Maximum = 100, Increment = 5,
                 Value = (decimal)Math.Round(config.Volume * 100), Width = 68, Margin = new Padding(0, 9, 8, 4)
             };
+            var sample = Action("Play sample", () =>
+            {
+                try { _computer.Say("Gate danger reported.", 2); }
+                catch (ToolUserException ex) { Feedback(ex.Message, Theme.Warn); }
+            });
+            sample.Enabled = volume.Value > 0;
             volume.ValueChanged += (_, _) =>
             {
                 if (!_updating) Set(c => c.Volume = (double)volume.Value / 100);
+                sample.Enabled = volume.Value > 0;
             };
-            speech.Controls.Add(Row(Field("Volume (%)"), volume, Action("Play sample", () =>
-            {
-                try { _computer.Say("Gate camp ahead.", 2); }
-                catch (ToolUserException ex) { Feedback(ex.Message, Theme.Warn); }
-            })));
+            speech.Controls.Add(Row(Field("Volume (%)"), volume, sample));
         }
         body.Controls.Add(speech);
         return body;
 
         Control PushChoices(AwayAlerts selected, Func<AwayAlerts, bool, bool> change)
         {
-            return Row(Choice("Gate danger", AwayAlerts.Gate), Choice("Player tackle", AwayAlerts.Tackle), Choice("Deadlines", AwayAlerts.Deadlines));
+            return Row(Choice("Deadlines", AwayAlerts.Deadlines), Choice("Gate danger", AwayAlerts.Gate), Choice("Player tackle", AwayAlerts.Tackle));
 
             CheckBox Choice(string label, AwayAlerts flag) => Toggle(label, selected.HasFlag(flag), value => change(flag, value))
                 .Also(box => box.Margin = new Padding(0, 6, 14, 4));
@@ -399,31 +411,71 @@ internal sealed partial class MainWindow
         static AwayAlerts Select(AwayAlerts selected, AwayAlerts flag, bool value) => value ? selected | flag : selected & ~flag;
     }
 
-    private Button TestPushButton(string url)
+    private Control PushTest(Func<string> destination, TextBox? url, params Button[] actions)
     {
-        Button? test = null;
-        test = Action("Send test", async () =>
+        var payload = PushPayload.Test;
+        var group = Column();
+        var preview = Column();
+        var expanded = _demoPushPreview;
+        var toggle = ActionButton(expanded ? "Hide test" : "Preview test", 124);
+        toggle.Click += (_, _) =>
         {
-            var button = test!;
-            if (_computer.IsDemo) return;
-            button.Enabled = false;
+            expanded = !expanded;
+            preview.Visible = expanded;
+            toggle.Text = expanded ? "Hide test" : "Preview test";
+        };
+        var send = ActionButton("Send test", primary: true);
+        var sending = false;
+        BindAction(send, async () =>
+        {
+            if (_computer.IsDemo || sending) return;
+            sending = true;
+            UpdateDestination();
             try
             {
-                var sent = await _computer.Ambient.PushAsync(url, "EVE Board Computer", "Test notification", false, _lifetime.Token);
-                if (!button.IsDisposed) Feedback(sent ? "Test sent" : "Delivery failed", sent ? Theme.Good : Theme.Bad);
+                var sent = await _computer.Ambient.PushAsync(destination(), payload, _lifetime.Token);
+                if (!send.IsDisposed) Feedback(sent ? "Test sent" : "Delivery failed", sent ? Theme.Good : Theme.Bad);
             }
             finally
             {
-                if (!button.IsDisposed) button.Enabled = true;
+                sending = false;
+                if (!send.IsDisposed) UpdateDestination();
             }
         });
-        return test;
+        void UpdateDestination() => send.Enabled = !sending && Ambient.IsPushUrl(destination());
+        if (url is not null) url.TextChanged += (_, _) => UpdateDestination();
+        UpdateDestination();
+
+        preview.Controls.Add(Section("Test payload"));
+        preview.Controls.Add(PayloadField("Title", payload.Title));
+        preview.Controls.Add(PayloadField("Message", payload.Body));
+        preview.Controls.Add(PayloadField("Priority", payload.Priority));
+        preview.Controls.Add(send);
+        preview.Visible = expanded;
+        group.Controls.Add(Row([.. actions, toggle]));
+        group.Controls.Add(preview);
+        return group;
+
+        static Control PayloadField(string label, string value)
+        {
+            var key = Field(label, 76);
+            var text = Field(value, 260);
+            text.ForeColor = Theme.Text;
+            foreach (var field in new[] { key, text })
+            {
+                field.Height = 22;
+                field.Margin = new Padding(0, 1, 8, 1);
+            }
+            return Row(key, text);
+        }
     }
 
     private Control AssistantSettings()
     {
         const int buttonWidth = 140;
+        var body = Column();
         var card = Column(card: true);
+        body.Controls.Add(card);
         var exe = _computer.IsDemo ? @"C:\Apps\EVE Board Computer\eve-board-computer.exe" : Application.ExecutablePath;
         card.Controls.Add(Row(Field("Claude Code"), SetupButton("Claude Code", "claude")));
         card.Controls.Add(Row(Field("Claude Desktop"), Action("Download .mcpb", () =>
@@ -434,7 +486,29 @@ internal sealed partial class MainWindow
             Clipboard.SetText($"\"{exe}\" --mcp");
             Feedback("Copied", Theme.Good);
         }, buttonWidth)));
-        return card;
+        var writes = Column(card: true);
+        var allowed = _computer.Config.AllowAssistantWrites;
+        writes.Controls.Add(Toggle("Allow mail, contact, fleet and calendar writes", allowed, enabled =>
+        {
+            if (!Set(c => c.AllowAssistantWrites = enabled)) return false;
+            ShowSetting("AI assistants");
+            return true;
+        }));
+        if (allowed)
+        {
+            IReadOnlyList<StoredCharacter> pilots = _computer.IsDemo ? [] : _sso.Characters;
+            var scopes = _sso.RequestedAssistantScopes;
+            if (_computer.IsDemo || pilots.Count == 0)
+                writes.Controls.Add(Action("Grant EVE access", LoginAsync));
+            else
+                foreach (var pilot in pilots.Where(p => scopes.Except(p.Scopes).Any()))
+                    writes.Controls.Add(Row(Field(pilot.Name, 170), Action("Grant EVE access", async () =>
+                    {
+                        if (await GrantAsync(pilot, scopes)) ShowSetting("AI assistants");
+                    })));
+        }
+        body.Controls.Add(writes);
+        return body;
 
         Button SetupButton(string label, string cli)
         {
@@ -484,6 +558,21 @@ internal sealed partial class MainWindow
             Action("App log", () => Open(Path.Combine(Path.GetDirectoryName(_computer.AlertLogPath)!, "app.log")))));
         body.Controls.Add(logs);
 
+        var lead = Column(card: true);
+        lead.Controls.Add(Section("Gate warning lead time"));
+        var summary = _computer.IsDemo ? new WarningLeadTime.Summary(9, 12)
+            : _computer.Feature<RouteFeature>()?.LeadTimeSummary();
+        var count = summary switch
+        {
+            { Available: true, Matched: > 0 } => $"{summary.Before / (double)summary.Matched:P0} · {summary.Before}/{summary.Matched} matched",
+            { Available: true } => "No matched arrivals",
+            _ => "Unavailable"
+        };
+        lead.Controls.Add(Row(Field("Before logged jump", 132), Field(count, 190)));
+        lead.Controls.Add(Toggle("Record locally", _computer.IsDemo || _computer.Config.WarningLeadTime,
+            value => Set(c => c.WarningLeadTime = value)));
+        body.Controls.Add(lead);
+
         var data = Column(card: true);
         data.Controls.Add(Section("Static data"));
         var state = _setup.DownloadProblem ?? (_computer.IsDemo ? "Build 3141592" : _setup.SdeBuild is { } build ? $"Build {build}" : "Build unavailable");
@@ -513,22 +602,6 @@ internal sealed partial class MainWindow
             foreach (var (url, kind) in listener.PhoneAddresses)
                 connection.Controls.Add(Row(Field(kind), Caption(url)));
         body.Controls.Add(connection);
-
-        var intel = Column(card: true);
-        intel.Controls.Add(Section("Intel"));
-        var channels = Input("Channel names", string.Join(", ", _computer.Config.IntelChannels));
-        var radius = new NumericUpDown
-        {
-            AccessibleName = "Intel radius", Minimum = 0, Maximum = 30, Value = _computer.Config.Radius,
-            Width = 64, Margin = new Padding(0, 9, 8, 4)
-        };
-        intel.Controls.Add(Row(Field("Channels"), channels, Action("Save", () =>
-        {
-            var names = channels.Text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
-            if (Set(c => { c.IntelChannels = names; c.Radius = (int)radius.Value; })) Feedback("Intel settings saved");
-        })));
-        intel.Controls.Add(Row(Field("Radius (jumps)"), radius));
-        body.Controls.Add(intel);
 
         if (!_computer.IsDemo)
         {

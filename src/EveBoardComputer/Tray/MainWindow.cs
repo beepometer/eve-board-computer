@@ -37,7 +37,7 @@ internal sealed partial class MainWindow : Form
     private bool _saving;
     private Action? _refreshPage;
 
-    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "AI assistants", "Diagnostics"];
+    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Intel channels", "AI assistants", "Diagnostics"];
 
     public MainWindow(IServiceProvider services, ClipboardIntel? clipboard = null)
     {
@@ -153,7 +153,9 @@ internal sealed partial class MainWindow : Form
         }
     }
 
-    internal void ShowPage(string page)
+    internal void ShowPage(string page) => ShowPage(page, routeProgress: null);
+
+    private void ShowPage(string page, Services.RouteService.Preview? routeProgress)
     {
         _page = page;
         _refreshPage = null;
@@ -169,7 +171,7 @@ internal sealed partial class MainWindow : Form
                 "Home" => HomePage(),
                 "Trading" => TradingPage(),
                 "Settings" => SettingsPage(),
-                "Route" => RoutePage(),
+                "Route" => RoutePage(routeProgress),
                 "Scans" => ScansPage(),
                 "Mission" => MissionPage(),
                 "Inbox" => InboxPage(),
@@ -265,8 +267,12 @@ internal sealed partial class MainWindow : Form
         return row;
     }
 
-    private static Label Heading(string text) => Theme.Label(text, Theme.Display)
-        .Also(l => l.Margin = new Padding(0, 0, 0, 12));
+    private static Control Heading(string text, bool utc = false)
+    {
+        var title = Theme.Label(text, Theme.Display).Also(l => l.Margin = new Padding(0, 0, 0, 12));
+        return utc ? Row(title, Theme.Label("UTC", Theme.Small, Theme.Dim)
+            .Also(l => l.Margin = new Padding(10, 13, 0, 0))).Also(r => r.Margin = Padding.Empty) : title;
+    }
 
     private static Label Section(string text) => Theme.Label(text, Theme.Heading)
         .Also(l => l.Margin = new Padding(0, 4, 0, 6));
@@ -314,7 +320,7 @@ internal sealed partial class MainWindow : Form
     private static TextBox Input(string label, string? value = null, int width = 280) => new()
     {
         AccessibleName = label, PlaceholderText = label, Text = value ?? "", Width = width,
-        Margin = new Padding(0, 9, 8, 4), Font = Theme.Body
+        Margin = new Padding(0, 9, 8, 4), Font = Theme.Body, ForeColor = Theme.Text, BackColor = Theme.Panel
     };
 
     private CheckBox Toggle(string text, bool value, Func<bool, bool> change)
@@ -338,47 +344,59 @@ internal sealed partial class MainWindow : Form
         _notice.Visible = !string.IsNullOrEmpty(text);
     }
 
-    private Task? _signIn;
+    private bool _signInPending;
 
-    private Task LoginAsync()
+    private async Task LoginAsync()
     {
-        if (_signIn is { IsCompleted: false }) return _signIn;
-        return _signIn = SignInAsync();
+        if (!await SignInAsync()) return;
+        if (_page is "Home" or "Route") ShowPage(_page);
+        else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
+    }
 
-        async Task SignInAsync()
+    private Task<bool> GrantAsync(StoredCharacter pilot, params string[] scopes)
+    {
+        var current = _sso.Characters.FirstOrDefault(c => c.CharacterId == pilot.CharacterId);
+        if (current is null)
         {
-            if (_computer.IsDemo) return;
-            string message;
-            bool success = false;
-            try
-            {
-                var (url, completion, opened) = _sso.BeginLogin();
-                if (opened || (CanOpen(url) && Launch(url)))
-                    Feedback("CCP sign-in pending");
-                else
-                {
-                    Clipboard.SetText(url);
-                    Feedback("Sign-in link copied");
-                }
-
-                var result = await completion;
-                success = result.Success;
-                message = success && result.Character is { } pilot ? pilot.Name : result.Message;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Net.HttpListenerException)
-            {
-                message = ex.Message;
-            }
-
-            if (IsDisposed) return;
-            if (success)
-            {
-                _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
-                if (_page == "Home") ShowPage("Home");
-                else if (_page == "Settings" && _setting == "Characters") ShowSetting("Characters");
-            }
-            else Feedback(message, Theme.Bad);
+            Feedback("Pilot signed out", Theme.Warn);
+            return Task.FromResult(false);
         }
+        scopes = SsoOptions.WithScopeDependencies(scopes);
+        return scopes.All(current.Scopes.Contains) ? Task.FromResult(true)
+            : SignInAsync(current, current.Scopes.Concat(scopes));
+    }
+
+    private async Task<bool> SignInAsync(StoredCharacter? pilot = null, IEnumerable<string>? scopes = null)
+    {
+        if (_computer.IsDemo || _signInPending) return false;
+        _signInPending = true;
+        try
+        {
+            var (url, completion, opened) = pilot is null ? _sso.BeginLogin()
+                : _sso.BeginLogin(pilot.CharacterId, scopes!);
+            if (opened || (CanOpen(url) && Launch(url))) Feedback("CCP sign-in pending");
+            else
+            {
+                Clipboard.SetText(url);
+                Feedback("Sign-in link copied");
+            }
+            var result = await completion;
+            if (IsDisposed) return false;
+            if (!result.Success)
+            {
+                Feedback(result.Message, Theme.Bad);
+                return false;
+            }
+            _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
+            Feedback(null);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Net.HttpListenerException)
+        {
+            Feedback(ex.Message, Theme.Bad);
+            return false;
+        }
+        finally { _signInPending = false; }
     }
 
     private void Open(string target)

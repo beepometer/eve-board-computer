@@ -23,8 +23,18 @@ public sealed partial class TrustFeature
         if (encounterId is { } fight) alerts.AddRange(CallsFor(fight));
         var fix = _pilot.Now;
         var system = fix.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
-        var autopsy = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system, track is null ? [] : track.Samples, alerts, debrief?.Id)
-            with { Pilot = track?.Who?.Name ?? (fix.Who?.CharacterId == loss.CharacterId ? fix.Who?.Name : null) };
+        var evidence = LossEvidence(loss.Time, track, debrief, encounterId);
+        var analysis = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system,
+            track is null || evidence?.HasLogGap == true ? [] : track.Samples, alerts, debrief?.Id);
+        var autopsy = analysis with
+        {
+            Pilot = track?.Who?.Name ?? debrief?.Pilot ?? (fix.Who?.CharacterId == loss.CharacterId ? fix.Who?.Name : null),
+            Evidence = evidence,
+            RecordedAt = evidence?.Start ?? analysis.RecordedAt,
+            Note = evidence is null ? analysis.Note : evidence.HasLogGap ? "Partial combat log." : "Combat log and killmail.",
+            Duels = alerts.Where(a => a.RuleId == "fight.duel" && a.Time <= loss.Time)
+                .Select(a => new DebriefCall(a.Time, "fight.duel", a.Text, "pending", null, PredictionRules.Open(a)?.Id)).ToList()
+        };
         Autopsies.Put(autopsy);
         if (debrief is not null) Debriefs.Put(debrief with { Lost = true, AutopsyId = id });
 
@@ -36,8 +46,21 @@ public sealed partial class TrustFeature
             "Ship lost.", url: loss.KillmailId > 0 ? $"https://zkillboard.com/kill/{loss.KillmailId}/" : null,
             facts: new AlertFacts("autopsy.loss", null, loss.SystemId, autopsy.Ship, new
             {
-                killmail_id = loss.KillmailId, point_of_no_return = autopsy.PointOfNoReturn, debrief = debrief?.Id, fight_recorded = track?.Samples.Count > 0
+                killmail_id = loss.KillmailId, debrief = debrief?.Id, fight_recorded = evidence is not null
             }, loss.CharacterId));
+    }
+
+    private FightEvidence? LossEvidence(DateTime at, Track? track, Debrief? debrief, FightEncounter? encounter)
+    {
+        if (track is null && debrief?.Evidence is { } saved) return saved.Through(at, FightMarker.Loss);
+        var state = _gamelog.Fight;
+        lock (state)
+        {
+            if (track is not null) return track.Recording.At(track.Start, at, track.FeedGaps, FightMarker.Loss);
+            if (encounter is null || CurrentEncounter(state.Recording) != encounter)
+                return null;
+            return state.Recording.At(encounter.Start, at, new FightGaps(), FightMarker.Loss);
+        }
     }
 
     private Debrief MarkLoss(Debrief d)

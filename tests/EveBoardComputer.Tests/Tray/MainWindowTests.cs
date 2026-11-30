@@ -1,10 +1,174 @@
+using System.Windows.Forms;
+using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tray;
 
 namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public void RouteCoverageLabelsTheOldestCheckAcrossDifferentSystemWindows()
+    {
+        var oldest = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var now = oldest.AddMinutes(4);
+        var option = new RouteService.Option([1, 2], [new("Alpha", .9, true, oldest), new("Bravo", .8, true, now)], [], true);
+
+        Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option, now));
+        Assert.Equal("Oldest check · just now", MainWindow.RouteCoverageLabel(option, oldest));
+        Assert.Equal("Partial · oldest check 4 min ago", MainWindow.RouteCoverageLabel(option with { Complete = false }, now));
+    }
+
+    [Fact]
+    public Task LeavingRouteDuringARecheckPreservesOnlyTheCompletedPreview()
+        => CheckRouteReentry(fails: false);
+
+    [Fact]
+    public Task FailedRouteRecheckClearsTheCompletedPreviewAndConfirmation()
+        => CheckRouteReentry(fails: true);
+
+    private static async Task CheckRouteReentry(bool fails)
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ui = new Thread(() =>
+        {
+            try
+            {
+                var now = DateTime.UtcNow;
+                var clock = new RouteClock(now);
+                var handler = new RouteKills();
+                using var http = new HttpClient(handler);
+                using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
+                {
+                    b.AddWebUi();
+                    b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
+                });
+                if (fails) replay.Get<BoardComputer>().UseDemoData();
+                using var window = new MainWindow(replay.Services)
+                {
+                    ShowInTaskbar = false,
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new System.Drawing.Point(-20_000, -20_000)
+                };
+                window.Shown += async (_, _) =>
+                {
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        window.ShowPage("Route");
+                        Input("Origin").Text = "Tama";
+                        Input("Destination").Text = ReplayEngine.Kedama.ToString();
+                        FindButton("Check").PerformClick();
+                        await Until(() => TextIs("0 observed gate kills"), timeout.Token);
+
+                        if (fails)
+                        {
+                            FindButton("Set destination & watch").PerformClick();
+                            Assert.True(TextIs("Replace waypoints"));
+
+                            // The same destination ID no longer exists in the current map.
+                            var map = ReplayEngine.Sde();
+                            map.Systems.Remove(ReplayEngine.Kedama);
+                            map.Index();
+                            replay.Pilot.SetSde(map);
+                            FindButton("Check").PerformClick();
+                            await Until(() => TextIs("Enter a system or NPC station."), timeout.Token);
+                        }
+                        else
+                        {
+                            handler.Block = true;
+                            clock.UtcNow = now.AddMinutes(6);
+                            FindButton("Check").PerformClick();
+                            await Until(() => TextIs("Kills · 0/2 systems checked"), timeout.Token);
+                            await handler.Started.Task.WaitAsync(timeout.Token);
+                        }
+
+                        window.ShowPage("Home");
+                        window.ShowPage("Route");
+                        Assert.Equal(!fails, TextIs("0 observed gate kills"));
+                        Assert.False(TextIs("Replace waypoints"));
+                        Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
+                        Assert.True(FindButton("Check").Enabled);
+                        if (fails)
+                            Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
+                        else
+                            await handler.Cancelled.Task.WaitAsync(timeout.Token);
+                        finished.TrySetResult();
+                    }
+                    catch (Exception ex) { finished.TrySetException(ex); }
+                    finally { window.Close(); }
+                };
+                Application.Run(window);
+
+                TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
+                Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
+                bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
+                IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
+            }
+            catch (Exception ex) { finished.TrySetException(ex); }
+        }) { IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        static IEnumerable<Control> Descendants(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                yield return child;
+                foreach (var nested in Descendants(child))
+                    yield return nested;
+            }
+        }
+
+        static async Task Until(Func<bool> ready, CancellationToken ct)
+        {
+            while (!ready()) await Task.Delay(20, ct);
+        }
+    }
+
+    private sealed class RouteClock(DateTime utcNow) : TimeProvider
+    {
+        internal DateTimeOffset UtcNow { get; set; } = utcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+
+    private sealed class RouteKills : HttpMessageHandler
+    {
+        internal volatile bool Block;
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (Block)
+            {
+                Started.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                finally { Cancelled.TrySetResult(); }
+            }
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent("[]") };
+        }
+    }
+
+    [Fact]
+    public void ReturningFromHaulKeepsTheQuoteBoundToTheTaxPilot()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var quote = new TradingOpportunities.Haul("Tritanium", 34, 500, 5, 1_000, 1_500, 500,
+            new(now.AddMinutes(-1), now.AddMinutes(5)), 5, 5);
+        var trip = new MainWindow.HaulTrip(TradeHubs.All[0], TradeHubs.All[1], quote, 2, "Trading Alt");
+
+        Assert.True(trip.Fresh(now));
+        Assert.Equal("Trading Alt", trip.PilotName);
+        Assert.True(trip.MatchesPilot(2));
+        Assert.False(trip.MatchesPilot(1));
+        Assert.False(trip.MatchesPilot(null));
+    }
+
     [Theory]
     [InlineData(true, 1, "1 job ready")]
     [InlineData(true, 3, "3 jobs ready")]
@@ -22,6 +186,19 @@ public sealed class MainWindowTests
         var contract = new Alert(DateTime.UtcNow, 1, "market", "Contract watch", RuleId: rule);
         Assert.Null(MainWindow.AlertActionFor(contract));
         Assert.Null(MainWindow.AlertActionFor(contract with { RuleId = "market.undercut" }));
+    }
+
+    [Fact]
+    public void UnreleasedNotesUseCurrentNavigation()
+    {
+        var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
+        var unreleased = changelog.Split("## Unreleased", 2)[1].Split("\n## ", 2)[0];
+        Assert.Contains("Inbox contains alert history, contract matches, and fight reviews", unreleased);
+        Assert.Contains("Track and Clear", unreleased);
+        Assert.Contains("Open Review from Inbox", unreleased);
+        Assert.DoesNotContain("Alerts holds", unreleased);
+        Assert.DoesNotContain("Contracts holds", unreleased);
+        Assert.DoesNotContain("tank estimate", unreleased);
     }
 
     [Fact]

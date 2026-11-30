@@ -1,56 +1,62 @@
 # EVE Board Computer
 
-Route intel, tackle alerts, and pilot deadlines for EVE Online, on your PC and phone.
+Check the next gate, catch tackle cues on your phone, and debrief the fight.
 
-![EVE Board Computer showing desktop Home and phone Intel](docs/images/board-computer.png)
+![Desktop Home beside phone Intel, with sample data for Demo Pilot](docs/images/desktop-home-phone-intel.png)
 
 ## Download
 
-Windows x64 · [Releases](https://github.com/beepometer/eve-board-computer/releases) · [First release pending](https://github.com/beepometer/eve-board-computer/issues/33).
+Windows x64 · [Releases](https://github.com/beepometer/eve-board-computer/releases)
 
 ## Features by playstyle
 
 ### Travel
-Watch your route and get a warning before jumping into a likely gate camp.
-Check gate reports and recent kills along the way.
+Check your route and read gate evidence by side, age, and feed coverage.
+Track signs of camp dispersal, compare a detour, or use **Watch only** to follow a route without setting a destination.
+
+<img src="docs/images/gate-evidence.png" alt="Watched route with gate reports, side, age, and coverage" width="600">
 
 ### Combat
-Catch point, scram, and web cues from your combat log.
-Review the last fight with the event timeline, logged damage, and available killmails.
+Get point, scram, web, and player contact cues from your combat log.
+Review logged damage on a graph even without a killmail, then copy a shareable fight summary.
+
+<img src="docs/images/fight-review.png" alt="Fight review with incoming and outgoing damage from Demo Pilot’s combat log" width="600">
 
 ### Intel
-Paste Local, d-scan, and probe results for pilot intel, ship changes, and sig matches.
-Check nearby threats, your route, and scans on your phone.
+Paste Local, d-scan, and probe results for pilot flags, ship changes, and sig matches.
+Follow intel channels for reports along your route.
 
 ### Trading
-Track undercuts, outbids, and order deadlines across trading alts.
-Review realized P&L and research market opportunities.
+Weigh **Reprice / Wait / Hold** against the estimated relist fee and track realized P&L after fees in the ledger.
+Compare hubs, send a haul to Route, and catch contracts priced below their parts.
+
+<img src="docs/images/trading-orders.png" alt="Trading Orders with reprice, hold, and wait verdicts and an estimated relist fee" width="600">
 
 ### Alts
-See skill queue, industry, and contract deadlines across characters in Inbox.
-Switch the followed pilot when you swap alts.
+See skill queue, industry, PI and contract deadlines for every signed-in character in Inbox.
+Catch undercuts, outbids, and order expiries there too.
+
+### Phone
+Open **Now / Intel / Inbox** over LAN or Tailscale.
+Pair with a 4-digit PIN.
 
 ### AI assistants (MCP)
-Ask Claude, Codex, or another local MCP client for a sitrep, fit check, or market analysis.
-Use **Settings → AI assistants** to add the server, get the Claude Desktop bundle, or copy the launch command.
-For example prompts and tool names, see the [strategist prompt](docs/strategist-prompt.md).
-
-**Settings** · Pair a phone under **Devices** or opt in to speech under **Notifications**.
+Connect Claude, Codex, or any stdio MCP client under **Settings → AI assistants**.
+Assistants see the live route, your last fight and every character's exceptions, not just public ESI. Read tools are marked read-only; mail, contact, fleet and calendar writes are opt-in.
 
 ## Is it allowed?
 
-The app interacts with EVE through ESI and game logs only. No input automation, memory reading, or screen scraping.
+Game access uses ESI and EVE’s own logs only, with no input automation, memory reading, or screen scraping.
 
 ## Privacy
 
-- Game logs are read locally. App data lives in `%LOCALAPPDATA%\EVE Board Computer`.
-- CCP SSO uses PKCE. Windows DPAPI encrypts refresh tokens for your Windows account.
-- No telemetry. See the network connections and MCP data access in [SECURITY.md](SECURITY.md).
+- Game logs are read locally, and app data is stored on your PC.
+- Windows DPAPI encrypts refresh tokens for your Windows account.
+- Connected assistants receive MCP tool results, which can include chat lines. The client and its provider handle any data sent onward. See [SECURITY.md](SECURITY.md#outgoing-connections) for outgoing connections.
 
 ## Build
 
-Requires Windows and the .NET 10 SDK. See [test data and app modes](CONTRIBUTING.md).
-
+Requires Windows and the .NET 10 SDK. See [CONTRIBUTING.md](CONTRIBUTING.md) for test data and app modes.
 ```powershell
 dotnet build EveBoardComputer.sln -c Release
 dotnet test EveBoardComputer.sln -c Release
@@ -60,6 +66,6 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 ## Credits
 
 Built on [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server). Wormhole statics from [Pathfinder](https://github.com/exodus4d/pathfinder).
-Distributed under the [MIT license](LICENSE). Data sources and dependencies are listed in [NOTICE.md](NOTICE.md).
+Data: CCP (ESI, SDE), [zKillboard](https://zkillboard.com), [Fuzzwork](https://market.fuzzwork.co.uk), [EVE-Scout](https://www.eve-scout.com), [EVE University wiki](https://wiki.eveuniversity.org) (CC BY-SA). See [NOTICE.md](NOTICE.md).
 
-<sub>EVE Online and the EVE logo are the registered trademarks of CCP hf. All rights are reserved worldwide. All other trademarks are the property of their respective owners. EVE Online, the EVE logo, EVE and all associated logos and designs are the intellectual property of CCP hf. All artwork, screenshots, characters, vehicles, storylines, world facts or other recognizable features of the intellectual property relating to these trademarks are likewise the intellectual property of CCP hf. CCP hf. has granted permission to EVE Board Computer to use EVE Online and all associated logos and designs for promotional and information purposes but does not endorse, and is not in any way affiliated with, EVE Board Computer. CCP is in no way responsible for the content on or functioning of this software, nor can it be liable for any damage arising from its use.</sub>
+<sub>© 2014 CCP hf. All rights reserved. “EVE”, “EVE Online”, “CCP”, and all related logos and images are trademarks or registered trademarks of CCP hf.</sub>

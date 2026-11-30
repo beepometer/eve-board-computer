@@ -10,26 +10,42 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Live status, alerts, Route Watch, and fight review (debriefs and loss autopsies). Intel reports include repeats, kill matches, and coverage gaps. Settings and optional speech are available.")]
+    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, and fight review (debriefs and loss autopsies).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | route | route_clear | debrief | autopsy | intel | trust | accept | configure | say | test | voices")] string action = "status",
-        [Description("say: text to speak; accept: the proposal id")] string? text = null,
-        [Description("alerts: how many (default 20); debrief/autopsy: how many")] int count = 20,
+        [Description("status | alerts | route | debrief | autopsy | intel | trust")] string action = "status",
+        [Description("Number of alerts or review entries (default 20)")] int count = 20,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            return action.Trim().ToLowerInvariant() switch
+            {
+                "status" => await computer.StatusAsync(ct),
+                "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
+                    .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
+                "route" => await computer.RouteAsync(null, ct),
+                "debrief" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
+                "autopsy" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
+                "intel" => await computer.IntelAsync(ct),
+                "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
+                _ => throw new ArgumentException("Use status, alerts, route, debrief, autopsy, intel or trust.", nameof(action))
+            };
+        });
+
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
+    public static Task<string> ComputerWrite(
+        IBoardComputerView computer,
+        Sde.SdeService sdeService,
+        [Description("configure | say | route_set | route_clear | accept")] string action,
+        [Description("say: text to speak; accept: proposal ID; route_set: destination system name or ID")] string? text = null,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
-        [Description("configure: voice rate -10..10")] int? voiceRate = null,
-        [Description("configure: voice name (see 'voices')")] string? voiceName = null,
         [Description("configure: killfeed on/off")] bool? killfeed = null,
         [Description("configure: chat intel on/off")] bool? chatIntel = null,
         [Description("configure: tackle/combat alerts on/off")] bool? combatAlerts = null,
         [Description("configure: system entry reports on/off")] bool? systemReports = null,
         [Description("configure: skill/industry/market/PI watchers on/off")] bool? watchers = null,
         [Description("configure: character to follow")] string? character = null,
-        [Description("configure: 'windows' or 'piper' (local neural voice)")] string? voiceEngine = null,
-        [Description("configure: Piper voice name (see 'voices')")] string? piperVoice = null,
-        [Description("configure: chime before alerts on/off")] bool? chimes = null,
-        [Description("configure: volume 0.05-1.0")] double? volume = null,
         [Description("configure: per alert type, e.g. 'kill=urgent, planets=off'. Modes: default, urgent, notable, off")] string? events = null,
         [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
         [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
@@ -39,49 +55,40 @@ public static class ComputerTools
         {
             return action.Trim().ToLowerInvariant() switch
             {
-                "status" => await computer.StatusAsync(ct),
-                // Compact: the journal's facts without the payload and the spoken form
-                "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
-                    .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
+                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, killfeed, chatIntel,
+                    combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct),
                 "say" => await Say(computer, text, ct),
-                "voices" => await computer.VoicesAsync(ct),
-                "test" => await Test(computer, ct),
-                "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
-                "debrief" or "debriefs" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
-                "autopsy" or "autopsies" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
-                "accept" => await Accept(computer, text, ct),
-                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, voiceRate, voiceName, killfeed, chatIntel,
-                    combatAlerts, systemReports, watchers, character, voiceEngine, piperVoice, chimes, volume, events, contractWatch,
-                    contractMinDiscount, contractMaxPrice), ct),
-                "route" => await computer.RouteAsync(null, ct),
+                "route_set" => await SetRoute(computer, sdeService, text, ct),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
-                "intel" => await computer.IntelAsync(ct),
-                _ => throw new ArgumentException("Use status, alerts, route, route_clear, debrief, autopsy, intel, trust, accept, configure, say, test or voices.", nameof(action))
+                "accept" => await Accept(computer, text, ct),
+                _ => throw new ArgumentException("Use configure, say, route_set, route_clear or accept.", nameof(action))
             };
         });
 
+    private static async Task<object> SetRoute(IBoardComputerView computer, Sde.SdeService sdeService, string? destination, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(destination))
+            throw new ArgumentException("route_set needs text: a destination system name or ID.");
+        var sde = await sdeService.GetAsync(ct);
+        var id = sde.ResolveSystem(destination);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true), ct);
+    }
+
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
-    internal static JsonObject Patch(int? radius = null, string? intelChannels = null, int? voiceRate = null,
-        string? voiceName = null, bool? killfeed = null, bool? chatIntel = null, bool? combatAlerts = null, bool? systemReports = null,
-        bool? watchers = null, string? character = null, string? voiceEngine = null, string? piperVoice = null, bool? chimes = null,
-        double? volume = null, string? events = null, string? contractWatch = null, double? contractMinDiscount = null, double? contractMaxPrice = null)
+    internal static JsonObject Patch(int? radius = null, string? intelChannels = null, bool? killfeed = null,
+        bool? chatIntel = null, bool? combatAlerts = null, bool? systemReports = null, bool? watchers = null,
+        string? character = null, string? events = null, string? contractWatch = null, double? contractMinDiscount = null, double? contractMaxPrice = null)
     {
         var p = new JsonObject();
         if (radius is { } r) p["Radius"] = r;
         if (intelChannels is not null)
             p["IntelChannels"] = new JsonArray(intelChannels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => (JsonNode)x).ToArray());
-        if (voiceRate is { } vr) p["VoiceRate"] = vr;
-        if (voiceName is not null) p["VoiceName"] = voiceName;
         if (killfeed is { } k) p["Killfeed"] = k;
         if (chatIntel is { } ci) p["ChatIntel"] = ci;
         if (combatAlerts is { } ca) p["CombatAlerts"] = ca;
         if (systemReports is { } sr) p["SystemReports"] = sr;
         if (watchers is { } w) p["Watchers"] = w;
         if (character is not null) p["Character"] = character;
-        if (voiceEngine is not null) p["VoiceEngine"] = voiceEngine;
-        if (piperVoice is not null) p["PiperVoice"] = piperVoice;
-        if (chimes is { } ch) p["Chimes"] = ch;
-        if (volume is { } vol) p["Volume"] = vol;
         if (contractWatch is not null) p["ContractWatch"] = contractWatch;
         if (contractMinDiscount is { } md) p["ContractMinDiscount"] = md;
         if (contractMaxPrice is { } mp) p["ContractMaxPrice"] = mp > 0 ? mp : null;
@@ -116,20 +123,11 @@ public static class ComputerTools
         throw new ArgumentException($"No proposal '{id}' right now (see action 'trust').");
     }
 
-    private static async Task<object> Test(IBoardComputerView computer, CancellationToken ct)
-    {
-        var now = DateTime.UtcNow;
-        await computer.SayAsync("Board computer online. All systems nominal.", 0, now, ct);
-        await computer.SayAsync("Intel. Tama, two jumps out.", 1, now, ct);
-        await computer.SayAsync("Warning. Warp scramble attempt from hostile frigate.", 2, now, ct);
-        return new { playing = "three sample alerts: info, notable, urgent" };
-    }
-
     private static async Task<object> Say(IBoardComputerView computer, string? text, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("say needs text.");
-        await computer.SayAsync(text, 1, DateTime.UtcNow, ct);
+        await computer.SayAsync(text, 2, DateTime.UtcNow, ct);
         return new { speaking = text };
     }
 

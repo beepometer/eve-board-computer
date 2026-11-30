@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -19,10 +20,11 @@ internal sealed partial class MainWindow
     private bool _quoteOpportunityOnOpen;
     private readonly Dictionary<OpportunityMode, OpportunityInput> _opportunityInputs = [];
     private OpportunityResult? _opportunityDemo;
+    private (OpportunityResult Result, HaulTrip Trip)? _haulReturn;
 
     private sealed class OpportunityInput
     {
-        public string Items = "", Budget = 100_000_000m.ToString("N0"), Cargo = "5000", Freight = "0", MaxPrice = "";
+        public string Items = "", Budget = 100_000_000m.ToString("N0"), Cargo = 5_000m.ToString("N0"), Freight = "0", MaxPrice = "";
         public int Origin, Destination = 1;
     }
 
@@ -30,14 +32,14 @@ internal sealed partial class MainWindow
         Color? Tone = null, string? Detail = null, Color? SubTone = null, bool SubQuoted = false);
     private sealed record OpportunityRow(OpportunityCell[] Cells, Books Books, int EvidenceColumn = 0,
         TradeHub? Origin = null, TradeHub? Destination = null, string? Item = null,
-        long? ContractId = null, DateTimeOffset? Expires = null);
+        long? ContractId = null, DateTimeOffset? Expires = null, HaulTrip? Trip = null);
     private sealed record OpportunityResult(IReadOnlyList<OpportunityRow> Rows, string? Coverage = null);
 
     private static readonly (string Name, int Weight)[][] OpportunityColumns =
     [
         [("Item", 154), ("Buy at / ask", 128), ("Sell at / bid", 128), ("Gap / unit", 102), ("Dest. units/day", 112)],
         [("Item", 150), ("Units / m³", 97), ("Buy cost", 93), ("After tax", 96), ("Trip profit", 96), ("ISK/m³", 86)],
-        [("Contents", 148), ("Pickup", 120), ("Price", 74), ("Parts / disc.", 93), ("Resale est.", 91), ("Expires", 114)]
+        [("Contents", 144), ("Pickup", 124), ("Price", 68), ("Parts / disc.", 86), ("Resale est.", 80), ("Expires", 138)]
     ];
 
     private OpportunityInput OpportunityInputs(OpportunityMode mode)
@@ -88,6 +90,7 @@ internal sealed partial class MainWindow
         emptyState.SizeChanged += (_, _) => CenterEmpty();
         pane.Controls.Add(body, 0, 2);
         var action = ActionButton("", width: 165);
+        action.Name = "opportunity-action";
         action.Height = 30;
         action.Margin = new Padding(0, 4, 8, 0);
         var status = Theme.Label("", Theme.Small, Theme.Dim);
@@ -97,6 +100,10 @@ internal sealed partial class MainWindow
         var tip = new ToolTip();
         pane.Disposed += (_, _) => tip.Dispose();
         var cache = new Dictionary<OpportunityMode, OpportunityResult>();
+        var returnTo = _haulReturn;
+        _haulReturn = null;
+        if (returnTo is { } previous && !previous.Trip.MatchesPilot(pilot()?.CharacterId)) returnTo = null;
+        if (returnTo is { } saved) cache[OpportunityMode.Haul] = saved.Result;
         var lookup = _services.GetRequiredService<TradingOpportunities>();
         var busy = false;
         var opening = false;
@@ -113,6 +120,11 @@ internal sealed partial class MainWindow
         BindAction(action, Activate);
         grid.SelectionChanged += (_, _) => { if (!rendering) UpdateAction(); };
         SelectMode(_opportunityMode);
+        if (returnTo is { } resumed && _opportunityMode == OpportunityMode.Haul)
+        {
+            var row = grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => (r.Tag as OpportunityRow)?.Trip == resumed.Trip);
+            if (row is not null) grid.CurrentCell = row.Cells[0];
+        }
 
         start = () =>
         {
@@ -203,6 +215,7 @@ internal sealed partial class MainWindow
             inputs.Controls.Add(layout);
             if (!_updating) { layout.Scale(new SizeF(S, S)); Theme.Apply(layout); }
             grid.Columns.Clear();
+            grid.RowTemplate.Height = Px(mode == OpportunityMode.Contracts ? 54 : 44);
             var columns = OpportunityColumns[(int)mode];
             for (var i = 0; i < columns.Length; i++)
                 AddTradingColumn(grid, columns[i].Name, columns[i].Weight, right: i > (mode == OpportunityMode.Contracts ? 1 : 0));
@@ -302,7 +315,7 @@ internal sealed partial class MainWindow
                         case OpportunityMode.Haul:
                             var haul = await lookup.HaulAsync(item, from, to, Read(budget, "Budget", positive: true),
                                 Read(cargo, "Cargo", positive: true), Read(freight, "Freight"), who, ct);
-                            return new OpportunityResult(haul.Rows.Select(HaulRow).ToArray(), haul.Coverage);
+                            return new OpportunityResult(haul.Rows.Select(row => HaulRow(row, from, to, who)).ToArray(), haul.Coverage);
                         case OpportunityMode.Contracts:
                             var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
                             var region = focus is { SystemId: > 0 } ? sde.Systems.GetValueOrDefault(focus.SystemId)?.RegionId : from.RegionId;
@@ -411,7 +424,7 @@ internal sealed partial class MainWindow
             action.Enabled = !busy && !opening && (_opportunityMode switch
             {
                 OpportunityMode.Hubs => row is not null,
-                OpportunityMode.Haul => OpportunityInputs(OpportunityMode.Haul) is { } input && input.Origin != input.Destination,
+                OpportunityMode.Haul => CanCheckRoute(row?.Trip),
                 OpportunityMode.Contracts => row?.ContractId is not null && row.Expires > DateTimeOffset.UtcNow && pilot() is not null,
                 _ => false
             });
@@ -430,14 +443,10 @@ internal sealed partial class MainWindow
                 SelectMode(OpportunityMode.Haul);
                 await Search();
             }
-            else if (_opportunityMode == OpportunityMode.Haul)
+            else if (_opportunityMode == OpportunityMode.Haul && Selected()?.Trip is { } trip && CanCheckRoute(trip))
             {
-                var input = OpportunityInputs(OpportunityMode.Haul);
-                _routeOrigin = HubName(TradeHubs.All[input.Origin]);
-                _routeDestination = HubName(TradeHubs.All[input.Destination]);
-                _routeResult = _routeConfirmation = null;
-                _checkRouteOnOpen = !_computer.IsDemo;
-                ShowPage("Route");
+                if (result is not null) _haulReturn = (result, trip);
+                OpenHaulRoute(trip);
             }
             else if (_opportunityMode == OpportunityMode.Contracts && !_computer.IsDemo && pilot() is { } who
                 && Selected() is { ContractId: { } id, Expires: { } expires } && expires > DateTimeOffset.UtcNow)
@@ -446,7 +455,9 @@ internal sealed partial class MainWindow
                 UpdateAction();
                 try
                 {
-                    await ActionTools.OpenContractAsync(_services.GetRequiredService<CharacterDataService>(), _sso, who, id, ct);
+                    if (!await GrantAsync(who, ActionTools.OpenWindowScope) || pane.IsDisposed || ct.IsCancellationRequested || expires <= DateTimeOffset.UtcNow) return;
+                    var me = _services.GetRequiredService<CharacterDataService>();
+                    await ActionTools.OpenContractAsync(me, _sso, me.RequireCharacter(who.CharacterId), id, ct);
                     if (!pane.IsDisposed) Feedback("Request sent", Theme.Good);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -457,6 +468,9 @@ internal sealed partial class MainWindow
                 finally { opening = false; if (!pane.IsDisposed) UpdateAction(); }
             }
         }
+
+        bool CanCheckRoute(HaulTrip? trip) => trip is not null && trip.MatchesPilot(pilot()?.CharacterId)
+            && trip.Fresh(DateTimeOffset.UtcNow);
     }
 
     private void PaintOpportunityCell(object? sender, DataGridViewCellPaintingEventArgs e)
@@ -472,7 +486,7 @@ internal sealed partial class MainWindow
         var bottomTone = cell.SubTone ?? Theme.Dim;
         if (e.ColumnIndex == row.EvidenceColumn)
         {
-            var age = row.Books.ObservedAt is { } at ? Age(now - at) : null;
+            var age = row.Books.ObservedAt is { } at ? EveTime.Age(at.UtcDateTime, now.UtcDateTime) : null;
             var state = expired ? "Expired" : row.Books.State(now);
             bottom = string.Join(" · ", new[] { cell.Sub.Length > 0 ? cell.Sub : null, state ?? (age is not null ? "Book" : null), age }.OfType<string>());
             bottomTone = state is null ? Theme.Dim : Theme.Warn;
@@ -484,11 +498,15 @@ internal sealed partial class MainWindow
             flags |= TextFormatFlags.Right;
         var value = hidden ? "—" : cell.Value;
         var size = Px(17);
-        var y = bounds.Y + (bounds.Height - (bottom.Length == 0 ? size : size * 2)) / 2;
-        TextRenderer.DrawText(graphics, value, Theme.Body, new Rectangle(bounds.X, y, bounds.Width, size),
-            value == "—" ? Theme.Dim : cell.Tone ?? Theme.Text, flags);
+        var wrap = e.ColumnIndex == 0 || _opportunityMode == OpportunityMode.Contracts && e.ColumnIndex == 1;
+        var secondaryHeight = bottom.Length == 0 ? 0 : size;
+        var height = wrap ? Math.Min(bounds.Height - secondaryHeight - Px(2),
+            TextHeight(graphics, value, Theme.Body, Math.Max(1, bounds.Width))) : size;
+        var y = bounds.Y + (bounds.Height - height - secondaryHeight) / 2;
+        TextRenderer.DrawText(graphics, value, Theme.Body, new Rectangle(bounds.X, y, bounds.Width, height),
+            value == "—" ? Theme.Dim : cell.Tone ?? Theme.Text, wrap ? OrderWrap | TextFormatFlags.EndEllipsis : flags);
         if (bottom.Length > 0)
-            TextRenderer.DrawText(graphics, bottom, Theme.Small, new Rectangle(bounds.X, y + size, bounds.Width, size), bottomTone, flags);
+            TextRenderer.DrawText(graphics, bottom, Theme.Small, new Rectangle(bounds.X, y + height, bounds.Width, size), bottomTone, flags);
         if (e.ColumnIndex == 0 && (e.State & DataGridViewElementStates.Selected) != 0)
         {
             using var accent = new SolidBrush(Theme.Gold);
@@ -537,15 +555,15 @@ internal sealed partial class MainWindow
             Money(row.Difference, profit: true, decimals: 2), new(row.UnitsPerDay?.ToString("#,0.#") ?? "—", Quoted: false,
                 Detail: "Regional volume · 30 days")], row.Books, Origin: row.Origin, Destination: row.Destination, Item: row.Item.Name);
 
-    private static OpportunityRow HaulRow(TradingOpportunities.Haul row) => new(
+    private static OpportunityRow HaulRow(TradingOpportunities.Haul row, TradeHub from, TradeHub to, StoredCharacter? pilot) => new(
         [new(row.Item, Quoted: false), new(Units(row.Units), row.CubicMetres is { } size ? $"{size:N1} m³" : ""),
-            Money(row.Cost), Money(row.Net), Money(row.Profit, profit: true), Money(row.PerCubicMetre, profit: true)], row.Books, Item: row.Item);
+            Money(row.Cost), Money(row.Net), Money(row.Profit, profit: true), Money(row.PerCubicMetre, profit: true)],
+        row.Books, Item: row.Item, Trip: pilot is null ? null : new(from, to, row, pilot.CharacterId, pilot.Name));
 
     private static OpportunityRow ContractRow(ContractFinder.Opportunity row) => new(
         [new(row.Contents, row.Flags, false, Detail: row.Detail, SubTone: Theme.Warn), new(row.Pickup, row.PickupFlag, false, SubTone: Theme.Warn),
             Money(row.Price, quoted: false, sub: row.Buyout ? "Buyout" : ""), Money(row.Parts, sub: row.Discount is { } discount ? discount < 0 ? $"{-discount:0.#}% above" : $"{discount:0.#}% off" : ""),
-            Money(row.Resale, profit: true), new(row.Expires.ToLocalTime().ToString("MMM d, HH:mm"), Quoted: false,
-                Detail: row.Expires.ToString("MMM d, HH:mm 'UTC'"))],
+            Money(row.Resale, profit: true), new(EveTime.Stamp(row.Expires.UtcDateTime), Quoted: false)],
         row.Books, EvidenceColumn: 5, ContractId: row.Id, Expires: row.Expires);
 
     private static OpportunityResult ContractMatchRow(ContractMatch match) => new(
@@ -567,6 +585,8 @@ internal sealed partial class MainWindow
         var stale = new Books(now.AddMinutes(-24), now.AddMinutes(-19));
         var from = TradeHubs.All[0];
         var to = TradeHubs.All[1];
+        var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().LastOrDefault() : TradingPilot();
+        if (_opportunityMode == OpportunityMode.Haul) _tradingPilotId = pilot?.CharacterId;
         var input = OpportunityInputs(_opportunityMode);
         input.Items = _opportunityMode == OpportunityMode.Hubs ? "Nanite Repair Paste, Hobgoblin II" : "";
         input.Origin = 0;
@@ -582,10 +602,10 @@ internal sealed partial class MainWindow
                 GapRow(new(new(3, "Warp Disruptor II", 1, false), from, to, 1_380_000, null, 178, partial)),
                 GapRow(new(new(4, "Oxygen Isotopes", 1, false), from, to, 991.5, 1085, 740172, stale))]),
             OpportunityMode.Haul => Sample([
-                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh)),
-                HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh)),
-                HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial)),
-                HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")))],
+                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860), from, to, pilot),
+                HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh, 280, 125), from, to, pilot),
+                HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial), from, to, pilot),
+                HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")), from, to, pilot)],
                 "Shortlist · 4 books"),
             OpportunityMode.Contracts => Sample([
                 ContractRow(new(1, "1× Cerberus + 4 types", "Jita IV - Moon 4", 114_000_000, 142_300_000, 19.9,

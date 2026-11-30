@@ -34,7 +34,11 @@ internal sealed record LedgerSpan(DateTime From, DateTime Until)
 }
 
 internal sealed record TradingArchive(Dictionary<long, WalletTransaction> Transactions,
-    List<LedgerSpan> Fills, List<LedgerSpan> Journal);
+    List<LedgerSpan> Fills, List<LedgerSpan> Journal, List<TradingBasisLot> BasisLots);
+
+internal sealed record RestingFill(DateTimeOffset From, DateTimeOffset Until, long Units);
+internal sealed record RestingOrder(DateTime Issued, double Price, long Remaining, DateTimeOffset FirstSeen, List<RestingFill> Fills);
+internal sealed record RestingOrderHistory(DateTimeOffset At, Dictionary<long, RestingOrder> Orders);
 
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
@@ -71,6 +75,31 @@ public sealed class HistoryStore
 
     internal TradingArchive ReadTradingArchive(long id) => WithFileLock(TradePath(id), ReadTradingArchive);
 
+    internal RestingOrderHistory ObserveRestingOrders(long id, IReadOnlyList<CharOrder> orders, DateTimeOffset at)
+        => WithFileLock(Path.Combine(Dir, $"{id}-resting-orders.json"), path =>
+        {
+            var history = ReadLedger<RestingOrderHistory>(path) ?? new(default, []);
+            if (at <= history.At) return history;
+            var current = new Dictionary<long, RestingOrder>();
+            foreach (var order in orders.Where(o => !o.IsCorporation && o.VolumeRemain > 0))
+            {
+                if (history.Orders.GetValueOrDefault(order.OrderId) is not { } prior
+                    || !TradingLedger.SameRestingOrder(prior, order) || order.VolumeRemain > prior.Remaining)
+                {
+                    current.Add(order.OrderId, new(order.Issued, order.Price, order.VolumeRemain, at, []));
+                    continue;
+                }
+
+                var fills = prior.Fills.Where(f => f.Until > at.AddDays(-TradingFillPace.Days)).ToList();
+                if (order.VolumeRemain < prior.Remaining)
+                    fills.Add(new(history.At, at, prior.Remaining - order.VolumeRemain));
+                current.Add(order.OrderId, prior with { Remaining = order.VolumeRemain, Fills = fills });
+            }
+            var observed = new RestingOrderHistory(at, current);
+            WriteLedger(path, observed);
+            return observed;
+        });
+
     internal TradingArchive MergeTradingArchive(long id, IEnumerable<WalletTransaction> trades,
         LedgerSpan? fills, LedgerSpan? journal) => WithFileLock(TradePath(id), path =>
     {
@@ -83,27 +112,48 @@ public sealed class HistoryStore
         if (!changed && mergedFills.SequenceEqual(archive.Fills) && mergedJournal.SequenceEqual(archive.Journal))
             return archive;
 
-        archive = new(archive.Transactions, mergedFills, mergedJournal);
+        archive = archive with { Fills = mergedFills, Journal = mergedJournal };
+        WriteLedger(path, archive);
+        return archive;
+    });
+
+    internal void AddTradingBasis(TradingBasisGap gap, TradingBasisLot lot) => WithFileLock(TradePath(gap.PilotId), path =>
+    {
+        var archive = ReadTradingArchive(path);
+        if (archive.BasisLots.Where(gap.Matches).Sum(l => l.Quantity) != gap.RecordedUnits)
+            throw new InvalidOperationException("Lot changed. Refresh trading.");
+        archive.BasisLots.Add(lot);
+        WriteLedger(path, archive);
+        return true;
+    });
+
+    private void WriteLedger<T>(string path, T value)
+    {
         Directory.CreateDirectory(Dir);
         var temp = path + ".tmp";
         try
         {
             using (var file = File.Create(temp))
             {
-                JsonSerializer.Serialize(file, archive);
+                JsonSerializer.Serialize(file, value);
                 file.Flush(flushToDisk: true);
             }
             File.Move(temp, path, overwrite: true);
         }
         finally { File.Delete(temp); }
-        return archive;
-    });
+    }
 
     private static TradingArchive ReadTradingArchive(string path)
     {
-        if (!File.Exists(path)) return new([], [], []);
+        var archive = ReadLedger<TradingArchive>(path) ?? new([], [], [], []);
+        return archive.BasisLots is null ? archive with { BasisLots = [] } : archive;
+    }
+
+    private static T? ReadLedger<T>(string path) where T : class
+    {
+        if (!File.Exists(path)) return null;
         using var file = File.OpenRead(path);
-        return JsonSerializer.Deserialize<TradingArchive>(file) ?? throw new IOException("Wallet ledger is unreadable.");
+        return JsonSerializer.Deserialize<T>(file) ?? throw new IOException("Trading history is unreadable.");
     }
 
     private string SessionPath(long id) => Path.Combine(Dir, $"{id}-sessions.jsonl");

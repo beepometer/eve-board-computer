@@ -14,7 +14,7 @@ public sealed partial class TrustFeature : IBoardFeature
 {
     private readonly AlertBus _bus;
     private readonly GameLogFeature _gamelog;
-    private readonly IPilotContext _pilot;
+    private readonly PilotTracker _pilot;
     private readonly KillfeedFeature _killfeed;
     private readonly SettingsStore _settings;
     private readonly IPilotKillmails _killmails;
@@ -45,6 +45,7 @@ public sealed partial class TrustFeature : IBoardFeature
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;
         bus.Raised += OnAlert;
+        gamelog.DuelEstimated += OnAlert;
         bus.Wording = Wording;
         killfeed.KillSeen += OnKill;
     }
@@ -56,6 +57,7 @@ public sealed partial class TrustFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
+        lock (_reviewLock) ReconcileDebriefs();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var killmails = CheckRecentKillmailsAsync(lifetime.Token);
         try
@@ -79,12 +81,15 @@ public sealed partial class TrustFeature : IBoardFeature
     {
         var now = Now;
         ApplySettings();
-        lock (_reviewLock)
+        _pilot.ForCharacter(null, fix =>
         {
-            WatchPilot(now);
-            WatchFight(now);
-            AfterStep(now);
-        }
+            lock (_reviewLock)
+            {
+                WatchPilot(now, fix);
+                WatchFight(now, fix);
+            }
+            return true;
+        });
         await PollKillmailsAsync(now, stop);
         lock (_reviewLock)
         {
@@ -94,7 +99,6 @@ public sealed partial class TrustFeature : IBoardFeature
         }
     }
 
-    partial void AfterStep(DateTime now);
     partial void ApplySettings();
 
     // ---- alerts in: predictions opened ----
@@ -106,6 +110,7 @@ public sealed partial class TrustFeature : IBoardFeature
             lock (_reviewLock)
             {
                 var encounter = a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) == true ? EncounterFor(a) : null;
+                if (a.RuleId == "fight.duel" && encounter is null) return;
                 RememberCall(a, encounter);
                 if (PredictionRules.Open(a, GateTo) is { } p)
                     Ledger.Open(encounter is null ? p : p with { SystemId = encounter.SystemId, Encounter = encounter });
@@ -123,21 +128,25 @@ public sealed partial class TrustFeature : IBoardFeature
 
     private FightEncounter? EncounterFor(Alert alert)
     {
-        var fix = _pilot.Now;
         var fight = _gamelog.Fight;
         lock (fight)
         {
-            if (!fight.Active(alert.Time) || fight.Started is not { } start || fight.LastEvent <= _trackEnded) return null;
+            var recording = fight.Recording;
+            var encounter = CurrentEncounter(recording);
+            if (encounter is null || !fight.Active(alert.Time)
+                || alert.CharacterId is { } character && character != encounter.CharacterId
+                || alert.SystemId is { } system && system != encounter.SystemId) return null;
             if (alert.Payload is { ValueKind: System.Text.Json.JsonValueKind.Object } payload
                 && payload.TryGetProperty("fight_start", out var value)
-                && (value.ValueKind != System.Text.Json.JsonValueKind.String || !value.TryGetDateTime(out var called) || called != start))
+                && (value.ValueKind != System.Text.Json.JsonValueKind.String || !value.TryGetDateTime(out var called) || called != encounter.Start))
                 return null;
-            if (alert.SystemId is { } system && system != fix.SystemId) return null;
-            return _track is { } running && running.LogStart == start
-                && running.Encounter.CharacterId == fix.Who?.CharacterId && running.SystemId == fix.SystemId
-                ? running.Encounter : new FightEncounter(fix.Who?.CharacterId, fix.SystemId, start > _trackEnded ? start : fight.LastEvent);
+            return encounter;
         }
     }
+
+    private FightEncounter? CurrentEncounter(FightRecording recording)
+        => recording.LastCombat == default || recording == _endedRecording || recording.Site is not { } site
+            ? null : new FightEncounter(site.Who?.CharacterId, site.SystemId, recording.Start);
 
     private void Feed(Evidence e)
     {
@@ -147,41 +156,30 @@ public sealed partial class TrustFeature : IBoardFeature
 
     partial void OnEvidence(Evidence e);
 
-    // ---- the pilot: jumps, docking ----
+    // ---- the pilot: jumps ----
 
     private long? _observedCharacter;
-    private PilotSession.Where _where = PilotSession.Where.Unknown;
-    private DateTime? _jumpedAt, _dockedAt;
+    private readonly List<PilotTracker.Movement> _loggedExits = [];
+    private static readonly TimeSpan ExitLogWait = TimeSpan.FromSeconds(15);
+    internal const string UnconfirmedExit = "exit unconfirmed";
 
-    private void WatchPilot(DateTime now)
+    private void WatchPilot(DateTime now, PilotFix fix)
     {
-        var fix = _pilot.Now;
-        var session = _gamelog.Session;
         var character = fix.Who?.CharacterId;
         if (_observedCharacter != character)
         {
             if (_track is { } running) running.FeedInterrupted = true;
             foreach (var track in _finishedFights) track.FeedInterrupted = true;
             _observedCharacter = character;
-            _where = PilotSession.Where.Unknown;
-            _jumpedAt = _dockedAt = null;
         }
 
+        _loggedExits.RemoveAll(move => now - move.Observed > ExitLogWait);
         while (_moves.TryRead(out var move))
         {
-            if (move.From == 0) continue;
-            var jump = move.At ?? now;
-            Feed(new Evidence.Arrived(jump, move.From, move.To));
-            if (_track is { } running && running.Encounter.CharacterId == character && move.From == running.SystemId
-                && jump >= running.LastEvent && jump > running.Start && (_jumpedAt is null || jump < _jumpedAt))
-                _jumpedAt = jump;
-        }
-        // Prefer the docking log's timestamp when the last line is fresh.
-        var at = session is { } s && s.LastLine != default && now - s.LastLine < TimeSpan.FromSeconds(15) && s.LastLine <= now ? s.LastLine : now;
-        if (session is { } snap && snap.State != _where)
-        {
-            if (snap.State == PilotSession.Where.Docked && _where != PilotSession.Where.Unknown) _dockedAt = at;
-            _where = snap.State;
+            if (move.From == 0 || move.At is not { } jump) continue;
+            _loggedExits.Add(move);
+            if (move.CharacterId == character)
+                Feed(new Evidence.Arrived(jump, move.From, move.To));
         }
     }
 
@@ -191,13 +189,13 @@ public sealed partial class TrustFeature : IBoardFeature
     private sealed class Track
     {
         public required FightEncounter Encounter;
-        public required DateTime LogStart;
         public StoredCharacter? Who;
         public DateTime Start => Encounter.Start;
         public long SystemId => Encounter.SystemId;
         public DateTime LastEvent;
         public DateTime? SampledEvent;
         public DateTime? LeftAt;
+        public DateTime? LocationChangedAt;
         public DateTime[] Checks = [];
         public bool InitialCheckDone;
         public int NextCheck;
@@ -208,73 +206,92 @@ public sealed partial class TrustFeature : IBoardFeature
         public ReactionSample? Reaction;
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
         public readonly List<FightSample> Samples = [];
-        public long BaseIn, BaseOut, In, Out;
-        public bool DamageObserved;
+        public required FightRecording Recording;
+        public readonly FightGaps FeedGaps = new();
         public string? Ship;
     }
 
     private Track? _track;
     private readonly List<Track> _finishedFights = [];
-    private DateTime _trackEnded = DateTime.MinValue;
+    private FightRecording? _endedRecording;
 
-    private void WatchFight(DateTime now)
+    private void WatchFight(DateTime now, PilotFix fix)
     {
         var fight = _gamelog.Fight;
-        var fix = _pilot.Now;
+        FightRecording[] completed;
+        FightRecording recording;
         FightState.View view;
         FightState.View? eventView;
-        DateTime lastEvent;
         lock (fight)
         {
+            completed = _gamelog.TakeCompletedRecordings();
+            recording = fight.Recording;
             view = fight.Read(now);
-            lastEvent = fight.LastEvent;
-            eventView = view.Active && lastEvent != _track?.SampledEvent ? fight.Read(lastEvent) : null;
+            eventView = view.Active && recording.LastCombat != _track?.SampledEvent
+                ? fight.Read(recording.LastCombat) : null;
         }
+        foreach (var previous in completed)
+            Observe(previous, null, null, completed: true);
+        Observe(recording, view, eventView, completed: !view.Active);
 
-        if (_track is { } previous)
+        void Observe(FightRecording frame, FightState.View? live, FightState.View? logged, bool completed)
         {
-            var sameCharacter = previous.Encounter.CharacterId == fix.Who?.CharacterId;
-            var jumped = sameCharacter ? _jumpedAt : null;
-            var docked = sameCharacter ? _dockedAt : null;
-            if (docked is { } dock && dock >= previous.LastEvent && dock >= previous.Start)
-                EndFight(previous, "docked", dock, now);
-            else if (jumped is { } jump && jump >= previous.LastEvent && jump > previous.Start)
-                EndFight(previous, "jumped out", jump, now);
-            else if (!sameCharacter || previous.SystemId != fix.SystemId || previous.LogStart != view.Started || !view.Active)
-                EndFight(previous, "combat ended", null, now);
-        }
+            if (CurrentEncounter(frame) is not { } encounter) return;
+            if (_track is { } old && old.Recording != frame)
+                EndFight(old, old.LocationChangedAt is not null ? UnconfirmedExit : "combat ended", null, now);
 
-        if (!view.Active || view.Started is not { } started || lastEvent <= _trackEnded) return;
-        if (_track is null)
-        {
-            var start = started > _trackEnded ? started : lastEvent;
-            _track = new Track
+            if (_track is null)
             {
-                Encounter = new FightEncounter(fix.Who?.CharacterId, fix.SystemId, start),
-                LogStart = started, LastEvent = lastEvent, Who = fix.Who
-            };
-            FightStarted(_track, view, now);
-        }
-
-        var track = _track;
-        foreach (var a in view.Attackers.Where(a => a.Player && a.LastHit >= track.Start))
-            if (!track.Players.TryGetValue(a.Name, out var seen) || a.LastHit > seen)
-            {
-                track.Players[a.Name] = a.LastHit;
-                Feed(new Evidence.PlayerEngaged(a.LastHit, track.SystemId, a.Name));
+                _track = new Track
+                {
+                    Encounter = encounter, LastEvent = frame.LastCombat, Who = frame.Site?.Who,
+                    Recording = frame, Ship = live?.Ship?.Ship ?? frame.Ship
+                };
+                ObserveFightFeed(_track, encounter.Start);
             }
-        if (lastEvent >= track.LastEvent)
-        {
+
+            var track = _track;
+            var sameCharacter = encounter.CharacterId == fix.Who?.CharacterId;
+            if (sameCharacter) ObserveFightFeed(track, now);
+            var lastEvent = frame.LastCombat;
+            var jump = _loggedExits.Where(move => move.CharacterId == encounter.CharacterId && move.From == encounter.SystemId
+                    && move.At >= lastEvent && move.At >= encounter.Start)
+                .MinBy(move => move.At);
+            var docked = frame.DockedAt >= lastEvent ? frame.DockedAt : null;
             track.LastEvent = lastEvent;
-            RecordSample(track, view, eventView, now);
+            if (live is not null)
+            {
+                foreach (var a in live.Attackers.Where(a => a.Player && a.LastHit >= track.Start))
+                    if (!track.Players.TryGetValue(a.Name, out var seen) || a.LastHit > seen)
+                    {
+                        track.Players[a.Name] = a.LastHit;
+                        Feed(new Evidence.PlayerEngaged(a.LastHit, track.SystemId, a.Name));
+                    }
+                if (live.Active)
+                    RecordSample(track, live, track.SampledEvent != lastEvent ? logged : null, now);
+            }
+            if (docked is { } dock && (jump is null || dock < jump.At))
+                EndFight(track, "docked", dock, now);
+            else if (jump?.At is { } jumped)
+            {
+                _loggedExits.Remove(jump);
+                EndFight(track, "jumped out", jumped, now);
+            }
+            else if (sameCharacter && fix.SystemId != 0 && encounter.SystemId != 0 && fix.SystemId != encounter.SystemId)
+            {
+                track.LocationChangedAt ??= now;
+                if (completed && live is null || now - track.LocationChangedAt >= ExitLogWait)
+                    EndFight(track, UnconfirmedExit, null, now);
+            }
+            else if (completed || !sameCharacter)
+                EndFight(track, track.LocationChangedAt is not null ? UnconfirmedExit : "combat ended", null, now);
         }
     }
 
     private void EndFight(Track track, string how, DateTime? leftAt, DateTime now)
     {
         _track = null;
-        _trackEnded = leftAt is { } exit && exit > track.LastEvent ? exit : track.LastEvent;
-        _dockedAt = _jumpedAt = null;
+        _endedRecording = track.Recording;
         track.LeftAt = leftAt;
         var finalCheck = now.AddMinutes(5.5);
         var minimum = track.LastEvent + PredictionRules.LossGrace;
@@ -284,7 +301,6 @@ public sealed partial class TrustFeature : IBoardFeature
         FightEnded(track, leftAt is not null, how, leftAt, now);
     }
 
-    partial void FightStarted(Track track, FightState.View view, DateTime now);
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now);
 }

@@ -15,7 +15,7 @@ public enum ToolSafety
     /// </summary>
     LocalChange,
 
-    /// <summary>Changes something in game (autopilot, a window, a saved fit, a calendar reply). MCP: not read-only. Web: only after the pilot confirms.</summary>
+    /// <summary>Changes something in game (autopilot, a window, a saved fit). MCP: not read-only. Web: only after the pilot confirms.</summary>
     InGameAction,
 
     /// <summary>
@@ -64,7 +64,7 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
             return tool;
         var hints = tool.ProtocolTool.Annotations ??= new ModelContextProtocol.Protocol.ToolAnnotations();
         hints.ReadOnlyHint = safety.Safety == ToolSafety.ReadOnly;
-        hints.DestructiveHint = safety.Safety == ToolSafety.ReadOnly ? null : safety.Destructive;
+        hints.DestructiveHint = safety.Safety != ToolSafety.ReadOnly && safety.Destructive;
         return tool;
     }
 }

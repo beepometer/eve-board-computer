@@ -200,12 +200,95 @@ public sealed class RouteWatchTests
         Assert.Equal([Delta], w.Current!.Destinations);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateLoggedCrossingRetiresItsWaypointWithoutRewindingThePlan(bool appendWaypoint)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta));
+        route.Apply(new(Bravo, AddWaypoint: true, First: true));
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(4), Alpha);
+        route.Step();
+        var confirmed = route.Watch.Current!;
+        Assert.Equal([Delta], confirmed.Destinations);
+        Assert.Equal(Charlie, confirmed.Here);
+        Assert.Equal(T0.AddSeconds(10), confirmed.LastMove);
+
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(7), Bravo);
+        route.Step();
+        if (appendWaypoint)
+        {
+            route.Apply(new(Lima, AddWaypoint: true));
+            Assert.Equal([Delta, Lima], route.Watch.Current!.Destinations);
+            Assert.Equal([Charlie, Delta, Lima], route.Watch.Current.Systems);
+        }
+
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Delta, 5, T0.AddSeconds(12), Charlie);
+        route.Step();
+        if (appendWaypoint)
+        {
+            Assert.Equal([Lima], route.Watch.Current!.Destinations);
+            replay.Time.Advance(TimeSpan.FromSeconds(2));
+            replay.Pilot.MoveTo(Lima, 5, T0.AddSeconds(14), Delta);
+            route.Step();
+        }
+        Assert.Null(route.Watch.Current);
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)!.State);
+    }
+
+    [Fact]
+    public void LateCrossingCannotRetireALaterWaypointInTheSameSystem()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Bravo));
+        route.Apply(new(Charlie, AddWaypoint: true));
+        route.Apply(new(Bravo, AddWaypoint: true));
+        route.Apply(new(Delta, AddWaypoint: true));
+        Assert.Equal([Alpha, Bravo, Charlie, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.MoveTo(Bravo, 5);
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(9), Alpha);
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(11), Bravo);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(14), Charlie);
+        route.Step();
+        Assert.Equal([Delta], route.Watch.Current!.Destinations);
+    }
+
     private static ThreatField.Kill GateKill(DateTime at, long system, long gate, bool pod = false) =>
         new(at, system, gate, pod ? ThreatField.CapsuleGroup : 25, pod ? "Capsule" : "Rifter", pod,
             [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]);
 
-    [Fact]
-    public async Task PreviewUsesThePilotsOriginAndOnlyReportsGatesOnThePath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreviewUsesThePilotsOriginAndOnlyReportsGatesOnThePath(bool signedOut)
     {
         var (esi, handler) = TestEsiClientFactory.Create();
         using var _ = esi;
@@ -217,19 +300,502 @@ public sealed class RouteWatchTests
             new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = CharlieToBravo, Hash = hash } },
             new ZkillKill { KillmailId = 2, Zkb = new() { LocationId = CharlieToBravo } },
             new ZkillKill { KillmailId = 3, Zkb = new() { LocationId = CharlieToDelta }, KillmailTime = at.AddMinutes(1) }
-        });
+        }).QueueJsonResponse(Array.Empty<ZkillKill>()).QueueJsonResponse(Array.Empty<ZkillKill>())
+            .QueueJsonResponse(Array.Empty<ZkillKill>());
         using var http = new HttpClient(kills);
         var pilot = new StoredCharacter(11, "Test Pilot", "", [], DateTimeOffset.UtcNow);
-        var fix = new PilotFix(pilot, Bravo, true, new Dictionary<long, int>(), Sde);
-        var preview = await RouteService.CheckAsync(fix, "", "Charlie", Sde, new SearchService(esi),
+        var fix = signedOut ? PilotFix.Unknown : new PilotFix(pilot, Bravo, true, new Dictionary<long, int>(), Sde);
+        var preview = await RouteService.CheckAsync(fix, signedOut ? "Bravo" : "", "Charlie", Sde, new SearchService(esi),
             new ZkillClient(http), new GameplayService(esi), default);
 
-        Assert.Equal(pilot.CharacterId, preview.CharacterId);
-        Assert.Equal([Bravo, Charlie], preview.Path);
-        Assert.False(preview.Complete);
-        var gate = Assert.Single(preview.Reports);
+        Assert.Equal(signedOut ? null : pilot.CharacterId, preview.CharacterId);
+        Assert.Equal([Bravo, Charlie], preview.Shortest.Path);
+        Assert.False(preview.Shortest.Complete);
+        Assert.Null(preview.Detour);
+        var gate = Assert.Single(preview.Shortest.Reports);
+        Assert.Equal("Partial", gate.Coverage);
+        Assert.Equal("zKill", gate.Source);
+        Assert.True(gate.Observed > at);
         Assert.Equal(("the Bravo gate", "arrival", "gate_kill", (DateTime?)at), (gate.Gate, gate.Side, gate.Kind, gate.At));
         Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public void DetourAvoidsTheObservedGateOnEitherSide()
+    {
+        var shortest = new long[] { Alpha, Lima, Delta };
+        var gates = new Dictionary<(long, long), int> { [(Lima, Alpha)] = 3 };
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], RouteService.Detour(Sde, shortest, gates, null));
+        gates = new() { [(Alpha, Lima)] = 3 };
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], RouteService.Detour(Sde, shortest, gates, null));
+        gates[(Bravo, Charlie)] = 3;
+        Assert.Null(RouteService.Detour(Sde, shortest, gates, null));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RoutePreviewPricesTheDetourAndRequiresEvidenceToOfferIt(bool haul, bool partial)
+    {
+        var (esi, handler) = TestEsiClientFactory.Create();
+        using var _ = esi;
+        var map = Map();
+        var pickup = TradeHubs.All[0];
+        var dropoff = TradeHubs.All[1];
+        map.StationSystem[pickup.StationId] = Alpha;
+        map.StationSystem[dropoff.StationId] = Delta;
+        const long limaGate = 50_000_051;
+        map.GateDestinations[limaGate] = Alpha;
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        var empty = Array.Empty<ZkillKill>();
+        var zkill = new MockHttpMessageHandler().QueueJsonResponse(empty).QueueJsonResponse(new[]
+        {
+            new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = limaGate }, KillmailTime = at }
+        }).QueueJsonResponse(empty);
+        if (partial)
+            zkill.QueueResponse(System.Net.HttpStatusCode.TooManyRequests);
+        else
+            zkill.QueueJsonResponse(empty).QueueJsonResponse(empty);
+        using var http = new HttpClient(zkill);
+
+        var preview = await RouteService.CheckAsync(PilotFix.Unknown, haul ? "Ignored" : "Alpha", haul ? "Ignored" : "Delta",
+            map, new SearchService(esi), new ZkillClient(http), new GameplayService(esi), default, haul ? (pickup, dropoff) : null);
+
+        Assert.Null(preview.CharacterId);
+        Assert.Equal(haul ? dropoff.StationId : Delta, preview.Target.Id);
+        Assert.Equal(haul ? dropoff.Name : "Delta", preview.Target.Name);
+        Assert.Equal([Alpha, Lima, Delta], preview.Shortest.Path);
+        Assert.Equal("Lima", preview.Shortest.Worst?.System);
+        Assert.Equal(1, preview.DetourExtraJumps);
+        if (partial)
+            Assert.Null(preview.Detour);
+        else
+        {
+            Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Detour?.Path);
+            Assert.True(preview.Detour?.Complete);
+            Assert.Null(preview.Detour?.Worst);
+        }
+        Assert.Empty(handler.Requests);
+        Assert.Equal(partial ? 4 : 5, zkill.Requests.Count);
+    }
+
+    [Fact]
+    public void WatchOnlyKeepsItsSelectedPathAndUsesTimestampedArrivalsForLeadTime()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { WarningLeadTime = true });
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Alpha, Bravo, Charlie, Delta], WatchOnly: true));
+        Assert.True(route.View(replay.Pilot.Now)!.WatchOnly);
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+
+        var kill = GateKill(T0.AddMinutes(-2), Charlie, CharlieToBravo) with { Received = T0.AddMinutes(-1) };
+        replay.Killfeed.Threats.Add(kill);
+        route.Step();
+        Assert.Equal(0, route.LeadTimeSummary().Matched);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(20));
+        replay.Pilot.MoveTo(Bravo, 5);
+        replay.Pilot.MoveTo(Charlie, 5); // ESI can update first, without the exact time.
+        route.Step();
+        Assert.Equal(0, route.LeadTimeSummary().Matched);
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(10), Bravo);
+        route.Step();
+        Assert.Equal(new WarningLeadTime.Summary(1, 1), route.LeadTimeSummary());
+        var crossing = Assert.Single(route.View(replay.Pilot.Now)!.Reports, r => r.Source == "Own log");
+        Assert.Equal(("arrival", T0.AddSeconds(10)), (crossing.Side, crossing.At));
+    }
+
+    [Theory]
+    [InlineData(15, 1, false)]
+    [InlineData(31, 0, false)]
+    [InlineData(15, 1, true)]
+    public void FinalGateWarningWaitsABoundedTimeForTheJumpLog(int delay, int matched, bool esiSkipsIntermediateSystem)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { WarningLeadTime = true });
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(esiSkipsIntermediateSystem ? Alpha : Bravo, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Charlie, WatchOnly: true));
+        replay.Killfeed.Threats.Add(GateKill(T0.AddSeconds(-2), Charlie, CharlieToBravo));
+        route.Step();
+
+        replay.Time.Advance(TimeSpan.FromSeconds(5));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)?.State);
+        Assert.Equal(0, route.LeadTimeSummary().Matched);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(delay));
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(4), Bravo);
+        route.Step();
+        Assert.Equal(new WarningLeadTime.Summary(matched, matched), route.LeadTimeSummary());
+    }
+
+    [Theory]
+    [InlineData(Charlie, false)]
+    [InlineData(Charlie, true)]
+    [InlineData(Delta, true)]
+    public void LoggedShortcutStopsACheckedWatchEvenAfterAnEsiPosition(long landing, bool esiFirst)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var map = Map();
+        map.Gates[Alpha].Add(landing);
+        map.Gates[landing].Add(Alpha);
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Alpha, Bravo, Charlie, Delta], WatchOnly: true));
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        if (esiFirst)
+        {
+            replay.Pilot.MoveTo(landing, 5);
+            route.Step();
+            Assert.Equal(landing == Delta ? "arrived" : "watching", route.View(replay.Pilot.Now)?.State);
+            replay.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        replay.Pilot.MoveTo(landing, 5, T0.AddSeconds(9), Alpha);
+        route.Step();
+
+        Assert.Null(route.Watch.Current);
+        var view = route.View(replay.Pilot.Now)!;
+        Assert.Equal("off_route", view.State);
+        Assert.Empty(view.Reports);
+        Assert.Empty(view.Ahead);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateLogsConfirmTheRouteBehindAnEsiPosition(bool separateReads)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Alpha, Bravo, Charlie, Delta], WatchOnly: true));
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal("watching", route.View(replay.Pilot.Now)?.State);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(4), Alpha);
+        if (separateReads)
+        {
+            route.Step();
+            Assert.Equal("pending", route.View(replay.Pilot.Now)?.State);
+        }
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(7), Bravo);
+        route.Step();
+
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+        var view = route.View(replay.Pilot.Now)!;
+        Assert.Equal(("watching", 1), (view.State, view.JumpsLeft));
+        Assert.Equal(["Delta"], view.Ahead);
+
+        // A subsequent real return through an earlier gate is a deviation.
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(12), Charlie);
+        route.Step();
+        Assert.Equal("off_route", route.View(replay.Pilot.Now)?.State);
+    }
+
+    [Fact]
+    public void ArrivalDrainsEarlierGateWarningMatchesBeforePruning()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { WarningLeadTime = true });
+        replay.Pilot.SetWho(new(1, "Pilot", "", [], DateTimeOffset.UtcNow));
+        var map = Map();
+        const long bravoToAlpha = 50_000_021;
+        map.GateDestinations[bravoToAlpha] = Alpha;
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Charlie, Systems: [Alpha, Bravo, Charlie], WatchOnly: true));
+        replay.Killfeed.Threats.Add(GateKill(T0.AddSeconds(-2), Bravo, bravoToAlpha));
+        replay.Killfeed.Threats.Add(GateKill(T0.AddSeconds(-2), Charlie, CharlieToBravo));
+        route.Step();
+
+        replay.Time.Advance(TimeSpan.FromSeconds(45));
+        replay.Pilot.MoveTo(Charlie, 5);
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(5), Alpha);
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(44), Bravo);
+        route.Step();
+
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)?.State);
+        Assert.Equal(new WarningLeadTime.Summary(2, 2), route.LeadTimeSummary());
+    }
+
+    [Fact]
+    public async Task McpWatchPlansALocalPathAndIsExcludedFromEveWaypoints()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        using var data = new FakeSde();
+        replay.Pilot.SetWho(new(1, "Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
+        var route = replay.Get<RouteFeature>();
+
+        var reply = await EveBoardComputer.Tools.ComputerTools.ComputerWrite(
+            replay.Get<IBoardComputerView>(), data.Service, "route_set", "Tama");
+        Assert.Contains("\"watch_only\":true", reply);
+        Assert.True(route.View(replay.Pilot.Now)!.WatchOnly);
+        Assert.Equal([ReplayEngine.Nourvukaiken, ReplayEngine.Tama], route.Watch.Current!.Systems);
+
+        route.Apply(new(ReplayEngine.Kedama, AddWaypoint: true));
+        Assert.False(route.View(replay.Pilot.Now)!.WatchOnly);
+        Assert.Equal([ReplayEngine.Kedama], route.Watch.Current!.Destinations);
+    }
+
+    [Fact]
+    public async Task PublicPreviewPublishesThePathBeforeOverlappingLookupsAndStreamsCoverage()
+    {
+        var (esi, _) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previews = new System.Collections.Concurrent.ConcurrentQueue<RouteService.Preview>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var http = new HttpClient(new SystemKills(async (id, ct) =>
+        {
+            if (id == Bravo)
+            {
+                firstStarted.TrySetResult();
+                await firstResponse.Task.WaitAsync(ct);
+            }
+            return [];
+        }));
+        var progress = new RouteProgress(preview =>
+        {
+            previews.Enqueue(preview);
+            if (preview.Shortest.Stops.Last().Checked) secondObserved.TrySetResult();
+        });
+
+        var pending = RouteService.CheckAsync(PilotFix.Unknown, "Bravo", "Charlie", Sde,
+            new SearchService(esi), new ZkillClient(http), new GameplayService(esi), stop.Token, progress: progress);
+        await firstStarted.Task.WaitAsync(stop.Token);
+        Assert.True(previews.TryPeek(out var initial));
+        Assert.Equal([Bravo, Charlie], initial.Shortest.Path);
+        Assert.All(initial.Shortest.Stops, row => Assert.True(row.Pending));
+        await secondObserved.Task.WaitAsync(stop.Token);
+        Assert.False(pending.IsCompleted);
+        Assert.Contains(previews, p => !p.Shortest.Stops[0].Checked && p.Shortest.Stops[1].Checked);
+        firstResponse.SetResult();
+        var final = await pending;
+        Assert.True(final.Shortest.Complete);
+        Assert.False(final.Checking);
+    }
+
+    [Fact]
+    public async Task CachedEmptyRouteKeepsItsOriginalCutoffUntilItRefreshes()
+    {
+        var (esi, _) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var map = Map();
+        map.Gates[Bravo].Remove(Alpha);
+        map.Gates[Alpha].Remove(Bravo);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(T0);
+        var responseAt = T0;
+        var calls = 0;
+        using var http = new HttpClient(new SystemKills((id, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<ZkillKill[]>(id == Charlie && responseAt > T0
+                ? [new() { KillmailId = 1, KillmailTime = T0.AddMinutes(2), Zkb = new() { LocationId = CharlieToBravo } }]
+                : []);
+        }, date: () => responseAt));
+        var zkill = new ZkillClient(http, clock);
+        var first = Check();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var original = await first.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.True(original.Shortest.Complete);
+        Assert.Equal(T0, original.Shortest.OldestCheck);
+        Assert.Empty(original.Shortest.Reports);
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        var cached = await Check();
+        Assert.Equal(2, calls);
+        Assert.All(cached.Shortest.Stops, stop => Assert.Equal(T0, stop.Observed));
+        Assert.Empty(cached.Shortest.Reports);
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        responseAt = clock.GetUtcNow().UtcDateTime;
+        var fresh = Check();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var updated = await fresh.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal(responseAt, updated.Shortest.OldestCheck);
+        Assert.Single(updated.Shortest.Reports);
+        Assert.Equal(4, calls);
+
+        Task<RouteService.Preview> Check() => RouteService.CheckAsync(PilotFix.Unknown, "Bravo", "Charlie", map,
+            new SearchService(esi), zkill, new GameplayService(esi), default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetourReplansAfterFindingAWorseGateAndRequiresComparableCutoffs(bool stale)
+    {
+        var (esi, _) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var map = Map();
+        const long Foxtrot = 7, Golf = 8;
+        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, 1);
+        map.Systems[Golf] = new("Golf", 0.8, 1, 1);
+        map.Gates[Echo].Add(Foxtrot);
+        map.Gates[Foxtrot] = [Echo, Golf];
+        map.Gates[Golf] = [Foxtrot, Delta];
+        map.Gates[Delta].Add(Golf);
+        const long limaGate = 50_000_051;
+        map.GateDestinations[limaGate] = Alpha;
+        var at = DateTime.UtcNow.AddMinutes(-6);
+        var calls = new System.Collections.Concurrent.ConcurrentBag<long>();
+        using var http = new HttpClient(new SystemKills((id, _) =>
+        {
+            calls.Add(id);
+            return Task.FromResult<ZkillKill[]>(id switch
+            {
+                Lima => [Kill(1, limaGate)],
+                Charlie => [Kill(2, CharlieToBravo), Kill(3, CharlieToBravo), Kill(4, CharlieToBravo), Kill(5, CharlieToBravo)],
+                _ => []
+            });
+        }, age: id => stale && id == Echo ? TimeSpan.FromMinutes(4) : null));
+
+        var preview = await RouteService.CheckAsync(PilotFix.Unknown, "Alpha", "Delta", map, new SearchService(esi),
+            new ZkillClient(http), new GameplayService(esi), default);
+        Assert.Contains(Charlie, calls);
+        Assert.Contains(Echo, calls);
+        Assert.Equal(calls.Count, calls.Distinct().Count());
+        Assert.Equal("Lima", preview.Shortest.Worst?.System);
+        if (stale)
+            Assert.Null(preview.Detour);
+        else
+        {
+            Assert.Equal([Alpha, Echo, Foxtrot, Golf, Delta], preview.Detour?.Path);
+            Assert.Equal(2, preview.DetourExtraJumps);
+        }
+
+        ZkillKill Kill(long id, long gate) => new() { KillmailId = id, KillmailTime = at, Zkb = new() { LocationId = gate } };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetourSearchContinuesWhenCoverageAloneRejectsTheFirstCandidate(bool stale)
+    {
+        var (esi, _) = TestEsiClientFactory.Create();
+        using var client = esi;
+        var map = Map();
+        // Both bypasses share Alpha → Bravo. The second diverges at Bravo.
+        const long Foxtrot = 7, Golf = 8;
+        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, 1);
+        map.Systems[Golf] = new("Golf", 0.8, 1, 1);
+        map.Gates[Bravo].Add(Foxtrot);
+        map.Gates[Foxtrot] = [Bravo, Golf];
+        map.Gates[Golf] = [Foxtrot, Delta];
+        map.Gates[Delta].Add(Golf);
+        const long limaGate = 50_000_051;
+        map.GateDestinations[limaGate] = Alpha;
+        var calls = new System.Collections.Concurrent.ConcurrentBag<long>();
+        using var http = new HttpClient(new SystemKills((id, _) =>
+        {
+            calls.Add(id);
+            return Task.FromResult<ZkillKill[]>(id switch
+            {
+                Lima => [new() { KillmailId = 1, KillmailTime = DateTime.UtcNow.AddMinutes(-6), Zkb = new() { LocationId = limaGate } }],
+                Charlie when !stale => [new() { KillmailId = 2 }],
+                _ => []
+            });
+        }, age: id => stale && id == Charlie ? TimeSpan.FromMinutes(4) : null));
+
+        var preview = await RouteService.CheckAsync(PilotFix.Unknown, "Alpha", "Delta", map, new SearchService(esi),
+            new ZkillClient(http), new GameplayService(esi), default);
+
+        Assert.Contains(Charlie, calls);
+        Assert.Equal(7, calls.Count);
+        Assert.Equal(7, calls.Distinct().Count());
+        Assert.Equal([Alpha, Bravo, Foxtrot, Golf, Delta], preview.Detour?.Path);
+        Assert.Equal(2, preview.DetourExtraJumps);
+    }
+
+    private sealed class RouteProgress(Action<RouteService.Preview> report) : IProgress<RouteService.Preview>
+    {
+        public void Report(RouteService.Preview value) => report(value);
+    }
+
+    private sealed class SystemKills(Func<long, CancellationToken, Task<ZkillKill[]>> lookup,
+        Func<DateTime>? date = null, Func<long, TimeSpan?>? age = null) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var system = long.Parse(request.RequestUri!.Segments[4].Trim('/'));
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(await lookup(system, ct))
+            };
+            response.Headers.Date = date?.Invoke();
+            response.Headers.Age = age?.Invoke(system);
+            return response;
+        }
+    }
+
+    [Fact]
+    public void CheckedWatchOnlyRouteStaysOffRouteAfterMatchingTheOtherPreference()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], T0));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Alpha, Lima, Delta], WatchOnly: true));
+        Assert.Equal(Bravo, Plan(Alpha, Delta, true)![1]);
+
+        replay.Pilot.MoveTo(Bravo, 5);
+        route.Step();
+        var deviated = route.View(replay.Pilot.Now)!;
+        Assert.Equal("off_route", deviated.State);
+        Assert.True(deviated.WatchOnly);
+        Assert.Empty(deviated.Ahead);
+        Assert.Empty(deviated.Reports);
+
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal("off_route", route.View(replay.Pilot.Now)?.State);
+        route.Apply(new(Delta, Systems: [Charlie, Delta], WatchOnly: true));
+        Assert.Equal("watching", route.View(replay.Pilot.Now)?.State);
+    }
+
+    [Theory]
+    [InlineData(15, 1)]
+    [InlineData(121, 0)]
+    public void FinalEdgeWarningWaitsForTheLogAfterEsiArrival(int logDelay, int matched)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { WarningLeadTime = true });
+        replay.Pilot.SetWho(new(1, "Demo Pilot", "", [], T0));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Charlie, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta, Systems: [Charlie, Delta], WatchOnly: true));
+        replay.Killfeed.Threats.Add(GateKill(T0.AddMinutes(-2), Delta, DeltaToCharlie));
+        route.Step();
+
+        replay.Time.Advance(TimeSpan.FromSeconds(20));
+        replay.Pilot.MoveTo(Delta, 5);
+        route.Step();
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)?.State);
+        Assert.Equal(0, route.LeadTimeSummary().Matched);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(logDelay));
+        replay.Pilot.MoveTo(Delta, 5, T0.AddSeconds(10), Charlie);
+        route.Step();
+        Assert.Equal(new WarningLeadTime.Summary(matched, matched), route.LeadTimeSummary());
     }
 
     [Fact]
@@ -341,7 +907,7 @@ public sealed class RouteWatchTests
         route.Step();
 
         var warning = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
-        Assert.Equal("exit", warning.Payload!.Value.GetProperty("side").GetString());
+        Assert.Equal("departure", warning.Payload!.Value.GetProperty("side").GetString());
         Assert.Equal(1, warning.Delivery!.Stage);
         Assert.Contains(replay.Alerts.All, a => a.SystemId == Delta && a.Delivery is null);
 
@@ -375,7 +941,7 @@ public sealed class RouteWatchTests
         threats.Add(GateKill(T0.AddMinutes(-1), Charlie, CharlieToDelta));
         route.Step();
 
-        Assert.Equal(["arrival", "exit"], replay.Alerts.All.Where(a => a.RuleId == "route.camp_ahead")
+        Assert.Equal(["arrival", "departure"], replay.Alerts.All.Where(a => a.RuleId == "route.camp_ahead")
             .Select(a => a.Payload!.Value.GetProperty("side").GetString()));
     }
 

@@ -23,7 +23,9 @@ public sealed class ActionToolsTests : IDisposable
     private readonly SearchService _search;
     private readonly SdeService _sde;
 
-    public ActionToolsTests() : this(SsoOptions.DefaultScopes.ToList()) { }
+    private bool _allowWrites = true;
+
+    public ActionToolsTests() : this(SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList()) { }
 
     private ActionToolsTests(List<string> scopes)
     {
@@ -33,7 +35,8 @@ public sealed class ActionToolsTests : IDisposable
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(_dir, "tokens.bin") };
         _tokens = new TokenStore(options);
         _tokens.Upsert(new StoredCharacter(90000001, "Test Pilot", "refresh", scopes, DateTimeOffset.UtcNow));
-        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance);
+        _sso = new EveSsoService(options, _tokens, new HttpClient(), NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => _allowWrites);
         _sso.SeedAccessToken(90000001, "access-token", TimeSpan.FromMinutes(20));
         _search = new SearchService(client);
         _me = new CharacterDataService(client, _sso, new UniverseService(client), _search, new MarketService(client));
@@ -255,7 +258,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task RequestedPilotGetsOwnSessionAndWaypointWithoutChangingFollowedRoute()
     {
-        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var bob = new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow);
         _tokens.Upsert(bob);
         _sso.SeedAccessToken(bob.CharacterId, "bob-access", TimeSpan.FromMinutes(20));
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
@@ -289,7 +292,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task ConfirmedWaypointDoesNotFallBackAfterItsPilotSignsOut()
     {
-        _tokens.Upsert(new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
+        _tokens.Upsert(new StoredCharacter(90000002, "Bob", "bob-refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow));
         _tokens.Remove(90000001);
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
 
@@ -352,10 +355,24 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData("kick", null)]
     public async Task Fleet_MissingWriteInputMakesNoRequests(string action, string? value)
     {
-        var response = await ActionTools.Fleet(_me, _sso, _search, _sde, action, value);
+        var response = await ActionTools.FleetWrite(_me, _sso, _search, action, value);
 
         Assert.StartsWith("Invalid parameter", response);
         Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(SsoOptions.FleetReadScope)]
+    [InlineData(SsoOptions.FleetWriteScope)]
+    public async Task FleetWrite_NamesMissingPermissionBeforeReadingFleet(string missing)
+    {
+        using var pilot = new ActionToolsTests(new[] { SsoOptions.FleetReadScope, SsoOptions.FleetWriteScope }
+            .Where(scope => scope != missing).ToList());
+
+        var reply = await ActionTools.FleetWrite(pilot._me, pilot._sso, pilot._search, "clear_motd");
+
+        Assert.Contains($"lacks {missing}", reply);
+        Assert.Empty(pilot._handler.Requests);
     }
 
     [Fact]
@@ -364,11 +381,30 @@ public sealed class ActionToolsTests : IDisposable
         _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
-        var result = await ActionTools.Fleet(_me, _sso, _search, _sde, "clear_motd");
+        var result = await ActionTools.FleetWrite(_me, _sso, _search, "clear_motd");
 
         Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
         Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
         Assert.Equal("{\"motd\":\"\"}", result);
+    }
+
+    [Fact]
+    public async Task LocalRouteTool_ArmsEnginePlannedWatchOnly()
+    {
+        using var sde = new FakeSde();
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig());
+        replay.Pilot.SetSde(await sde.Service.GetAsync());
+        replay.Pilot.MoveTo(30000142, 5);
+
+        var reply = await ComputerTools.ComputerWrite(replay.Get<IBoardComputerView>(), sde.Service, "route_set", "Tama");
+
+        using var result = JsonDocument.Parse(reply);
+        var route = result.RootElement.GetProperty("route");
+        Assert.True(route.GetProperty("watch_only").GetBoolean());
+        Assert.Equal("planned", route.GetProperty("planned").GetString());
+        Assert.Equal(1, route.GetProperty("jumps_left").GetInt32());
+        Assert.True(replay.Get<RouteFeature>().View(replay.Pilot.Now)!.WatchOnly);
+        Assert.Empty(_handler.Requests);
     }
 
     [Fact]
@@ -416,7 +452,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task OpenMarket_UsesTheOrderPilotsToken()
     {
-        var alt = new StoredCharacter(90000002, "Trading Alt", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var alt = new StoredCharacter(90000002, "Trading Alt", "refresh", SsoOptions.DefaultReadScopes.Concat(SsoOptions.ActionScopes).ToList(), DateTimeOffset.UtcNow);
         _tokens.Upsert(alt);
         _sso.SeedAccessToken(alt.CharacterId, "alt-token", TimeSpan.FromMinutes(20));
         _handler.QueueResponse(HttpStatusCode.NoContent);
@@ -592,6 +628,24 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("lacks esi-ui.write_waypoint.v1", result);
         Assert.Single(readOnly.Handler.Requests); // only the name lookup
+    }
+
+    [Fact]
+    public async Task OptionalWritesRefusePreviouslyGrantedScopesWhenOptedOut()
+    {
+        _allowWrites = false;
+        Assert.All(new[]
+        {
+            await ActionTools.SendMail(_me, _sso, _search, "A Pilot", "Hello", "Body"),
+            await ActionTools.SetContact(_me, _sso, _search, "A Pilot", remove: true),
+            await ActionTools.FleetWrite(_me, _sso, _search, "kick", "A Pilot"),
+            await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted")
+        }, message => Assert.Contains("Settings → AI assistants", message));
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(Array.Empty<object>());
+        Assert.Equal("[]", await ActionTools.Calendar(_me));
+        Assert.Equal(HttpMethod.Get, _handler.LastRequest.Method);
     }
 
     [Fact]

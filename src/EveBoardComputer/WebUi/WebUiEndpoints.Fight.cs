@@ -11,6 +11,9 @@ internal static partial class WebUiEndpoints
     {
         app.MapGet("/api/inbox/fights/{id}", IResult (string id) =>
             computer.Feature<TrustFeature>()?.Review(id) is { } review
-                ? Results.Json(new { Review = review, Prompt = EvePrompts.ReviewPrompt(review) }, Json) : Results.NotFound());
+                ? Results.Json(ReviewForPage(review), Json) : Results.NotFound());
     }
+
+    internal static object ReviewForPage(FightReview review)
+        => new { Review = review, Prompt = EvePrompts.ReviewPrompt(review), Share = ShareReport.Fight(review) };
 }

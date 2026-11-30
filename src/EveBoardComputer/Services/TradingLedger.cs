@@ -8,16 +8,42 @@ public sealed record TradingItemPerformance(long TypeId, long? Bought, long? Sol
     decimal? Gross, decimal? Fees, decimal? Net, decimal? MatchedGross);
 
 public sealed record TradingPerformance(DateTime From, DateTime Until, bool FillsCovered, bool FeesCovered,
-    long? MissingBasis, decimal? Net, decimal? UnallocatedFees, IReadOnlyList<TradingItemPerformance> Items)
+    long? MissingBasis, decimal? Net, decimal? UnallocatedFees, IReadOnlyList<TradingItemPerformance> Items,
+    IReadOnlyList<TradingBasisGap> BasisGaps)
 {
     public decimal? PerDay => Net / (decimal)(Until - From).TotalDays;
 }
+
+public enum TradingLotSource { OlderLot, Transfer, Manufactured, Other }
+
+public sealed record TradingBasisGap(long PilotId, long TypeId, long LocationId, DateTimeOffset At, long Units,
+    long? SaleId, long? OrderId, long RecordedUnits, string Pilot = "", string Station = "")
+{
+    internal bool Matches(TradingBasisLot lot) => lot.SaleId == SaleId && lot.OrderId == OrderId;
+}
+
+internal sealed record TradingBasisLot(long TypeId, long LocationId, DateTimeOffset At, long Quantity,
+    decimal UnitCost, TradingLotSource Source, long? SaleId, long? OrderId);
 
 /// <summary>Persistent personal market fills and posted fees, with FIFO carried across reporting periods.</summary>
 public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
 {
     private const string WalletScope = "esi-wallet.read_character_wallet.v1";
     private const int JournalDays = 30;
+    internal static readonly TimeSpan MaxFillAge = TimeSpan.FromMinutes(30);
+
+    internal async Task AddBasisAsync(TradingBasisGap gap, long quantity, decimal unitCost, TradingLotSource source, CancellationToken ct)
+    {
+        if (quantity <= 0 || quantity > gap.Units || unitCost < 0 || unitCost > 1_000_000_000_000_000m || !Enum.IsDefined(source))
+            throw new ArgumentException("Invalid lot cost or quantity.");
+        var gate = history.TradeSync(gap.PilotId);
+        await gate.WaitAsync(ct);
+        try
+        {
+            history.AddTradingBasis(gap, new(gap.TypeId, gap.LocationId, gap.At, quantity, unitCost, source, gap.SaleId, gap.OrderId));
+        }
+        finally { gate.Release(); }
+    }
 
     internal async Task<TradingArchive> RefreshAsync(StoredCharacter who, CancellationToken ct)
     {
@@ -31,7 +57,7 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
             var fills = await ReadFillsAsync(who, archive, ct);
             var journal = await TryReadAsync(() => me.GetCompletePagesAsync<WalletJournalEntry>(who, "wallet/journal", j => j.Id, ct), ct);
             LedgerSpan? journalSpan = null;
-            if (journal?.Data is { } entries && (journal.ModifiedAt ?? journal.ObservedAt) is { } observed)
+            if (journal?.Data is { } entries && IsFresh(journal) && (journal.ModifiedAt ?? journal.ObservedAt) is { } observed)
             {
                 history.MergeJournal(who.CharacterId, entries);
                 // ESI may cap a wallet journal by record count within the rolling window.
@@ -100,23 +126,23 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
 
     internal PilotPerformance ReadPerformance(long characterId, TradingArchive? archive, DateTime from, DateTime until)
     {
-        if (archive is null) return Analyze(new([], [], []), [], from, until);
+        if (archive is null) return Analyze(new([], [], [], []), [], from, until, characterId);
         List<WalletJournalEntry> journal;
         try { journal = history.Journal(characterId, from); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Analyze(archive with { Journal = [] }, [], from, until);
+            return Analyze(archive with { Journal = [] }, [], from, until, characterId);
         }
-        return Analyze(archive, journal, from, until);
+        return Analyze(archive, journal, from, until, characterId);
     }
 
     internal sealed record ItemTotals(long TypeId, long Bought, long Sold, long Unmatched,
         decimal Proceeds, decimal MatchedProceeds, decimal Gross, decimal Fees);
     internal sealed record PilotPerformance(bool FillsCovered, bool FeesCovered, bool HasUnallocatedFees,
-        decimal UnallocatedFees, IReadOnlyList<ItemTotals> Items);
+        decimal UnallocatedFees, IReadOnlyList<ItemTotals> Items, IReadOnlyList<TradingBasisGap> BasisGaps);
 
     internal static PilotPerformance Analyze(TradingArchive archive, IEnumerable<WalletJournalEntry> journal,
-        DateTime from, DateTime until)
+        DateTime from, DateTime until, long characterId = 0)
     {
         var window = archive.Fills.LastOrDefault(span => span.From < until);
         var fillsCovered = window is not null && window.From <= from && window.Until >= until;
@@ -143,13 +169,24 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
 
         var groups = fills.Where(t => t.IsPersonal).ToLookup(t => t.TypeId);
         var types = period.Where(t => t.IsPersonal).Select(t => t.TypeId).Concat(fees.ByType.Keys).Distinct();
+        var recorded = archive.BasisLots.ToLookup(l => l.SaleId);
+        var gaps = new List<TradingBasisGap>();
         var items = types.Select(type =>
         {
-            var fifo = Match(groups[type], from);
-            return new ItemTotals(type, fifo.Bought, fifo.Sold, fifo.Unmatched, fifo.Proceeds, fifo.MatchedProceeds,
-                fifo.Gross, fees.ByType.GetValueOrDefault(type));
+            var lots = archive.BasisLots.Where(l => l.TypeId == type && l.At.UtcDateTime < until && l.At.UtcDateTime >= window?.From)
+                .ToLookup(l => l.LocationId);
+            var stations = groups[type].GroupBy(t => t.LocationId).Select(station => Match(station, lots[station.Key], from,
+                (sale, units) =>
+                {
+                    if (fillsCovered)
+                        gaps.Add(new(characterId, type, sale.LocationId, sale.Date, units, sale.Id, null,
+                            recorded[sale.Id].Sum(l => l.Quantity)));
+                })).ToArray();
+            return new ItemTotals(type, stations.Sum(s => s.Bought), stations.Sum(s => s.Sold), stations.Sum(s => s.Unmatched),
+                stations.Sum(s => s.Proceeds), stations.Sum(s => s.MatchedProceeds), stations.Sum(s => s.Gross),
+                fees.ByType.GetValueOrDefault(type));
         }).ToArray();
-        return new(fillsCovered, feesCovered, fees.HasUnallocated, fees.Unallocated, items);
+        return new(fillsCovered, feesCovered, fees.HasUnallocated, fees.Unallocated, items, gaps);
     }
 
     private sealed record FeeTotals(Dictionary<long, decimal> ByType, HashSet<long> DirectlyLinkedFills,
@@ -218,23 +255,46 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
         }).ToArray();
         long? missing = fillsCovered ? all.Sum(i => i.Unmatched) : null;
         decimal? net = feesCovered && missing == 0 ? all.Sum(i => i.Gross - i.Fees) - fees : null;
-        return new(from, until, fillsCovered, feesCovered, missing, net, feesCovered && hasUnallocated ? fees : null, items);
+        return new(from, until, fillsCovered, feesCovered, missing, net, feesCovered && hasUnallocated ? fees : null, items,
+            reports.SelectMany(r => r.BasisGaps).OrderBy(g => g.At).ThenBy(g => g.SaleId).ToArray());
     }
 
-    internal static Dictionary<long, decimal> SellBases(TradingArchive? archive, IEnumerable<CharOrder> orders, DateTime now)
+    internal static bool SameRestingOrder(RestingOrder observation, CharOrder order)
+        => observation.Issued == order.Issued && observation.Price == order.Price;
+
+    internal static TradingFillPace? RecentRestingFills(RestingOrderHistory? history, CharOrder order, DateTimeOffset now)
     {
-        var result = new Dictionary<long, decimal>();
-        if (archive?.Fills.LastOrDefault() is not { } coverage || coverage.Until < now.AddMinutes(-30)) return result;
+        if (order.IsCorporation || history?.Orders.GetValueOrDefault(order.OrderId) is not { } observation
+            || !SameRestingOrder(observation, order) || observation.Remaining != order.VolumeRemain
+            || history.At < now - MaxFillAge) return null;
+        var from = history.At.AddDays(-TradingFillPace.Days);
+        if (observation.FirstSeen > from || observation.Fills.Any(f => f.From < from)) return null;
+        return new(observation.Fills.Sum(f => f.Units), history.At);
+    }
+
+    internal sealed record OrderBasis(decimal? Cost, TradingBasisGap? Gap);
+
+    internal static Dictionary<long, OrderBasis> SellBases(StoredCharacter pilot, TradingArchive? archive, IEnumerable<CharOrder> orders, DateTime now)
+    {
+        var result = new Dictionary<long, OrderBasis>();
+        if (archive?.Fills.LastOrDefault() is not { } coverage || coverage.Until < now - MaxFillAge) return result;
         var trades = archive.Transactions.Values.Where(t => t.IsPersonal && t.Date.UtcDateTime >= coverage.From
-            && t.Date.UtcDateTime <= now).ToLookup(t => (t.TypeId, t.LocationId));
+            && t.Date.UtcDateTime < coverage.Until).ToLookup(t => (t.TypeId, t.LocationId));
+        var byOrder = archive.BasisLots.ToLookup(l => l.OrderId);
         foreach (var group in orders.Where(o => o.IsBuyOrder != true && !o.IsCorporation)
                      .GroupBy(o => (o.TypeId, o.LocationId)))
         {
-            var lots = Match(trades[group.Key], now).Remaining;
+            var lots = Match(trades[group.Key], [], now).Remaining;
             foreach (var order in group.OrderBy(o => o.Issued).ThenBy(o => o.OrderId))
             {
-                var (filled, basis) = Consume(lots, order.VolumeRemain);
-                if (filled == order.VolumeRemain) result[order.OrderId] = basis;
+                var assigned = new LinkedList<(long Quantity, decimal Price)>(byOrder[order.OrderId]
+                    .Where(l => l.TypeId == order.TypeId && l.LocationId == order.LocationId && l.At.UtcDateTime <= coverage.Until)
+                    .OrderBy(l => l.At).Select(l => (l.Quantity, l.UnitCost)));
+                var (reserved, enteredBasis) = Consume(assigned, order.VolumeRemain);
+                var (filled, basis) = Consume(lots, order.VolumeRemain - reserved);
+                result[order.OrderId] = reserved + filled == order.VolumeRemain ? new(enteredBasis + basis, null)
+                    : new(null, new(pilot.CharacterId, order.TypeId, order.LocationId, new(coverage.Until),
+                        order.VolumeRemain - reserved - filled, null, order.OrderId, byOrder[order.OrderId].Sum(l => l.Quantity), pilot.Name));
             }
         }
         return result;
@@ -243,9 +303,12 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
     private sealed record Fifo(long Bought, long Sold, long Unmatched, decimal Proceeds, decimal MatchedProceeds,
         decimal Gross, LinkedList<(long Quantity, decimal Price)> Remaining);
 
-    private static Fifo Match(IEnumerable<WalletTransaction> fills, DateTime from)
+    private static Fifo Match(IEnumerable<WalletTransaction> fills, IEnumerable<TradingBasisLot> manual, DateTime from,
+        Action<WalletTransaction, long>? missing = null)
     {
         var lots = new LinkedList<(long Quantity, decimal Price)>();
+        // Wallet fills have no order ID. An order reservation stays with its order.
+        var bySale = manual.Where(l => l.OrderId is null && l.SaleId.HasValue).ToLookup(l => l.SaleId!.Value);
         long bought = 0, sold = 0, unmatched = 0;
         decimal proceeds = 0, matchedProceeds = 0, gross = 0;
         foreach (var trade in fills.OrderBy(t => t.Date).ThenBy(t => t.Id))
@@ -259,9 +322,18 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
             }
 
             var (filled, basis) = Consume(lots, trade.Quantity);
+            if (filled < trade.Quantity)
+            {
+                var assigned = new LinkedList<(long Quantity, decimal Price)>(bySale[trade.Id]
+                    .Where(l => l.At <= trade.Date).Select(l => (l.Quantity, l.UnitCost)));
+                var (additional, enteredBasis) = Consume(assigned, trade.Quantity - filled);
+                filled += additional;
+                basis += enteredBasis;
+            }
             if (!inPeriod) continue;
             sold += trade.Quantity;
             unmatched += trade.Quantity - filled;
+            if (filled < trade.Quantity) missing?.Invoke(trade, trade.Quantity - filled);
             proceeds += trade.Quantity * trade.UnitPrice;
             matchedProceeds += filled * trade.UnitPrice;
             gross += filled * trade.UnitPrice - basis;

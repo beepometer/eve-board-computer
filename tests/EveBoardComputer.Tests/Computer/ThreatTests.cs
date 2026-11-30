@@ -49,6 +49,24 @@ public sealed class ThreatTests
         Assert.Contains("smartbombs", f.Camps(T0.AddMinutes(6))[0].Reasons);
     }
 
+    [Fact]
+    public void SameCamperSeenElsewhereAfterTheLastKill()
+    {
+        var field = new ThreatField();
+        field.Add(K(0, Osoggur, Gate, 28, [A(1), A(2)]));
+        field.Add(K(2, Osoggur, Gate, 25, [A(1), A(2)]));
+        field.Add(K(3, Far, null, 25, [A(99)]));
+        Assert.Null(Assert.Single(field.Camps(T0.AddMinutes(4))).Elsewhere);
+
+        field.Add(K(5, Further, null, 25, [A(2)]));
+        var camp = Assert.Single(field.Camps(T0.AddMinutes(7)));
+        Assert.Equal(Further, camp.Elsewhere);
+        Assert.Equal(T0.AddMinutes(5), camp.ElsewhereAt);
+
+        field.Add(K(8, Osoggur, Gate, 25, [A(2)]));
+        Assert.Null(Assert.Single(field.Camps(T0.AddMinutes(9))).Elsewhere);
+    }
+
     private static LiveKill Sighting(ReplayEngine replay, long id, long system, params long[] attackers) => new()
     {
         KillmailId = id,

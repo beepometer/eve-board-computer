@@ -315,6 +315,8 @@ public static class PredictionRules
                     return Settle(p, e, PredictionOutcome.Untested, $"you {p.LeftHow} {(left - p.At).TotalSeconds:0} s after the call");
                 if (p.LeftAt is not null)
                     return Settle(p, e, PredictionOutcome.Unresolved, "the call came after the exit");
+                if (p.LeftHow == TrustFeature.UnconfirmedExit)
+                    return Settle(p, e, PredictionOutcome.Unresolved, TrustFeature.UnconfirmedExit);
                 return Settle(p, e, PredictionOutcome.Wrong, "the tank held through the recorded fight", false);
             case Evidence.Clock c when p.FightEndedAt is null && c.Time > p.Due:
                 return Settle(p, e, PredictionOutcome.Unresolved, "the fight's end was never seen");

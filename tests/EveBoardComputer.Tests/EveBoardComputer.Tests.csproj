@@ -28,6 +28,7 @@
     <None Update="Computer\Replay\*.txt;Computer\Replay\*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- Recorded zKillboard answers (hazard prior) -->
     <None Update="Services\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -38,18 +38,12 @@ public sealed partial class TrustFeature
     {
         var track = TrackFor(kill);
         FightEncounter? encounter = track?.Encounter;
-        if (encounter is null && kill.CharacterId is { } id)
+        if (encounter is null && kill.CharacterId is not null)
         {
-            var fix = _pilot.Now;
             var fight = _gamelog.Fight;
             lock (fight)
-            {
-                if (fix.Who?.CharacterId == id && fight.Started is { } start && fight.LastEvent > _trackEnded)
-                {
-                    var active = new FightEncounter(id, fix.SystemId, start > _trackEnded ? start : fight.LastEvent);
-                    if (active.Contains(kill, fight.LastEvent, null)) encounter = active;
-                }
-            }
+                if (CurrentEncounter(fight.Recording) is { } active && active.Contains(kill, fight.LastEvent, null))
+                    encounter = active;
         }
         if (track is not null && kill is { PilotVictim: true, Pod: false }) track.Lost = true;
         Feed(kill with { Encounter = encounter });

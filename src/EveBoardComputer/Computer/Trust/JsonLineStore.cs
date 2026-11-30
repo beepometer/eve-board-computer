@@ -34,7 +34,7 @@ public sealed class JsonLineStore<T> where T : class
     {
         lock (_lock)
         {
-            Recover();
+            Recover(persist: false);
             return _items.ToList();
         }
     }
@@ -43,7 +43,7 @@ public sealed class JsonLineStore<T> where T : class
     {
         lock (_lock)
         {
-            Recover();
+            Recover(persist: false);
             return _items.LastOrDefault(x => _id(x) == id);
         }
     }
@@ -105,7 +105,7 @@ public sealed class JsonLineStore<T> where T : class
         }
     }
 
-    private bool Recover()
+    private bool Recover(bool persist = true)
     {
         if (!_loaded && !TryLoad()) return false;
         foreach (var item in _waiting)
@@ -120,7 +120,7 @@ public sealed class JsonLineStore<T> where T : class
             _waiting.Clear();
             _needsRewrite = true;
         }
-        if (_needsRewrite) _needsRewrite = !Rewrite();
+        if (persist && _needsRewrite) _needsRewrite = !Rewrite();
         return true;
     }
 

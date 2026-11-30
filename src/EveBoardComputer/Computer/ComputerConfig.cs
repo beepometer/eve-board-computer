@@ -64,34 +64,15 @@ public sealed class ComputerConfig
     /// <summary>Voice commands on a global hotkey (opt-in; tray app only).</summary>
     public bool VoiceCommands { get; set; }
     public string VoiceCommandHotkey { get; set; } = "Ctrl+Alt+Space";
-    /// <summary>Turn EVE's own sound down while the computer speaks.</summary>
-    public bool DuckEve { get; set; }
-    /// <summary>EVE's volume while ducked, as a fraction of its normal volume.</summary>
-    public double DuckLevel { get; set; } = 0.35;
     /// <summary>HTTPS ntfy topic URL. Saved in computer-private.json.</summary>
     public string? PushUrl { get; set; }
-    public AwayAlerts PushEvents { get; set; }
-    /// <summary>Philips Hue bridge address and the app key from pairing; lights flash on urgent alerts. Saved in computer-private.json.</summary>
-    public string? HueBridge { get; set; }
-    public string? HueKey { get; set; }
-    public string HueGroup { get; set; } = "0";
-
+    public bool AllowAssistantWrites { get; set; }
+    public AwayAlerts PushEvents { get; set; } = AwayAlerts.Deadlines;
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; }
-    /// <summary>-10 (slow) … 10 (fast).</summary>
-    public int VoiceRate { get; set; } = 0;
-    /// <summary>Windows voice name (null = best installed).</summary>
-    public string? VoiceName { get; set; }
-    /// <summary>"windows" (built-in voices) or "piper" (local neural voice; opt-in).</summary>
-    public string VoiceEngine { get; set; } = "windows";
-    public string PiperVoice { get; set; } = "en_GB-jenny_dioco-medium";
-    /// <summary>Piper folder (piper\piper.exe + voices\*.onnx). Null = <see cref="DataPaths.Piper"/>.</summary>
-    public string? PiperPath { get; set; }
-    /// <summary>Soft chime before each spoken alert (tone depends on priority).</summary>
-    public bool Chimes { get; set; }
     /// <summary>Windows notifications (tray balloons) for urgent alerts.</summary>
     public bool Notifications { get; set; } = true;
-    /// <summary>0.05 … 1.0</summary>
+    /// <summary>0 … 1.0</summary>
     public double Volume { get; set; } = 0.8;
     /// <summary>Load optional modules from the data folder's "modules" directory (off by default; see optional/ in the repository).</summary>
     public bool OptionalModules { get; set; }
@@ -115,7 +96,10 @@ public sealed class ComputerConfig
     public int Radius { get; set; } = DefaultRadius;
     /// <summary>Chat channels treated as intel (substring match, case-insensitive).</summary>
     public List<string> IntelChannels { get; set; } = ["intel"];
+    public Dictionary<string, string> IntelAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public int IntelExpiryMinutes { get; set; } = 15;
     public bool Killfeed { get; set; } = true;
+    public bool WarningLeadTime { get; set; }
     public bool ChatIntel { get; set; } = true;
     public bool CombatAlerts { get; set; } = true;
     public bool SystemReports { get; set; }

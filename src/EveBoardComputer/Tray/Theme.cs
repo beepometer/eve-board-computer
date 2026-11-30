@@ -35,7 +35,7 @@ internal static class Theme
     /// <summary>Apply colors and fonts to a control tree.</summary>
     public static void Apply(Control root)
     {
-        root.BackColor = root is TextBoxBase or ListView or ComboBox or NumericUpDown ? Panel : root.BackColor == SystemColors.Control || root is Form ? Back : root.BackColor;
+        root.BackColor = (root is ListView or ComboBox or NumericUpDown || root is TextBoxBase && root.BackColor.IsSystemColor) ? Panel : root.BackColor == SystemColors.Control || root is Form ? Back : root.BackColor;
         if (root.ForeColor.IsSystemColor) root.ForeColor = Text;
         if (root.Font == Control.DefaultFont) root.Font = Body;
         switch (root)
@@ -59,7 +59,7 @@ internal static class Theme
                 DarkCombo(cb);
                 break;
         }
-        if (root is ScrollableControl or ListView or ComboBox or TextBoxBase)
+        if (root is ScrollableControl or ListView or ComboBox or TextBoxBase or ScrollBar)
             DarkNative(root, root is ComboBox ? "DarkMode_CFD" : "DarkMode_Explorer");
         if (root is Form f)
             DarkTitleBar(f);
@@ -166,8 +166,9 @@ internal static class Theme
         e.Graphics.Clear(Panel);
         using var border = new Pen(Border);
         e.Graphics.DrawRectangle(border, 0, 0, button.Width - 1, button.Height - 1);
-        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        if (!button.UseMnemonic) flags |= TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim, flags);
     }
 
     /// <summary>Width a button needs for its text, in 96-DPI pixels.</summary>
@@ -176,6 +177,13 @@ internal static class Theme
         using var g = Graphics.FromHwnd(IntPtr.Zero);
         return (int)Math.Ceiling(TextRenderer.MeasureText(g, text, font).Width * 96f / g.DpiX);
     }
+
+    public static Label Badge(string text, Color tone) => Label(text, Small, tone).Also(l =>
+    {
+        l.BackColor = Color.FromArgb((Panel.R * 7 + tone.R) / 8, (Panel.G * 7 + tone.G) / 8, (Panel.B * 7 + tone.B) / 8);
+        l.Padding = new Padding(6, 2, 6, 2);
+        l.Margin = new Padding(0, 0, 6, 0);
+    });
 
     public static Label Label(string text, Font? font = null, Color? color = null) => new()
     {

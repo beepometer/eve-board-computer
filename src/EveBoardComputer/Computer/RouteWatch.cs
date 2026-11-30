@@ -3,22 +3,20 @@ using EveBoardComputer.Sde;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// The route the pilot is flying, as far as the board computer can know it. ESI does not expose
-/// the in-game autopilot route, so the only routes known are the ones set through the board computer:
-/// the destination and waypoints, and the system
-/// list planned for them. While the pilot's jumps follow the list it stays as it is; a jump off it
+/// A planned route, tracked against the pilot's jumps. Plans come from a route check or a waypoint
+/// set through the board computer. While the pilot's jumps follow the list it stays as it is; a jump off it
 /// is explained when possible (the client prefers safer routes: the other preference's plan from
 /// the last system went this way) and the rest is planned again from there; three unexplained
 /// jumps off it in a row and it is dropped. Pure: fed jumps, asked what lies ahead.
 /// </summary>
 public sealed class RouteWatch
 {
-    /// <summary>A system ahead: how many jumps away, the system before it (its arrival gate leads back there) and after it (its exit gate).</summary>
+    /// <summary>A system ahead: how many jumps away, the system before it (its arrival gate leads back there) and after it (its departure gate).</summary>
     public sealed record Leg(int Jumps, long? Prev, long System, long? Next)
     {
         internal string? Side(SdeLite sde, long gate)
             => !sde.GateDestinations.TryGetValue(gate, out var to) ? null
-                : to == Prev ? "arrival" : to == Next ? "exit" : null;
+                : to == Prev ? "arrival" : to == Next ? "departure" : null;
     }
 
     /// <param name="Destinations">The destination and waypoints still to reach, in order (the last is the destination).</param>
@@ -28,7 +26,7 @@ public sealed class RouteWatch
     /// <param name="Source">"set" (the system list from setting the destination), "planned" (planned here), "inferred" (re-planned to match the pilot's jumps).</param>
     /// <param name="Following">The pilot's last jump was on the plan (warnings only then).</param>
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
-        bool Following, DateTime SetAt, DateTime LastMove)
+        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false)
     {
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
@@ -39,9 +37,15 @@ public sealed class RouteWatch
     /// <summary>A plan is dropped after this long without a jump (the pilot docked up or logged off).</summary>
     public static readonly TimeSpan Idle = TimeSpan.FromHours(3);
 
+    internal static readonly TimeSpan LogArrivalWindow = TimeSpan.FromSeconds(30);
+
     private readonly object _lock = new();
     private State? _state;
     private int _off;
+    private readonly List<PositionEdge> _positionEdges = [];
+    private DateTime? _positionArrival;
+
+    private sealed record PositionEdge(long From, long To, int ArrivalIndex, DateTime Observed);
 
     public State? Current
     {
@@ -54,77 +58,164 @@ public sealed class RouteWatch
     /// </summary>
     /// <param name="plan">From, to, secure → the systems (null: no path).</param>
     public State? Set(long origin, long destination, bool addWaypoint, bool first, IReadOnlyList<long>? systems,
-        Func<long, long, bool, List<long>?> plan, DateTime now)
+        Func<long, long, bool, List<long>?> plan, DateTime now, bool watchOnly = false)
     {
         lock (_lock)
         {
-            var dests = addWaypoint && _state is { } s ? s.Destinations.ToList() : [];
+            var dests = !watchOnly && addWaypoint && _state is { WatchOnly: false } s ? s.Destinations.ToList() : [];
             if (addWaypoint && first) dests.Insert(0, destination);
             else dests.Add(destination);
-            var secure = addWaypoint && _state?.Secure == true;
+            var secure = !watchOnly && addWaypoint && _state is { WatchOnly: false, Secure: true };
             var given = !addWaypoint && systems is { Count: > 0 } && systems[0] == origin && systems[^1] == destination;
             var path = given ? systems!.ToList() : origin == 0 ? [] : Build(origin, dests, secure, plan);
             if (path is null) return null;
             _off = 0;
-            return _state = new State(dests, path ?? [], 0, secure, given ? "set" : "planned", true, now, now);
+            _positionEdges.Clear();
+            _positionArrival = null;
+            return _state = new State(dests, path ?? [], 0, secure, given && !watchOnly ? "set" : "planned", true, now, now, watchOnly);
         }
     }
 
     public void Clear()
     {
-        lock (_lock) _state = null;
+        lock (_lock) ClearPlan();
+    }
+
+    private void ClearPlan()
+    {
+        _state = null;
+        _positionEdges.Clear();
+        _positionArrival = null;
+    }
+
+    internal bool PositionPending(long system)
+    {
+        lock (_lock) return _positionEdges.Any(edge => edge.From == system);
+    }
+
+    internal Change Moved(PilotTracker.Movement move, Func<long, long, bool, List<long>?> plan)
+    {
+        lock (_lock)
+        {
+            if (_positionArrival is { } arrived && move.Observed - arrived > LogArrivalWindow)
+                ClearPlan();
+
+            if (move.At is { } logged && move.From != 0)
+            {
+                bool FromPositionReport(PositionEdge edge) => logged <= edge.Observed;
+                var confirmed = _positionEdges.FindIndex(edge => FromPositionReport(edge)
+                    && edge.From == move.From && edge.To == move.To);
+                if (confirmed >= 0)
+                {
+                    var edge = _positionEdges[confirmed];
+                    _positionEdges.RemoveAt(confirmed);
+                    if (_state is not { } route || edge.ArrivalIndex != NextDestinationIndex(route))
+                        return Change.None;
+
+                    // The log can complete a waypoint behind the latest position.
+                    var remaining = Reach(route.Destinations, move.To);
+                    if (remaining.Count == 0)
+                    {
+                        ClearPlan();
+                        return Change.Arrived;
+                    }
+                    _state = route with { Destinations = remaining };
+                    return Change.Waypoint;
+                }
+
+                if (_state is { WatchOnly: true, Systems.Count: > 0 } watch)
+                {
+                    // A late entry into the origin predates this watch.
+                    if (move.To == watch.Here && logged <= watch.SetAt) return Change.None;
+                    if (watch.JumpsLeft == 0 || move.From != watch.Here || move.To != watch.Systems[watch.Index + 1])
+                    {
+                        ClearPlan();
+                        return Change.Left;
+                    }
+                }
+                else if (_positionArrival is not null && _positionEdges.Any(edge => FromPositionReport(edge)
+                    && (edge.From == move.From || edge.To == move.To)))
+                {
+                    ClearPlan();
+                    return Change.Left;
+                }
+            }
+            return MoveOnPlan(move.To, plan, move.At ?? move.Observed, positionOnly: move.At is null);
+        }
     }
 
     /// <summary>The pilot is in this system now.</summary>
     public Change Moved(long system, Func<long, long, bool, List<long>?> plan, DateTime now)
     {
-        lock (_lock)
+        lock (_lock) return MoveOnPlan(system, plan, now, positionOnly: false);
+    }
+
+    private Change MoveOnPlan(long system, Func<long, long, bool, List<long>?> plan, DateTime now, bool positionOnly)
+    {
+        if (_state is not { } s || system == 0) return Change.None;
+        if (now - s.LastMove > Idle) { ClearPlan(); return Change.Left; }
+        if (s.Systems.Count == 0)
         {
-            if (_state is not { } s || system == 0) return Change.None;
-            if (now - s.LastMove > Idle) { _state = null; return Change.Left; }
-            if (s.Systems.Count == 0)
+            // Set while the position was unknown: plan from the first known system
+            if (Build(system, s.Destinations, s.Secure, plan) is not { } fresh)
             {
-                // Set while the position was unknown: plan from the first known system
-                if (Build(system, s.Destinations, s.Secure, plan) is not { } fresh)
-                {
-                    _state = null;
-                    return Change.Unreachable;
-                }
-                _state = s with { Systems = fresh, Index = 0, LastMove = now };
-                return Change.Replanned;
+                ClearPlan();
+                return Change.Unreachable;
             }
-            if (system == s.Here) return Change.None;
-            var dests = s.Destinations.ToList();
-            var reached = false;
-            while (dests.Count > 0 && dests[0] == system) { dests.RemoveAt(0); reached = true; }
-            if (dests.Count == 0) { _state = null; return Change.Arrived; }
-
-            var at = IndexOf(s.Systems, system, s.Index + 1);
-            if (at > 0)
-            {
-                _off = 0;
-                _state = s with { Destinations = dests, Index = at, Following = true, LastMove = now };
-                return reached ? Change.Waypoint : Change.OnRoute;
-            }
-
-            // Off the plan. The other route preference from the last system would have come here: that is what the client flies
-            var last = s.Here;
-            if (plan(last, dests[0], !s.Secure) is { Count: > 1 } other && other[1] == system
-                && Build(system, dests, !s.Secure, plan) is { } matched)
-            {
-                _off = 0;
-                _state = s with { Destinations = dests, Systems = matched, Index = 0, Secure = !s.Secure, Source = "inferred", Following = true, LastMove = now };
-                return Change.Replanned;
-            }
-            if (++_off >= 3 || Build(system, dests, s.Secure, plan) is not { } again)
-            {
-                _state = null;
-                return Change.Left;
-            }
-            // Flying by hand for now: plan again from here, warn again once the jumps follow it
-            _state = s with { Destinations = dests, Systems = again, Index = 0, Source = "inferred", Following = false, LastMove = now };
+            _state = s with { Systems = fresh, Index = 0, LastMove = now };
             return Change.Replanned;
         }
+        if (system == s.Here) return Change.None;
+        var dests = Reach(s.Destinations, system);
+        var reached = dests.Count < s.Destinations.Count;
+        var at = IndexOf(s.Systems, system, s.Index + 1);
+        if (positionOnly && at > s.Index)
+            for (var i = s.Index; i < at; i++)
+                _positionEdges.Add(new(s.Systems[i], s.Systems[i + 1], i + 1, now));
+
+        if (dests.Count == 0)
+        {
+            if (positionOnly && s.WatchOnly && _positionEdges.Count > 0)
+            {
+                _state = null;
+                _positionArrival = now;
+            }
+            else
+                ClearPlan();
+            return Change.Arrived;
+        }
+
+        if (at > 0)
+        {
+            _off = 0;
+            _state = s with { Destinations = dests, Index = at, Following = true, LastMove = now };
+            return reached ? Change.Waypoint : Change.OnRoute;
+        }
+
+        if (s.WatchOnly)
+        {
+            ClearPlan();
+            return Change.Left;
+        }
+
+        _positionEdges.Clear();
+        // Off the plan. The other route preference from the last system would have come here: that is what the client flies
+        var last = s.Here;
+        if (plan(last, dests[0], !s.Secure) is { Count: > 1 } other && other[1] == system
+            && Build(system, dests, !s.Secure, plan) is { } matched)
+        {
+            _off = 0;
+            _state = s with { Destinations = dests, Systems = matched, Index = 0, Secure = !s.Secure, Source = "inferred", Following = true, LastMove = now };
+            return Change.Replanned;
+        }
+        if (++_off >= 3 || Build(system, dests, s.Secure, plan) is not { } again)
+        {
+            ClearPlan();
+            return Change.Left;
+        }
+        // Flying by hand for now: plan again from here, warn again once the jumps follow it
+        _state = s with { Destinations = dests, Systems = again, Index = 0, Source = "inferred", Following = false, LastMove = now };
+        return Change.Replanned;
     }
 
     internal bool RestrictZarzakhDeparture(long exitSystem, Func<long, long, bool, List<long>?> plan)
@@ -133,6 +224,12 @@ public sealed class RouteWatch
         {
             if (_state is not { Here: Galaxy.Zarzakh, JumpsLeft: > 0 } s || s.Systems[s.Index + 1] == exitSystem)
                 return false;
+            if (s.WatchOnly)
+            {
+                ClearPlan();
+                return true;
+            }
+            _positionEdges.Clear();
             var path = Build(Galaxy.Zarzakh, s.Destinations, s.Secure, plan);
             _state = s with { Systems = path ?? [], Index = 0, Following = path is not null, Source = "planned" };
             return true;
@@ -160,6 +257,23 @@ public sealed class RouteWatch
         for (var i = index; i < systems.Count && i - index <= ahead; i++)
             yield return new(i - index, i > index ? systems[i - 1] : null, systems[i],
                 i + 1 < systems.Count ? systems[i + 1] : null);
+    }
+
+    private static int NextDestinationIndex(State route)
+    {
+        // Walk back from the endpoint to identify the intended visit on routes that revisit a system.
+        var at = route.Systems.Count - 1;
+        foreach (var destination in route.Destinations.Reverse())
+            while (at >= 0 && route.Systems[at] != destination)
+                at--;
+        return at;
+    }
+
+    private static IReadOnlyList<long> Reach(IReadOnlyList<long> destinations, long system)
+    {
+        var count = 0;
+        while (count < destinations.Count && destinations[count] == system) count++;
+        return count == 0 ? destinations : destinations.Skip(count).ToArray();
     }
 
     private static int IndexOf(IReadOnlyList<long> list, long value, int from)

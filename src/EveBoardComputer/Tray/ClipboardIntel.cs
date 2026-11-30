@@ -81,6 +81,12 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
 
         // Take the comparison at capture time. Network responses can complete out of order.
         var (result, arrivals) = Observe(kind, text, scope, copiedAt, system);
+        result = result with
+        {
+            Pilot = fix.Who!.Name,
+            Ship = _computer.ForCharacter(null, current => current.Who?.CharacterId == scope.PilotId
+                && current.SystemId == scope.SystemId ? _computer.FightNow().Ship?.Ship : null)
+        };
         var pending = kind == Kind.DScan || arrivals.Count > 0;
         _computer.Scans.RecordResult(scope, pending ? result with { Findings = [.. result.Findings, "Checking intel…"] } : result);
         _analyzed = (sequence, scope);
@@ -108,10 +114,14 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             {
                 var names = Lines(text).Select(line => line.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 var diff = _computer.Scans.Local(scope, names, at);
-                var summary = $"{names.Count} copied" + (diff is null ? "" : $" · +{diff.Arrived.Count} / −{diff.Left.Count}");
+                var summary = $"{names.Count:N0} copied" + (diff is null ? "" : $" · +{diff.Arrived.Count:N0} / −{diff.Left.Count:N0}");
                 if (diff?.Arrived is { Count: > 0 } arrivals)
                     findings.Add($"Added · {string.Join(", ", arrivals.Take(3))}{(arrivals.Count > 3 ? "…" : "")}");
-                return (new("Local", at, system, summary, false, findings), diff?.Arrived ?? names);
+                return (new ScanMemory.ScanResult("Local", at, system, summary, false, findings)
+                {
+                    ShareLines = [$"{names.Count:N0} pilots copied", .. (diff is null ? Array.Empty<string>()
+                        : new[] { $"Local changes · +{diff.Arrived.Count:N0} / -{diff.Left.Count:N0}" })]
+                }, diff?.Arrived ?? names);
             }
             case Kind.DScan:
             {
@@ -120,14 +130,26 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 if (probes) findings.Add("Combat scanner probes");
                 var added = _computer.Scans.Scan(scope, entries, at);
                 if (added.Count > 0) findings.Add($"Added · {string.Join(", ", added.Take(4))}{(added.Count > 4 ? "…" : "")}");
-                return (new("D-scan", at, system, null, probes, findings), []);
+                return (new ScanMemory.ScanResult("D-scan", at, system, null, probes, findings)
+                {
+                    ShareLines = probes ? [$"{entries.Count:N0} contacts copied", "Combat scanner probes"] : [$"{entries.Count:N0} contacts copied"]
+                }, []);
             }
             default:
             {
                 var rows = Lines(text).Select(line => line.Split('\t')).DistinctBy(c => c[0], StringComparer.OrdinalIgnoreCase).ToList();
                 findings.AddRange(rows.GroupBy(c => string.IsNullOrWhiteSpace(c[2]) ? "Unclassified" : c[2].Trim(), StringComparer.OrdinalIgnoreCase)
-                    .Take(8).Select(g => $"{g.Key} · {g.Count()}"));
-                return (new("Probe", at, system, $"{rows.Count} copied", false, findings), []);
+                    .Take(8).Select(g => $"{g.Key} · {g.Count():N0}"));
+                var signatures = rows.Count(r => r[1].Trim().Equals("Cosmic Signature", StringComparison.OrdinalIgnoreCase));
+                string[] groups = ["Wormhole", "Combat Site", "Data Site", "Relic Site", "Gas Site", "Ore Site", "Ice Site"];
+                var classified = groups.Select(g => (Name: g, Count: rows.Count(r => r[2].Trim().Equals(g, StringComparison.OrdinalIgnoreCase))))
+                    .Where(g => g.Count > 0).ToList();
+                var unknown = rows.Count - classified.Sum(g => g.Count);
+                return (new ScanMemory.ScanResult("Probe", at, system, $"{rows.Count:N0} copied", false, findings)
+                {
+                    ShareLines = [$"{signatures:N0} signatures / {rows.Count - signatures:N0} anomalies copied",
+                        .. classified.Select(g => $"{g.Count:N0} × {g.Name}"), .. (unknown > 0 ? new[] { $"{unknown:N0} unclassified" } : [])]
+                }, []);
             }
         }
     }
@@ -153,14 +175,17 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             }
             else
             {
-                var report = DScanAnalyzer.Analyze(text, await s.GetRequiredService<SdeService>().GetAsync(stop));
+                var sde = await s.GetRequiredService<SdeService>().GetAsync(stop);
+                var report = DScanAnalyzer.Analyze(text, sde);
                 var threats = report.Threats.Select(t => t.Threat.StartsWith("probes out", StringComparison.OrdinalIgnoreCase)
                     ? result.Warning ? null : "Scanner probes" : t.Threat).OfType<string>();
                 result = result with
                 {
-                    Summary = report.UnknownTypes is null ? $"{report.Ships} ships copied" : "Unclassified contacts",
+                    Summary = report.UnknownTypes is null ? $"{report.Ships:N0} ships copied" : "Unclassified contacts",
                     Warning = result.Warning || report.Urgent,
-                    Findings = [.. result.Findings, .. threats.Take(4)]
+                    Findings = [.. result.Findings, .. threats.Take(4)],
+                    ShareLines = [.. result.ShareLines, .. DScanShipLines(text, sde),
+                        .. (report.UnknownTypes is null ? Array.Empty<string>() : new[] { "Unclassified contacts" })]
                 };
             }
         }
@@ -170,6 +195,16 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             result = result with { Findings = [.. result.Findings, "Intel unavailable"] };
         }
         _computer.Scans.RecordResult(scope, result);
+    }
+
+    private static IEnumerable<string> DScanShipLines(string text, SdeLite sde)
+    {
+        var hulls = DScanParser.Parse(text).Select(e => sde.TypeByName.TryGetValue(e.Type, out var id)
+                && sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6
+            ? type.Name : null).OfType<string>().GroupBy(name => name).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToList();
+        foreach (var hull in hulls.Take(5)) yield return $"{hull.Count()} × {hull.Key}";
+        var other = hulls.Skip(5).Sum(g => g.Count());
+        if (other > 0) yield return $"{other} other identified ships";
     }
 
     private static string[] Lines(string text)

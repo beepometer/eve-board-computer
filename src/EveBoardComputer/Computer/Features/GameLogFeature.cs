@@ -32,6 +32,7 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
+    private string? _combatLog;
     private int _prepared;
 
     private readonly TimeProvider _time;
@@ -110,6 +111,8 @@ public sealed partial class GameLogFeature : IBoardFeature
     {
         if (_settings.Current.Enabled && clientRunning)
             ReadGamelogs(stop);
+        else
+            _fight.ObserveLogCoverage(Now, gap: true);
         List<(long, List<PilotSession.Event>)> idle;
         lock (_sessions)
             idle = _sessions.Select(kv => (kv.Key, kv.Value.Tick(Now))).ToList();
@@ -123,7 +126,8 @@ public sealed partial class GameLogFeature : IBoardFeature
     private void ReadGamelogs(CancellationToken stop)
     {
         _source ??= _sources.Open(LogKind.Game);
-        var read = _source.Read(Now);
+        var now = Now;
+        var read = _source.Read(now);
         // A log created since the last look is a login: check ESI's online status now
         if (read.Opened.Any(o => o.FromStart))
             _position.CheckOnlineSoon();
@@ -134,6 +138,9 @@ public sealed partial class GameLogFeature : IBoardFeature
 
         void Process(PilotFix fix)
         {
+            var gap = !_settings.Current.CombatAlerts || _combatLog is { } previous &&
+                read.Available?.Contains(previous) == false;
+            _fight.ObserveLogCoverage(now, gap);
             foreach (var file in read.Lines)
             {
                 if (EveLogService.GameLogCharacterId(file.File.Name) is not { } characterId) continue;
@@ -142,16 +149,26 @@ public sealed partial class GameLogFeature : IBoardFeature
                     Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
                 var followed = IsFollowed(characterId);
                 var events = new List<PilotSession.Event>();
+                var initialSystem = followed && session.System is null
+                    ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
                 // Combat lines first so a jump or undock cannot hold up a scramble warning.
                 foreach (var raw in file.Lines)
                 {
-                    events.AddRange(session.Feed(raw));
+                    var lastCombat = session.LastCombat;
+                    var lineEvents = session.Feed(raw);
+                    events.AddRange(lineEvents);
                     if (_settings.Current.CombatAlerts && followed)
-                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest);
+                    {
+                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem);
+                        if (session.LastCombat > lastCombat) _combatLog = file.File.Name;
+                    }
+                    if (followed && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
+                        SealFight(boundary.DockedAt);
                 }
                 if (events.Count > 0)
                     HandleSessionEvents(characterId, events, stop);
             }
+            if (gap) _fight.ObserveLogCoverage(now, gap: true);
             if (_settings.Current.CombatAlerts)
                 TickFight();
         }

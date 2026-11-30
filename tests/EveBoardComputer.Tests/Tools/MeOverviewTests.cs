@@ -20,7 +20,7 @@ public sealed class MeOverviewTests : IDisposable
     private readonly MockHttpMessageHandler _esi;
     private readonly CharacterService _characters;
     private readonly CharacterDataService _me;
-    private readonly StoredCharacter _pilot = new(PilotId, "Test Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+    private readonly StoredCharacter _pilot = new(PilotId, "Test Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
 
     public MeOverviewTests()
     {

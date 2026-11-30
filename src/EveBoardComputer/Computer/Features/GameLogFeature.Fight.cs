@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Text.Json;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -8,66 +8,81 @@ namespace EveBoardComputer.Computer;
 public sealed partial class GameLogFeature
 {
     private readonly FightState _fight = new();
-    private readonly ConcurrentDictionary<(string, string), (DateTime At, string Spoken, string Text, DuelService.Result Result)> _duels = new();
-    private readonly ConcurrentDictionary<(string, string), byte> _duelsRunning = new();
     private readonly SemaphoreSlim _duelGate = new(2);
     private bool _duelHooked;
+    private readonly Queue<FightRecording> _completedRecordings = new();
+
+    // Read and written under the FightState lock.
+    internal FightRecording[] TakeCompletedRecordings()
+    {
+        var recordings = _completedRecordings.ToArray();
+        _completedRecordings.Clear();
+        return recordings;
+    }
+
+    private void QueueRecording(FightRecording recording)
+    {
+        if (recording.LastCombat == default) return;
+        _completedRecordings.Enqueue(recording);
+        if (_completedRecordings.Count > 64) _completedRecordings.Dequeue();
+    }
+
+    private void SealFight(DateTime? dockedAt)
+    {
+        lock (_fight)
+        {
+            var recording = _fight.Recording;
+            recording.DockedAt = dockedAt;
+            QueueRecording(recording);
+            _fight.ResetCombat();
+        }
+    }
 
     /// <summary>The live fight rebuilt from the combat log.</summary>
     public FightState Fight => _fight;
 
-    /// <summary>
-    /// A player engaged: work out the duel (their likely fits against this ship) and say it,
-    /// a few seconds after "Player. Comet." Cached per pilot and hull for 30 minutes.
-    /// </summary>
+    internal event Action<Alert>? DuelEstimated;
+
     private void OnPlayerSeen(string pilot, string? ship)
     {
-        var fix = _pilot.Now;
+        var fix = _fight.Recording.Site ?? _pilot.Now;
         var started = _fight.Started;
-        if (ship is null || _dogma is null || fix.Who is not { } who) return;
-        if (!_duelsRunning.TryAdd((pilot, ship), 0)) return; // already being worked out
-        if (!_settings.TryStartEngineWork(async stop =>
+        if (DuelEstimated is null || ship is null || _dogma is null || fix.Who is not { } who) return;
+        var context = DuelContext(pilot);
+        _settings.TryStartEngineWork(async stop =>
         {
             var entered = false;
             try
             {
-                await _duelGate.WaitAsync(stop);
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop, budget.Token);
+                await _duelGate.WaitAsync(cts.Token);
                 entered = true;
-                if (!_duels.TryGetValue((pilot, ship), out var d) || Now - d.At > TimeSpan.FromMinutes(30))
-                {
-                    using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25), _time);
-                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop, budget.Token);
-                    // What the fight already shows: other players on you, who is in Local, their weapon and biggest hit
-                    var context = DuelContext(pilot);
-                    var r = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill, pilot, ship, 3, who.Name, cts.Token, context);
-                    if (r.Fits.Count == 0) return;
-                    var (text, spoken) = DuelMessage(pilot, ship, r);
-                    d = (Now, spoken, text, r);
-                    _duels[(pilot, ship)] = d;
-                }
+                var result = await DuelService.RunAsync(_dogma, _sdeService, _me, _me.Search, new GameplayService(_me.Client), _zkill,
+                    pilot, ship, 3, who.Name, cts.Token, context);
+                if (result.Fits.Count == 0 || cts.IsCancellationRequested) return;
+                var at = Now;
                 var current = _pilot.Now;
                 bool sameFight;
-                lock (_fight) sameFight = _fight.Started == started && _fight.Active(Now);
-                if (!stop.IsCancellationRequested && sameFight && current.Who?.CharacterId == who.CharacterId && current.SystemId == fix.SystemId)
-                    _alerts.Raise(2, "combat", d.Text, d.Spoken, key: $"duel:{pilot}", cooldown: TimeSpan.FromMinutes(5),
-                        facts: new AlertFacts("fight.duel", d.Result.PWin, fix.SystemId != 0 ? fix.SystemId : null, pilot, new
+                lock (_fight) sameFight = _fight.Started == started && _fight.Active(at);
+                if (sameFight && current.Who?.CharacterId == who.CharacterId && current.SystemId == fix.SystemId)
+                    DuelEstimated?.Invoke(new Alert(at, 1, "combat", DuelEstimateText(result), RuleId: "fight.duel",
+                        Confidence: result.PWin, SystemId: fix.SystemId == 0 ? null : fix.SystemId, Subject: pilot,
+                        Payload: JsonSerializer.SerializeToElement(new
                         {
-                            ship = d.Result.Ship, opponent_id = d.Result.OpponentId, fight_start = started,
-                            win_chance = d.Result.PWin, win_low = d.Result.PWinLow, win_high = d.Result.PWinHigh, one_on_one = d.Result.PWinDuel,
-                            bait = d.Result.Bait?.Likely, range_km = d.Result.Fits.MaxBy(c => c.Weight)?.Range?.RangeKm
-                        }));
+                            ship = result.Ship, opponent_id = result.OpponentId, fight_start = started
+                        }, AlertJournal.LineJson)) { CharacterId = who.CharacterId });
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Duel verdict for {Pilot} failed", pilot);
+                _logger.LogDebug(ex, "Duel estimate for {Pilot} failed", pilot);
             }
             finally
             {
                 if (entered) _duelGate.Release();
-                _duelsRunning.TryRemove((pilot, ship), out _);
             }
-        }, _logger)) _duelsRunning.TryRemove((pilot, ship), out _);
+        }, _logger);
     }
 
     /// <summary>
@@ -89,16 +104,11 @@ public sealed partial class GameLogFeature
         return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
     }
 
-    /// <summary>The duel alert: the verdict with its win chance and range story (text), and the spoken line.</summary>
-    internal static (string Text, string Spoken) DuelMessage(string pilot, string ship, DuelService.Result r)
-    {
-        var pct = (int)Math.Round(r.PWin * 100);
-        return ($"Duel vs {pilot} ({r.Ship}): {r.Verdict}",
-            $"{ship}: about {pct} percent. {r.Spoken}");
-    }
+    internal static string DuelEstimateText(DuelService.Result result)
+        => $"Win chance vs {result.Pilot} ({result.Ship}) · {result.PWin:P0} ({result.PWinLow:P0}–{result.PWinHigh:P0})";
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>
-    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null)
+    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null, string? initialSystem = null)
     {
         if (!_duelHooked)
         {
@@ -107,17 +117,21 @@ public sealed partial class GameLogFeature
             _ = _npcs.Ready(ScheduleCatalog);
         }
         var fix = _pilot.Now;
+        var pilot = fix.Who is { } who && who.CharacterId == logPilot
+            && session?.State != PilotSession.Where.Docked ? who : null;
+        var place = session?.System ?? initialSystem ?? fix.SystemName;
+        var system = place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0;
+        var site = fix with { SystemId = system };
+
         List<FightState.Call> calls;
         DateTime? started;
         lock (_fight)
         {
-            calls = _fight.Feed(line, Now);
+            var previous = _fight.Recording;
+            calls = _fight.Feed(line, Now, site);
+            if (previous != _fight.Recording) QueueRecording(previous);
             started = _fight.Started;
         }
-        var pilot = fix.Who is { } who && who.CharacterId == logPilot
-            && session?.State != PilotSession.Where.Docked ? who : null;
-        var place = session?.System ?? fix.SystemName;
-        var system = place is not null && fix.Sde?.SystemByName.TryGetValue(place, out var id) == true ? id : fix.SystemId;
         RaiseFightCalls(calls, pilot, started, system, place);
     }
 
@@ -179,7 +193,9 @@ public sealed partial class GameLogFeature
     {
         lock (_fight)
         {
+            QueueRecording(_fight.Recording);
             _fight.ClearFollowedPilot();
+            _combatLog = null;
             _profileAt = DateTime.MinValue;
         }
     }

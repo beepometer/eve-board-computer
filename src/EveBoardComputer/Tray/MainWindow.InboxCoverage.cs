@@ -97,7 +97,7 @@ internal sealed partial class MainWindow
                         ? $"{order.Station} · {Price(order.Price)} / {Price(rival)} ISK"
                         : $"{order.Station} · {Price(order.Price)} ISK"
                         : order.Station;
-                    card.Controls.Add(InboxRow(order.Item, meta, $"{Age(now - order.At.UtcDateTime)} ago",
+                    card.Controls.Add(InboxRow(order.Item, meta, EveTime.Age(order.At.UtcDateTime, now),
                         status ?? new(order.Status, Theme.Bad), open: () =>
                         {
                             if (_computer.IsDemo) ShowTradingDemo(order.PilotId == 2 ? "alt" : "review");
@@ -145,7 +145,7 @@ internal sealed partial class MainWindow
         "training" => "Training ends",
         "queue_empty" => "Skill queue empty",
         "training_paused" => "Training paused",
-        "jobs_ready" => complete && item.Count is { } n ? $"{n} {(n == 1 ? "job" : "jobs")} ready" : "Jobs ready",
+        "jobs_ready" => complete && item.Count is { } n ? $"{n:N0} {(n == 1 ? "job" : "jobs")} ready" : "Jobs ready",
         "job_ready" => "Industry job ready",
         "job_due" => "Industry job due",
         "jobs_paused" => "Jobs paused",
@@ -169,8 +169,8 @@ internal sealed partial class MainWindow
     private static (InboxBadge? Status, string? Time) InboxCheck(string state, DateTime? checkedAt, DateTime now,
         string partial = "Partial") => state switch
     {
-        "ready" => (null, checkedAt?.ToString("HH:mm 'UTC'")),
-        "stale" => (new("Stale", Theme.Warn), checkedAt is { } at ? Age(now - at) : null),
+        "ready" => (null, checkedAt is { } checkedTime ? EveTime.Clock(checkedTime) : null),
+        "stale" => (new("Stale", Theme.Warn), checkedAt is { } at ? EveTime.Age(at, now) : null),
         "partial" => (new(partial, Theme.Warn), null),
         "unavailable" => (new("Unavailable", Theme.Warn), null),
         _ => (new("Pending", Theme.Dim), null)
@@ -183,5 +183,5 @@ internal sealed partial class MainWindow
         return time is null ? status.Text : $"{status.Text} · {time}";
     }
 
-    private static string? InboxTime(DateTime? time) => time?.ToString("MMM d, HH:mm 'UTC'");
+    private static string? InboxTime(DateTime? time) => time is { } at ? EveTime.Stamp(at) : null;
 }

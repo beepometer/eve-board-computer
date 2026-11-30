@@ -91,6 +91,8 @@ public static class TrayApp
             Capture("first-run");
             window.ShowFirstRunDemo(failed: true);
             Capture("first-run-retry");
+            window.ShowFirstRunDemo(failed: false, ready: true);
+            Capture("first-run-ready");
             window.ShowConnectedDemo();
             foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
             {
@@ -102,6 +104,14 @@ public static class TrayApp
             Capture("trading-orders");
             window.ShowTradingDemo("buy");
             Capture("trading-buy");
+            window.ShowTradingDemo("unchecked");
+            Capture("trading-unchecked");
+            window.ShowTradingDemo("ownership");
+            Capture("trading-ownership");
+            window.ShowTradingDemo("basis");
+            Capture("trading-missing-basis");
+            ActivateInboxRow("order-lot-basis");
+            Capture("trading-add-basis");
             window.ShowTradingDemo("all");
             Capture("trading-all");
             window.ShowTradingDemo("alt");
@@ -112,17 +122,41 @@ public static class TrayApp
             Capture("trading-performance");
             window.ShowTradingDemo("partial");
             Capture("trading-partial");
+            ActivateInboxRow("performance-lot-basis");
+            Capture("trading-sale-basis");
+            var normalSize = window.Size;
+            window.Size = window.MinimumSize;
+            window.ShowTradingDemo("scroll");
+            Capture("trading-performance-scroll");
+            window.Size = normalSize;
+            window.ShowTradingDemo("journal");
+            Capture("trading-missing-journal");
             window.ShowTradingDemo("closed");
             Capture("trading-closed");
             foreach (var mode in new[] { "hubs", "haul", "contracts" })
             {
                 window.ShowOpportunityDemo(mode);
                 Capture($"trading-{mode}");
+                if (mode == "haul")
+                {
+                    ActivateInboxRow("opportunity-action");
+                    Capture("trading-haul-route");
+                    ActivateInboxRow("haul-watch");
+                    Capture("trading-haul-watch");
+                    window.DeviateHaulWatchDemo();
+                    Capture("trading-haul-off-route");
+                }
             }
             window.ShowOpportunityMatchDemo();
             Capture("trading-contract-match");
             window.ShowRouteDemo();
             Capture("route");
+            window.ShowRouteDemo("public");
+            Capture("route-public");
+            window.ShowRouteDemo("checking");
+            Capture("route-checking");
+            window.ShowRouteDemo("detour");
+            Capture("route-detour");
             window.ShowRouteDemo("confirm");
             Capture("route-confirm");
             window.ShowRouteDemo("watching");
@@ -144,6 +178,8 @@ public static class TrayApp
             Capture("inbox-event");
             window.ReviewLastFight();
             Capture("review");
+            window.ShowPartialReviewDemo();
+            Capture("review-partial");
             window.ShowLossDemo();
             Capture("review-killmail");
             window.ShowInbox();
@@ -161,6 +197,17 @@ public static class TrayApp
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
+            computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
+            window.ShowIntelTestDemo(expired: false);
+            Capture("settings-intel-channels-test");
+            window.ShowIntelTestDemo(expired: false, cooldown: true);
+            Capture("settings-intel-channels-cooldown");
+            window.ShowIntelTestDemo(expired: true);
+            Capture("settings-intel-channels-expired");
+            computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });
+            window.ShowSetting("AI assistants");
+            Capture("settings-ai-assistants-writes");
+            computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
             Capture("settings-devices-pairing");
             window.ShowPairingNetworkDemo();
@@ -169,7 +216,9 @@ public static class TrayApp
             Capture("settings-devices-paired");
             window.ShowPhoneAlertsSetupDemo();
             Capture("settings-notifications-setup");
-            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Gate | AwayAlerts.Tackle });
+            computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate });
+            window.ShowPhoneAlertsSetupDemo(editing: false, preview: true);
+            Capture("settings-notifications-test");
             window.ShowPhoneAlertsSetupDemo(editing: false);
             Capture("settings-notifications-enabled");
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
@@ -313,7 +362,8 @@ public static class TrayApp
             {
                 if (_disposed || !_computer.Config.Notifications || !_computer.CanInterrupt(alert)) return;
                 var cue = alert.Delivery!;
-                var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source }.OfType<string>());
+                var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source,
+                    cue.Deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(cue.Observed, _computer.UtcNow) }.OfType<string>());
                 Balloon(cue.Title, text, ToolTipIcon.Warning, alert);
             }, null);
         }

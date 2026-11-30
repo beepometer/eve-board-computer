@@ -26,8 +26,6 @@ public sealed class DataPathOptions
     /// <summary>Wormhole statics table (Pathfinder, MIT).</summary>
     public string Wormholes => Path.Combine(Root, "wormholes");
 
-    /// <summary>Optional local neural voice (Piper) and its voices.</summary>
-    public string Piper => Path.Combine(Root, "piper");
 
     /// <summary>Long-term snapshots and wallet journal per character.</summary>
     public string History => Path.Combine(Root, "history");
@@ -38,7 +36,7 @@ public sealed class DataPathOptions
     /// <summary>Board computer settings.</summary>
     public string Config => Path.Combine(Root, "computer.json");
 
-    /// <summary>Board computer settings that are secrets or grant trust (push URL, Hue bridge and key, approved modules).</summary>
+    /// <summary>Board computer settings that are secrets or grant trust (push URL and approved modules).</summary>
     public string PrivateConfig => Path.Combine(Root, Computer.SettingsStore.PrivateFileName);
 
     /// <summary>Every alert, one per line.</summary>
@@ -81,8 +79,6 @@ public static class DataPaths
     /// <inheritdoc cref="DataPathOptions.Wormholes"/>
     public static string Wormholes => Current.Wormholes;
 
-    /// <inheritdoc cref="DataPathOptions.Piper"/>
-    public static string Piper => Current.Piper;
 
     /// <inheritdoc cref="DataPathOptions.History"/>
     public static string History => Current.History;

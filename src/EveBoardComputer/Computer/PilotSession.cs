@@ -17,7 +17,10 @@ public sealed partial class PilotSession
 
     public sealed record Travel(string? From, string To, DateTime At);
 
-    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null);
+    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null)
+    {
+        internal DateTime? DockedAt { get; init; }
+    }
 
     /// <summary>One finished (or running) session.</summary>
     public sealed record Report(
@@ -68,6 +71,13 @@ public sealed partial class PilotSession
 
     /// <summary>The session so far, or null when none is running.</summary>
     public Report? Current(DateTime now) => _start is { } s ? Build(s, now) : null;
+
+    internal static string? JumpOrigin(string rawLine)
+    {
+        var line = Line().Match(rawLine);
+        var jump = line.Success ? Jump().Match(EveLogService.StripTags(line.Groups[3].Value)) : null;
+        return jump is { Success: true } ? jump.Groups[1].Value.Trim() : null;
+    }
 
     /// <summary>Feed one raw gamelog line ("[ 2026.11.29 12:00:00 ] (None) Jumping from A to B").</summary>
     public List<Event> Feed(string rawLine)
@@ -120,6 +130,7 @@ public sealed partial class PilotSession
             Station = d.Groups[1].Value.Trim();
             Autopilot = false;
             events.AddRange(End(time));
+            events.Add(new("docked", $"Docked at {Station}.") { DockedAt = time });
         }
         else if (text.StartsWith("Autopilot engaged", StringComparison.OrdinalIgnoreCase))
             Autopilot = true;

@@ -11,6 +11,18 @@ public sealed class ZkillClient
     private readonly TimeProvider _time;
     private readonly Dictionary<string, (DateTimeOffset At, List<ZkillKill> Kills)> _cache = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _recentGate = new(4);
+    private readonly SemaphoreSlim _restSpacing = new(1);
+    private readonly object _restState = new();
+    private readonly Dictionary<string, (DateTimeOffset At, ZkillRecentKills Page)> _recent = new();
+    private readonly Dictionary<string, RecentFetch> _recentFetches = new();
+
+    private sealed class RecentFetch
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly TaskCompletionSource<ZkillRecentKills> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Waiters;
+    }
     private DateTimeOffset _last = DateTimeOffset.MinValue;
     private DateTimeOffset _restRetryAt;
     private int _restBusyStatus;
@@ -48,11 +60,15 @@ public sealed class ZkillClient
         }
     }
 
-    /// <summary>Drop entries older than <paramref name="age"/>, and keep at most 200 (newest first).</summary>
-    private void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan age) where TKey : notnull
+    /// <summary>Keep at most 200 entries (newest first), with an optional age limit.</summary>
+    private void Prune<TKey, TValue>(Dictionary<TKey, (DateTimeOffset At, TValue Value)> cache, TimeSpan? age = null) where TKey : notnull
     {
-        foreach (var old in cache.Where(kv => kv.Value.At < _time.GetUtcNow() - age).Select(kv => kv.Key).ToList())
-            cache.Remove(old);
+        if (age is { } limit)
+        {
+            var cutoff = _time.GetUtcNow() - limit;
+            foreach (var old in cache.Where(kv => kv.Value.At < cutoff).Select(kv => kv.Key).ToList())
+                cache.Remove(old);
+        }
         if (cache.Count > 200)
             foreach (var extra in cache.OrderBy(kv => kv.Value.At).Take(cache.Count - 200).Select(kv => kv.Key).ToList())
                 cache.Remove(extra);
@@ -149,27 +165,27 @@ public sealed class ZkillClient
     }
 
     /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
-    public Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
-        => ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct);
+    public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
+        => (await ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct)).Kills;
 
     /// <summary>Kills (newest first): "corporationID/123", "allianceID/456". Entries carry the id and hash, not the attackers.</summary>
-    public Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
-        => ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct);
+    public async Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
+        => (await ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct)).Kills;
 
-    private async Task<List<ZkillKill>> ListAsync(string url, CancellationToken ct, int cacheMinutes = 30)
+    private async Task<(DateTimeOffset At, List<ZkillKill> Kills)> ListAsync(string url, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            if (_cache.TryGetValue(url, out var hit) && hit.At > _time.GetUtcNow().AddMinutes(-cacheMinutes))
-                return hit.Kills;
+            if (_cache.TryGetValue(url, out var hit) && hit.At > _time.GetUtcNow().AddMinutes(-30))
+                return hit;
             using var response = await GetRestAsync(url, 500, ct);
             response.EnsureSuccessStatusCode();
             var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
                 ?? throw new JsonException("Missing zKillboard kill list.");
-            _cache[url] = (_time.GetUtcNow(), kills);
+            var list = _cache[url] = (_time.GetUtcNow(), kills);
             Prune(_cache, TimeSpan.FromMinutes(30));
-            return kills;
+            return list;
         }
         finally
         {
@@ -182,20 +198,117 @@ public sealed class ZkillClient
         // zKillboard requires pastSeconds to be a multiple of 3600
         var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
         var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
-        var kills = await ListAsync(url, ct, cacheMinutes: 5);
-        return new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            RecentFetch fetch;
+            bool start;
+            lock (_recent)
+            {
+                if (_recent.TryGetValue(url, out var cached) && cached.At > _time.GetUtcNow().AddMinutes(-5))
+                    return cached.Page;
+
+                start = !_recentFetches.TryGetValue(url, out var current);
+                fetch = current ?? (_recentFetches[url] = new RecentFetch());
+                fetch.Waiters++;
+            }
+
+            if (start) _ = FetchRecentAsync(url, fetch);
+            var result = fetch.Result.Task;
+            try { return await result.WaitAsync(ct); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && result.IsCanceled)
+            {
+                // This caller joined a fetch after its last waiter had already cancelled.
+            }
+            finally
+            {
+                lock (_recent)
+                    if (--fetch.Waiters == 0 && !result.IsCompleted)
+                        fetch.Stop.Cancel();
+            }
+        }
     }
 
-    // Called within the REST gate. Cached responses can still be used during a cooldown.
+    private async Task FetchRecentAsync(string url, RecentFetch fetch)
+    {
+        try
+        {
+            var (received, page) = await LoadRecentAsync(url, fetch.Stop.Token);
+            lock (_recent)
+            {
+                // An expired snapshot still guards against a refresh served from an older upstream cache.
+                if (_recent.TryGetValue(url, out var prior) && prior.Page.Observed > page.Observed)
+                    page = prior.Page;
+                else
+                {
+                    _recent[url] = (received, page);
+                    Prune(_recent);
+                }
+                _recentFetches.Remove(url);
+                fetch.Result.SetResult(page);
+                fetch.Stop.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_recent)
+            {
+                _recentFetches.Remove(url);
+                if (fetch.Stop.IsCancellationRequested)
+                    fetch.Result.SetCanceled(fetch.Stop.Token);
+                else
+                {
+                    fetch.Result.SetException(ex);
+                    _ = fetch.Result.Task.Exception;
+                }
+                fetch.Stop.Dispose();
+            }
+        }
+    }
+
+    private async Task<(DateTimeOffset Received, ZkillRecentKills Page)> LoadRecentAsync(string url, CancellationToken ct)
+    {
+        await _recentGate.WaitAsync(ct);
+        try
+        {
+            using var response = await GetRestAsync(url, 500, ct);
+            response.EnsureSuccessStatusCode();
+            var received = _time.GetUtcNow();
+            var observed = response.Headers.Age is { } age ? received - age : received;
+            if (response.Headers.Date is { } date && date < observed) observed = date;
+            var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
+                ?? throw new JsonException("Missing zKillboard kill list.");
+            return (received, new(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed.UtcDateTime));
+        }
+        finally
+        {
+            _recentGate.Release();
+        }
+    }
+
+    // Space request starts while allowing slow responses to overlap.
     private async Task<HttpResponseMessage> GetRestAsync(string url, int spacingMilliseconds, CancellationToken ct)
     {
-        var now = _time.GetUtcNow();
-        if (_restRetryAt > now) throw new ZkillBusyException(_restBusyStatus, _restRetryAt - now);
+        Task<HttpResponseMessage> request;
+        await _restSpacing.WaitAsync(ct);
+        try
+        {
+            var wait = _last.AddMilliseconds(spacingMilliseconds) - _time.GetUtcNow();
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct);
+            lock (_restState)
+            {
+                var now = _time.GetUtcNow();
+                if (_restRetryAt > now) throw new ZkillBusyException(_restBusyStatus, _restRetryAt - now);
+                _last = now;
+                request = _http.GetAsync(url, ct);
+            }
+        }
+        finally
+        {
+            _restSpacing.Release();
+        }
 
-        var wait = _last.AddMilliseconds(spacingMilliseconds) - now;
-        if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct);
-        _last = _time.GetUtcNow();
-        var response = await _http.GetAsync(url, ct);
+        var response = await request;
         try
         {
             ThrowIfBusy(response);
@@ -204,15 +317,23 @@ public sealed class ZkillClient
         catch (ZkillBusyException busy)
         {
             response.Dispose();
-            _restBusyStatus = busy.Status;
             var pause = busy.RetryAfter is { } retry && retry > TimeSpan.Zero ? retry : TimeSpan.FromMinutes(1);
-            _restRetryAt = _time.GetUtcNow() + pause;
+            lock (_restState)
+            {
+                var until = _time.GetUtcNow() + pause;
+                if (until > _restRetryAt)
+                {
+                    _restBusyStatus = busy.Status;
+                    _restRetryAt = until;
+                }
+            }
             throw new ZkillBusyException(busy.Status, pause);
         }
     }
+
 }
 
-public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial);
+public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed);
 
 /// <summary>zKillboard said "slow down" (429/403/420) or is failing (5xx); RetryAfter when it said how long.</summary>
 public sealed class ZkillBusyException(int status, TimeSpan? retryAfter)

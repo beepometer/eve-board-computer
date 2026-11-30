@@ -5,17 +5,24 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Services;
 
-public sealed class ContractFinderTests
+public sealed class ContractFinderTests : IDisposable
 {
+    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();
+
+    public void Dispose() => _folder.Delete(recursive: true);
+
     [Fact]
     public async Task StructureLookups_IsolatePilotsAndRetryFailures()
     {
         var (esi, handler) = TestEsiClientFactory.Create();
-        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".bin") };
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(_folder.FullName, "tokens.bin") };
         using var http = new HttpClient();
-        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
-        var alice = new StoredCharacter(1, "Alice", "", [], DateTimeOffset.UtcNow);
-        var bob = new StoredCharacter(2, "Bob", "", [], DateTimeOffset.UtcNow);
+        var store = new TokenStore(options);
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+        var alice = new StoredCharacter(1, "Alice", "refresh-alice", [], DateTimeOffset.UtcNow);
+        var bob = new StoredCharacter(2, "Bob", "refresh-bob", [], DateTimeOffset.UtcNow);
+        store.Upsert(alice);
+        store.Upsert(bob);
         sso.SeedAccessToken(alice.CharacterId, "alice", TimeSpan.FromMinutes(20));
         sso.SeedAccessToken(bob.CharacterId, "bob", TimeSpan.FromMinutes(20));
         var me = new CharacterDataService(esi, sso, new UniverseService(esi), new SearchService(esi), new MarketService(esi));

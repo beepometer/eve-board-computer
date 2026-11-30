@@ -11,7 +11,7 @@ public enum SettingsScope
 {
     /// <summary>The tray window and menu: everything.</summary>
     Tray,
-    /// <summary>MCP's eve_computer / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
+    /// <summary>MCP's eve_computer_write / eve_redlist (see <see cref="SettingsStore.ClaudeKeys"/>).</summary>
     Claude
 }
 
@@ -31,10 +31,10 @@ public sealed class SettingsStore : IDisposable
     public const string PrivateFileName = "computer-private.json";
 
     /// <summary>
-    /// Settings kept out of computer.json (which is shared in bug reports and hand-edited): the push URL and
-    /// the Hue bridge and key are secrets, module approvals decide what code runs. Same names in both files.
+    /// Settings kept out of computer.json, which is shared in bug reports: the push URL, assistant
+    /// write permission, and optional-module approvals.
     /// </summary>
-    public static readonly string[] PrivateKeys = ["PushUrl", "HueBridge", "HueKey", "ApprovedModules"];
+    public static readonly string[] PrivateKeys = ["PushUrl", "AllowAssistantWrites", "ApprovedModules"];
 
     private readonly string? _path;
     private readonly string? _privatePath;
@@ -130,11 +130,11 @@ public sealed class SettingsStore : IDisposable
 
     // ---- the rules ----
 
-    /// <summary>What MCP tools may change (eve_computer configure/mute, eve_redlist).</summary>
+    /// <summary>What MCP tools may change (eve_computer_write configure, eve_redlist).</summary>
     public static readonly string[] ClaudeKeys =
     [
-        "Radius", "IntelChannels", "VoiceRate", "VoiceName", "Killfeed", "ChatIntel", "CombatAlerts",
-        "SystemReports", "Watchers", "Character", "VoiceEngine", "PiperVoice", "Chimes", "Volume", "Voice",
+        "Radius", "IntelChannels", "Killfeed", "ChatIntel", "CombatAlerts",
+        "SystemReports", "Watchers", "Character",
         "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];
@@ -210,25 +210,30 @@ public sealed class SettingsStore : IDisposable
     public static void Normalize(ComputerConfig c)
     {
         c.Radius = Math.Clamp(c.Radius, 0, 30);
-        c.VoiceRate = Math.Clamp(c.VoiceRate, -10, 10);
-        c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0.05, 1) : 0.8;
-        c.DuckLevel = double.IsFinite(c.DuckLevel) ? Math.Clamp(c.DuckLevel, 0, 1) : 0.35;
+        c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0, 1) : 0.8;
         c.PushEvents &= AwayAlerts.Gate | AwayAlerts.Tackle | AwayAlerts.Deadlines;
         c.ContractMinDiscount = double.IsFinite(c.ContractMinDiscount) ? Math.Clamp(c.ContractMinDiscount, 0, 95) : 15;
         if (c.ContractMaxPrice is { } mp && !(mp > 0 && double.IsFinite(mp))) c.ContractMaxPrice = null;
         c.ContractJumps = Math.Clamp(c.ContractJumps, 0, 30);
         if (c.ReactionSeconds is { } rs) c.ReactionSeconds = double.IsFinite(rs) ? Math.Clamp(rs, 0.5, 20) : null;
         c.WebUiPort = Math.Clamp(c.WebUiPort, 1024, 65535);
-        c.VoiceEngine = c.VoiceEngine?.Trim().ToLowerInvariant() is "piper" ? "piper" : "windows";
-        c.PiperVoice = string.IsNullOrWhiteSpace(c.PiperVoice) ? new ComputerConfig().PiperVoice : c.PiperVoice.Trim();
-        c.VoiceName = Blank(c.VoiceName);
         c.Character = Blank(c.Character);
         c.TradingAlts = (c.TradingAlts ?? []).Where(id => id > 0).Distinct().ToList();
         c.ContractWatch = Blank(c.ContractWatch) is { } cw && !cw.Equals("none", StringComparison.OrdinalIgnoreCase) ? cw : null;
         c.IntelChannels = (c.IntelChannels ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
+        c.IntelExpiryMinutes = Math.Clamp(c.IntelExpiryMinutes, 1, 120);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (alias, target) in c.IntelAliases ?? [])
+        {
+            var key = alias.Trim();
+            if (!ChatIntelFeature.ValidAlias(key) || Blank(target) is not { } system)
+                throw new ArgumentException($"Invalid intel alias '{alias}'.");
+            if (!aliases.TryAdd(key, system))
+                throw new ArgumentException($"Duplicate intel alias '{key}'.");
+        }
+        c.IntelAliases = aliases;
         c.RedList = (c.RedList ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        c.HueGroup = Blank(c.HueGroup) ?? "0";
         if (string.IsNullOrWhiteSpace(c.VoiceCommandHotkey)) c.VoiceCommandHotkey = new ComputerConfig().VoiceCommandHotkey;
         if (DuplicateKey(c.Events?.Keys ?? Enumerable.Empty<string>()) is { } duplicate)
             throw new ArgumentException($"Duplicate event setting '{duplicate}'.");
@@ -255,7 +260,6 @@ public sealed class SettingsStore : IDisposable
     {
         var r = Clone(c);
         r.PushUrl = c.PushUrl is { Length: > 0 } ? "(set)" : null;
-        r.HueKey = c.HueKey is { Length: > 0 } ? "(set)" : null;
         r.ApprovedModules = c.ApprovedModules.ToDictionary(kv => kv.Key, _ => "(approved)", StringComparer.OrdinalIgnoreCase);
         return r;
     }
@@ -273,8 +277,7 @@ public sealed class SettingsStore : IDisposable
     private sealed class PrivateSettings
     {
         public string? PushUrl { get; set; }
-        public string? HueBridge { get; set; }
-        public string? HueKey { get; set; }
+        public bool AllowAssistantWrites { get; set; }
         public Dictionary<string, string>? ApprovedModules { get; set; }
     }
 
@@ -334,8 +337,7 @@ public sealed class SettingsStore : IDisposable
         var p = secret is null ? null : (JsonSerializer.Deserialize<PrivateSettings>(secret)
             ?? throw new JsonException($"{PrivateFileName} must contain an object."));
         c.PushUrl = p?.PushUrl;
-        c.HueBridge = p?.HueBridge;
-        c.HueKey = p?.HueKey;
+        c.AllowAssistantWrites = p?.AllowAssistantWrites == true;
         c.ApprovedModules = p?.ApprovedModules ?? [];
         Normalize(c);
         return c;
@@ -356,7 +358,7 @@ public sealed class SettingsStore : IDisposable
             var json = main.ToJsonString(FileJson);
             var secret = JsonSerializer.Serialize(new PrivateSettings
             {
-                PushUrl = c.PushUrl, HueBridge = c.HueBridge, HueKey = c.HueKey, ApprovedModules = c.ApprovedModules
+                PushUrl = c.PushUrl, AllowAssistantWrites = c.AllowAssistantWrites, ApprovedModules = c.ApprovedModules
             }, FileJson);
             var previous = ReadText(_path);
             var writePublic = previous != json;

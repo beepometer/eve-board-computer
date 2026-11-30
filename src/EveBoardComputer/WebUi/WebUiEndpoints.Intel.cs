@@ -16,7 +16,13 @@ internal static partial class WebUiEndpoints
             Nearby = computer.Config is { Enabled: true, Killfeed: true } && fix.SystemId != 0
                 ? computer.ThreatSnapshot() : null,
             Coverage = killfeed?.PhoneCoverage(),
-            Scans = computer.Scans.Results(ScanMemory.Scope.For(fix))
+            Scans = ScansForPage(computer.Scans.Results(ScanMemory.Scope.For(fix)))
         };
     }
+
+    internal static object ScansForPage(IEnumerable<ScanMemory.ScanResult> scans) => scans.Select(scan =>
+    {
+        var share = scan.Share();
+        return new { scan.Kind, scan.At, scan.Summary, scan.Warning, scan.Findings, Share = share, Prompt = share.ScanPrompt() };
+    }).ToList();
 }

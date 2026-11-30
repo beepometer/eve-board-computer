@@ -10,13 +10,14 @@ internal sealed class LogTail
     public string? Listener;
 
     /// <summary>New complete lines since the last read (UTF-16 chat logs or UTF-8 game logs).</summary>
-    public static IEnumerable<string> ReadNew(FileInfo file, LogTail tail, Encoding encoding)
+    public static IEnumerable<string> ReadNew(FileInfo file, LogTail tail, Encoding encoding, out bool interrupted, bool skipRewritten)
     {
         file.Refresh();
+        interrupted = !file.Exists || file.Length < tail.Offset;
         if (!file.Exists)
             return []; // deleted since the last folder listing; the next listing drops it
         if (file.Length < tail.Offset)
-            tail.Offset = 0; // file was replaced
+            tail.Offset = skipRewritten ? file.Length : 0; // A replaced combat log may contain hits already counted.
         if (file.Length == tail.Offset)
             return [];
         using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

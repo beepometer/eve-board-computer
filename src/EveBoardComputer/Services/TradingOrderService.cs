@@ -7,40 +7,69 @@ namespace EveBoardComputer.Services;
 
 public enum TradingOrderStatus { Unknown, Undercut, Outbid, Tied, Best, OnlyOrder }
 public enum TradingBookCoverage { Unchecked, Unavailable, Partial, Complete, Stale }
+public enum TradingVerdict { Reprice, Wait, Hold }
 
-public sealed record TradingSuggestion(decimal? Price, decimal? RelistFee, bool Hold = false);
+public sealed record TradingSuggestion(TradingVerdict Verdict, decimal? Price = null, decimal? RelistFee = null,
+    decimal? ProfitAfterRelist = null, decimal? ProfitAtCurrentPrice = null);
+
+public sealed record TradingFillPace(long Units, DateTimeOffset? Through = null)
+{
+    public const int Days = 7;
+    public decimal UnitsPerDay => (decimal)Units / Days;
+}
 
 public sealed record TradingOrderReview(
     long OrderId, long TypeId, long PilotId, string Pilot, long LocationId, string Station, string Item,
     bool Buy, decimal Price, long Remaining, DateTimeOffset ExpiresAt,
     TradingOrderStatus Status, TradingBookCoverage Coverage, decimal? RivalPrice = null,
     DateTimeOffset? BookAt = null, DateTimeOffset? BookUntil = null,
-    TradingFees? Fees = null, decimal? SellBasis = null)
+    TradingFees? Fees = null, decimal? SellBasis = null, long? UnitsAhead = null,
+    TradingFillPace? RecentFills = null, TradingBasisGap? BasisGap = null, bool Corporation = false,
+    bool OwnershipComplete = true)
 {
     public bool Beaten => Status is TradingOrderStatus.Undercut or TradingOrderStatus.Outbid;
     public decimal RemainingValue => Price * Remaining;
 
-    public TradingOrderReview At(DateTimeOffset now) =>
-        BookUntil is { } until && until <= now && Coverage is TradingBookCoverage.Complete or TradingBookCoverage.Partial
-            ? this with { Coverage = TradingBookCoverage.Stale, Status = TradingOrderStatus.Unknown, RivalPrice = null }
-            : this;
-
-    public TradingSuggestion Suggest(decimal? exitPrice = null)
+    public TradingOrderReview At(DateTimeOffset now)
     {
-        if (Coverage != TradingBookCoverage.Complete || !Beaten || Fees is not { } fees || RivalPrice is not { } rival
-            || Remaining <= 0 || (Buy ? exitPrice is not > 0 || exitPrice > decimal.MaxValue / Remaining : SellBasis is null))
-            return new(null, null);
+        var row = RecentFills?.Through < now - TradingLedger.MaxFillAge ? this with { RecentFills = null } : this;
+        return BookUntil <= now && Coverage is TradingBookCoverage.Complete or TradingBookCoverage.Partial
+            ? row with { Coverage = TradingBookCoverage.Stale, Status = TradingOrderStatus.Unknown, RivalPrice = null, UnitsAhead = null }
+            : row;
+    }
+
+    public TradingSuggestion Suggest(DateTimeOffset now, decimal? exitPrice = null)
+    {
+        var currentRow = At(now);
+        if (ExpiresAt <= now || currentRow.Coverage != TradingBookCoverage.Complete || !OwnershipComplete
+            || Status == TradingOrderStatus.Unknown)
+            return new(TradingVerdict.Hold);
+        if (!Beaten) return new(TradingVerdict.Wait);
+        if (Fees is not { } fees || RivalPrice is not { } rival || Remaining <= 0)
+            return new(TradingVerdict.Hold);
 
         var price = TradingOrderService.NextPrice(rival, Buy);
-        if (price is null) return new(null, null, Hold: true);
+        if (price is null) return new(TradingVerdict.Hold);
 
         var newValue = price.Value * Remaining;
         var fee = fees.RelistFee(RemainingValue, newValue);
-        // Break-even on the remaining units. A buy uses a pilot-supplied gross, immediate resale price.
-        var profit = Buy
-            ? exitPrice!.Value * Remaining * (1 - fees.SalesTax) - newValue - fee
-            : newValue * (1 - fees.SalesTax) - SellBasis!.Value - fee;
-        return profit < 0 ? new(null, fee, Hold: true) : new(price, fee);
+        if (Buy ? exitPrice is not > 0 || exitPrice > decimal.MaxValue / Remaining : SellBasis is null)
+            return new(TradingVerdict.Hold, RelistFee: fee);
+
+        decimal Profit(decimal value) => Buy
+            ? exitPrice!.Value * Remaining * (1 - fees.SalesTax) - value
+            : value * (1 - fees.SalesTax) - SellBasis!.Value;
+
+        var profit = Profit(newValue) - fee;
+        var current = Profit(RemainingValue);
+        var verdict = TradingVerdict.Hold;
+        if (UnitsAhead is { } ahead && currentRow.RecentFills is { Units: > 0 } fills)
+        {
+            var clears = fills.UnitsPerDay * (decimal)(ExpiresAt - now).TotalDays >= (decimal)ahead + Remaining;
+            if (current > 0 && clears) verdict = TradingVerdict.Wait;
+            else if (profit > 0) verdict = TradingVerdict.Reprice;
+        }
+        return new(verdict, verdict == TradingVerdict.Reprice ? price : null, fee, profit, current);
     }
 }
 
@@ -68,10 +97,18 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
     private readonly TradingLedger _ledger = new(me, history);
     private readonly TradingFeeService _feeService = new(me);
 
-    internal sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders);
+    internal sealed record PilotOrders(StoredCharacter Pilot, List<CharOrder>? Orders, RestingOrderHistory? Resting = null);
 
     public IReadOnlyList<StoredCharacter> TradingCharacters =>
         sso.Characters.Where(c => c.Scopes.Contains(OrdersScope)).ToArray();
+
+    internal IReadOnlyList<StoredCharacter> OwnershipRoster => sso.Characters;
+
+    internal bool CoversOwnership(IEnumerable<PilotOrders> orders)
+    {
+        var known = orders.Where(p => p.Orders is not null).Select(p => p.Pilot.GrantId).ToHashSet();
+        return OwnershipRoster.All(p => known.Contains(p.GrantId));
+    }
 
     public async Task<TradingReview> ReviewAsync(IReadOnlyList<StoredCharacter> pilots, CancellationToken ct,
         bool includeSummary = false, bool includePricing = true, long? focusOrderId = null, int days = 30)
@@ -83,7 +120,15 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
     }
 
     internal async Task<PilotOrders> ReadOrdersAsync(StoredCharacter pilot, CancellationToken ct)
-        => new(pilot, await TryReadAsync(() => me.GetOpenOrdersAsync(pilot, ct), ct));
+    {
+        if (!pilot.Scopes.Contains(OrdersScope)) return new(pilot, null);
+        var page = await TryReadAsync(() => me.GetOpenOrdersPageAsync(pilot, ct), ct);
+        var orders = page?.Data;
+        RestingOrderHistory? resting = null;
+        if (orders is not null && page?.ObservedAt is { } at)
+            resting = await TryReadAsync(() => Task.FromResult(history.ObserveRestingOrders(pilot.CharacterId, orders, at)), ct);
+        return new(pilot, orders, resting);
+    }
 
     internal async Task<TradingReview> ReviewOrdersAsync(IReadOnlyList<StoredCharacter> pilots,
         IReadOnlyList<PilotOrders> all, CancellationToken ct, bool includeSummary = false,
@@ -93,6 +138,7 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
         var selected = all.Where(p => selectedIds.Contains(p.Pilot.CharacterId)).ToArray();
         var missing = selected.Where(p => p.Orders is null).Select(p => p.Pilot.CharacterId).ToArray();
         var ownOrders = all.SelectMany(p => p.Orders ?? []).Select(o => o.OrderId).ToHashSet();
+        var ownershipComplete = all.All(p => p.Orders is not null) && CoversOwnership(all);
 
         var now = _clock.GetUtcNow();
         var keys = selected.SelectMany(p => p.Orders ?? [])
@@ -116,35 +162,48 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
         var from = until.AddDays(-Math.Clamp(days, 1, 3650));
         var performance = new List<TradingLedger.PilotPerformance>();
         var wallets = new List<decimal?>();
-        foreach (var (pilot, orders) in selected)
+        foreach (var (pilot, orders, resting) in selected)
         {
             var active = orders?.Where(o => o.VolumeRemain > 0 && Expires(o) > now).ToList() ?? [];
             var reviews = active.Select(o =>
             {
                 books.TryGetValue((o.RegionId, o.TypeId), out var book);
-                return Compare(pilot, o, book, ownOrders, now);
+                return Compare(pilot, o, book, ownOrders, now, ownershipComplete);
             }).ToArray();
             var needsQuotes = includePricing && reviews.Any(r => r.Beaten && r.Coverage == TradingBookCoverage.Complete);
-            var needsBasis = needsQuotes && reviews.Any(r => !r.Buy && r.Beaten && r.Coverage == TradingBookCoverage.Complete);
-            var archive = includeSummary || needsBasis ? await TryReadAsync(() => _ledger.RefreshAsync(pilot, ct), ct) : null;
+            var needsBasis = includePricing && active.Any(o => o.IsBuyOrder != true && !o.IsCorporation);
+            var archive = includeSummary || needsBasis
+                ? await TryReadAsync(() => _ledger.RefreshAsync(pilot, ct), ct) : null;
             var pricing = needsQuotes ? await _feeService.ForPilotAsync(pilot, ct) : null;
-            var bases = needsBasis ? TradingLedger.SellBases(archive, active, now.UtcDateTime) : null;
-            var names = active.Count == 0 ? null : await TryReadAsync(() => me.LookupNamesAsync(pilot,
-                active.Select(o => o.TypeId).Concat(active.Select(o => o.LocationId)), ct), ct);
+            var bases = needsBasis ? TradingLedger.SellBases(pilot, archive, active, now.UtcDateTime) : null;
+            var report = includeSummary ? _ledger.ReadPerformance(pilot.CharacterId, archive, from, until) : null;
+            var nameIds = active.SelectMany(o => new[] { o.TypeId, o.LocationId })
+                .Concat(report?.BasisGaps.Select(g => g.LocationId) ?? []).Distinct().ToArray();
+            var names = nameIds.Length == 0 ? null : await TryReadAsync(() => me.LookupNamesAsync(pilot, nameIds, ct), ct);
             foreach (var (row, order) in reviews.Zip(active))
             {
                 var fees = pricing is not null && row.Beaten && row.Coverage == TradingBookCoverage.Complete && !order.IsCorporation
                     ? await pricing.AtAsync(row.LocationId, null, ct) : null;
+                var basis = bases?.GetValueOrDefault(row.OrderId);
                 rows.Add(row with
                 {
                     Item = names?.Name(row.TypeId) ?? $"Type {row.TypeId}",
                     Station = names?.Name(row.LocationId) ?? $"Location {row.LocationId}",
-                    Fees = fees, SellBasis = bases is not null && bases.TryGetValue(row.OrderId, out var basis) ? basis : null
+                    Fees = fees, SellBasis = basis?.Cost, BasisGap = basis?.Gap is { } gap
+                        ? gap with { Station = names?.Name(row.LocationId) ?? $"Location {row.LocationId}" } : null,
+                    RecentFills = includePricing ? TradingLedger.RecentRestingFills(resting, order, now) : null
                 });
             }
-            if (includeSummary)
+            if (report is not null)
             {
-                performance.Add(_ledger.ReadPerformance(pilot.CharacterId, archive, from, until));
+                performance.Add(report with
+                {
+                    BasisGaps = report.BasisGaps.Select(g => g with
+                    {
+                        Pilot = pilot.Name,
+                        Station = names?.Name(g.LocationId) ?? $"Location {g.LocationId}"
+                    }).ToArray()
+                });
                 var wallet = await TryReadAsync(() => me.GetPageAsync<decimal?>(pilot, "wallet", ct), ct);
                 wallets.Add(wallet is not null && IsFresh(wallet) ? wallet.Data : null);
             }
@@ -165,31 +224,47 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
     private static DateTimeOffset Expires(CharOrder order) => new(order.Issued.ToUniversalTime().AddDays(order.Duration));
 
     internal static TradingOrderReview Compare(StoredCharacter pilot, CharOrder order, MarketService.OrderBook? book,
-        IReadOnlySet<long> ownIds, DateTimeOffset now)
+        IReadOnlySet<long> ownIds, DateTimeOffset now, bool ownershipComplete = true)
     {
         var buy = order.IsBuyOrder == true;
         var row = new TradingOrderReview(order.OrderId, order.TypeId, pilot.CharacterId, pilot.Name, order.LocationId, "", "",
-            buy, (decimal)order.Price, order.VolumeRemain, Expires(order), TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked);
+            buy, (decimal)order.Price, order.VolumeRemain, Expires(order), TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked,
+            Corporation: order.IsCorporation, OwnershipComplete: ownershipComplete);
         if (!CanCheck(order) || book is null) return row;
         if (book.TotalPages == 0) return row with { Coverage = TradingBookCoverage.Unavailable };
         row = row with { BookAt = book.ObservedAt, BookUntil = book.FreshUntil };
         if (book.FreshUntil is { } expiry && expiry <= now) return row with { Coverage = TradingBookCoverage.Stale };
 
         // For a complete comparison the public snapshot must include this version of our order.
-        var atStation = book.Orders.Where(o => o.LocationId == order.LocationId && o.IsBuyOrder == buy).ToArray();
-        var complete = !book.Partial && atStation.Any(o => o.OrderId == order.OrderId
-            && (decimal)o.Price == row.Price && o.VolumeRemain == row.Remaining);
-        decimal? rival = atStation.Where(o => !ownIds.Contains(o.OrderId) && o.OrderId != order.OrderId
-                && o.VolumeRemain > 0 && o.Issued.ToUniversalTime().AddDays(o.Duration) > now.UtcDateTime)
-            .Select(o => (decimal?)o.Price).OrderBy(p => buy ? -p : p).FirstOrDefault();
-        var beaten = rival is { } price && (buy ? price > row.Price : price < row.Price);
+        var own = book.Orders.FirstOrDefault(o => o.OrderId == order.OrderId && o.LocationId == order.LocationId
+            && o.IsBuyOrder == buy && (decimal)o.Price == row.Price && o.VolumeRemain == row.Remaining);
+        var complete = !book.Partial && own is not null && book.ObservedAt.HasValue && book.FreshUntil.HasValue;
+        if (!ownershipComplete)
+            return row with { Coverage = complete ? TradingBookCoverage.Complete : TradingBookCoverage.Partial };
+        var rivals = new List<Models.MarketOrder>();
+        foreach (var o in book.Orders.Where(o => o.IsBuyOrder == buy && o.OrderId != order.OrderId && !ownIds.Contains(o.OrderId)
+                     && o.VolumeRemain > 0 && o.Issued.ToUniversalTime().AddDays(o.Duration) > now.UtcDateTime))
+        {
+            if (o.LocationId == order.LocationId) rivals.Add(o);
+            else if (buy && o.Range != "station")
+            {
+                if (o.Range == "region" || o.Range == "solarsystem" && own?.SystemId > 0 && own.SystemId == o.SystemId)
+                    rivals.Add(o);
+                else if (o.Range != "solarsystem" || own?.SystemId is null or <= 0 || o.SystemId <= 0)
+                    return row;
+            }
+        }
+        decimal? rival = rivals.Select(o => (decimal?)o.Price).OrderBy(p => buy ? -p : p).FirstOrDefault();
+        bool Better(decimal price) => buy ? price > row.Price : price < row.Price;
+        var beaten = rival is { } price && Better(price);
         var status = beaten ? buy ? TradingOrderStatus.Outbid : TradingOrderStatus.Undercut
             : !complete ? TradingOrderStatus.Unknown : rival is null ? TradingOrderStatus.OnlyOrder
             : rival == row.Price ? TradingOrderStatus.Tied : TradingOrderStatus.Best;
         return row with
         {
             Coverage = complete ? TradingBookCoverage.Complete : TradingBookCoverage.Partial,
-            Status = status, RivalPrice = complete ? rival : null
+            Status = status, RivalPrice = complete ? rival : null,
+            UnitsAhead = complete ? rivals.Where(o => Better((decimal)o.Price)).Sum(o => o.VolumeRemain) : null
         };
     }
 
@@ -201,6 +276,9 @@ public sealed class TradingOrderService(CharacterDataService me, EveSsoService s
 
     public static bool NeedsReview(TradingOrderReview row, DateTimeOffset now) =>
         row.Beaten || row.Status == TradingOrderStatus.Unknown || row.ExpiresAt <= now.AddDays(1);
+
+    internal Task AddBasisAsync(TradingBasisGap gap, long quantity, decimal unitCost, TradingLotSource source, CancellationToken ct)
+        => _ledger.AddBasisAsync(gap, quantity, unitCost, source, ct);
 
     internal static decimal? NextPrice(decimal rival, bool buy)
     {

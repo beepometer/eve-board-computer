@@ -30,6 +30,25 @@ public sealed class FightEvidenceTests
         await replay.Trust.StepAsync(CancellationToken.None);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastFightLoadsDiskDebriefsOnlyForTheirPilot(bool attributed)
+    {
+        using var replay = Create();
+        var beforeLoad = new JsonLineStore<Debrief>(replay.Get<ComputerOptions>().Folder, TrustFeature.DebriefsFile, d => d.Id);
+        var previous = DebriefBuilder.Build("20261129195900", T0.AddMinutes(-1), T0.AddSeconds(-24), "Rifter", "Tama",
+            null, null, [], [], false, "quiet", null);
+        beforeLoad.Put(previous);
+        var owned = previous with { Id = $"{Pilot}-{ReplayEngine.Tama}-20261129195900",
+            Encounter = new(Pilot, ReplayEngine.Tama, previous.Start) };
+        if (attributed) beforeLoad.Put(owned);
+
+        Assert.NotNull(replay.Trust.Review(previous.Id));
+        Assert.Equal(attributed ? owned.Id : null, replay.Trust.LatestReview(Pilot)?.Id);
+        Assert.Null(replay.Trust.LatestReview(Pilot + 1));
+    }
+
     private static void Hit(ReplayEngine replay, int second)
     {
         var at = T0.AddSeconds(second);
@@ -57,6 +76,210 @@ public sealed class FightEvidenceTests
 
     private static string? ExitCallOutcome(ReplayEngine replay)
         => replay.Trust.Ledger.Outcomes().SingleOrDefault(o => o.Prediction.RuleId == "fight.leave")?.Outcome;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstHitAndJumpInOneLogReadKeepTheSourceFight(bool esiFirst)
+    {
+        using var replay = Create();
+        var log = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(log, "Gamelog" + Environment.NewLine);
+        await replay.GameLog.StepAsync(true, default);
+        replay.Time.SetUtcNow(T0.AddSeconds(5));
+        if (esiFirst) replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+        File.AppendAllLines(log,
+        [
+            "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits",
+            "[ 2026.11.29 20:00:03 ] (None) Jumping from Tama to Kedama",
+            "[ 2026.11.29 20:00:04 ] (combat) 350 from Second Pilot[RDLN](Sabre) - Hits"
+        ]);
+        await replay.GameLog.StepAsync(true, default);
+        await At(replay, 5);
+
+        var source = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal((ReplayEngine.Tama, "Tama", 250L, T0.AddSeconds(3), "jumped out"),
+            (source.Encounter!.SystemId, source.System, source.DamageIn, source.LeftAt!.Value, source.Ending));
+        Assert.Contains(source.Calls, call => call.Rule == "fight.player");
+        Assert.Contains(source.Evidence!.Markers, m => m.Kind == FightMarker.Exit && m.At == T0.AddSeconds(3));
+
+        await At(replay, 50);
+        var destination = replay.Trust.Debriefs.All().Single(d => d.Encounter!.SystemId == ReplayEngine.Kedama);
+        Assert.Equal(350, destination.DamageIn);
+        Assert.DoesNotContain(destination.Evidence!.Markers, m => m.Kind == FightMarker.Exit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoggedDockingSeparatesFightsAcrossAQuickSameSystemUndock(bool inOneRead)
+    {
+        using var replay = Create();
+        var log = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(log, "Gamelog" + Environment.NewLine);
+        await replay.GameLog.StepAsync(true, default);
+
+        async Task ReadAt(int second, params string[] lines)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(second));
+            File.AppendAllLines(log, lines);
+            await replay.GameLog.StepAsync(true, default);
+            await At(replay, second);
+        }
+
+        const string first = "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits";
+        const string dock = "[ 2026.11.29 20:00:05 ] (notify) Docked at Tama Station";
+        const string undock = "[ 2026.11.29 20:00:08 ] (notify) Undocking from Tama Station to Tama solar system.";
+        const string second = "[ 2026.11.29 20:00:10 ] (combat) 350 from Second Pilot[RDLN](Sabre) - Hits";
+        if (inOneRead)
+            await ReadAt(11, first, dock, undock, second);
+        else
+        {
+            await ReadAt(2, first);
+            await ReadAt(6, dock);
+            await ReadAt(11, undock, second);
+        }
+
+        var before = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal(("Tama", 250L, "docked", T0.AddSeconds(5)), (before.System, before.DamageIn, before.Ending, before.LeftAt));
+        Assert.Contains(before.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit && marker.At == T0.AddSeconds(5));
+
+        await At(replay, 56);
+        var after = replay.Trust.Debriefs.All().Single(d => d.Start == T0.AddSeconds(10));
+        Assert.Equal(("Tama", 350L, "combat ended"), (after.System, after.DamageIn, after.Ending));
+        Assert.DoesNotContain(after.Evidence!.Markers, marker => marker.Kind == FightMarker.Exit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PositionPollWaitsForAnOwnLogExit(bool logArrives)
+    {
+        using var replay = Create();
+        var followed = replay.Pilot.Now.Who!;
+        replay.Pilot.SetWho(new StoredCharacter(Pilot + 1, "Other Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(11), ReplayEngine.Tama);
+        replay.Pilot.SetWho(followed);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        await StartFight(replay);
+
+        replay.Time.SetUtcNow(T0.AddSeconds(12));
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+        await At(replay, 12);
+        Assert.Empty(replay.Trust.Debriefs.All());
+
+        if (logArrives)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(17));
+            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(11), ReplayEngine.Tama);
+        }
+        await At(replay, 30);
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal(logArrives ? "jumped out" : "exit unconfirmed", debrief.Ending);
+        Assert.Equal(logArrives ? T0.AddSeconds(11) : (DateTime?)null, debrief.LeftAt);
+        Assert.Equal(logArrives, debrief.Evidence!.Markers.Any(m => m.Kind == FightMarker.Exit));
+    }
+
+    [Fact]
+    public async Task TurningOffTheKillfeedKeepsAnExistingGapOpen()
+    {
+        using var replay = Create(feed: true);
+        await StartFight(replay, feed: true);
+        replay.Feed.BackingOff = true;
+        await At(replay, 12, feed: true);
+        replay.Get<SettingsStore>().Update(c => c.Killfeed = false);
+        await At(replay, 15, feed: true);
+        Hit(replay, 20);
+        await At(replay, 66);
+
+        var evidence = Assert.Single(replay.Trust.Debriefs.All()).Evidence!;
+        Assert.Equal(new(T0.AddSeconds(12), FightMarker.FeedGap, T0.AddSeconds(20)),
+            Assert.Single(evidence.Markers, m => m.Kind == FightMarker.FeedGap));
+    }
+
+    [Fact]
+    public async Task ReviewUsesLogSecondsAndIncludesAttemptsSuppressedByAlertCooldown()
+    {
+        using var replay = Create();
+        string Line(int second, string text) => $"[ {T0.AddSeconds(second):yyyy.MM.dd HH:mm:ss} ] (combat) {text}";
+        replay.Time.SetUtcNow(T0.AddSeconds(6));
+        replay.GameLog.HandleCombat(Line(0, "100 from Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(0, "65 from Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(4, "50 to Hostile Pilot[RDLN](Sabre) - Hits"));
+        replay.GameLog.HandleCombat(Line(4, "Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!"));
+        replay.GameLog.HandleCombat(Line(6, "Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!"));
+        await At(replay, 6);
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(12));
+        await At(replay, 13);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        var evidence = review.Evidence!;
+        Assert.Equal([new(T0, 165, 0), new(T0.AddSeconds(4), 0, 50)], evidence.Damage);
+        Assert.Equal([new(T0, "contact"), new(T0.AddSeconds(4), "tackle"), new(T0.AddSeconds(6), "tackle"),
+            new(T0.AddSeconds(12), "exit")], evidence.Markers.Where(m => m.Kind != FightMarker.FeedGap));
+        Assert.Equal((165L, 50L), (review.DamageTaken, review.DamageDealt));
+        Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "fight.tackle"));
+        Assert.Null(review.Estimate?.TimeToHull);
+    }
+
+    [Fact]
+    public async Task ReviewShowsObservedLogGapAndOmitsTotalsAndTankEstimates()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        replay.Time.SetUtcNow(T0.AddSeconds(12));
+        await replay.GameLog.StepAsync(clientRunning: false, CancellationToken.None);
+        replay.Time.SetUtcNow(T0.AddSeconds(18));
+        await replay.GameLog.StepAsync(clientRunning: true, CancellationToken.None);
+        Hit(replay, 19);
+        await At(replay, 19);
+        await At(replay, 64);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        Assert.Equal(3, review.Evidence!.Damage.Count);
+        Assert.Equal(new(T0.AddSeconds(12), "log-gap", T0.AddSeconds(18)),
+            Assert.Single(review.Evidence.Markers, m => m.Kind == "log-gap"));
+        Assert.Null(review.DamageTaken);
+        Assert.Null(review.DamageDealt);
+        Assert.Null(review.Estimate);
+        var summary = ShareReport.Fight(review).Text();
+        Assert.Contains("20:00 · Log gap", summary);
+        Assert.DoesNotContain("Logged damage:", summary);
+    }
+
+    [Fact]
+    public async Task CombatLogRewriteAndDisappearanceMarkGapsWithoutReplayingDamage()
+    {
+        using var replay = Create();
+        var path = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(path, "Gamelog\r\n");
+        async Task Poll(int second)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(second));
+            await replay.GameLog.StepAsync(clientRunning: true, CancellationToken.None);
+            await At(replay, second);
+        }
+
+        await Poll(0);
+        const string hit = "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits\r\n";
+        File.AppendAllText(path, hit);
+        await Poll(2);
+        await Poll(3); // a quiet log is still available
+        File.WriteAllText(path, hit);
+        await Poll(5);
+        await Poll(6);
+        File.Delete(path);
+        await Poll(10);
+        await Poll(35);
+        await Poll(47);
+
+        var review = replay.Trust.LatestReview(Pilot)!;
+        Assert.Equal(new(T0.AddSeconds(1), 250, 0), Assert.Single(review.Evidence!.Damage));
+        Assert.Equal([new(T0.AddSeconds(5), "log-gap", T0.AddSeconds(6)), new(T0.AddSeconds(10), "log-gap", T0.AddSeconds(47))],
+            review.Evidence.Markers.Where(m => m.Kind == "log-gap"));
+        Assert.Null(review.DamageTaken);
+    }
 
     [Fact]
     public async Task LossOnTheFinalPollSettlesBeforeSurvivalCanBeScored()
@@ -126,7 +349,7 @@ public sealed class FightEvidenceTests
         await StartFight(replay);
         if (exit)
         {
-            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(20), ReplayEngine.Tama);
             await At(replay, 20);
         }
         else

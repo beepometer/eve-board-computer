@@ -32,6 +32,11 @@ public sealed class TrustHistoryTests : IDisposable
             Assert.Empty(store.All());
             store.Put(DebriefAt(2));
         }
+        var beforeRead = File.ReadAllBytes(store.FilePath!);
+        Assert.Equal(["d0", "d1", "d2"], store.All().Select(d => d.Id));
+        Assert.NotNull(store.Find("d2"));
+        Assert.Equal(beforeRead, File.ReadAllBytes(store.FilePath!));
+
         store.Put(DebriefAt(3));
         store.Put(DebriefAt(2) with { Lost = true });
 

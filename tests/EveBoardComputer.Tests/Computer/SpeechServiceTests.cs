@@ -61,10 +61,7 @@ public sealed class SpeechServiceTests
     {
         using var settings = new SettingsStore(null);
         Assert.False(settings.Current.Voice);
-        Assert.False(settings.Current.Chimes);
-        Assert.False(settings.Current.DuckEve);
         Assert.False(settings.Current.VoiceCommands);
-        settings.Update(c => c.VoiceEngine = "piper");
         var options = new ComputerOptions { Host = host };
         var speech = new SpeechService(settings, options, NullLogger<SpeechService>.Instance);
         using var stop = new CancellationTokenSource();
@@ -109,31 +106,26 @@ public sealed class SpeechServiceTests
     }
 
     [Fact]
-    public async Task PlaybackRestoresVolumeWhenNotableSpeechIsDeferredAndExpires()
+    public async Task PlaybackSkipsDeferredSpeechAfterItExpires()
     {
         var now = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
         var arbiter = new SpeechArbiter();
         arbiter.Add(new("Tackled.", 2, "combat", now), -1);
         arbiter.Add(new("Skill done.", 1, "skills", now), -1);
         var played = new List<string>();
-        var ducked = false;
 
-        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddSeconds(1), inCombat: true), Play, Restore);
+        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddSeconds(1), inCombat: true), Play);
         Assert.Equal(1, arbiter.Pending);
-        Assert.False(ducked);
 
-        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddMinutes(3), inCombat: true), Play, Restore);
+        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddMinutes(3), inCombat: true), Play);
         Assert.Equal(0, arbiter.Pending);
         Assert.Equal(["Tackled."], played);
-        Assert.False(ducked);
 
         Task<bool> Play(string text, int _)
         {
-            ducked = true;
             played.Add(text);
             return Task.FromResult(true);
         }
-        void Restore() => ducked = false;
     }
 
     [Theory]

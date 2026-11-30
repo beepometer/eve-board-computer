@@ -195,7 +195,8 @@ public sealed class FightStateTests
         for (var s = 1; s <= 6; s++)
             calls.AddRange(Feed(f, s, "250 from Corpii Herald - Wrecks"));
         var call = Assert.Single(calls, c => c.Speech.StartsWith("Tank fading"));
-        Assert.Contains("Kill Corpii Herald", call.Speech);
+        Assert.Contains("Focus Corpii Herald", call.Speech);
+        Assert.DoesNotContain("seconds", call.Speech);
     }
 
     [Fact]

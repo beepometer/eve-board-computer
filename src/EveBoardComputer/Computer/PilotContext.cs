@@ -43,7 +43,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
     private volatile PilotFix _now = PilotFix.Unknown;
     private readonly List<ChannelWriter<Movement>> _movements = [];
 
-    internal sealed record Movement(long From, long To, DateTime? At, long? CharacterId);
+    internal sealed record Movement(long From, long To, DateTime? At, long? CharacterId, bool GateCrossing, DateTime Observed);
 
     internal (long System, ChannelReader<Movement> Reader) ObserveMoves()
     {
@@ -143,8 +143,13 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             // The log records the actual crossing even if the location poll already reached its destination.
             var from = fromLog ?? old.SystemId;
             if (systemId != 0 && from != systemId)
+            {
+                var crossing = at is not null && fromLog is not null
+                    && old.Sde?.Gates.GetValueOrDefault(from)?.Contains(systemId) == true;
+                var move = new Movement(from, systemId, at, old.Who?.CharacterId, crossing, _time.GetUtcNow().UtcDateTime);
                 foreach (var movement in _movements)
-                    movement.TryWrite(new Movement(from, systemId, at, old.Who?.CharacterId));
+                    movement.TryWrite(move);
+            }
         }
     }
 

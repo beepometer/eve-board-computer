@@ -154,7 +154,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         [
             // Killfeed: the first gate kill; the pod 15 s later is held back by the 3-minute kill cooldown, but makes it a camp
             (At(20, 58, 31), 2, "killfeed.kill", "Kill in your system in Tama: Venture (1.2M ISK) by 4 pilots in Catalyst, on a stargate."),
-            (At(20, 58, 46), 2, "threat.camp", "Probable gate camp on the Nourvukaiken gate in Tama (95%)"),
+            (At(20, 58, 46), 2, "threat.camp", "Likely camp on the Nourvukaiken gate in Tama · zKill · 2 observed kills · 1 min span · same attackers · pod losses · interdictor"),
             (At(21, 2, 1), 2, "killfeed.kill", "Kill in your system in Tama: Rifter (3.5M ISK) by 4 pilots in Catalyst, on a stargate."),
             // Intel: the repeat 15 s later is held back, the MOTD and the corp channel are not intel
             (At(21, 2, 6), 2, "intel.report", "Tama Intel: Tama (in your system) — Scout Alpha: Nourvukaiken gate in tama +4 red"),
@@ -168,11 +168,11 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
             (At(21, 6, 32), 2, "fight.leave", "Leave now"),
             (At(21, 6, 32), 2, "fight.tackle", "Scram attempt from Hostile Pilot (Sabre)."),
-            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
+            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading after a tackle attempt"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)
-            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, took 1,166, dealt 275"),
+            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, logged 1,166 in, 275 out"),
             // Twenty quiet minutes end the session
             (At(21, 27, 1), 1, "session.report", "Session 21:06-21:06 UTC: 0 thousand ISK bounties, damage taken 1,166, dealt 275, 1 jumps."),
         ];

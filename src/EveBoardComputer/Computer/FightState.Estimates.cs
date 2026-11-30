@@ -91,15 +91,13 @@ public sealed partial class FightState
         var since = later.FirstOrDefault(x => result.Expected < 1 ? x.Amount / baseline < mid : x.Amount / baseline > mid).Time;
         var onArmor = _in.Where(e => e.Time >= since).Sum(e => e.Amount);
         var armor = Math.Clamp(Math.Min(est.ArmorHigh, ship.Armor - onArmor), 0, ship.Armor);
-        var why = $"Hits from {who} shrank to {result.Observed:P0} of their size while your shield was surely up; your armor resists against its damage predict {result.Expected:P0}. "
-                  + $"So the shield is likely gone (an estimate from {result.Baseline} and {result.Recent} hits).";
         _anchorShield = 0;
         _anchorArmor = armor;
         _anchorHull = est.HullMid;
         ResetHpAnchor(time, "Shield loss estimated from hits");
         _shieldPinned = true;
         ShieldGoneAt = time;
-        return new Call(0, $"Shield likely gone: armor about {armor / ship.Armor:P0}. {why}", "Shield down.", why) { Rule = "fight.shield_gone" };
+        return new Call(0, "Shield likely depleted.", "Shield likely depleted.", "Hit sizes changed.") { Rule = "fight.shield_gone" };
     }
 
     /// <summary>One of your shots (quality null = a miss), for the range estimate.</summary>

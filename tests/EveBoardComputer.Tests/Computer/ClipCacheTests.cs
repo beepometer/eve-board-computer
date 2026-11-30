@@ -12,26 +12,24 @@ public sealed class ClipCacheTests : IDisposable
     }
 
     [Fact]
-    public void Key_DependsOnEngineVoiceAndRate()
+    public void Key_DependsOnWindowsVoice()
     {
-        var a = ClipCache.Key("windows", "Microsoft Hazel", 0);
-        Assert.Equal(a, ClipCache.Key("windows", "Microsoft Hazel", 0));
-        Assert.NotEqual(a, ClipCache.Key("windows", "Microsoft Hazel", 2));
-        Assert.NotEqual(a, ClipCache.Key("windows", "Microsoft George", 0));
-        Assert.NotEqual(a, ClipCache.Key("piper", "Microsoft Hazel", 0));
+        var a = ClipCache.Key("Microsoft Hazel");
+        Assert.Equal(a, ClipCache.Key("Microsoft Hazel"));
+        Assert.NotEqual(a, ClipCache.Key("Microsoft George"));
 
         var cache = new ClipCache(_root);
-        Assert.NotEqual(cache.Folder(a), cache.Folder(ClipCache.Key("windows", "Microsoft Hazel", 2)));
+        Assert.NotEqual(cache.Folder(a), cache.Folder(ClipCache.Key("Microsoft George")));
         // Odd voice names stay inside the cache folder
-        Assert.StartsWith(_root, Path.GetFullPath(cache.Folder(ClipCache.Key("windows", @"..\..\evil:voice", 0))));
+        Assert.StartsWith(_root, Path.GetFullPath(cache.Folder(ClipCache.Key(@"..\..\evil:voice"))));
     }
 
     [Fact]
     public void Phrases_CoverTheFightCalls()
     {
-        foreach (var s in new[] { "Warp out now.", "Scrambled.", "Pointed.", "Propulsion still works.", "Player.", "Losing.", "Plan exit.",
-                     "Tank fading.", "12 seconds.", "Cap 7 seconds.", "Pulse the rep.", "Hits are grazing.", "Check range.",
-                     "Combat probes on scan.", "Someone is probing.", "Contact.", "New wave." })
+        foreach (var s in new[] { "Warp out now.", "Scram attempt.", "Warp disruption attempt.", "Player.", "Losing.", "Plan exit.",
+                     "Tank fading.", "Cap 7 seconds.", "Pulse the rep.", "Hits are grazing.", "Check range.",
+                     "Contact.", "New wave." })
             Assert.True(ClipCache.IsKnown(s), s);
         Assert.False(ClipCache.IsKnown("61 seconds."));
         Assert.False(ClipCache.IsKnown("Hostile Pilot."));
@@ -39,12 +37,28 @@ public sealed class ClipCacheTests : IDisposable
     }
 
     [Fact]
+    public void CleanCacheOnlyPreRendersCurrentCombatPhrases()
+    {
+        var cache = new ClipCache(_root);
+        var voice = ClipCache.Key("Microsoft Hazel");
+        cache.Use(voice);
+
+        var missing = cache.Missing(voice);
+        Assert.DoesNotContain("Scrambled.", missing);
+        Assert.DoesNotContain("Pointed.", missing);
+        Assert.DoesNotContain(missing, text => char.IsAsciiDigit(text[0]));
+        Assert.Contains("Scram attempt.", missing);
+        Assert.Contains("Warp disruption attempt.", missing);
+        Assert.Contains("Cap 12 seconds.", missing);
+    }
+
+    [Fact]
     public void Plan_SplicesCachedSentencesWithTheVariableParts()
     {
         Assert.Equal("+Warp out now.", Show("Warp out now."));
-        Assert.Equal("+Scrambled.|-Hostile Pilot.", Show("Scrambled. Hostile Pilot."));
-        Assert.Equal("+Pointed.|-Hostile Pilot.|+Propulsion still works.", Show("Pointed. Hostile Pilot. Propulsion still works."));
-        Assert.Equal("+Tank fading.|+12 seconds.|-Kill Guristas Enforcer, or overheat.", Show("Tank fading. 12 seconds. Kill Guristas Enforcer, or overheat."));
+        Assert.Equal("+Scram attempt.|-Hostile Pilot.", Show("Scram attempt. Hostile Pilot."));
+        Assert.Equal("+Warp disruption attempt.|-Hostile Pilot.", Show("Warp disruption attempt. Hostile Pilot."));
+        Assert.Equal("+Tank fading.|-Focus Hostile Pilot or overheat.", Show("Tank fading. Focus Hostile Pilot or overheat."));
         Assert.Equal("+Cap 9 seconds.|+Pulse the rep.", Show("Cap 9 seconds. Pulse the rep."));
         Assert.Equal("+New wave.|-Three frigates.", Show("New wave. Three frigates."));
         Assert.Equal("+Losing.|+Plan exit.", Show("Losing. Plan exit."));
@@ -64,7 +78,7 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void PutAndGet_RoundTripThroughDisk_AndOnlyForKnownPhrases()
     {
-        var key = ClipCache.Key("windows", "Microsoft Hazel", 0);
+        var key = ClipCache.Key("Microsoft Hazel");
         var cache = new ClipCache(_root);
         cache.Use(key);
         short[] pcm = [1, -2, 300, short.MaxValue, short.MinValue];
@@ -75,7 +89,7 @@ public sealed class ClipCacheTests : IDisposable
         Assert.Equal(pcm, cache.Get(key, "Warp out now."));
         Assert.Null(cache.Get(key, "Hostile Pilot."));
         Assert.DoesNotContain("Warp out now.", cache.Missing(key));
-        Assert.Contains("Scrambled.", cache.Missing(key));
+        Assert.Contains("Scram attempt.", cache.Missing(key));
 
         // A fresh instance (next start) loads it from disk
         var again = new ClipCache(_root);
@@ -86,28 +100,26 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void VoiceChange_UsesAnotherSetOfClips()
     {
-        var hazel = ClipCache.Key("windows", "Microsoft Hazel", 0);
-        var george = ClipCache.Key("windows", "Microsoft George", 0);
-        var faster = ClipCache.Key("windows", "Microsoft Hazel", 3);
+        var hazel = ClipCache.Key("Microsoft Hazel");
+        var george = ClipCache.Key("Microsoft George");
         var cache = new ClipCache(_root);
         cache.Use(hazel);
-        cache.Put(hazel, "Scrambled.", [5, 6, 7]);
+        cache.Put(hazel, "Scram attempt.", [5, 6, 7]);
 
         Assert.True(cache.Use(george));
         Assert.False(cache.Use(george)); // already current
         Assert.Equal(george, cache.Current);
-        Assert.Null(cache.Get(george, "Scrambled."));
-        Assert.Null(cache.Get(faster, "Scrambled."));
+        Assert.Null(cache.Get(george, "Scram attempt."));
         Assert.Equal(ClipCache.Phrases.Count, cache.Missing(george).Count);
 
         cache.Use(hazel); // switching back finds the old clips again
-        Assert.Equal(new short[] { 5, 6, 7 }, cache.Get(hazel, "Scrambled."));
+        Assert.Equal(new short[] { 5, 6, 7 }, cache.Get(hazel, "Scram attempt."));
     }
 
     [Fact]
     public void CorruptClip_IsIgnored()
     {
-        var key = ClipCache.Key("piper", "en_GB-alan-medium", 0);
+        var key = ClipCache.Key("Microsoft Hazel");
         var cache = new ClipCache(_root);
         var path = cache.ClipPath(key, "Player.");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

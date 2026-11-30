@@ -4,6 +4,7 @@ using System.Windows.Forms;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Tray;
@@ -26,7 +27,7 @@ internal sealed partial class MainWindow
         var cards = Column();
         var listener = Toggle("Watch EVE clipboard", _computer.Config.ClipboardIntel, value => Set(c => c.ClipboardIntel = value));
         listener.Margin = new Padding(12, 12, 0, 0);
-        page.Controls.AddRange([Heading("Scans"), context, Row(analyze, listener), cards]);
+        page.Controls.AddRange([Heading("Scans", utc: true), context, Row(analyze, listener), cards]);
 
         string? snapshot = null;
         _refreshPage = () =>
@@ -51,10 +52,12 @@ internal sealed partial class MainWindow
                 var title = Section(scan.Kind);
                 if (scan.Warning) title.ForeColor = Theme.Warn;
                 card.Controls.Add(title);
-                var details = new[] { $"{scan.At:MMM d, HH:mm} UTC", scan.Summary }.OfType<string>();
+                var details = new[] { EveTime.Stamp(scan.At), scan.Summary }.OfType<string>();
                 card.Controls.Add(Caption(string.Join(" · ", details)));
                 foreach (var finding in scan.Findings)
                     card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
+                var share = scan.Share();
+                card.Controls.Add(ShareActions(share, share.ScanPrompt));
                 cards.Controls.Add(card);
             }
             cards.Scale(new SizeF(S, S));
@@ -286,13 +289,7 @@ internal sealed partial class MainWindow
 
     internal void ShowPrepDemo(string state)
     {
-        var now = _computer.UtcNow;
-        _computer.Scans.RecordResult(DemoScanScope, new("D-scan", now.AddSeconds(-85), "Amamake", "8 ships copied", true,
-            ["Combat scanner probes", "Added · Stiletto"]));
-        _computer.Scans.RecordResult(DemoScanScope, new("Local", now.AddMinutes(-3), "Amamake", "21 copied · +2 / −1", true,
-            ["Hostile Pilot · Red list · Svipul"]));
-        _computer.Scans.RecordResult(DemoScanScope, new("Probe", now.AddMinutes(-5), "Amamake", "4 copied", false,
-            ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"]));
+        foreach (var scan in WebUiDemo.ScanDetails(_computer.UtcNow)) _computer.Scans.RecordResult(DemoScanScope, scan);
         const string title = "The Blockade (Guristas Pirates) (Level 3)";
         var plan = MissionTools.Parse(title, """
             === Single Pocket ===

@@ -1,7 +1,6 @@
 using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
-using System.Security.Cryptography;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
@@ -138,44 +137,6 @@ public sealed class DataSetupTests : IDisposable
             Assert.Equal(42, (await sde.GetAsync()).Build);
         }
         finally { await pipe.Writer.CompleteAsync(); }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task VoiceRepairRejectsAndReplacesEitherTruncatedFile(bool truncateConfig)
-    {
-        const string voice = "test-voice";
-        var modelData = "verified ONNX model"u8.ToArray();
-        var configData = """{"voice":"test"}"""u8.ToArray();
-        var pins = new DataSetup.PiperVoiceFiles("test/", Hash(modelData), Hash(configData));
-        var voicesFolder = Path.Combine(_paths.Piper, "voices");
-        Directory.CreateDirectory(voicesFolder);
-        Directory.CreateDirectory(Path.Combine(_paths.Piper, "piper"));
-        File.WriteAllText(Path.Combine(_paths.Piper, "piper", "piper.exe"), "");
-        var model = Path.Combine(voicesFolder, voice + ".onnx");
-        var config = model + ".json";
-        File.WriteAllBytes(model, modelData);
-        File.WriteAllBytes(config, configData);
-        Assert.True(DataSetup.VoiceCurrent(_paths.Piper, voice, pins)); // prime cached verification
-        File.WriteAllText(truncateConfig ? config : model, "x");
-        Assert.False(DataSetup.VoiceCurrent(_paths.Piper, voice, pins));
-
-        var files = new List<string>();
-        var setup = NewSetup(NewSde(), (request, _) =>
-        {
-            var file = request.RequestUri!.AbsolutePath;
-            files.Add(Path.GetFileName(file));
-            return Task.FromResult(Response(file.EndsWith(".json", StringComparison.Ordinal) ? configData : modelData));
-        });
-        Assert.True(await setup.RepairVoiceAsync(voice, pins, default));
-        Assert.Equal([voice + ".onnx", voice + ".onnx.json"], files);
-        Assert.Equal(modelData, File.ReadAllBytes(model));
-        Assert.Equal(configData, File.ReadAllBytes(config));
-        Assert.True(DataSetup.VoiceCurrent(_paths.Piper, voice, pins));
-        Assert.False(await setup.RepairVoiceAsync(voice, pins, default));
-
-        static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
     }
 
     private SdeService NewSde() => new(new SdeOptions { Path = _paths.Sde }, NullLogger<SdeService>.Instance);

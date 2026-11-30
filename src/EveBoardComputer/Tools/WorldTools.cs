@@ -164,6 +164,8 @@ public static class WorldTools
                 {
                     item = sde.TypeName(id),
                     units = fill.Units,
+                    executable_buy_units = fill.BuyDepth,
+                    executable_sell_units = fill.SellDepth,
                     m3 = Math.Round(fill.Units * volume, 1),
                     cost = Math.Round(fill.Cost),
                     gross_proceeds = Math.Round(fill.Proceeds),
@@ -178,6 +180,8 @@ public static class WorldTools
             {
                 from = a.Name,
                 to = b.Name,
+                origin_station_id = a.StationId,
+                destination_station_id = b.StationId,
                 sales_tax_pct = Math.Round(tax * 100, 2),
                 items_scanned = shortlist.Scanned,
                 deals,
@@ -220,7 +224,8 @@ public static class WorldTools
         return (ids, candidates.Count);
     }
 
-    internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin);
+    internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin,
+        long BuyDepth, long SellDepth);
 
     internal static HaulFill? VerifyHaul(MarketAdvisorTools.Quote origin, MarketAdvisorTools.Quote destination,
         long capacity, double budget, double tax, double minMargin, double minProfit)
@@ -256,8 +261,8 @@ public static class WorldTools
             var profit = sell.Total * (1 - tax) - buy.Total;
             var margin = profit / buy.Total * 100;
             if (margin >= minMargin && profit >= minProfit && (best is null || profit > best.Profit))
-                best = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin);
+                best = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin, max, buy.Quantity);
         }
-        return best;
+        return best is null ? null : best with { SellDepth = Math.Max(best.Units, destination.InstantSell(max).Quantity) };
     }
 }

@@ -45,7 +45,7 @@ public sealed class CharacterDataService
     {
         var pilot = RequireCharacter(characterId);
         if (!pilot.Scopes.Contains(WaypointScope))
-            throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Reconnect EVE for waypoint access.");
+            throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Use eve_auth_login with character '{pilot.Name}' and scope '{WaypointScope}'.");
         var auth = await _sso.GetAuthAsync(characterId, ct);
         await _client.WriteAsync(HttpMethod.Post,
             $"/ui/autopilot/waypoint?destination_id={destinationId}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(addWaypoint ? "false" : "true")}",
@@ -135,9 +135,12 @@ public sealed class CharacterDataService
     }
 
     internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)
+        => (await GetOpenOrdersPageAsync(who, ct))?.Data;
+
+    internal async Task<EsiPage<List<CharOrder>>?> GetOpenOrdersPageAsync(StoredCharacter who, CancellationToken ct)
     {
         var page = await GetPageAsync<List<CharOrder>>(who, "orders", ct);
-        return IsFresh(page) && page.Data is { } orders && HasUniqueIds(orders, order => order.OrderId) ? orders : null;
+        return IsFresh(page) && page.Data is { } orders && HasUniqueIds(orders, order => order.OrderId) ? page : null;
     }
 
     private static bool HasUniqueIds<T>(List<T> rows, Func<T, long> id)

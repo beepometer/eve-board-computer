@@ -18,7 +18,6 @@ public interface IBoardComputerView
     Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct);
     Task<object> FightAsync(CancellationToken ct);
     Task<object> ThreatsAsync(CancellationToken ct);
-    Task<object> VoicesAsync(CancellationToken ct);
     /// <param name="raisedAt">When the caller asked; the engine drops the line if it could not speak it in time.</param>
     Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct);
     /// <summary>The settings with secrets hidden (<see cref="SettingsStore.Redacted"/>).</summary>
@@ -82,7 +81,6 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
 
     public Task<object> ThreatsAsync(CancellationToken ct) => Task.FromResult(computer.ThreatSnapshot());
 
-    public Task<object> VoicesAsync(CancellationToken ct) => Task.FromResult(computer.Voices());
 
     public Task SayAsync(string text, int priority, DateTime raisedAt, CancellationToken ct)
     {
