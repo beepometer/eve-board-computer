@@ -1,5 +1,7 @@
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
@@ -12,11 +14,13 @@ public sealed partial class RouteFeature
     internal const string RerouteResult = "route.reroute_result";
     internal const string RerouteStopped = "route.reroute_stopped";
     private static readonly TimeSpan CampFreshness = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan CorroboratedGap = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan IncidentQuiet = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
     private const int MaxWriteFailures = 3;
 
     private readonly CharacterDataService? _characters;
+    private readonly UniverseService? _universe;
     private readonly ILogger<RouteFeature>? _logger;
     private readonly SemaphoreSlim _waypointWrites = new(1);
     private readonly string? _demoCampFile = Environment.GetEnvironmentVariable("EVEBC_ROUTE_CAMP_FILE");
@@ -31,6 +35,8 @@ public sealed partial class RouteFeature
     private DateTime _changeUntil;
     private DemoCamp? _demoCamp;
     private Evaluation? _evaluation;
+    private EsiPage<List<SystemKills>>? _hourlyKills;
+    private DateTime _retryHourlyKillsAt;
 
     private sealed class Incident
     {
@@ -46,7 +52,7 @@ public sealed partial class RouteFeature
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
         int Crossing, long? LockedExit, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
     private sealed record DiversionWrite(Guid RouteId, RouteWatch.State Route, SdeLite Map, Signal Signal, RouteNotice Warning, Incident Incident,
-        List<RouteService.Destination> Previous, RouteService.Diversion Detour, long? LockedExit);
+        List<RouteService.Destination> Previous, RouteService.Diversion Detour, long? LockedExit, bool NeedsHourlyKills);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
         string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null,
         string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null);
@@ -312,24 +318,31 @@ public sealed partial class RouteFeature
         {
             var write = _pilot.ForCharacter(null, fix =>
             {
-                lock (_routeGate) return AssessRoute(fix);
+                lock (_routeGate) return AssessRoute(fix, allowHourlyLookup: _universe is not null);
             });
             if (write is null) return;
 
+            var hourly = write.NeedsHourlyKills ? await ReadHourlyKillsAsync(ct) : null;
             var pending = _pilot.ForCharacter<Task?>(null, _ =>
             {
                 lock (_routeGate)
                 {
                     var now = Now;
                     if (write.Warning.Expires <= now) return null;
-                    var covered = HasCoverage(write.Signal, write.Route, write.Detour, now);
                     var fix = _pilot.Now;
                     if (fix.Who?.CharacterId != write.Warning.PilotId || fix.SystemId != write.Route.Here
                         || _managedRouteId != write.RouteId || Watch.Current != write.Route || fix.Sde != write.Map
                         || fix.ZarzakhLock?.ExitSystem != write.LockedExit)
                         return null;
+                    if (write.NeedsHourlyKills)
+                    {
+                        // Intel and coverage can change while the ESI read is in flight.
+                        if (AssessRoute(fix, hourly) is not { } reconsidered) return null;
+                        ct.ThrowIfCancellationRequested();
+                        return ApplyDiversionAsync(reconsidered);
+                    }
                     var reason = Blocker(fix, write.Route, write.Warning.Crossing!.Value, Now)
-                        ?? (covered ? null : NoSaferRoute);
+                        ?? (HasCoverage(write.Signal, write.Route, write.Detour, now) ? null : NoSaferRoute);
                     if (reason is not null)
                     {
                         MarkNotRerouted(write.Warning, write.Incident, reason);
@@ -367,7 +380,7 @@ public sealed partial class RouteFeature
         return null;
     }
 
-    private DiversionWrite? AssessRoute(PilotFix fix)
+    private DiversionWrite? AssessRoute(PilotFix fix, EsiPage<List<SystemKills>>? hourly = null, bool allowHourlyLookup = false)
     {
         _routeWarning = null;
         _warningRoute = null;
@@ -400,6 +413,7 @@ public sealed partial class RouteFeature
         var lockedExit = fix.ZarzakhLock?.ExitSystem;
         var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
         var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
+        var chat = _chat?.Gates(pilot.CharacterId, now).Where(report => report.Hostile).ToList() ?? [];
         for (var crossing = 1; crossing <= horizon; crossing++)
         {
             var from = path[crossing - 1];
@@ -424,7 +438,7 @@ public sealed partial class RouteFeature
                 else if (incident.Failures >= MaxWriteFailures || now < incident.RetryAt)
                     reason = WaypointAccess;
                 else if (PlanDiversion(route, sde, path, signals.Where(s => !s.Demo || s == signal).ToList(),
-                    crossing, lockedExit) is not { } detour)
+                    chat, crossing, lockedExit) is not { } detour)
                     reason = NoSaferRoute;
                 else if (!detour.WithinSecurityLimit)
                 {
@@ -432,10 +446,16 @@ public sealed partial class RouteFeature
                     var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
                     warning = warning with { Detail = $"{warning.Detail} · {detail}" };
                 }
-                else if (!HasCoverage(signal, route, detour, now))
-                    reason = NoSaferRoute;
                 else
-                    return new(_managedRouteId!.Value, route, sde, signal, warning, incident, _waypoints!, detour, lockedExit);
+                {
+                    var covered = HasCoverage(signal, route, detour, now);
+                    var canUseFallback = !covered && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
+                        && CanCorroborate(signal, route, detour, chat, now);
+                    if (covered || canUseFallback)
+                        return new(_managedRouteId!.Value, route, sde, signal, warning, incident, _waypoints!, detour,
+                            lockedExit, NeedsHourlyKills: !covered && allowHourlyLookup);
+                    reason = NoSaferRoute;
+                }
             }
 
             // Keep the nearest unresolved crossing on the board, even while looking for a later detour.
@@ -458,8 +478,39 @@ public sealed partial class RouteFeature
     private bool HasCoverage(Signal signal, RouteWatch.State route, RouteService.Diversion detour, DateTime now)
         => signal.Demo || signal.Observed is { } observed && observed >= signal.At
             && _killfeed.CoveredThrough(signal.System, signal.At) >= observed
-            && _killfeed.Covers(route.Systems.Skip(route.Index).Concat(detour.Path).Distinct(),
-                now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+            && _killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+
+    private static IEnumerable<long> RerouteSystems(RouteWatch.State route, RouteService.Diversion detour)
+        => route.Systems.Skip(route.Index).Concat(detour.Path).Distinct();
+
+    // The hourly snapshot corroborates system activity. The camp and chat identify the gate.
+    // Preserve continuous killmail history on both paths up to the short gap.
+    private bool CanCorroborate(Signal signal, RouteWatch.State route, RouteService.Diversion detour,
+        List<ChatIntelFeature.GateIntel> chat, DateTime now)
+        => signal.Observed is { } observed && signal.At <= observed && observed <= now
+            && chat.Any(report => report.System == signal.System && report.Other == signal.Other && now - report.At < CampFreshness)
+            && _killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
+
+    private static bool HasHourlyActivity(EsiPage<List<SystemKills>>? hourly, long system, DateTime now)
+        => hourly is { FreshUntil: { } until, ModifiedAt: { } asOf, Data: { } kills }
+            && now < until && now.AddHours(-1) < asOf && asOf <= now
+            && kills.Any(row => row.SystemId == system && (row.ShipKills > 0 || row.PodKills > 0));
+
+    private async Task<EsiPage<List<SystemKills>>?> ReadHourlyKillsAsync(CancellationToken ct)
+    {
+        var now = Now;
+        if (_hourlyKills?.FreshUntil > now || now < _retryHourlyKillsAt) return _hourlyKills;
+
+        _retryHourlyKillsAt = now.AddMinutes(1);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2), _time);
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        try { return _hourlyKills = await _universe!.GetSystemKillsPageAsync(read.Token); }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is EsiApiException or HttpRequestException or JsonException or OperationCanceledException)
+        {
+            _logger?.LogDebug(ex, "Hourly system kills unavailable for reroute");
+            return null;
+        }
+    }
 
     private IEnumerable<long> BackfillRouteSystems()
     {
@@ -473,11 +524,9 @@ public sealed partial class RouteFeature
     }
 
     private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
-        List<Signal> signals, int crossing, long? lockedExit)
+        List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit)
     {
-        var chat = _settings.Current.ChatIntel ? _chat?.Gates(_pilot.Now.Who?.CharacterId, Now) : null;
-        if (chat is not null)
-            signals.AddRange(chat.Where(report => report.Hostile).Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
+        signals.AddRange(chat.Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
         if (_evaluation is { } previous && previous.Route == route && previous.Map == sde
             && previous.Crossing == crossing && previous.LockedExit == lockedExit
             && previous.Evidence.SequenceEqual(signals)) return previous.Detour;
