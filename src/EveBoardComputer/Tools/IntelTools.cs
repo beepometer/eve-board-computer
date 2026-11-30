@@ -75,7 +75,7 @@ public static class IntelTools
         Computer.IBoardComputerView computer,
         [Description("'list' (default), 'add' or 'remove'")] string action = "list",
         [Description("add/remove: comma-separated names")] string? names = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, McpServer? server = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var list = new System.Text.Json.Nodes.JsonArray((names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -83,8 +83,8 @@ public static class IntelTools
             var settings = action.Trim().ToLowerInvariant() switch
             {
                 // Applied inside the engine in one step, so a change made meanwhile in the tray is kept
-                "add" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistAdd"] = list }, ct),
-                "remove" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistRemove"] = list }, ct),
+                "add" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistAdd"] = list }, ct, McpAssistant.Actor(server)),
+                "remove" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistRemove"] = list }, ct, McpAssistant.Actor(server)),
                 "list" => await computer.ConfigAsync(ct),
                 _ => throw new ArgumentException("action must be list, add or remove.", nameof(action))
             };

@@ -84,7 +84,7 @@ public sealed partial class RouteFeature
         {
             if (characterId is not > 0 || routeId == Guid.Empty) throw new ArgumentException("Pilot and route ID required.");
             ct.ThrowIfCancellationRequested();
-            StopReroute(characterId.Value, routeId);
+            StopReroute(characterId.Value, routeId, request.Actor);
             return new { route_id = routeId, stopped = true };
         }
 
@@ -108,6 +108,9 @@ public sealed partial class RouteFeature
     private async Task<object> SetWaypointAsync(RouteRequest request, long characterId, long waypoint, CancellationToken ct)
     {
         if (_characters is null) throw new InvalidOperationException("Waypoints unavailable.");
+        var destination = request.DestinationName ?? waypoint.ToString();
+        void Record(string outcome) => _receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome);
+
         var (position, pinned) = _pilot.ForCharacter(request.RequireFollowed ? characterId : null, fix =>
         {
             lock (_routeGate)
@@ -123,12 +126,15 @@ public sealed partial class RouteFeature
             // ESI can set a waypoint for a pilot with an unknown route or position.
             // Keep this action available without arming a watch on an unpinned path.
             try { await _characters.SetWaypointAsync(characterId, waypoint, request.AddWaypoint, request.First, ct); }
-            catch (Exception ex) when (WriteUnconfirmed(ex))
+            catch (Exception ex) when (WriteFailed(ex))
             {
-                ForgetWrittenRoute(characterId);
+                Record(WriteReceipts.Failed(ex));
+                if (WriteUnconfirmed(ex)) ForgetWrittenRoute(characterId);
                 throw;
             }
+            Record(request.AddWaypoint ? "Added" : "Set");
             ForgetWrittenRoute(characterId);
+            RecordWatch(request.Actor, characterId, waypoint, destination, "Watch unavailable");
             return new RouteService.WatchFailure(false, "unavailable",
                 position.Who?.CharacterId == characterId ? "Route unavailable" : "Followed pilot changed");
         }
@@ -141,16 +147,19 @@ public sealed partial class RouteFeature
 
         if (await ReplaceWaypointsAsync(characterId, pinned.Waypoints) is { } failure)
         {
-            if (failure.MayHaveChanged && !await RestoreWaypointsAsync(characterId, pinned.Previous))
-                ForgetWrittenRoute(characterId);
+            var restored = failure.MayHaveChanged && await RestoreWaypointsAsync(characterId, pinned.Previous);
+            if (failure.MayHaveChanged && !restored) ForgetWrittenRoute(characterId);
+            Record(restored ? "Previous waypoints restored" : failure.MayHaveChanged ? "Outcome unconfirmed" : "Failed");
             ExceptionDispatchInfo.Throw(failure.Error);
         }
 
+        Record(request.AddWaypoint ? "Added" : "Set");
         return _pilot.ForCharacter<object>(null, fix =>
         {
             if (fix.Who?.CharacterId != characterId)
             {
                 DeleteSavedRoute(characterId);
+                RecordWatch(request.Actor, characterId, waypoint, destination, "Watch unavailable");
                 return new RouteService.WatchFailure(false, "unavailable", "Followed pilot changed");
             }
             lock (_routeGate)
@@ -160,6 +169,8 @@ public sealed partial class RouteFeature
                 SetPinnedWatch(fix, pinned.Path, pinned.Waypoints);
                 if (Watch.Current is not null) _managedRouteId ??= Guid.NewGuid();
                 SaveRoute(characterId);
+                RecordWatch(request.Actor, characterId, waypoint, destination,
+                    Watch.Current is not null ? "Watch set" : _ended == "arrived" ? "Arrived" : "Watch unavailable");
                 return Status();
             }
         });
@@ -225,7 +236,10 @@ public sealed partial class RouteFeature
     private static bool QueueMatches(RouteWatch.State route, List<RouteService.Destination>? queue)
         => queue is { Count: > 0 } && route.Destinations.SequenceEqual(queue.Select(w => w.SystemId ?? 0));
 
-    internal RerouteState StopReroute(long pilotId, Guid routeId)
+    private void RecordWatch(string actor, long? pilotId, long? destination, string? name, string outcome)
+        => _receipts?.Record(actor, pilotId, "route_watch", destination?.ToString() ?? "route_watch", name ?? "Route Watch", outcome);
+
+    internal RerouteState StopReroute(long pilotId, Guid routeId, string actor = "You")
         => _pilot.ForCharacter(pilotId, fix =>
         {
             lock (_routeGate)
@@ -238,6 +252,7 @@ public sealed partial class RouteFeature
                     _autoStopped = true;
                     _routeChange = null;
                     SaveRoute(pilotId);
+                    _receipts?.Record(actor, pilotId, "route_watch", routeId.ToString(), _destination ?? "Route Watch", "Auto reroute stopped");
                     Announce(new(pilotId, fix.Who!.Name, "Auto reroute stopped"), RerouteStopped);
                 }
                 return RerouteViewLocked(fix) ?? new RerouteState(null, null);
@@ -402,6 +417,9 @@ public sealed partial class RouteFeature
         var success = failure is null;
         var mayHaveChanged = failure?.MayHaveChanged == true;
         var restored = mayHaveChanged && await RestoreWaypointsAsync(pilotId, write.Previous);
+        var destination = write.Detour.Waypoints[^1];
+        _receipts?.Record("Board Computer", pilotId, "destination", destination.Id.ToString(), destination.Name,
+            success ? "Rerouted" : restored ? "Previous waypoints restored" : mayHaveChanged ? "Outcome unconfirmed" : "Failed");
 
         _pilot.ForCharacter(null, fix =>
         {
@@ -515,7 +533,7 @@ public sealed partial class RouteFeature
     private static bool WriteUnconfirmed(Exception ex)
         => ex is HttpRequestException or OperationCanceledException or EsiApiException { StatusCode: 0 or >= 500 };
 
-    private static bool WriteFailed(Exception ex)
+    internal static bool WriteFailed(Exception ex)
         => WriteUnconfirmed(ex) || ex is EsiApiException or Auth.SsoException or NotLoggedInException;
 
     private void Announce(RouteNotice notice, string rule)

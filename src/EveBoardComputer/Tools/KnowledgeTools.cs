@@ -183,9 +183,6 @@ public static class EvePrompts
         "Distinguish logged events, killmail facts and estimates. For a killmail-only record, avoid inferring timing, tackle or escape opportunities. " +
         "Use a fit only if it belongs to this encounter. Give one concrete change supported by the evidence, or ask for the missing evidence needed to make a recommendation.\n\n" + evidence;
 
-    internal static string ReviewPrompt(FightReview review)
-        => PostFight(JsonSerializer.Serialize(review, AlertJournal.LineJson));
-
     [McpServerPrompt(Name = "where_to_earn"), Description("Where ISK and LP are being paid this week for what my ship can do.")]
     public static string WhereToEarn() =>
         "Use eve_opportunities fit='solo PvE' (and without a filter for comparison), eve_me_can_fly and eve_session. " +

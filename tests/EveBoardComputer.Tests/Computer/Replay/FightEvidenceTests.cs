@@ -437,10 +437,10 @@ public sealed class FightEvidenceTests
         Assert.Equal("4", replay.Trust.Review(debrief.Id)?.KillmailId);
         Assert.False(review.KillmailOnly);
         Assert.Contains(review.Timeline, e => e.Outcome == PredictionOutcome.Right);
-        var prompt = EvePrompts.ReviewPrompt(review);
+        var prompt = AssistantQuestions.Fight(review).Text(ShareReport.Fight(review), pilot: true);
         Assert.Contains("Demo Pilot", prompt);
         Assert.Contains(debrief.Id, prompt);
-        Assert.Contains("\"killmail_id\":\"4\"", prompt);
+        Assert.Contains("Killmail ID: 4", prompt);
         Assert.DoesNotContain("last 2 hours", prompt);
     }
 }

@@ -269,6 +269,38 @@ public sealed class WebUiServerTests : IDisposable
         Assert.Equal((match.PilotId, match.ContractId, match.SystemId), (row.PilotId, row.ContractId, row.SystemId));
     }
 
+    [Fact]
+    public async Task BoardWritesNotifyPairedDevicesAndCanBeReadByObject()
+    {
+        using var services = CreateServices();
+        var computer = services.GetRequiredService<BoardComputer>();
+        var pilot = new StoredCharacter(42, "Pilot", "refresh", [], DateTimeOffset.UtcNow);
+        services.GetRequiredService<PilotTracker>().SetWho(pilot);
+        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        app.MapAssistantEndpoints(computer);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string url = "/api/assistant/board?characterId=42&kind=fight_debrief&objectRef=encounter";
+        using var unpaired = await client.GetAsync(url, stop.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
+        using var response = await Connect(client, session, stop.Token);
+        using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(stop.Token));
+        Assert.Equal("{}", await ReadEvent(stream, "assistant-board", stop.Token));
+
+        var id = services.GetRequiredService<AssistantBoard>().Save(new("fight_debrief", pilot.CharacterId,
+            "encounter", "Align earlier.", ["combat:1"], DateTimeOffset.UtcNow, "fight:1"), "Claude");
+        Assert.Equal("{}", await ReadEvent(stream, "assistant-board", stop.Token));
+        using var body = JsonDocument.Parse(await client.GetStringAsync(url, stop.Token));
+        var result = Assert.Single(body.RootElement.EnumerateArray()).GetProperty("Result");
+        Assert.Equal(id, result.GetProperty("Id").GetGuid());
+        Assert.Equal("Claude", result.GetProperty("Actor").GetString());
+        await stop.CancelAsync();
+    }
+
     private ServiceProvider CreateServices(EsiClient? esi = null)
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings

@@ -223,8 +223,11 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Contains("[Empty Med slot]", eft);
         _handler.QueueJsonResponse(new { fitting_id = 77 });
 
-        var saved = await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService, eft);
+        var receipts = new WriteReceipts(new ComputerOptions { DataPath = data.Folder }, NullLogger<WriteReceipts>.Instance);
+        var saved = await ActionTools.SaveFitting(_me, _sso, data.Service, dogmaService, eft, receipts: receipts);
         Assert.Contains("saved", saved);
+        var receipt = Assert.Single(receipts.For(_me.ResolveCharacter(null).CharacterId, "fitting", "77"));
+        Assert.Equal("Rifter · Saved to fittings by Assistant", receipt.Text);
         using var payload = JsonDocument.Parse(_handler.RequestBodies[^1]!);
         Assert.Equal(new[] { "MedSlot0", "MedSlot2" }, payload.RootElement.GetProperty("items").EnumerateArray()
             .Select(item => item.GetProperty("flag").GetString()));

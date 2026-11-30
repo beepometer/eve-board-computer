@@ -1,8 +1,10 @@
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 using static EveBoardComputer.Services.CharacterDataService;
+using static EveBoardComputer.Services.MarketQuotes;
 using static EveBoardComputer.Tools.MarketAdvisorTools;
 
 namespace EveBoardComputer.Services;
@@ -31,7 +33,8 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
     }
 
     internal sealed record Haul(string Item, long TypeId, double? CubicMetres, long? Units, double? Cost, double? Net,
-        double? Profit, Books Books, long? BuyDepth = null, long? SellDepth = null)
+        double? Profit, Books Books, long? BuyDepth = null, long? SellDepth = null,
+        string? QuoteId = null, HaulBoardRoute? HaulRoute = null)
     {
         public double? PerCubicMetre => Profit / CubicMetres;
     }
@@ -102,10 +105,11 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             if (a.Fresh() && b.Fresh() && volume is { } size && tax is { } rate)
                 fill = WorldTools.VerifyHaul(a, b, WorldTools.UnitCapacity(cargo, size), budget, rate,
                     double.NegativeInfinity, double.NegativeInfinity);
+            var route = fill is null ? null : new HaulBoardRoute(origin.Key, destination.Key, id, fill.Units);
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
                 fill?.Proceeds * (1 - tax), fill?.Profit - freight,
                 books.With(volume is null ? "Volume unknown" : tax is null ? TaxState(pilot) : fill is null ? "No load" : null),
-                fill?.BuyDepth, fill?.SellDepth);
+                fill?.BuyDepth, fill?.SellDepth, route?.QuoteId(a.ObservedAt!.Value, b.ObservedAt!.Value), route);
         }).OrderByDescending(r => r.Profit).ToList();
         return (rows, discover ? $"Shortlist · {ids.Count:N0} books" : null);
     }

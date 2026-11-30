@@ -48,7 +48,7 @@ internal sealed partial class MainWindow
         if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
             ? Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")) : null;
-        card.Controls.Add(ShareActions(ShareReport.Fight(fight), () => EvePrompts.ReviewPrompt(fight), killmail));
+        card.Controls.Add(ShareActions(ShareReport.Fight(fight), AssistantQuestions.Fight(fight), killmail));
 
         if (fight.Evidence is { } graph) page.Controls.Add(EvidenceGraph(fight, graph));
 
@@ -90,17 +90,25 @@ internal sealed partial class MainWindow
         return page;
     }
 
-    private Control ShareActions(ShareReport share, Func<string> prompt, Control? link = null)
+    private Control ShareActions(ShareReport share, AskQuestion question, Control? link = null)
     {
         var block = Column();
         var fields = Row();
         var pilot = SummaryField("Pilot", share.Pilot);
         var ship = SummaryField("Ship", share.Ship);
         var location = SummaryField("Location", share.Location);
-        fields.Controls.AddRange([Caption("Include in summary").Also(l => l.Margin = new Padding(0, 6, 10, 4)), pilot, ship, location]);
+        fields.Controls.AddRange([Caption("Include").Also(l => l.Margin = new Padding(0, 6, 10, 4)), pilot, ship, location]);
         block.Controls.Add(fields);
-        var actions = Row(Action("Copy summary", () => Copy(share.Text(pilot.Checked, ship.Checked, location.Checked)), primary: true),
-            Action("Copy prompt", () => Copy(prompt())));
+        string Prompt() => question.Text(share, pilot.Checked, ship.Checked, location.Checked);
+        var ask = Action(question.Label, () => Copy(Prompt()));
+        var preview = new ToolTip();
+        block.Disposed += (_, _) => preview.Dispose();
+        void RefreshPreview() => preview.SetToolTip(ask, Prompt());
+        foreach (var field in new[] { pilot, ship, location })
+            field.CheckedChanged += (_, _) => RefreshPreview();
+        RefreshPreview();
+        var actions = Row(Action("Copy summary", () => Copy(share.Text(pilot.Checked, ship.Checked, location.Checked))),
+            ask);
         if (link is not null) actions.Controls.Add(link);
         block.Controls.Add(actions);
         return block;

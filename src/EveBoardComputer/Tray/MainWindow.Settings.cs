@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
@@ -35,7 +33,7 @@ internal sealed partial class MainWindow
             "Devices" => DevicesSettings(),
             "Notifications" => NotificationsSettings(),
             "Intel channels" => IntelChannelSettings(),
-            "AI assistants" => AssistantSettings(),
+            AssistantSection => AssistantSettings(),
             "Diagnostics" => DiagnosticsSettings(),
             _ => throw new ArgumentOutOfRangeException(nameof(_setting))
         });
@@ -468,84 +466,6 @@ internal sealed partial class MainWindow
                 field.Margin = new Padding(0, 1, 8, 1);
             }
             return Row(key, text);
-        }
-    }
-
-    private Control AssistantSettings()
-    {
-        const int buttonWidth = 140;
-        var body = Column();
-        var card = Column(card: true);
-        body.Controls.Add(card);
-        var exe = _computer.IsDemo ? @"C:\Apps\EVE Board Computer\eve-board-computer.exe" : Application.ExecutablePath;
-        card.Controls.Add(Row(Field("Claude Code"), SetupButton("Claude Code", "claude")));
-        card.Controls.Add(Row(Field("Claude Desktop"), Action("Download .mcpb", () =>
-            Open(TrayApp.RepoUrl + "/releases/latest/download/eve-board-computer.mcpb"), buttonWidth)));
-        card.Controls.Add(Row(Field("Codex CLI"), SetupButton("Codex CLI", "codex")));
-        card.Controls.Add(Row(Field("Other MCP client"), Action("Copy command", () =>
-        {
-            Clipboard.SetText($"\"{exe}\" --mcp");
-            Feedback("Copied", Theme.Good);
-        }, buttonWidth)));
-        var writes = Column(card: true);
-        var allowed = _computer.Config.AllowAssistantWrites;
-        writes.Controls.Add(Toggle("Allow mail, contact, fleet and calendar writes", allowed, enabled =>
-        {
-            if (!Set(c => c.AllowAssistantWrites = enabled)) return false;
-            ShowSetting("AI assistants");
-            return true;
-        }));
-        if (allowed)
-        {
-            IReadOnlyList<StoredCharacter> pilots = _computer.IsDemo ? [] : _sso.Characters;
-            var scopes = _sso.RequestedAssistantScopes;
-            if (_computer.IsDemo || pilots.Count == 0)
-                writes.Controls.Add(Action("Grant EVE access", LoginAsync));
-            else
-                foreach (var pilot in pilots.Where(p => scopes.Except(p.Scopes).Any()))
-                    writes.Controls.Add(Row(Field(pilot.Name, 170), Action("Grant EVE access", async () =>
-                    {
-                        if (await GrantAsync(pilot, scopes)) ShowSetting("AI assistants");
-                    })));
-        }
-        body.Controls.Add(writes);
-        return body;
-
-        Button SetupButton(string label, string cli)
-        {
-            var button = ActionButton("Set up", buttonWidth);
-            button.AccessibleName = $"Set up {label}";
-            BindAction(button, async () =>
-            {
-                if (_computer.IsDemo) return;
-                var path = AssistantSetup.FindCli(cli, Environment.GetEnvironmentVariable("PATH"));
-                if (path is null)
-                {
-                    Feedback($"{label} not found", Theme.Warn);
-                    return;
-                }
-
-                button.Enabled = false;
-                Feedback(null);
-                try
-                {
-                    using var process = Process.Start(AssistantSetup.StartInfo(path, exe, claude: cli == "claude"));
-                    if (process is null) Feedback("Setup failed", Theme.Bad);
-                    else
-                    {
-                        await process.WaitForExitAsync(_lifetime.Token);
-                        if (!button.IsDisposed)
-                            Feedback(process.ExitCode == 0 ? $"Added to {label}" : $"{label} setup failed",
-                                process.ExitCode == 0 ? Theme.Good : Theme.Bad);
-                    }
-                }
-                catch (Win32Exception)
-                {
-                    if (!button.IsDisposed) Feedback($"{label} setup failed", Theme.Bad);
-                }
-                finally { if (!button.IsDisposed) button.Enabled = true; }
-            });
-            return button;
         }
     }
 

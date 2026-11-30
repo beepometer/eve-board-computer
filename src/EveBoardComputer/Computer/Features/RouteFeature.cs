@@ -10,7 +10,7 @@ namespace EveBoardComputer.Computer;
 /// <param name="Clear">Forget the route.</param>
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
-    Guid? StopRerouteId = null, bool RequireFollowed = false);
+    Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You");
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
@@ -18,6 +18,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 public sealed partial class RouteFeature : IBoardFeature
 {
     private readonly SettingsStore _settings;
+    private readonly WriteReceipts? _receipts;
     private readonly AlertBus _alerts;
     private readonly PilotTracker _pilot;
     private readonly KillfeedFeature _killfeed;
@@ -39,9 +40,10 @@ public sealed partial class RouteFeature : IBoardFeature
     public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
         ChatIntelFeature? chat = null, ComputerOptions? options = null, CharacterDataService? characters = null,
-        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null, WriteReceipts? receipts = null)
     {
         _settings = settings;
+        _receipts = receipts;
         _alerts = alerts;
         _pilot = pilot;
         _moves = pilot.ObserveMoves().Reader;
@@ -77,7 +79,7 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
-        List<GateReport> Reports, string? Issue, bool WatchOnly);
+        List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null);
 
     private void Reset()
     {
@@ -99,9 +101,20 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var fix = _pilot.Now;
             FollowMoves(Now, fix);
-            ApplyWatch(request, fix);
+            var destination = request.Clear ? _destination : request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
+            var destinationId = request.Clear ? DestinationId(Watch.Current) : request.DestinationSystemId;
+            try { ApplyWatch(request, fix); }
+            catch (ArgumentException)
+            {
+                RecordWatch(request.Actor, fix.Who?.CharacterId, destinationId, destination, "Failed");
+                throw;
+            }
             if (request.Clear || request.DestinationSystemId != 0 || request.DestinationName is not null)
+            {
                 SaveRoute(fix.Who?.CharacterId);
+                RecordWatch(request.Actor, fix.Who?.CharacterId, destinationId, destination,
+                    request.Clear ? "Watch cleared" : _failure is null ? "Watch set" : "Watch unavailable");
+            }
             return Status();
         }
     }
@@ -145,6 +158,8 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
+    private long? DestinationId(RouteWatch.State? route) => _waypoints?.LastOrDefault()?.Id ?? route?.Destinations.LastOrDefault();
+
     private static string SystemName(PilotFix fix, long id) => fix.Sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
 
     private string State(PilotFix fix, RouteWatch.State? route)
@@ -175,6 +190,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 watching = state == "watching",
                 state,
                 destination = _destination,
+                destination_id = DestinationId(s),
                 issue = _failure,
                 auto_reroute = _managedRouteId is { } id ? new
                 {
@@ -219,7 +235,7 @@ public sealed partial class RouteFeature : IBoardFeature
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly);
+                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route));
         }
     }
 

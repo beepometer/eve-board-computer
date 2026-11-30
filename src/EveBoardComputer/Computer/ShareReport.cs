@@ -11,9 +11,6 @@ internal sealed record ShareReport(string Title, string Utc, string? Pilot, stri
             ship && Ship is not null ? $"Ship: {Ship}" : null, location && Location is not null ? $"Location: {Location}" : null }
             .OfType<string>().Concat(Lines));
 
-    internal string ScanPrompt() => "Review this EVE Online scan. Summarize the copied evidence and the main threat. Flag missing context.\n\n"
-        + Text(pilot: true, ship: true, location: true);
-
     internal static ShareReport Fight(FightReview review)
     {
         var outcome = review.Outcome.ToLowerInvariant() switch

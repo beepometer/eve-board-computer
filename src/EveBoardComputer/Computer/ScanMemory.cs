@@ -11,9 +11,13 @@ public sealed class ScanMemory
             ? new(who.CharacterId, fix.SystemId) : null;
     }
 
+    internal sealed record ScanCapture(Guid Id, DateTime At, IReadOnlyList<string> Lines);
+
     internal sealed record ScanResult(string Kind, DateTime At, string System, string? Summary,
         bool Warning, IReadOnlyList<string> Findings)
     {
+        public Guid CaptureId { get; init; } = Guid.NewGuid();
+        public ScanCapture? Previous { get; init; }
         public string? Pilot { get; init; }
         public string? Ship { get; init; }
         public IReadOnlyList<string> ShareLines { get; init; } = [];
@@ -58,7 +62,12 @@ public sealed class ScanMemory
             var history = HistoryFor(scope, result.At);
             if (!history.Results.TryGetValue(result.Kind, out var previous) || result.At >= previous.At)
             {
-                history.Results[result.Kind] = result;
+                var comparisonWindow = result.Kind == "D-scan" ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(30);
+                var pair = previous is null ? result.Previous
+                    : result.At == previous.At ? previous.Previous
+                    : result.At - previous.At < comparisonWindow ? new ScanCapture(previous.CaptureId, previous.At, previous.ShareLines)
+                    : null;
+                history.Results[result.Kind] = result with { Previous = pair };
                 history.Revision = ++_revision;
             }
         }

@@ -12,7 +12,7 @@ public sealed class TradingOpportunitiesTests
     public void Pricing_RequiresFreshCompleteDepthForTheWholeQuantity()
     {
         var now = DateTimeOffset.UtcNow;
-        var quote = new MarketAdvisorTools.Quote([], [
+        var quote = new MarketQuotes.Quote([], [
             new() { Price = 100, VolumeRemain = 2 },
             new() { Price = 50, VolumeRemain = 8, MinVolume = 3 }
         ], "complete", now.AddMinutes(-2), now.AddMinutes(3));

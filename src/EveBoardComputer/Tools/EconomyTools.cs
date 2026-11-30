@@ -60,7 +60,7 @@ public static class EconomyTools
 
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).Take(40).ToList();
             var outputs = merged.SelectMany(m => sde.TypeMaterials.GetValueOrDefault(m.Id) ?? []).Select(x => x.TypeId);
-            var quotes = await MarketAdvisorTools.QuoteAsync(market, h, merged.Select(m => m.Id).Concat(outputs), ct);
+            var quotes = await MarketQuotes.QuoteAsync(market, h, merged.Select(m => m.Id).Concat(outputs), ct);
 
             var rows = merged.Select(m =>
             {
@@ -113,7 +113,7 @@ public static class EconomyTools
             var ids = names.Select(n => sde.TryResolveType(n)?.Id ?? 0).Where(i => i > 0).ToList();
             var skills = await SkillsOrNull(me, character, ct);
             var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(Reprocessing) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
-            var quotes = await MarketAdvisorTools.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
+            var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
 
             var rows = ids.Select(id =>
             {
@@ -167,7 +167,7 @@ public static class EconomyTools
             var teLevel = Math.Clamp(te_level ?? ownTe ?? 0, 0, 20);
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
-            var quotes = await MarketAdvisorTools.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
+            var quotes = await MarketQuotes.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
             var adjusted = await market.ReferencePricesAsync(PriceBasis.Adjusted, ct);
             var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
                 .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;

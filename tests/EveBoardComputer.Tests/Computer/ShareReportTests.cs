@@ -1,5 +1,6 @@
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -27,6 +28,30 @@ public sealed class ShareReportTests
         Assert.DoesNotContain("Amamake", summary.Text(ship: true));
         Assert.Contains("Location: Amamake", summary.Text(location: true));
         Assert.DoesNotContain("Demo Pilot", summary.Text(location: true));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public void CopyPromptIncludesOnlySelectedContextAndTheScopedObject(bool pilot, bool ship, bool location)
+    {
+        var fight = WebUiDemo.Detail<FightReview>("fight", Now);
+        var scan = WebUiDemo.ScanDetails(Now).Single(s => s.Kind == "D-scan");
+        var fightPrompt = AssistantQuestions.Fight(fight).Text(ShareReport.Fight(fight), pilot, ship, location);
+        var scanPrompt = AssistantQuestions.Scan(scan).Text(scan.Share(), pilot, ship, location);
+        Assert.Contains(fight.Id, fightPrompt);
+        Assert.Contains(scan.CaptureId.ToString(), scanPrompt);
+        Assert.Contains(scan.Previous!.Id.ToString(), scanPrompt);
+
+        foreach (var prompt in new[] { fightPrompt, scanPrompt })
+        {
+            Assert.Equal(pilot, prompt.Contains("Demo Pilot", StringComparison.Ordinal));
+            Assert.Equal(ship, prompt.Contains("Confessor", StringComparison.Ordinal));
+            Assert.Equal(location, prompt.Contains("Amamake", StringComparison.Ordinal));
+        }
+        Assert.Equal(9, AssistantQuestions.Prompts.Count);
     }
 
     [Fact]

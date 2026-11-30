@@ -170,6 +170,9 @@ public sealed class RerouteTests
         Assert.Equal([Next, Next, Station, Next, Bypass, Station], test.Writes());
         Assert.Equal([true, true, false, true, false, false], test.Clears());
         Assert.All(test.Handler.Requests, request => Assert.Equal("test", request.Headers.Authorization?.Parameter));
+        var receipts = test.Engine.Get<WriteReceipts>().For(PilotId, "destination", Station.ToString());
+        Assert.Collection(receipts, receipt => Assert.Equal("Board Computer", receipt.Actor),
+            receipt => Assert.Equal("Added", receipt.Outcome));
     }
 
     [Fact]

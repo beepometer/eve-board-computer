@@ -31,8 +31,8 @@ public sealed class ToolSafetyTests
             With(ToolSafety.InGameAction));
 
     [Fact]
-    public void LocalChanges_AreTheRedList()
-        => Assert.Equal(new HashSet<string> { "eve_redlist" }, With(ToolSafety.LocalChange));
+    public void LocalChanges_AreTheRedListAndBoardSave()
+        => Assert.Equal(new HashSet<string> { "eve_redlist", "eve_board_save" }, With(ToolSafety.LocalChange));
 
     [Fact]
     public void MethodAttribute_WinsOverItsClass()
@@ -67,5 +67,10 @@ public sealed class ToolSafetyTests
         Assert.False(tools["eve_computer_write"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
+        var save = tools["eve_board_save"].ProtocolTool;
+        Assert.False(save.Annotations!.ReadOnlyHint);
+        Assert.False(save.Annotations.DestructiveHint);
+        Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
+        Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
     }
 }

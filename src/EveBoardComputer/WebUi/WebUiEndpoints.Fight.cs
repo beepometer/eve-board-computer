@@ -15,5 +15,8 @@ internal static partial class WebUiEndpoints
     }
 
     internal static object ReviewForPage(FightReview review)
-        => new { Review = review, Prompt = EvePrompts.ReviewPrompt(review), Share = ShareReport.Fight(review) };
+    {
+        var ask = AssistantQuestions.Fight(review);
+        return new { Review = review, Prompt = ask.Instruction, AskLabel = ask.Label, Share = ShareReport.Fight(review) };
+    }
 }

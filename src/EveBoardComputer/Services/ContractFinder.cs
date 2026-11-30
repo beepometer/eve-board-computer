@@ -113,7 +113,7 @@ public static class ContractFinder
         var candidates = scan.Contracts.Where(c => c.Items.Any(i => i.IsIncluded && (wants.Count == 0 || wants.Contains(i.TypeId))))
             .OrderByDescending(x => x.Contract.DateIssued).ToList();
         var shortlisted = candidates.Take(20).ToList();
-        var quotes = await MarketAdvisorTools.QuoteAsync(market, hub, shortlisted.SelectMany(c => c.Items)
+        var quotes = await MarketQuotes.QuoteAsync(market, hub, shortlisted.SelectMany(c => c.Items)
             .Where(i => i.IsBlueprintCopy != true && !ContractAppraiser.IsMutated(sde, i.TypeId)).Select(i => i.TypeId), ct);
         var rows = new List<Opportunity>();
         foreach (var (contract, contents) in shortlisted)

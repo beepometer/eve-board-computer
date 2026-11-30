@@ -4,6 +4,7 @@ using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
+using static EveBoardComputer.Services.MarketQuotes;
 using Hub = EveBoardComputer.Services.TradeHub;
 
 namespace EveBoardComputer.Tools;
@@ -130,74 +131,6 @@ public static partial class MarketAdvisorTools
     private static partial Regex QtyPrefix();
 
     // ---- pricing ----
-
-    internal sealed record Quote(List<MarketOrder> Asks, List<MarketOrder> Bids, string Coverage,
-        DateTimeOffset? ObservedAt = null, DateTimeOffset? FreshUntil = null)
-    {
-        public bool Fresh() => Coverage == "complete" && ObservedAt.HasValue && FreshUntil > DateTimeOffset.UtcNow;
-
-        public double? BestSell => Asks.FirstOrDefault()?.Price;
-        public double? BestBuy => Bids.FirstOrDefault()?.Price;
-
-        public Fill BuyNow(long quantity, double budget = double.PositiveInfinity) => FillOrders(Asks, quantity, budget);
-        public Fill InstantSell(long quantity) => FillOrders(Bids, quantity, double.PositiveInfinity);
-
-        public string SellStatus(long requested, Fill fill) => Coverage != "complete" ? Coverage :
-            Asks.Count == 0 ? "empty" : fill.Quantity < requested ? "insufficient_depth" : "available";
-
-        private static Fill FillOrders(List<MarketOrder> orders, long quantity, double budget)
-        {
-            if (quantity <= 0) return default;
-            long filled = 0;
-            double total = 0;
-            foreach (var order in orders)
-            {
-                var take = Math.Min(quantity - filled, order.VolumeRemain);
-                if (take * order.Price > budget - total)
-                    take = Math.Max(0, (long)Math.Floor((budget - total) / order.Price));
-                if (take < Math.Min(Math.Max(1, order.MinVolume), order.VolumeRemain))
-                    continue;
-                filled += take;
-                total += take * order.Price;
-                if (filled == quantity) break;
-            }
-            return new Fill(filled, total);
-        }
-    }
-
-    internal readonly record struct Fill(long Quantity, double Total)
-    {
-        public double? QuotedTotal => Quantity == 0 ? null : Math.Round(Total);
-    }
-
-    /// <summary>Orders at one station for many types, with coverage (bounded parallel reads).</summary>
-    internal static async Task<Dictionary<long, Quote>> QuoteAsync(MarketService market, Hub hub, IEnumerable<long> typeIds, CancellationToken ct)
-    {
-        using var gate = new SemaphoreSlim(6);
-        var quotes = await Task.WhenAll(typeIds.Distinct().Select(async id =>
-        {
-            await gate.WaitAsync(ct);
-            try
-            {
-                var snapshot = await market.GetOrderBookAsync(hub.RegionId, id, 3, ct);
-                var book = snapshot.Orders.Where(o => (MarketService.TradesGlobally(id) || o.LocationId == hub.StationId)
-                    && o.VolumeRemain > 0 && double.IsFinite(o.Price) && o.Price > 0).ToList();
-                return (id, new Quote(book.Where(o => !o.IsBuyOrder).OrderBy(o => o.Price).ToList(),
-                    book.Where(o => o.IsBuyOrder).OrderByDescending(o => o.Price).ToList(),
-                    snapshot.TotalPages == 0 ? "unavailable" : snapshot.Partial ? "partial" : "complete",
-                    snapshot.ObservedAt, snapshot.FreshUntil));
-            }
-            catch (Esi.EsiApiException)
-            {
-                return (id, new Quote([], [], "unavailable"));
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }));
-        return quotes.ToDictionary(q => q.id, q => q.Item2);
-    }
 
     [McpServerTool(Name = "eve_price_check"), Description("Appraise items by NAME at a trade hub: paste a list ('Tritanium x1000', '5x Hobgoblin I', comma list), an inventory copy-paste, or an EFT fit. Returns per-line best sell (cost to buy now) and best buy (instant-sell value) at the hub station, totals, and unknown names.")]
     public static Task<string> PriceCheck(

@@ -57,7 +57,7 @@ internal sealed partial class MainWindow
                 foreach (var finding in scan.Findings)
                     card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
                 var share = scan.Share();
-                card.Controls.Add(ShareActions(share, share.ScanPrompt));
+                card.Controls.Add(ShareActions(share, AssistantQuestions.Scan(scan)));
                 cards.Controls.Add(card);
             }
             cards.Scale(new SizeF(S, S));

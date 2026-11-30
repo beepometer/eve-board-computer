@@ -332,7 +332,7 @@ function scanSection(scans, pilot, system) {
       const summary = row(scan.Kind, time(scan.At, true), scan.Summary ? muted(scan.Summary) : null);
       return h("div", { class: `scan ${scan.Warning ? "warn" : ""}` }, summary,
         scan.Findings.length ? h("ul", {}, scan.Findings.map(finding => h("li", {}, finding))) : null,
-        details(`scan-${scan.Kind}`, "Share", shareActions(scan.Share, scan.Prompt)));
+        details(`scan-${scan.Kind}`, "Share", shareActions(scan.Share, scan.Prompt, scan.AskLabel)));
     }));
 }
 
@@ -649,7 +649,7 @@ function drawContract(match, eventId) {
   ];
 }
 
-function drawFight({ Review: fight, Prompt: prompt, Share: share }) {
+function drawFight({ Review: fight, Prompt: prompt, AskLabel: askLabel, Share: share }) {
   const estimate = fight.Estimate;
   const mail = /^\d+$/.test(fight.KillmailId ?? "") ?
     h("a", { href: `https://zkillboard.com/kill/${fight.KillmailId}/`, rel: "noopener", target: "_blank" }, "zKillboard") : null;
@@ -665,7 +665,7 @@ function drawFight({ Review: fight, Prompt: prompt, Share: share }) {
       h("div", { class: "row" }, badge(titleCase(fight.Outcome), fight.KillmailId ? "bad" : ""),
         badge(fight.KillmailOnly ? "Killmail only" : "Combat log")),
       fight.Attackers || mail ? h("div", { class: "row" }, fight.Attackers ? h("p", {}, fight.Attackers) : null, mail) : null,
-      shareActions(share, prompt)),
+      shareActions(share, prompt, askLabel)),
     fight.Evidence ? fightGraph(fight) : null,
     estimate || fight.Counterfactual || fight.Duels.length || fight.Change ? section("Estimates",
       estimate ? h("div", { class: "item" }, time(estimate.At), h("p", {}, metrics)) : null,
@@ -717,26 +717,46 @@ function fightGraph(fight) {
       .map(([kind, label]) => key(kind, label))));
 }
 
-function shareActions(share, prompt) {
+function shareActions(share, instruction, label) {
   const fields = ["Pilot", "Ship", "Location"].map(field => {
     const check = h("input", { type: "checkbox", disabled: !share[field] });
     return { field, check, label: h("label", {}, check, field) };
   });
   const summaryButton = h("button", { class: "btn", type: "button" }, "Copy summary");
-  const promptButton = h("button", { class: "btn share-secondary", type: "button" }, "Copy prompt");
+  const promptButton = h("button", { class: "btn share-secondary", type: "button" }, label);
+  const previewButton = h("button", { class: "btn share-secondary", type: "button", "aria-expanded": "false" }, "Preview");
   const result = h("span", { class: "meta", role: "status" });
   const text = h("textarea", { "aria-label": "Clipboard text", hidden: true, readonly: true });
   const clear = () => {
+    previewButton.setAttribute("aria-expanded", "false");
     text.hidden = true;
     text.value = "";
     result.textContent = "";
   };
-  fields.forEach(({ check }) => check.addEventListener("change", clear));
-  summaryButton.addEventListener("click", () => {
+  const summary = () => {
     const include = fields.filter(({ check }) => check.checked).map(({ field }) => `${field}: ${share[field]}`);
-    copy([`${share.Title} · ${share.Utc}`, ...include, ...share.Lines].join("\n"), summaryButton);
+    return [`${share.Title} · ${share.Utc}`, ...include, ...share.Lines].join("\n");
+  };
+  const question = () => instruction + "\n\n" + summary();
+  const preview = () => {
+    promptButton.title = question();
+    if (previewButton.getAttribute("aria-expanded") === "true") text.value = question();
+  };
+  fields.forEach(({ check }) => check.addEventListener("change", () => {
+    if (previewButton.getAttribute("aria-expanded") !== "true") clear();
+    preview();
+  }));
+  previewButton.addEventListener("click", () => {
+    const open = previewButton.getAttribute("aria-expanded") === "true";
+    clear();
+    if (open) return;
+    previewButton.setAttribute("aria-expanded", "true");
+    text.hidden = false;
+    preview();
   });
-  promptButton.addEventListener("click", () => copy(prompt, promptButton));
+  summaryButton.addEventListener("click", () => copy(summary(), summaryButton));
+  promptButton.addEventListener("click", () => copy(question(), promptButton));
+  preview();
 
   async function copy(value, button) {
     clear();
@@ -759,8 +779,8 @@ function shareActions(share, prompt) {
   }
 
   return h("div", { class: "review-actions" },
-    h("fieldset", { class: "share-fields" }, h("legend", {}, "Include in summary"), fields.map(f => f.label)),
-    h("div", { class: "share-buttons" }, summaryButton, promptButton, result), text);
+    h("fieldset", { class: "share-fields" }, h("legend", {}, "Include"), fields.map(f => f.label)),
+    h("div", { class: "share-buttons" }, summaryButton, promptButton, previewButton, result), text);
 }
 
 function route() {

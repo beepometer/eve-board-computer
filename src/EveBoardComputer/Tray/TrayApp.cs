@@ -219,9 +219,11 @@ public static class TrayApp
             Capture("settings-intel-channels-cooldown");
             window.ShowIntelTestDemo(expired: true);
             Capture("settings-intel-channels-expired");
+            window.ShowAssistantPromptDemo();
+            Capture("settings-assistant-prompt");
             computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });
-            window.ShowSetting("AI assistants");
-            Capture("settings-ai-assistants-writes");
+            window.ShowSetting(MainWindow.AssistantSection);
+            Capture("settings-assistant-writes");
             computer.Settings.Freeze(new ComputerConfig());
             window.ShowPairingDemo(paired: false);
             Capture("settings-devices-pairing");
@@ -258,8 +260,8 @@ public static class TrayApp
                 Application.DoEvents();
                 using var bmp = new Bitmap(window.Width, window.Height);
                 window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
-                Theme.DrawComboSelections(window, bmp);
                 using var full = window.RenderFullPage(bmp);
+                Theme.DrawComboSelections(window, full ?? bmp);
                 var suffix = full is null ? "" : "-full";
                 (full ?? bmp).Save(Path.Combine(dir, $"window-{name}{suffix}.png"), System.Drawing.Imaging.ImageFormat.Png);
             }

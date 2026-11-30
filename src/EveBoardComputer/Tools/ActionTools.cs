@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
@@ -109,13 +110,14 @@ public static class ActionTools
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
         Computer.IBoardComputerView? computer = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
-            var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first);
+            var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
+                actor: McpAssistant.Actor(server), receipts: receipts);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
@@ -172,7 +174,7 @@ public static class ActionTools
         [Description("EFT fit text")] string eft,
         [Description("Optional: fitting name (default: the name in the EFT header)")] string? name = null,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -188,11 +190,37 @@ public static class ActionTools
                 ship_type_id = shipId,
                 items = items.Select(i => new { type_id = i.TypeId, flag = i.Flag, quantity = i.Quantity }).ToList()
             };
-            if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
-                throw new NotLoggedInException($"{who.Name}'s login lacks esi-fittings.write_fittings.v1. Use eve_auth_login with character '{who.Name}' and scope 'esi-fittings.write_fittings.v1'.");
-            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            var response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
-            return new { saved = body.name, ship = sde.Types.GetValueOrDefault(shipId)?.Name, items = items.Count, response = response.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(response) : (object?)null };
+            var ship = sde.Types.GetValueOrDefault(shipId)?.Name;
+            var actor = McpAssistant.Actor(server);
+            var objectName = ship ?? body.name;
+            var objectId = body.name;
+            string response;
+            try
+            {
+                if (!who.Scopes.Contains("esi-fittings.write_fittings.v1"))
+                    throw new NotLoggedInException($"{who.Name}'s login lacks esi-fittings.write_fittings.v1. Use eve_auth_login with character '{who.Name}' and scope 'esi-fittings.write_fittings.v1'.");
+                var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+                response = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/fittings", body, auth, ct);
+            }
+            catch (Exception ex) when (ex is EsiApiException or HttpRequestException or OperationCanceledException or Auth.SsoException or NotLoggedInException)
+            {
+                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, WriteReceipts.Failed(ex));
+                throw;
+            }
+
+            JsonElement? result = null;
+            try
+            {
+                if (response.Length > 0) result = JsonSerializer.Deserialize<JsonElement>(response);
+                if (result is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty("fitting_id", out var id))
+                    objectId = id.ToString();
+            }
+            finally
+            {
+                // A successful ESI response establishes the save even if the response contains no usable ID.
+                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings");
+            }
+            return new { saved = body.name, ship, items = items.Count, response = result };
         });
 
     internal sealed record FitSlot(long TypeId, string Flag, long Quantity);

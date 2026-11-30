@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.WebUi;
 
@@ -23,6 +24,8 @@ internal static partial class WebUiEndpoints
     internal static object ScansForPage(IEnumerable<ScanMemory.ScanResult> scans) => scans.Select(scan =>
     {
         var share = scan.Share();
-        return new { scan.Kind, scan.At, scan.Summary, scan.Warning, scan.Findings, Share = share, Prompt = share.ScanPrompt() };
+        var ask = AssistantQuestions.Scan(scan);
+        return new { scan.Kind, scan.At, scan.Summary, scan.Warning, scan.Findings, Share = share,
+            Prompt = ask.Instruction, AskLabel = ask.Label };
     }).ToList();
 }

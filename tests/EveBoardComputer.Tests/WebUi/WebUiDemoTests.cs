@@ -25,7 +25,7 @@ public sealed class WebUiDemoTests
     public void Shots_CoverTheTabsAndPairing()
     {
         Assert.Equal(["web-now", "web-now-mission", "web-reroute-auto", "web-reroute-stopped", "web-reroute-security",
-            "web-intel", "web-intel-evidence", "web-intel-off-route", "web-intel-partial", "web-scan-share", "web-inbox",
+            "web-intel", "web-intel-evidence", "web-intel-off-route", "web-intel-partial", "web-scan-share", "web-scan-prompt", "web-inbox",
             "web-inbox-orders", "web-inbox-matches",
             "web-contract", "web-contract-partial", "web-contract-expired", "web-fight", "web-fight-timeline", "web-fight-partial", "web-fight-killmail",
             "web-gate-alert", "web-muted", "web-notification-event", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));

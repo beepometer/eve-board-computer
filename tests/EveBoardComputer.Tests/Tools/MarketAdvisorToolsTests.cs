@@ -88,8 +88,8 @@ public sealed class MarketAdvisorToolsTests
     [Fact]
     public void HaulDepth_ReducesSizeWhenMostBidsWouldLoseMoney()
     {
-        var origin = new MarketAdvisorTools.Quote([new MarketOrder { Price = 100, VolumeRemain = 100 }], [], "complete");
-        var destination = new MarketAdvisorTools.Quote([], [new MarketOrder { Price = 150, VolumeRemain = 1 },
+        var origin = new MarketQuotes.Quote([new MarketOrder { Price = 100, VolumeRemain = 100 }], [], "complete");
+        var destination = new MarketQuotes.Quote([], [new MarketOrder { Price = 150, VolumeRemain = 1 },
             new MarketOrder { Price = 60, VolumeRemain = 99 }], "complete");
 
         var fill = Assert.IsType<WorldTools.HaulFill>(WorldTools.VerifyHaul(origin, destination, 100, 10_000, 0, 8, 1));

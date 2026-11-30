@@ -48,6 +48,7 @@ internal static class WebUiDemo
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-scan-share", "intel", Scenario: "scan-share"),
+        new("web-scan-prompt", "intel", Scenario: "scan-prompt"),
         new("web-inbox", "inbox"),
         new("web-inbox-orders", "inbox", Scenario: "inbox-orders"),
         new("web-inbox-matches", "inbox", Scenario: "inbox-matches"),
@@ -159,14 +160,15 @@ internal static class WebUiDemo
                     </script>
                     </body>
                     """, StringComparison.Ordinal);
-            if (scenario == "scan-share")
-                html = html.Replace("</body>", """
+            if (scenario is "scan-share" or "scan-prompt")
+                html = html.Replace("</body>", $$"""
                     <script>
                     const demoScan = new MutationObserver(() => {
                       const share = document.querySelector('[data-key="scan-D-scan"]');
                       if (share) {
                         demoScan.disconnect();
                         share.open = true;
+                        if ("{{scenario}}" === "scan-prompt") share.querySelector('[aria-expanded="false"]')?.click();
                         const card = share.closest('.card');
                         const panel = document.getElementById('main');
                         panel.style.paddingBottom = Math.max(86, window.innerHeight - card.offsetHeight - 66) + 'px';

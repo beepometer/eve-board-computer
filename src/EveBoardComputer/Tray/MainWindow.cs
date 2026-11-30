@@ -37,7 +37,7 @@ internal sealed partial class MainWindow : Form
     private bool _saving;
     private Action? _refreshPage;
 
-    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Intel channels", "AI assistants", "Diagnostics"];
+    internal static readonly string[] SettingsSections = ["Characters", "Devices", "Notifications", "Intel channels", AssistantSection, "Diagnostics"];
 
     public MainWindow(IServiceProvider services, ClipboardIntel? clipboard = null)
     {
@@ -350,7 +350,7 @@ internal sealed partial class MainWindow : Form
     {
         if (!await SignInAsync()) return;
         if (_page is "Home" or "Route") ShowPage(_page);
-        else if (_page == "Settings" && _setting is "Characters" or "AI assistants") ShowSetting(_setting);
+        else if (_page == "Settings" && _setting is "Characters" or AssistantSection) ShowSetting(_setting);
     }
 
     private Task<bool> GrantAsync(StoredCharacter pilot, params string[] scopes)

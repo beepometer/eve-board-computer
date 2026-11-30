@@ -185,6 +185,7 @@ public sealed class WebUiServer : BackgroundService
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
+        app.MapAssistantEndpoints(_computer);
         app.MapTradingInbox(_computer, (pilotId, orderId) =>
         {
             if (TradingOrderRequested is not { } request) return false;
@@ -231,6 +232,13 @@ public sealed class WebUiServer : BackgroundService
                 else if (a.RuleId is "market.undercut" or "market.outbid")
                     queue.Writer.TryWrite("event: order-exceptions\ndata: {}\n\n");
             }
+            var board = _computer.Feature<AssistantBoard>();
+            void OnBoardChanged() => queue.Writer.TryWrite("event: assistant-board\ndata: {}\n\n");
+            if (board is not null)
+            {
+                board.Changed += OnBoardChanged;
+                OnBoardChanged();
+            }
             _computer.AlertRaised += OnAlert;
             var ticking = TickAsync();
             try
@@ -248,6 +256,7 @@ public sealed class WebUiServer : BackgroundService
             finally
             {
                 _computer.AlertRaised -= OnAlert;
+                if (board is not null) board.Changed -= OnBoardChanged;
                 Interlocked.Decrement(ref _streams);
                 await lifetime.CancelAsync();
                 await ticking;
