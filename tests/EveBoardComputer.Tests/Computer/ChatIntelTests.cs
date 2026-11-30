@@ -8,6 +8,68 @@ public sealed class ChatIntelTests
     private static readonly DateTime Now = new(2026, 11, 29, 19, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void SwitchingPilotsAfterValidationKeepsIntelWithTheLogOwner()
+    {
+        var config = new ComputerConfig();
+        using var replay = new ReplayEngine(Now, config);
+        replay.Pilot.MoveTo(ReplayEngine.Nourvukaiken, 5);
+        var first = replay.Pilot.Now with { Who = new(101, "One", "", [], DateTimeOffset.UtcNow) };
+        var second = first with { Who = new(202, "Two", "", [], DateTimeOffset.UtcNow) };
+        var pilot = new SwitchingPilot(first, second);
+        var source = new OneChatLog(new(new("Tama_Intel_20261129_185500_101.txt", "Tama Intel"),
+            ["[ 2026.11.29 19:00:00 ] Scout > Nourvukaiken gate in Tama +3 reds"]));
+        var chat = new ChatIntelFeature(source, replay.Get<SettingsStore>(), replay.Get<AlertBus>(), pilot,
+            replay.Get<EveClientProbe>(), replay.Time);
+
+        chat.ReadOnce();
+
+        var alert = Assert.Single(replay.Alerts.All);
+        Assert.Equal(101, alert.CharacterId);
+        Assert.Equal(101, Assert.Single(chat.Gates(101, Now)).Pilot);
+        Assert.Empty(chat.Gates(202, Now));
+        Assert.Empty(chat.LastLines());
+        pilot.FollowFirst();
+        Assert.Single(chat.LastLines());
+    }
+
+    [Fact]
+    public void PreviewReportsTheLiveIntelCooldownWithoutConsumingIt()
+    {
+        var config = new ComputerConfig();
+        using var replay = new ReplayEngine(Now, config);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var fix = replay.Pilot.Now;
+        const string line = "[ 2026.11.29 19:00:00 ] Scout > Tama +5 on gate";
+        bool Suppressed(DateTime now) => Assert.Single(replay.Chat.TestDelivery("Tama Intel", line,
+            config, fix.Sde!.SystemByName, fix.Near, now, fix.Who?.CharacterId).Triggers).OnCooldown;
+
+        Assert.False(Suppressed(Now));
+        replay.Chat.HandleIntel("Tama Intel", line);
+        Assert.True(Suppressed(Now.AddSeconds(44)));
+        Assert.False(Suppressed(Now.AddSeconds(45)));
+        replay.Chat.HandleIntel("Tama Intel", line);
+        Assert.Single(replay.Alerts.All);
+        replay.Time.Advance(TimeSpan.FromSeconds(45));
+        replay.Chat.HandleIntel("Tama Intel", line);
+        Assert.Equal(2, replay.Alerts.All.Count);
+    }
+
+    private sealed class SwitchingPilot(PilotFix first, PilotFix second) : IPilotContext
+    {
+        private int _reads;
+        private bool _first;
+        public PilotFix Now => _first || ++_reads <= 2 ? first : second;
+        public int? JumpsTo(long systemId) => Now.Near.GetValueOrDefault(systemId);
+        public void FollowFirst() => _first = true;
+    }
+
+    private sealed class OneChatLog(LogLines log) : ILogSources, ILogSource
+    {
+        public ILogSource Open(EveBoardComputer.Logs.LogKind kind) => this;
+        public LogRead Read(DateTime now, Func<LogSourceFile, bool>? wanted = null) => new([], [log]);
+    }
+
+    [Fact]
     public void NamedGatePreservesChannelAndBothTimestamps()
     {
         var config = new ComputerConfig

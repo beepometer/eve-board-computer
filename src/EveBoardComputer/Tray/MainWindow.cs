@@ -355,6 +355,7 @@ internal sealed partial class MainWindow : Form
             Feedback("Pilot signed out", Theme.Warn);
             return Task.FromResult(false);
         }
+        scopes = SsoOptions.WithScopeDependencies(scopes);
         return scopes.All(current.Scopes.Contains) ? Task.FromResult(true)
             : SignInAsync(current, current.Scopes.Concat(scopes));
     }

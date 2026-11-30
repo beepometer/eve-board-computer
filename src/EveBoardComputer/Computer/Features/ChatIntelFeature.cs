@@ -13,7 +13,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly IPilotContext _pilot;
     private readonly EveClientProbe _client;
-    private readonly Dictionary<(long System, long Other), GateIntel> _gates = [];
+    private readonly Dictionary<(long? Pilot, long System, long Other), GateIntel> _gates = [];
     internal sealed record GateIntel(long System, long Other, long? Pilot, bool Hostile, string Channel,
         DateTime At, DateTime Observed, string Message);
     internal event Action<GateIntel, Alert>? GateWarning;
@@ -37,6 +37,7 @@ public sealed partial class ChatIntelFeature : IBoardFeature
     internal sealed record IntelTrigger(long SystemId, int Jumps, IntelStatus Status)
     {
         internal long? GateDestination { get; init; }
+        internal bool OnCooldown { get; init; }
         internal int Priority => Status == IntelStatus.Clear ? 0 : Jumps == 0 ? 2 : Jumps <= 2 ? 1 : 0;
         internal string Rule => Status switch { IntelStatus.Clear => "intel.clear", IntelStatus.Hostile => "intel.report", _ => "intel.raw" };
     }
@@ -86,15 +87,17 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var read = _source.Read(Now, f => f.Channel is { } ch && MatchesChannel(ch, channels));
         foreach (var file in read.Lines)
         {
-            var who = _pilot.Now.Who;
+            var fix = _pilot.Now;
+            var who = fix.Who;
             if (who is null && config.Character is not null) continue;
             var logPilot = EveLogService.GameLogCharacterId(file.File.Name);
             if (who is not null && (logPilot is { } id ? id != who.CharacterId
                 : !string.Equals(file.File.Listener, who.Name, StringComparison.OrdinalIgnoreCase))) continue;
             foreach (var line in file.Lines)
             {
-                if (_pilot.Now.Who?.CharacterId != who?.CharacterId) break;
-                HandleIntel(file.File.Channel!, line);
+                var current = _pilot.Now;
+                if (current.Who?.CharacterId != who?.CharacterId) break;
+                HandleIntel(file.File.Channel!, line, current);
             }
         }
     }
@@ -114,9 +117,10 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         }
     }
 
-    internal void HandleIntel(string channel, string line)
+    internal void HandleIntel(string channel, string line) => HandleIntel(channel, line, _pilot.Now);
+
+    private void HandleIntel(string channel, string line, PilotFix fix)
     {
-        var fix = _pilot.Now;
         var config = _settings.Current;
         var now = Now;
         if (!MatchesChannel(channel, config.IntelChannels) || Parse(channel, line) is not { } parsed
@@ -136,20 +140,20 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         if (fix.Sde is not { } sde) return;
         foreach (var trigger in preview.Triggers)
         {
-            var alert = RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now);
+            var alert = RaiseIntel(parsed, trigger, sde.Systems[trigger.SystemId].Name, config, now, fix.Who?.CharacterId);
             if (trigger.GateDestination is not { } other || parsed.Observed > now
                 || sde.Gates.GetValueOrDefault(trigger.SystemId)?.Contains(other) != true)
                 continue;
 
             var evidence = new GateIntel(trigger.SystemId, other, fix.Who?.CharacterId,
                 trigger.Status == IntelStatus.Hostile, channel, parsed.Observed, now, Snippet(parsed.Message));
-            var key = (evidence.System, evidence.Other);
+            var key = (evidence.Pilot, evidence.System, evidence.Other);
             lock (_gates)
             {
                 foreach (var expired in _gates.Where(kv => kv.Value.At.AddMinutes(config.IntelExpiryMinutes) <= now)
                              .Select(kv => kv.Key).ToList())
                     _gates.Remove(expired);
-                if (_gates.TryGetValue(key, out var old) && old.Pilot == evidence.Pilot && old.At > evidence.At)
+                if (_gates.TryGetValue(key, out var old) && old.At > evidence.At)
                     continue;
                 _gates[key] = evidence;
             }
@@ -260,7 +264,22 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         return triggers;
     }
 
-    private Alert? RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now)
+    private static string IntelKey(IntelTrigger trigger) => $"intel:{trigger.SystemId}:{trigger.Status}";
+
+    internal Preview TestDelivery(string channel, string paste, ComputerConfig config,
+        IReadOnlyDictionary<string, long>? names, IReadOnlyDictionary<long, int> near, DateTime now, long? pilotId)
+    {
+        var preview = Test(channel, paste, config, names, near, now);
+        return preview with
+        {
+            Triggers = preview.Triggers.Select(trigger => trigger with
+            {
+                OnCooldown = _alerts.OnCooldown(pilotId, IntelKey(trigger), now)
+            }).ToArray()
+        };
+    }
+
+    private Alert? RaiseIntel(ChannelLine line, IntelTrigger trigger, string name, ComputerConfig config, DateTime now, long? pilotId)
     {
         var (systemId, jumps, status) = trigger;
         var where = jumps == 0 ? "in your system" : $"{jumps} {(jumps == 1 ? "jump" : "jumps")} out";
@@ -269,12 +288,12 @@ public sealed partial class ChatIntelFeature : IBoardFeature
         var speech = status == IntelStatus.Clear ? $"{name} reported clear." : $"Intel. {name}, {where}.";
         if (status == IntelStatus.Hostile)
             _reporters?.Report(line.Speaker, systemId, now, config.Killfeed);
-        return _alerts.Raise(trigger.Priority, "intel", text, speech, key: $"intel:{systemId}:{status}", cooldown: TimeSpan.FromSeconds(45),
+        return _alerts.Raise(trigger.Priority, "intel", text, speech, key: IntelKey(trigger), cooldown: TimeSpan.FromSeconds(45),
             facts: new AlertFacts(trigger.Rule, null, systemId, name, new
             {
                 channel = line.Channel, speaker = line.Speaker, jumps, observed = line.Observed,
                 expires = line.Observed.AddMinutes(config.IntelExpiryMinutes)
-            }));
+            }, pilotId), useFollowedPilot: false);
     }
 
     /// <summary>System names or aliases mentioned in a message (1–3 tokens, any case).</summary>

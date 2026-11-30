@@ -69,6 +69,13 @@ public sealed partial class PilotSession
     /// <summary>The session so far, or null when none is running.</summary>
     public Report? Current(DateTime now) => _start is { } s ? Build(s, now) : null;
 
+    internal static string? JumpOrigin(string rawLine)
+    {
+        var line = Line().Match(rawLine);
+        var jump = line.Success ? Jump().Match(EveLogService.StripTags(line.Groups[3].Value)) : null;
+        return jump is { Success: true } ? jump.Groups[1].Value.Trim() : null;
+    }
+
     /// <summary>Feed one raw gamelog line ("[ 2026.11.29 12:00:00 ] (None) Jumping from A to B").</summary>
     public List<Event> Feed(string rawLine)
     {

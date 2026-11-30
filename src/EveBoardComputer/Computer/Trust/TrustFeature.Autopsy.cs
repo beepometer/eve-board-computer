@@ -23,7 +23,7 @@ public sealed partial class TrustFeature
         if (encounterId is { } fight) alerts.AddRange(CallsFor(fight));
         var fix = _pilot.Now;
         var system = fix.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
-        var evidence = LossEvidence(loss.Time, track, debrief, encounterId, fix);
+        var evidence = LossEvidence(loss.Time, track, debrief, encounterId);
         var analysis = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system,
             track is null || evidence?.HasLogGap == true ? [] : track.Samples, alerts, debrief?.Id);
         var autopsy = analysis with
@@ -50,15 +50,14 @@ public sealed partial class TrustFeature
             }, loss.CharacterId));
     }
 
-    private FightEvidence? LossEvidence(DateTime at, Track? track, Debrief? debrief, FightEncounter? encounter, PilotFix fix)
+    private FightEvidence? LossEvidence(DateTime at, Track? track, Debrief? debrief, FightEncounter? encounter)
     {
         if (track is null && debrief?.Evidence is { } saved) return saved.Through(at, FightMarker.Loss);
         var state = _gamelog.Fight;
         lock (state)
         {
             if (track is not null) return track.Recording.At(track.Start, at, track.FeedGaps, FightMarker.Loss);
-            if (encounter is null || encounter.CharacterId != fix.Who?.CharacterId || encounter.SystemId != fix.SystemId
-                || state.Started is not { } start || SegmentStart(state.Recording, start, state.LastEvent) != encounter.Start)
+            if (encounter is null || CurrentEncounter(state.Recording) != encounter)
                 return null;
             return state.Recording.At(encounter.Start, at, new FightGaps(), FightMarker.Loss);
         }

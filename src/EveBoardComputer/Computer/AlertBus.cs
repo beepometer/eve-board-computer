@@ -68,11 +68,17 @@ public sealed class AlertBus
         lock (_lock) _live = null;
     }
 
+    internal bool OnCooldown(long? characterId, string key, DateTime now)
+    {
+        lock (_lock)
+            return _cooldowns.TryGetValue((characterId, key), out var until) && until > now;
+    }
+
     /// <summary>Record an event. Delivery depends on its evidence and incident, independently of journal priority.</summary>
     public Alert? Raise(int priority, string kind, string text, string? speech = null, string? key = null, TimeSpan? cooldown = null, string? url = null,
-        AlertFacts? facts = null, AlertDelivery? delivery = null)
+        AlertFacts? facts = null, AlertDelivery? delivery = null, bool useFollowedPilot = true)
     {
-        var characterId = facts?.CharacterId ?? delivery?.PilotId ?? _pilot?.Now.Who?.CharacterId;
+        var characterId = facts?.CharacterId ?? delivery?.PilotId ?? (useFollowedPilot ? _pilot?.Now.Who?.CharacterId : null);
         var config = _settings.Current;
         config.Events.TryGetValue(kind, out var rule);
         if (rule?.Enabled == false) return null;

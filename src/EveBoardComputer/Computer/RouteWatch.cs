@@ -56,10 +56,10 @@ public sealed class RouteWatch
     {
         lock (_lock)
         {
-            var dests = addWaypoint && _state is { WatchOnly: false } s ? s.Destinations.ToList() : [];
+            var dests = !watchOnly && addWaypoint && _state is { WatchOnly: false } s ? s.Destinations.ToList() : [];
             if (addWaypoint && first) dests.Insert(0, destination);
             else dests.Add(destination);
-            var secure = addWaypoint && _state is { WatchOnly: false, Secure: true };
+            var secure = !watchOnly && addWaypoint && _state is { WatchOnly: false, Secure: true };
             var given = !addWaypoint && systems is { Count: > 0 } && systems[0] == origin && systems[^1] == destination;
             var path = given ? systems!.ToList() : origin == 0 ? [] : Build(origin, dests, secure, plan);
             if (path is null) return null;

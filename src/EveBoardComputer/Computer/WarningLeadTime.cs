@@ -6,6 +6,8 @@ namespace EveBoardComputer.Computer;
 internal sealed class WarningLeadTime(string folder)
 {
     private readonly List<Warning> _pending = [];
+    private static readonly TimeSpan LogArrivalWindow = TimeSpan.FromSeconds(30);
+    private PilotTracker.Movement? _completed;
     internal string Path { get; } = System.IO.Path.Combine(folder, "warning-lead-time.jsonl");
 
     private sealed record Warning(Guid Id, long Pilot, long PilotSystem, long From, long To, string Side,
@@ -32,7 +34,10 @@ internal sealed class WarningLeadTime(string folder)
     internal void Move(PilotTracker.Movement move)
     {
         if (!move.GateCrossing || move.At is not { } at) return;
-        foreach (var row in _pending.Where(w => Matches(w, move)).ToList())
+        foreach (var row in _pending.Where(w => Matches(w, move)
+                     && (_completed is not { } completed || !Matches(w, completed)
+                         || move.Observed <= completed.Observed + LogArrivalWindow
+                             && at >= completed.Observed - LogArrivalWindow && at <= completed.Observed)).ToList())
         {
             Resolve(row, at);
             _pending.Remove(row);
@@ -49,19 +54,25 @@ internal sealed class WarningLeadTime(string folder)
         Append(new Match(warning.Id, at, early));
     }
 
-    internal void Prune(DateTime now, RouteWatch.State? route)
+    internal void RouteCompleted(PilotTracker.Movement position)
     {
-        if (route is null || !route.Following)
-        {
-            _pending.Clear();
-            return;
-        }
-        var remaining = route.Systems.Skip(Math.Max(0, route.Index - 1)).ToList();
-        var edges = remaining.Zip(remaining.Skip(1)).ToHashSet();
-        _pending.RemoveAll(w => now - w.Cue > TimeSpan.FromMinutes(30) || !edges.Contains((w.From, w.To)));
+        if (position.At is null) _completed = position;
     }
 
-    internal void Reset() => _pending.Clear();
+    internal void Prune(DateTime now, RouteWatch.State? route)
+    {
+        var remaining = route is { Following: true } ? route.Systems.Skip(Math.Max(0, route.Index - 1)).ToList() : [];
+        var edges = remaining.Zip(remaining.Skip(1)).ToHashSet();
+        if (_completed is { } position && now - position.Observed > LogArrivalWindow) _completed = null;
+        _pending.RemoveAll(w => now - w.Cue > TimeSpan.FromMinutes(30) ||
+            !edges.Contains((w.From, w.To)) && (_completed is not { } completed || !Matches(w, completed)));
+    }
+
+    internal void Reset()
+    {
+        _pending.Clear();
+        _completed = null;
+    }
 
     internal Summary ReadSummary()
     {

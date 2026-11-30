@@ -64,6 +64,11 @@ public sealed class ThreatField
     {
         List<Kill> recentKills;
         lock (_kills) recentKills = _kills.Where(k => k.Time <= now && now - k.Time <= TimeSpan.FromMinutes(minutes)).ToList();
+        return Camps(recentKills, now);
+    }
+
+    internal List<Camp> Camps(IEnumerable<Kill> recentKills, DateTime now)
+    {
         var camps = new List<Camp>();
         foreach (var g in recentKills.Where(k => k.GateId is not null).GroupBy(k => (k.SystemId, Gate: k.GateId!.Value)))
         {

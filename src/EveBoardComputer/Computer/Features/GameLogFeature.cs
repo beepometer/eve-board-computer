@@ -149,14 +149,18 @@ public sealed partial class GameLogFeature : IBoardFeature
                     Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
                 var followed = IsFollowed(characterId);
                 var events = new List<PilotSession.Event>();
+                var initialSystem = followed && session.System is null
+                    ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
                 // Combat lines first so a jump or undock cannot hold up a scramble warning.
                 foreach (var raw in file.Lines)
                 {
                     var lastCombat = session.LastCombat;
-                    events.AddRange(session.Feed(raw));
+                    var lineEvents = session.Feed(raw);
+                    events.AddRange(lineEvents);
                     if (_settings.Current.CombatAlerts && followed)
                     {
-                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest);
+                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem);
+                        if (lineEvents.Any(e => e.Kind == "jumped")) EndLogFight();
                         if (session.LastCombat > lastCombat) _combatLog = file.File.Name;
                     }
                 }

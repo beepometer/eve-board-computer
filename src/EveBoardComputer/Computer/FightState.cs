@@ -167,20 +167,24 @@ public sealed partial class FightState
 
     /// <summary>One stripped game-log line ("[ 2026.11.29 10:00:00 ] (combat) …"). Returns calls to speak.</summary>
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
-    public List<Call> Feed(string line, DateTime now)
+    public List<Call> Feed(string line, DateTime now) => Feed(line, now, null);
+
+    internal List<Call> Feed(string line, DateTime now, PilotFix? site)
     {
         var m = Stamp().Match(line);
         if (!m.Success || !m.Groups[2].Value.Equals("combat", StringComparison.OrdinalIgnoreCase)) return [];
         var time = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
         var lag = (now - time).TotalSeconds;
         if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
-        return FeedCombat(time, m.Groups[3].Value.Trim(), now);
+        return FeedCombat(time, m.Groups[3].Value.Trim(), now, site);
     }
 
-    internal List<Call> FeedCombat(DateTime time, string text, DateTime now)
+    internal List<Call> FeedCombat(DateTime time, string text, DateTime now, PilotFix? site = null)
     {
         var calls = new List<Call>();
-        if (Started is null || time - LastEvent > FightGap) StartFight(time);
+        if (Started is null || time - LastEvent >= FightGap || site is not null &&
+            (Recording.Site?.SystemId != site.SystemId || Recording.Site?.Who?.CharacterId != site.Who?.CharacterId))
+            StartFight(time, site);
         Recording.ObserveCombat(time);
         LastEvent = Recording.LastCombat;
 
@@ -347,9 +351,9 @@ public sealed partial class FightState
         _repStateSince = time;
     }
 
-    private void StartFight(DateTime time)
+    private void StartFight(DateTime time, PilotFix? site = null)
     {
-        Recording = new();
+        Recording = new() { Site = site, Start = time, Ship = Ship?.Ship };
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
         Started = time;
         _verdict = _pending = Verdict.Idle;
@@ -365,6 +369,13 @@ public sealed partial class FightState
         _repRunning = null;
         _repStateSince = null;
         _repairHistory = default;
+    }
+
+    internal void EndAtJump()
+    {
+        StartFight(default);
+        Started = null;
+        LastEvent = default;
     }
 
     [MethodImpl(MethodImplOptions.Synchronized)]

@@ -14,8 +14,11 @@ public sealed class ContractFinderTests
         var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".bin") };
         using var http = new HttpClient();
         var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
-        var alice = new StoredCharacter(1, "Alice", "", [], DateTimeOffset.UtcNow);
-        var bob = new StoredCharacter(2, "Bob", "", [], DateTimeOffset.UtcNow);
+        var alice = new StoredCharacter(1, "Alice", "alice-refresh", [], DateTimeOffset.UtcNow);
+        var bob = new StoredCharacter(2, "Bob", "bob-refresh", [], DateTimeOffset.UtcNow);
+        var store = new TokenStore(options);
+        store.Upsert(alice);
+        store.Upsert(bob);
         sso.SeedAccessToken(alice.CharacterId, "alice", TimeSpan.FromMinutes(20));
         sso.SeedAccessToken(bob.CharacterId, "bob", TimeSpan.FromMinutes(20));
         var me = new CharacterDataService(esi, sso, new UniverseService(esi), new SearchService(esi), new MarketService(esi));

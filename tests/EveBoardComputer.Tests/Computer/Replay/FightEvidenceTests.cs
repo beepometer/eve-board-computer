@@ -58,6 +58,86 @@ public sealed class FightEvidenceTests
     private static string? ExitCallOutcome(ReplayEngine replay)
         => replay.Trust.Ledger.Outcomes().SingleOrDefault(o => o.Prediction.RuleId == "fight.leave")?.Outcome;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstHitAndJumpInOneLogReadKeepTheSourceFight(bool esiFirst)
+    {
+        using var replay = Create();
+        var log = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(log, "Gamelog" + Environment.NewLine);
+        await replay.GameLog.StepAsync(true, default);
+        replay.Time.SetUtcNow(T0.AddSeconds(5));
+        if (esiFirst) replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+        File.AppendAllLines(log,
+        [
+            "[ 2026.11.29 20:00:01 ] (combat) 250 from Hostile Pilot[RDLN](Sabre) - Hits",
+            "[ 2026.11.29 20:00:03 ] (None) Jumping from Tama to Kedama",
+            "[ 2026.11.29 20:00:04 ] (combat) 350 from Second Pilot[RDLN](Sabre) - Hits"
+        ]);
+        await replay.GameLog.StepAsync(true, default);
+        await At(replay, 5);
+
+        var source = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal((ReplayEngine.Tama, "Tama", 250L, T0.AddSeconds(3), "jumped out"),
+            (source.Encounter!.SystemId, source.System, source.DamageIn, source.LeftAt!.Value, source.Ending));
+        Assert.Contains(source.Calls, call => call.Rule == "fight.player");
+        Assert.Contains(source.Evidence!.Markers, m => m.Kind == FightMarker.Exit && m.At == T0.AddSeconds(3));
+
+        await At(replay, 50);
+        var destination = replay.Trust.Debriefs.All().Single(d => d.Encounter!.SystemId == ReplayEngine.Kedama);
+        Assert.Equal(350, destination.DamageIn);
+        Assert.DoesNotContain(destination.Evidence!.Markers, m => m.Kind == FightMarker.Exit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PositionPollWaitsForAnOwnLogExit(bool logArrives)
+    {
+        using var replay = Create();
+        var followed = replay.Pilot.Now.Who!;
+        replay.Pilot.SetWho(new StoredCharacter(Pilot + 1, "Other Pilot", "", [], DateTimeOffset.UtcNow));
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(11), ReplayEngine.Tama);
+        replay.Pilot.SetWho(followed);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        await StartFight(replay);
+
+        replay.Time.SetUtcNow(T0.AddSeconds(12));
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+        await At(replay, 12);
+        Assert.Empty(replay.Trust.Debriefs.All());
+
+        if (logArrives)
+        {
+            replay.Time.SetUtcNow(T0.AddSeconds(17));
+            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(11), ReplayEngine.Tama);
+        }
+        await At(replay, 30);
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        Assert.Equal(logArrives ? "jumped out" : "exit unconfirmed", debrief.Ending);
+        Assert.Equal(logArrives ? T0.AddSeconds(11) : (DateTime?)null, debrief.LeftAt);
+        Assert.Equal(logArrives, debrief.Evidence!.Markers.Any(m => m.Kind == FightMarker.Exit));
+    }
+
+    [Fact]
+    public async Task TurningOffTheKillfeedKeepsAnExistingGapOpen()
+    {
+        using var replay = Create(feed: true);
+        await StartFight(replay, feed: true);
+        replay.Feed.BackingOff = true;
+        await At(replay, 12, feed: true);
+        replay.Get<SettingsStore>().Update(c => c.Killfeed = false);
+        await At(replay, 15, feed: true);
+        Hit(replay, 20);
+        await At(replay, 66);
+
+        var evidence = Assert.Single(replay.Trust.Debriefs.All()).Evidence!;
+        Assert.Equal(new(T0.AddSeconds(12), FightMarker.FeedGap, T0.AddSeconds(20)),
+            Assert.Single(evidence.Markers, m => m.Kind == FightMarker.FeedGap));
+    }
+
     [Fact]
     public async Task ReviewUsesLogSecondsAndIncludesAttemptsSuppressedByAlertCooldown()
     {
@@ -77,7 +157,7 @@ public sealed class FightEvidenceTests
         var evidence = review.Evidence!;
         Assert.Equal([new(T0, 165, 0), new(T0.AddSeconds(4), 0, 50)], evidence.Damage);
         Assert.Equal([new(T0, "contact"), new(T0.AddSeconds(4), "tackle"), new(T0.AddSeconds(6), "tackle"),
-            new(T0.AddSeconds(12), "exit")], evidence.Markers);
+            new(T0.AddSeconds(12), "exit")], evidence.Markers.Where(m => m.Kind != FightMarker.FeedGap));
         Assert.Equal((165L, 50L), (review.DamageTaken, review.DamageDealt));
         Assert.Single(replay.Alerts.All.Where(a => a.RuleId == "fight.tackle"));
         Assert.Null(review.Estimate?.TimeToHull);
@@ -209,7 +289,7 @@ public sealed class FightEvidenceTests
         await StartFight(replay);
         if (exit)
         {
-            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+            replay.Pilot.MoveTo(ReplayEngine.Kedama, 5, T0.AddSeconds(20), ReplayEngine.Tama);
             await At(replay, 20);
         }
         else

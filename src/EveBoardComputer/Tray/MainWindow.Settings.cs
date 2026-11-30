@@ -497,7 +497,7 @@ internal sealed partial class MainWindow
         if (allowed)
         {
             IReadOnlyList<StoredCharacter> pilots = _computer.IsDemo ? [] : _sso.Characters;
-            var scopes = _sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes).ToArray();
+            var scopes = SsoOptions.WithScopeDependencies(_sso.RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
             if (_computer.IsDemo || pilots.Count == 0)
                 writes.Controls.Add(Action("Grant EVE access", LoginAsync));
             else

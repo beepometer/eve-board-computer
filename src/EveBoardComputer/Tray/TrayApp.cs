@@ -144,6 +144,8 @@ public static class TrayApp
             Capture("route");
             window.ShowRouteDemo("public");
             Capture("route-public");
+            window.ShowRouteDemo("checking");
+            Capture("route-checking");
             window.ShowRouteDemo("detour");
             Capture("route-detour");
             window.ShowRouteDemo("confirm");
@@ -189,6 +191,8 @@ public static class TrayApp
             computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
             window.ShowIntelTestDemo(expired: false);
             Capture("settings-intel-channels-test");
+            window.ShowIntelTestDemo(expired: false, cooldown: true);
+            Capture("settings-intel-channels-cooldown");
             window.ShowIntelTestDemo(expired: true);
             Capture("settings-intel-channels-expired");
             computer.Settings.Freeze(new ComputerConfig { AllowAssistantWrites = true });

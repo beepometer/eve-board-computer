@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Computer;
@@ -10,14 +11,18 @@ namespace EveBoardComputer.Services;
 internal static class RouteService
 {
     internal sealed record Destination(long Id, long? SystemId, string Name);
-    internal sealed record Stop(string Name, double Security, bool Checked);
+    internal sealed record Stop(string Name, double Security, bool Checked, DateTime? Observed = null, bool Pending = false);
+    private sealed record Observation(bool Complete, DateTime? Cutoff, List<ThreatField.Kill> Kills, List<long> Untimed);
+    private static readonly Observation Missing = new(false, null, [], []);
+    private static readonly ConditionalWeakTable<SdeLite, Dictionary<(long From, long To, long? Exit), List<long>?>> Paths = new();
     internal sealed record Option(List<long> Path, List<Stop> Stops, List<GateReport> Reports, bool Complete)
     {
         internal GateReport? Worst => Reports.FirstOrDefault();
+        internal DateTime? ObservedThrough => Stops.Min(stop => stop.Observed);
     }
 
     internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option? Detour,
-        int? DetourExtraJumps = null);
+        int? DetourExtraJumps = null, bool Checking = false);
     internal sealed record WatchFailure(
         [property: JsonPropertyName("watching")] bool Watching,
         [property: JsonPropertyName("outcome")] string Outcome,
@@ -50,7 +55,7 @@ internal static class RouteService
 
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
         SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
-        (TradeHub Origin, TradeHub Destination)? haul = null)
+        (TradeHub Origin, TradeHub Destination)? haul = null, IProgress<Preview>? progress = null)
     {
         var from = haul is { } pickup ? sde.StationSystem.GetValueOrDefault(pickup.Origin.StationId)
             : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
@@ -63,124 +68,178 @@ internal static class RouteService
         if (target.SystemId is not { } targetSystem || !sde.Systems.ContainsKey(targetSystem))
             throw new ToolUserException("Destination station unavailable.");
         var exit = from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null;
-        var path = Galaxy.Route(sde, from, targetSystem, zarzakhExitSystem: exit)
+        var path = ShortestPath(sde, from, targetSystem, exit)
             ?? throw new ToolUserException("No stargate route.");
         if (path.Count == 1) return new(fix.Who?.CharacterId, target,
             new(path, [new(sde.Systems[from].Name, sde.Systems[from].Security, true)], [], true), null);
 
-        var untimed = new HashSet<(long System, long Gate)>();
-        var checks = new Dictionary<long, (bool Complete, DateTime? Observed)>();
+        var checks = new Dictionary<long, Observation>();
         var field = new ThreatField();
-        var knownGates = new Dictionary<(long System, long Other), int>();
         var requestsLeft = 20;
         var detailsLeft = 18;
-        var throttled = false;
+        int? detourExtraJumps = null;
 
+        Publish();
         await ObserveAsync(path);
         var shortest = Build(path);
         Option? detour = null;
-        int? detourExtraJumps = null;
-        if (Detour(sde, path, knownGates, exit) is { } alternative)
+        var attempted = new List<List<long>>();
+        while (requestsLeft > 0 && Detour(sde, path, KnownGates(), exit) is { } alternative
+            && !attempted.Any(previous => previous.SequenceEqual(alternative)))
         {
-            detourExtraJumps = alternative.Count - path.Count;
+            attempted.Add(alternative);
+            detourExtraJumps ??= alternative.Count - path.Count;
             await ObserveAsync(alternative);
             shortest = Build(path);
             var candidate = Build(alternative);
-            // Unknown gates cannot establish a better route. Keep the comparison labeled by coverage.
-            if (candidate.Complete && Risk(candidate) < Risk(shortest))
+            if (Risk(candidate.Reports) < Risk(shortest.Reports) && Comparable(shortest, candidate))
+            {
                 detour = candidate;
+                detourExtraJumps = alternative.Count - path.Count;
+                break;
+            }
         }
         return new(fix.Who?.CharacterId, target, shortest, detour, detourExtraJumps);
 
-        static int Risk(Option option) => option.Worst is { } report
-            ? Rank(report.Kind) : 0;
+        static int Risk(IEnumerable<GateReport> reports) => reports.Select(report => Rank(report.Kind)).DefaultIfEmpty().Max();
+
+        void Publish() => progress?.Report(new(fix.Who?.CharacterId, target, Build(path, checking: true), null, Checking: true));
 
         async Task ObserveAsync(List<long> systems)
         {
-            var newSystems = systems.Distinct().Where(id => !checks.ContainsKey(id)).ToList();
-            foreach (var system in newSystems)
+            var unseen = systems.Distinct().Where(id => !checks.ContainsKey(id)).ToList();
+            var pending = unseen.Take(requestsLeft).Select(ObserveSystemAsync).ToList();
+            requestsLeft -= pending.Count;
+            while (pending.Count > 0)
             {
-                checks[system] = (false, null);
-                if (requestsLeft-- <= 0 || throttled) continue;
-                try
+                var finished = await Task.WhenAny(pending);
+                pending.Remove(finished);
+                var (system, observation) = await finished;
+                checks[system] = observation;
+                Publish();
+            }
+            foreach (var skipped in unseen)
+                checks.TryAdd(skipped, Missing);
+        }
+
+        async Task<(long System, Observation Result)> ObserveSystemAsync(long system)
+        {
+            try
+            {
+                var page = await zkill.RecentKillsAsync(system, 3600, ct);
+                var complete = !page.IsPartial;
+                var kills = new List<ThreatField.Kill>();
+                var untimed = new List<long>();
+                foreach (var kill in page.Kills.Where(k => k.Zkb?.Npc != true).DistinctBy(k => k.KillmailId))
                 {
-                    var page = await zkill.RecentKillsAsync(system, 3600, ct);
-                    var complete = !page.IsPartial;
-                    foreach (var kill in page.Kills.Where(k => k.Zkb?.Npc != true).DistinctBy(k => k.KillmailId)
-                        .OrderByDescending(k => k.Zkb?.LocationId is { } gate && sde.GateDestinations.ContainsKey(gate)))
+                    if (kill.Zkb?.LocationId is not > 0)
                     {
-                        if (kill.Zkb?.LocationId is not > 0)
-                        {
-                            complete = false;
-                            continue;
-                        }
-                        var gateId = sde.GateDestinations.ContainsKey(kill.Zkb.LocationId.Value) ? kill.Zkb.LocationId : null;
-                        var at = kill.KillmailTime;
-                        var attackers = kill.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
-                            a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
-                        long? victimGroup = null;
-                        if (gateId is not null && (at == default || attackers.Count == 0)
-                            && kill.Zkb.Hash is { Length: 40 } hash && detailsLeft-- > 0)
-                        {
-                            try
-                            {
-                                if (await gameplay.GetKillmailAsync(kill.KillmailId, hash, ct) is { } mail
-                                    && mail.SolarSystemId == system)
-                                {
-                                    at = mail.KillmailTime;
-                                    victimGroup = GateReport.Type(sde, mail.Victim?.ShipTypeId)?.GroupId;
-                                    attackers = (mail.Attackers ?? []).Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
-                                        a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
-                                }
-                            }
-                            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or EsiApiException
-                                or JsonException or OperationCanceledException) { }
-                        }
-                        if (at == default || at > page.Observed)
-                        {
-                            if (gateId is { } unknownGate)
-                            {
-                                untimed.Add((system, unknownGate));
-                            }
-                            continue;
-                        }
-                        field.Add(new(at, system, gateId, victimGroup ?? 0, "ship",
-                            victimGroup == ThreatField.CapsuleGroup, attackers, page.Observed));
+                        complete = false;
+                        continue;
                     }
-                    checks[system] = (complete, page.Observed);
+                    var gateId = sde.GateDestinations.ContainsKey(kill.Zkb.LocationId.Value) ? kill.Zkb.LocationId : null;
+                    var at = kill.KillmailTime;
+                    var attackers = kill.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
+                        a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+                    long? victimGroup = null;
+                    if (gateId is not null && (at == default || attackers.Count == 0)
+                        && kill.Zkb.Hash is { Length: 40 } hash && Interlocked.Decrement(ref detailsLeft) >= 0)
+                    {
+                        try
+                        {
+                            if (await gameplay.GetKillmailAsync(kill.KillmailId, hash, ct) is { } mail
+                                && mail.SolarSystemId == system)
+                            {
+                                at = mail.KillmailTime;
+                                victimGroup = GateReport.Type(sde, mail.Victim?.ShipTypeId)?.GroupId;
+                                attackers = (mail.Attackers ?? []).Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
+                                    a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+                            }
+                        }
+                        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or EsiApiException
+                            or JsonException or OperationCanceledException) { }
+                    }
+                    if (at == default || at > page.Observed)
+                    {
+                        if (gateId is { } unknownGate) untimed.Add(unknownGate);
+                        continue;
+                    }
+                    kills.Add(new(at, system, gateId, victimGroup ?? 0, "ship",
+                        victimGroup == ThreatField.CapsuleGroup, attackers, page.Observed));
                 }
-                catch (ZkillBusyException) { throttled = true; }
-                catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException) { }
+                return (system, new(complete, page.Observed, kills, untimed));
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                ex is ZkillBusyException or HttpRequestException or JsonException or OperationCanceledException)
+            {
+                return (system, Missing);
             }
         }
 
-        Option Build(List<long> systems)
-        {
-            var camps = field.Camps(DateTime.UtcNow, 60);
-            foreach (var camp in camps)
-                if (sde.GateDestinations.TryGetValue(camp.GateId, out var other))
-                    knownGates[(camp.SystemId, other)] = Math.Max(knownGates.GetValueOrDefault((camp.SystemId, other)),
-                        camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1);
+        List<ThreatField.Camp> Camps(DateTime from, DateTime through)
+            => field.Camps(checks.Values.SelectMany(c => c.Kills).Where(k => k.Time >= from && k.Time <= through), through);
 
+        List<ThreatField.Camp> ObservedCamps() => checks.Where(c => c.Value.Cutoff is not null)
+            .GroupBy(c => c.Value.Cutoff!.Value)
+            .SelectMany(group =>
+            {
+                var systems = group.Select(c => c.Key).ToHashSet();
+                return Camps(group.Key.AddHours(-1), group.Key).Where(camp => systems.Contains(camp.SystemId));
+            }).ToList();
+
+        Dictionary<(long, long), int> KnownGates() => ObservedCamps()
+            .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
+            .GroupBy(camp => (camp.SystemId, sde.GateDestinations[camp.GateId]))
+            .ToDictionary(group => group.Key, group => group.Max(camp => camp.Probability >= 0.7 ? 3 : camp.Probability >= 0.5 ? 2 : 1));
+
+        bool Comparable(Option baseline, Option candidate)
+        {
+            if (!baseline.Complete || !candidate.Complete || baseline.ObservedThrough is not { } through
+                || candidate.ObservedThrough is not { } other) return false;
+            if (other < through) through = other;
+            var latest = baseline.Stops.Concat(candidate.Stops).Max(stop => stop.Observed)!.Value;
+            if (latest - through > TimeSpan.FromMinutes(1)) return false;
+            var common = Camps(latest.AddHours(-1), through);
+            return Risk(Build(candidate.Path, camps: common).Reports) < Risk(Build(baseline.Path, camps: common).Reports);
+        }
+
+        Option Build(List<long> systems, bool checking = false, List<ThreatField.Camp>? camps = null)
+        {
+            camps ??= ObservedCamps();
             var reports = new List<GateReport>();
             var stops = new List<Stop>();
             foreach (var leg in RouteWatch.TravelLegs(systems, 0, systems.Count - 1))
             {
-                var check = checks[leg.System];
-                var undated = untimed.Where(g => g.System == leg.System && leg.Side(sde, g.Gate) is not null).ToList();
+                var available = checks.TryGetValue(leg.System, out var observed);
+                var check = observed ?? Missing;
+                var undated = check.Untimed.Distinct().Where(gate => leg.Side(sde, gate) is not null).ToList();
                 var complete = check.Complete && undated.Count == 0;
                 var system = sde.Systems[leg.System];
-                stops.Add(new(system.Name, system.Security, complete));
+                stops.Add(new(system.Name, system.Security, complete, check.Cutoff, checking && !available));
                 var onLeg = camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null).ToList();
                 foreach (var camp in onLeg)
-                    reports.Add(GateReport.FromCamp(camp, leg, sde, complete ? "Last hour" : "Partial",
-                        complete ? check.Observed : null));
-                foreach (var entry in undated.Where(g => onLeg.All(c => c.GateId != g.Gate)))
-                    reports.Add(new(system.Name, sde.GateName(entry.Gate)!, leg.Jumps,
-                        leg.Side(sde, entry.Gate)!, "gate_kill", null, check.Observed, "zKill", "Partial", "Killmail"));
+                    reports.Add(GateReport.FromCamp(camp, leg, sde, complete ? $"Hour to {check.Cutoff:HH:mm:ss} UTC" : "Partial",
+                        complete ? check.Cutoff : null));
+                foreach (var gate in undated.Where(g => onLeg.All(c => c.GateId != g)))
+                    reports.Add(new(system.Name, sde.GateName(gate)!, leg.Jumps,
+                        leg.Side(sde, gate)!, "gate_kill", null, check.Cutoff, "zKill", "Partial", "Killmail"));
             }
             return new(systems, stops, reports.OrderByDescending(r => Rank(r.Kind)).ThenBy(r => r.Jumps)
                 .ThenByDescending(r => r.At).ToList(), stops.All(stop => stop.Checked));
+        }
+    }
+
+    private static List<long>? ShortestPath(SdeLite sde, long from, long to, long? exit)
+    {
+        var routes = Paths.GetValue(sde, _ => new());
+        lock (routes)
+        {
+            if (!routes.TryGetValue((from, to, exit), out var path))
+            {
+                if (routes.Count >= 64) routes.Clear();
+                routes[(from, to, exit)] = path = Galaxy.Route(sde, from, to, zarzakhExitSystem: exit);
+            }
+            return path?.ToList();
         }
     }
 

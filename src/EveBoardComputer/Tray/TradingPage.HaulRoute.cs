@@ -45,10 +45,11 @@ internal sealed partial class MainWindow
                 (30004080, "Romi", 0.7), (30002282, "Bhizheba", 0.9), (30002187, "Amarr", 0.9)
             ];
             var now = _computer.UtcNow;
+            var through = now.AddMinutes(-2);
             var shortest = new RouteService.Option(path.Select(s => s.Id).ToList(),
-                path.Select(s => new RouteService.Stop(s.Name, s.Security, true)).ToList(),
+                path.Select(s => new RouteService.Stop(s.Name, s.Security, true, through)).ToList(),
                 [new("Ahbazon", "the Hykkota gate", 4, "arrival", "likely_camp", now.AddMinutes(-4),
-                    now.AddMinutes(-2), "zKill", "Last hour", "5 observed kills · 12 min span · same attackers")], true);
+                    through, "zKill", $"Hour to {through:HH:mm:ss} UTC", "5 observed kills · 12 min span · same attackers")], true);
             _routeResult = new(1, new(trip.Destination.StationId, 30002187, trip.Destination.Name),
                 shortest, null, DetourExtraJumps: 12);
         }

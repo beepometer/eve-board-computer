@@ -26,12 +26,23 @@ public sealed class SsoOptions
 
     public string CallbackUrl => $"http://localhost:{CallbackPort}/callback";
 
+    internal const string FleetReadScope = "esi-fleets.read_fleet.v1";
+    internal const string FleetWriteScope = "esi-fleets.write_fleet.v1";
+
+    internal static string[] WithScopeDependencies(IEnumerable<string> scopes)
+    {
+        var requested = scopes.Distinct(StringComparer.Ordinal).ToList();
+        if (requested.Contains(FleetWriteScope) && !requested.Contains(FleetReadScope))
+            requested.Add(FleetReadScope);
+        return requested.ToArray();
+    }
+
     internal IReadOnlyList<string> ScopesFor(bool allowAssistantWrites)
     {
         if (string.IsNullOrWhiteSpace(Scopes))
-            return allowAssistantWrites ? [.. DefaultScopes, .. AssistantWriteScopes] : DefaultScopes;
+            return allowAssistantWrites ? [.. DefaultScopes, .. AssistantGrantScopes] : DefaultScopes;
         var configured = Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return allowAssistantWrites ? configured : configured.Except(AssistantWriteScopes, StringComparer.Ordinal).ToArray();
+        return allowAssistantWrites ? WithScopeDependencies(configured) : configured.Except(AssistantWriteScopes, StringComparer.Ordinal).ToArray();
     }
 
     public static IReadOnlyList<string> DefaultScopes { get; } =
@@ -52,9 +63,11 @@ public sealed class SsoOptions
     [
         "esi-mail.send_mail.v1", "esi-mail.organize_mail.v1",
         "esi-characters.write_contacts.v1",
-        "esi-fleets.write_fleet.v1",
+        FleetWriteScope,
         "esi-calendar.respond_calendar_events.v1",
     ];
+
+    internal static IReadOnlyList<string> AssistantGrantScopes { get; } = WithScopeDependencies(AssistantWriteScopes);
 
     public static readonly IReadOnlyList<string> DefaultReadScopes =
     [
@@ -80,7 +93,7 @@ public sealed class SsoOptions
         "esi-corporations.read_freelance_jobs.v1",
         "esi-assets.read_assets.v1", "esi-assets.read_corporation_assets.v1",
         "esi-planets.manage_planets.v1", "esi-planets.read_customs_offices.v1",
-        "esi-fleets.read_fleet.v1",
+        FleetReadScope,
         "esi-fittings.read_fittings.v1",
         "esi-markets.structure_markets.v1", "esi-markets.read_character_orders.v1", "esi-markets.read_corporation_orders.v1",
         "esi-industry.read_character_jobs.v1", "esi-industry.read_corporation_jobs.v1",
@@ -110,7 +123,7 @@ public sealed class EveSsoService
     private readonly TimeProvider _time;
     private readonly Func<bool>? _allowAssistantWrites;
 
-    private readonly Dictionary<long, (string Token, DateTimeOffset Expires)> _accessTokens = new();
+    private readonly Dictionary<long, (Guid GrantId, string Token, DateTimeOffset Expires)> _accessTokens = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly SemaphoreSlim _tokenRequests = new(1, 1);
     private DateTimeOffset _tokenRetryAt;
@@ -139,8 +152,8 @@ public sealed class EveSsoService
     internal string[] AllowedScopes(IEnumerable<string> scopes)
     {
         var allowWrites = AssistantWritesAllowed;
-        return scopes.Distinct(StringComparer.Ordinal)
-            .Where(scope => allowWrites || !SsoOptions.AssistantWriteScopes.Contains(scope)).ToArray();
+        return SsoOptions.WithScopeDependencies(
+            scopes.Where(scope => allowWrites || !SsoOptions.AssistantWriteScopes.Contains(scope)));
     }
 
     internal void RequireAssistantWrites()
@@ -341,24 +354,14 @@ public sealed class EveSsoService
     /// <summary>Access token for a stored character, refreshed when it is about to expire.</summary>
     public async Task<EsiAuth> GetAuthAsync(long characterId, CancellationToken ct)
     {
-        lock (_accessTokens)
-        {
-            if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
-                return new EsiAuth(characterId, cached.Token, _options.ClientId);
-        }
+        var stored = CurrentGrant(characterId);
+        if (CachedAuth(stored) is { } auth) return auth;
 
         await _refreshLock.WaitAsync(ct);
         try
         {
-            lock (_accessTokens)
-            {
-                if (_accessTokens.TryGetValue(characterId, out var cached) && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60))
-                    return new EsiAuth(characterId, cached.Token, _options.ClientId);
-            }
-
-            var snapshot = ReadLogins();
-            var stored = snapshot.Characters.FirstOrDefault(c => c.CharacterId == characterId)
-                         ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
+            stored = CurrentGrant(characterId);
+            if (CachedAuth(stored) is { } cached) return cached;
             for (var attempt = 0; ; attempt++)
             {
                 TokenResponse tokens;
@@ -392,7 +395,7 @@ public sealed class EveSsoService
                 if (claims.CharacterId != characterId)
                     throw new SsoException("The refreshed token belongs to a different character. Sign in again.");
                 var refreshed = stored with { Name = claims.Name, RefreshToken = tokens.RefreshToken, Scopes = claims.Scopes };
-                if (!_store.TrySaveRefresh(stored, refreshed, () => CacheAccess(characterId, tokens)))
+                if (!_store.TrySaveRefresh(stored, refreshed, () => CacheAccess(refreshed, tokens)))
                     throw new SsoException($"The login for {stored.Name} changed during refresh. Check eve_auth_status.");
                 return new EsiAuth(characterId, tokens.AccessToken, _options.ClientId);
             }
@@ -403,11 +406,27 @@ public sealed class EveSsoService
         }
     }
 
+    private StoredCharacter CurrentGrant(long characterId)
+    {
+        var snapshot = ReadLogins();
+        return snapshot.Characters.FirstOrDefault(c => c.CharacterId == characterId)
+            ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
+    }
+
+    private EsiAuth? CachedAuth(StoredCharacter grant)
+    {
+        lock (_accessTokens)
+            return _accessTokens.TryGetValue(grant.CharacterId, out var cached) && cached.GrantId == grant.GrantId
+                && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60)
+                ? new EsiAuth(grant.CharacterId, cached.Token, _options.ClientId) : null;
+    }
+
     /// <summary>Tests only: provide an access token without the SSO round trip.</summary>
     internal void SeedAccessToken(long characterId, string token, TimeSpan lifetime)
     {
+        var grant = CurrentGrant(characterId);
         lock (_accessTokens)
-            _accessTokens[characterId] = (token, DateTimeOffset.UtcNow + lifetime);
+            _accessTokens[characterId] = (grant.GrantId, token, DateTimeOffset.UtcNow + lifetime);
     }
 
     public bool Logout(long characterId) => _store.Remove(characterId, () => ClearAccess(characterId));
@@ -436,15 +455,15 @@ public sealed class EveSsoService
         if (claims.Scopes.Any(SsoOptions.AssistantWriteScopes.Contains) && !AssistantWritesAllowed)
             throw new SsoException("Write access is off. Start sign-in again.");
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
-        if (!_store.SaveLogin(character, () => CacheAccess(claims.CharacterId, tokens), expectedGrant))
+        if (!_store.SaveLogin(character, () => CacheAccess(character, tokens), expectedGrant))
             throw new SsoException("Pilot login changed.");
         return character;
     }
 
-    private void CacheAccess(long characterId, TokenResponse tokens)
+    private void CacheAccess(StoredCharacter grant, TokenResponse tokens)
     {
         lock (_accessTokens)
-            _accessTokens[characterId] = (tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
+            _accessTokens[grant.CharacterId] = (grant.GrantId, tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
     }
 
     private async Task<TokenResponse> RequestTokenAsync(Dictionary<string, string> form, CancellationToken ct)

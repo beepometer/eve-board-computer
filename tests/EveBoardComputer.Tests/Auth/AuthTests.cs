@@ -178,6 +178,46 @@ public sealed class AuthTests : IDisposable
         AssertPersistedGrant(options, grant.GrantId, "rotated-token");
     }
 
+    [Fact]
+    public async Task CachedAccessFollowsAConsentUpgradeFromAnotherProcess()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        var original = new StoredCharacter(1, "Pilot", "original", ["publicData"], DateTimeOffset.UtcNow);
+        store.Upsert(original);
+        var scopes = new[] { "publicData", "esi-wallet.read_character_wallet.v1" };
+        using var mcpHttp = new HttpClient(new TokenHandler(async (request, ct) =>
+        {
+            Assert.Contains("refresh_token=upgraded", await request.Content!.ReadAsStringAsync(ct));
+            return TokenResponse("upgraded-rotated", scopes: scopes);
+        }));
+        var mcp = new EveSsoService(options, store, mcpHttp, NullLogger<EveSsoService>.Instance);
+        mcp.SeedAccessToken(1, "old-access", TimeSpan.FromMinutes(20));
+        Assert.Equal("old-access", (await mcp.GetAuthAsync(1, default)).AccessToken);
+
+        using var trayHttp = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("upgraded", scopes: scopes))));
+        var tray = new EveSsoService(options, new TokenStore(options), trayHttp, NullLogger<EveSsoService>.Instance);
+        var upgraded = await tray.ExchangeCodeAsync("code", "verifier", default, 1, scopes, original.GrantId);
+
+        var access = await mcp.GetAuthAsync(1, default);
+        Assert.Equal(scopes, JwtClaims.Parse(access.AccessToken, "client-123").Scopes);
+        Assert.Equal(upgraded.GrantId, Assert.Single(store.Load()).GrantId);
+        Assert.Equal(access.AccessToken, (await mcp.GetAuthAsync(1, default)).AccessToken);
+    }
+
+    [Fact]
+    public void FleetWriteConsentIncludesTheFleetLookupScope()
+    {
+        var options = new SsoOptions { ClientId = "client", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance,
+            allowAssistantWrites: () => true);
+        Assert.Contains(SsoOptions.FleetReadScope, sso.RequestedScopes);
+        Assert.Contains(SsoOptions.FleetReadScope, SsoOptions.AssistantGrantScopes);
+        Assert.Equal([SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope],
+            sso.AllowedScopes([SsoOptions.FleetWriteScope]));
+    }
+
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
     {
         var store = new TokenStore(options);
@@ -361,11 +401,11 @@ public sealed class AuthTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1) => new(HttpStatusCode.OK)
+    private static HttpResponseMessage TokenResponse(string refreshToken, long characterId = 1, string[]? scopes = null) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(new
         {
-            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = "publicData" }),
+            access_token = Jwt(new { iss = "login.eveonline.com", aud = "client-123", sub = $"CHARACTER:EVE:{characterId}", name = "Pilot", scp = scopes ?? ["publicData"] }),
             refresh_token = refreshToken,
             expires_in = 1200
         }))
@@ -447,7 +487,7 @@ public sealed class AuthTests : IDisposable
         Assert.All(SsoOptions.AssistantWriteScopes, scope => Assert.Contains(scope, sso.RequestedScopes));
 
         options.Scopes = "publicData esi-fleets.write_fleet.v1";
-        Assert.Equal(["publicData", "esi-fleets.write_fleet.v1"], sso.RequestedScopes);
+        Assert.Equal(["publicData", SsoOptions.FleetWriteScope, SsoOptions.FleetReadScope], sso.RequestedScopes);
         optedIn = false;
         Assert.Equal(["publicData"], sso.RequestedScopes);
     }

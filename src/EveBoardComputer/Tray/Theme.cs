@@ -166,8 +166,9 @@ internal static class Theme
         e.Graphics.Clear(Panel);
         using var border = new Pen(Border);
         e.Graphics.DrawRectangle(border, 0, 0, button.Width - 1, button.Height - 1);
-        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        if (!button.UseMnemonic) flags |= TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(e.Graphics, button.Text, button.Font, button.ClientRectangle, Dim, flags);
     }
 
     /// <summary>Width a button needs for its text, in 96-DPI pixels.</summary>

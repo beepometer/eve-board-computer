@@ -25,6 +25,19 @@ public sealed class MainWindowTests
     }
 
     [Fact]
+    public void UnreleasedNotesUseCurrentNavigation()
+    {
+        var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
+        var unreleased = changelog.Split("## Unreleased", 2)[1].Split("\n## ", 2)[0];
+        Assert.Contains("Inbox contains alert history, contract matches, and fight reviews", unreleased);
+        Assert.Contains("Track and Clear", unreleased);
+        Assert.Contains("Open Review from Inbox", unreleased);
+        Assert.DoesNotContain("Alerts holds", unreleased);
+        Assert.DoesNotContain("Contracts holds", unreleased);
+        Assert.DoesNotContain("tank estimate", unreleased);
+    }
+
+    [Fact]
     public void KillAlertHasAnExplicitOpenKillAction()
     {
         const string url = "https://zkillboard.com/kill/123/";

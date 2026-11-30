@@ -39,6 +39,9 @@ internal sealed class FightRecording
     private readonly SortedDictionary<DateTime, Frame> _frames = [];
     private DateTime? _discardedThrough;
 
+    internal PilotFix? Site { get; init; }
+    internal DateTime Start { get; init; }
+    internal string? Ship { get; init; }
     internal readonly FightGaps LogGaps = new();
     internal DateTime LastCombat { get; private set; }
 
@@ -46,11 +49,6 @@ internal sealed class FightRecording
     {
         if (at > LastCombat) LastCombat = at;
     }
-
-    internal DateTime? FirstAfter(DateTime at) => _frames.Keys.Where(t => t > at).Select(t => (DateTime?)t).FirstOrDefault();
-
-    internal DateTime LastThrough(DateTime at, DateTime observed) => LastCombat <= at ? LastCombat
-        : _frames.Keys.Where(t => t >= observed && t <= at).DefaultIfEmpty(observed).Last();
 
     internal void Hit(DateTime at, long amount, bool incoming)
     {

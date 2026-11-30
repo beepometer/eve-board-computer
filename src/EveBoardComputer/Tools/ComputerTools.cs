@@ -71,7 +71,7 @@ public static class ComputerTools
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name), ct);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true), ct);
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>

@@ -11,6 +11,10 @@ public sealed class ZkillClient
     private readonly TimeProvider _time;
     private readonly Dictionary<string, (DateTimeOffset At, List<ZkillKill> Kills)> _cache = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _recentGate = new(4);
+    private readonly SemaphoreSlim _restSpacing = new(1);
+    private readonly object _restState = new();
+    private readonly Dictionary<string, (DateTimeOffset At, ZkillRecentKills Page)> _recent = new();
     private DateTimeOffset _last = DateTimeOffset.MinValue;
     private DateTimeOffset _restRetryAt;
     private int _restBusyStatus;
@@ -156,12 +160,12 @@ public sealed class ZkillClient
     public async Task<List<ZkillKill>> KillsAsync(string filter, CancellationToken ct)
         => (await ListAsync($"https://zkillboard.com/api/kills/{filter.Trim('/')}/", ct)).Kills;
 
-    private async Task<(DateTimeOffset At, List<ZkillKill> Kills)> ListAsync(string url, CancellationToken ct, int cacheMinutes = 30)
+    private async Task<(DateTimeOffset At, List<ZkillKill> Kills)> ListAsync(string url, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            if (_cache.TryGetValue(url, out var hit) && hit.At > _time.GetUtcNow().AddMinutes(-cacheMinutes))
+            if (_cache.TryGetValue(url, out var hit) && hit.At > _time.GetUtcNow().AddMinutes(-30))
                 return hit;
             using var response = await GetRestAsync(url, 500, ct);
             response.EnsureSuccessStatusCode();
@@ -182,20 +186,61 @@ public sealed class ZkillClient
         // zKillboard requires pastSeconds to be a multiple of 3600
         var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
         var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
-        var (at, kills) = await ListAsync(url, ct, cacheMinutes: 5);
-        return new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize, Observed: at.UtcDateTime);
+        lock (_recent)
+            if (Cached() is { } page) return page;
+        await _recentGate.WaitAsync(ct);
+        try
+        {
+            lock (_recent)
+                if (Cached() is { } pending) return pending;
+
+            using var response = await GetRestAsync(url, 500, ct);
+            response.EnsureSuccessStatusCode();
+            var received = _time.GetUtcNow();
+            var observed = response.Headers.Age is { } age ? received - age : received;
+            if (response.Headers.Date is { } date && date < observed) observed = date;
+            var kills = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
+                ?? throw new JsonException("Missing zKillboard kill list.");
+            var result = new ZkillRecentKills(kills, IsPartial: kills.Count >= RestPageSize, Observed: observed.UtcDateTime);
+            lock (_recent)
+            {
+                _recent[url] = (received, result);
+                Prune(_recent, TimeSpan.FromMinutes(5));
+            }
+            return result;
+        }
+        finally
+        {
+            _recentGate.Release();
+        }
+
+        ZkillRecentKills? Cached() => _recent.TryGetValue(url, out var entry)
+            && entry.At > _time.GetUtcNow().AddMinutes(-5) ? entry.Page : null;
     }
 
-    // Called within the REST gate. Cached responses can still be used during a cooldown.
+    // Space request starts while allowing slow responses to overlap.
     private async Task<HttpResponseMessage> GetRestAsync(string url, int spacingMilliseconds, CancellationToken ct)
     {
-        var now = _time.GetUtcNow();
-        if (_restRetryAt > now) throw new ZkillBusyException(_restBusyStatus, _restRetryAt - now);
+        Task<HttpResponseMessage> request;
+        await _restSpacing.WaitAsync(ct);
+        try
+        {
+            var wait = _last.AddMilliseconds(spacingMilliseconds) - _time.GetUtcNow();
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct);
+            lock (_restState)
+            {
+                var now = _time.GetUtcNow();
+                if (_restRetryAt > now) throw new ZkillBusyException(_restBusyStatus, _restRetryAt - now);
+                _last = now;
+                request = _http.GetAsync(url, ct);
+            }
+        }
+        finally
+        {
+            _restSpacing.Release();
+        }
 
-        var wait = _last.AddMilliseconds(spacingMilliseconds) - now;
-        if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, ct);
-        _last = _time.GetUtcNow();
-        var response = await _http.GetAsync(url, ct);
+        var response = await request;
         try
         {
             ThrowIfBusy(response);
@@ -204,12 +249,20 @@ public sealed class ZkillClient
         catch (ZkillBusyException busy)
         {
             response.Dispose();
-            _restBusyStatus = busy.Status;
             var pause = busy.RetryAfter is { } retry && retry > TimeSpan.Zero ? retry : TimeSpan.FromMinutes(1);
-            _restRetryAt = _time.GetUtcNow() + pause;
+            lock (_restState)
+            {
+                var until = _time.GetUtcNow() + pause;
+                if (until > _restRetryAt)
+                {
+                    _restBusyStatus = busy.Status;
+                    _restRetryAt = until;
+                }
+            }
             throw new ZkillBusyException(busy.Status, pause);
         }
     }
+
 }
 
 public sealed record ZkillRecentKills(IReadOnlyList<ZkillKill> Kills, bool IsPartial, DateTime Observed);

@@ -10,6 +10,31 @@ public sealed partial class GameLogFeature
     private readonly FightState _fight = new();
     private readonly SemaphoreSlim _duelGate = new(2);
     private bool _duelHooked;
+    private readonly Queue<FightRecording> _completedRecordings = new();
+
+    // Read and written under the FightState lock.
+    internal FightRecording[] TakeCompletedRecordings()
+    {
+        var recordings = _completedRecordings.ToArray();
+        _completedRecordings.Clear();
+        return recordings;
+    }
+
+    private void QueueRecording(FightRecording recording)
+    {
+        if (recording.LastCombat == default) return;
+        _completedRecordings.Enqueue(recording);
+        if (_completedRecordings.Count > 64) _completedRecordings.Dequeue();
+    }
+
+    private void EndLogFight()
+    {
+        lock (_fight)
+        {
+            QueueRecording(_fight.Recording);
+            _fight.EndAtJump();
+        }
+    }
 
     /// <summary>The live fight rebuilt from the combat log.</summary>
     public FightState Fight => _fight;
@@ -18,7 +43,7 @@ public sealed partial class GameLogFeature
 
     private void OnPlayerSeen(string pilot, string? ship)
     {
-        var fix = _pilot.Now;
+        var fix = _fight.Recording.Site ?? _pilot.Now;
         var started = _fight.Started;
         if (DuelEstimated is null || ship is null || _dogma is null || fix.Who is not { } who) return;
         var context = DuelContext(pilot);
@@ -81,7 +106,7 @@ public sealed partial class GameLogFeature
         => $"Win chance vs {result.Pilot} ({result.Ship}) · {result.PWin:P0} ({result.PWinLow:P0}–{result.PWinHigh:P0})";
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>
-    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null)
+    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null, string? initialSystem = null)
     {
         if (!_duelHooked)
         {
@@ -90,17 +115,21 @@ public sealed partial class GameLogFeature
             _ = _npcs.Ready(ScheduleCatalog);
         }
         var fix = _pilot.Now;
+        var pilot = fix.Who is { } who && who.CharacterId == logPilot
+            && session?.State != PilotSession.Where.Docked ? who : null;
+        var place = session?.System ?? initialSystem ?? fix.SystemName;
+        var system = place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0;
+        var site = fix with { SystemId = system };
+
         List<FightState.Call> calls;
         DateTime? started;
         lock (_fight)
         {
-            calls = _fight.Feed(line, Now);
+            var previous = _fight.Recording;
+            calls = _fight.Feed(line, Now, site);
+            if (previous != _fight.Recording) QueueRecording(previous);
             started = _fight.Started;
         }
-        var pilot = fix.Who is { } who && who.CharacterId == logPilot
-            && session?.State != PilotSession.Where.Docked ? who : null;
-        var place = session?.System ?? fix.SystemName;
-        var system = place is not null && fix.Sde?.SystemByName.TryGetValue(place, out var id) == true ? id : fix.SystemId;
         RaiseFightCalls(calls, pilot, started, system, place);
     }
 
@@ -162,6 +191,7 @@ public sealed partial class GameLogFeature
     {
         lock (_fight)
         {
+            QueueRecording(_fight.Recording);
             _fight.ClearFollowedPilot();
             _combatLog = null;
             _profileAt = DateTime.MinValue;

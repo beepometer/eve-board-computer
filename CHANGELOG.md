@@ -10,8 +10,8 @@
 - Assistant writes for mail, contacts, fleet, and calendar require opt-in and EVE sign-in. Fleet and calendar each have a separate read tool.
 
 ### Visual workflows
-- Now leads with urgent alerts and actionable briefing items. Alerts holds the filterable history, and Contracts holds the watch editor.
-- Fight leads with tackle, the live verdict and the tank estimate. It restores the tracked mission and next wave on reload and keeps the planner collapsed in combat. Mission links prefill the form. Track and Clear are separate actions.
+- Now leads with urgent alerts and actionable briefing items. Inbox contains alert history, contract matches, and fight reviews.
+- On the PC, Mission links prefill the planner. Use Track and Clear to manage the active mission. The phone shows its next trigger in Now. Open Review from Inbox to see logged fight damage, tackle attempts, and exits.
 - Opening a contract shows ESI errors inline and confirms when EVE acknowledges the request.
 - Removed the web Trust and Tools pages and remote audio controls. Audio is optional on the PC.
 

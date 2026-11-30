@@ -10,14 +10,7 @@ public sealed partial class TrustFeature
     private readonly JsonLineStore<Debrief> _debriefs;
 
     /// <summary>The last fights' debriefs (debriefs.jsonl).</summary>
-    public JsonLineStore<Debrief> Debriefs
-    {
-        get
-        {
-            ReconcileDebriefs();
-            return _debriefs;
-        }
-    }
+    public JsonLineStore<Debrief> Debriefs => _debriefs;
 
     internal FightReview? Review(string id)
     {
@@ -81,7 +74,7 @@ public sealed partial class TrustFeature
     private void ObserveFightFeed(Track track, DateTime at)
     {
         var state = _killfeed.PhoneCoverage().State;
-        track.FeedGaps.Observe(at, state is "gap" or "unavailable");
+        track.FeedGaps.Observe(at, state != "live");
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now)
@@ -115,7 +108,7 @@ public sealed partial class TrustFeature
         var calls = CallsFor(track.Encounter);
         // A brush (a stray hit, a rat on the way past) is not worth a debrief
         if ((track.LastEvent - track.Start).TotalSeconds < 3 && evidence.Damage.Sum(d => d.In + d.Out) < 200 && calls.Count == 0) return;
-        var system = _pilot.Now.Sde?.Systems.GetValueOrDefault(track.SystemId)?.Name;
+        var system = track.Recording.Site?.SystemName;
         var id = $"{track.Encounter.CharacterId}-{track.SystemId}-{track.Start:yyyyMMddHHmmss}";
         var d = MarkLoss(DebriefBuilder.Build(id, track.Start, track.LastEvent, track.Ship, system, evidence.DamageIn, evidence.DamageOut,
             evidence.HasLogGap ? [] : track.Samples, calls, left, how, leftAt) with

@@ -176,9 +176,30 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
 
         var restarted = new TrustFeature(replay.Get<AlertBus>(), replay.GameLog, replay.Killfeed, replay.Pilot,
             replay.Get<SettingsStore>(), replay.Get<ComputerOptions>(), replay.PilotKillmails, NullLogger<TrustFeature>.Instance, replay.Time);
+        using var stop = new CancellationTokenSource();
+        var run = restarted.RunAsync(stop.Token);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         var debrief = Assert.Single(restarted.Debriefs.All());
         Assert.Equal(PredictionOutcome.Unresolved, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
         Assert.DoesNotContain(debrief.Calls, c => c.Outcome == "pending");
+    }
+
+    [Fact]
+    public async Task McpDebriefReadLeavesTheHistoryFileUnchanged()
+    {
+        using var replay = Evening();
+        await replay.RunAsync(until: At(21, 10, 0));
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        var orphan = new DebriefCall(debrief.Start, "fight.leave", "Warp out now.", "pending", null, "missing");
+        replay.Trust.Debriefs.Put(debrief with { Calls = [orphan] });
+        var path = replay.Trust.Debriefs.FilePath!;
+        var before = File.ReadAllBytes(path);
+
+        var response = await EveBoardComputer.Tools.ComputerTools.Computer(replay.Get<IBoardComputerView>(), action: "debrief");
+
+        Assert.Contains("\"outcome\":\"pending\"", response);
+        Assert.Equal(before, File.ReadAllBytes(path));
     }
 
     [Fact]

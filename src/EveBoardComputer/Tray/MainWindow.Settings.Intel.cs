@@ -18,11 +18,13 @@ internal sealed partial class MainWindow
 
     private bool _demoIntelTest;
     private bool _demoIntelExpired;
+    private bool _demoIntelCooldown;
 
-    internal void ShowIntelTestDemo(bool expired)
+    internal void ShowIntelTestDemo(bool expired, bool cooldown = false)
     {
         _demoIntelTest = true;
         _demoIntelExpired = expired;
+        _demoIntelCooldown = cooldown;
         ShowSetting("Intel channels");
     }
 
@@ -141,12 +143,12 @@ internal sealed partial class MainWindow
                 : fix.Radius != draft.Radius && fix.Sde is { } sde && fix.SystemId != 0
                     ? Galaxy.Distances(sde, fix.SystemId, draft.Radius, false, fix.ZarzakhLock?.ExitSystem)
                     : fix.Near;
-            var result = ChatIntelFeature.Test(channel.Text.Trim(), paste.Text, draft, names, near, _computer.UtcNow);
+            var result = feature is not null && !demo
+                ? feature.TestDelivery(channel.Text.Trim(), paste.Text, draft, names, near, _computer.UtcNow, fix.Who?.CharacterId)
+                : ChatIntelFeature.Test(channel.Text.Trim(), paste.Text, draft, names, near, _computer.UtcNow);
             Clear(results);
             if (result.Problem is { } problem)
                 Add(results, Caption(problem, color: Theme.Warn));
-            if (result.Triggers.Count > 0)
-                Add(results, Caption("Journal entries"));
             foreach (var trigger in result.Triggers)
             {
                 var system = demo ? DemoIntelSystems.Single(pair => pair.Value == trigger.SystemId).Key
@@ -167,7 +169,8 @@ internal sealed partial class MainWindow
                 var level = priority switch { 2 => "Urgent", 1 => "Notable", _ => "Info" };
                 var distance = trigger.Jumps switch { 0 => "Here", 1 => "1 jump", _ => $"{trigger.Jumps} jumps" };
                 Add(results, Row(Field(system, 120).Also(l => l.ForeColor = Theme.Text),
-                    Field(state, 140).Also(l => l.ForeColor = color), Field(distance, 80), Field(level, 70)));
+                    Field(state, 140).Also(l => l.ForeColor = color), Field(distance, 80), Field(trigger.OnCooldown || demo && _demoIntelCooldown && trigger.Jumps == 0
+                        ? "Cooldown" : level, 85)));
             }
             if (result.Problem is null && result.Expires is { } until)
                 Add(results, Caption($"Expires {until:HH:mm:ss} UTC"));
