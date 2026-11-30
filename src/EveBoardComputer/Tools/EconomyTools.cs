@@ -67,30 +67,35 @@ public static class EconomyTools
                 var isOre = sde.Types.TryGetValue(m.Id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 25;
                 var y = isOre ? oreYield : scrapYield;
                 var (leftover, mats) = Refine(sde, m.Id, m.Qty, y);
-                var mineralValue = mats.Sum(x => (quotes.GetValueOrDefault(x.TypeId)?.BestBuy ?? 0) * x.Quantity);
-                var rawPrice = quotes[m.Id].BestBuy ?? 0;
+                var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
+                var rawPrice = quotes[m.Id].BestBuy;
                 var asIs = rawPrice * m.Qty;
-                var reprocessed = mineralValue + rawPrice * leftover;
+                var leftoverValue = leftover == 0 ? 0 : rawPrice * leftover;
+                var reprocessed = mineralValue + leftoverValue;
+                var priced = asIs.HasValue && (mats.Count == 0 || reprocessed.HasValue);
                 return new
                 {
                     item = m.Name,
                     quantity = m.Qty,
-                    sell_as_is = Math.Round(asIs),
-                    reprocessed_value = Math.Round(reprocessed),
-                    better = mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
+                    status = priced ? null : "missing_buy_prices",
+                    sell_as_is = RoundValue(asIs),
+                    reprocessed_value = RoundValue(reprocessed),
+                    better = !priced ? null : mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
                     leftover = leftover > 0 ? leftover : (long?)null,
-                    leftover_proceeds = leftover > 0 ? Math.Round(rawPrice * leftover) : (double?)null,
+                    leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
                     minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Quantity)}").ToList()
                 };
             }).ToList();
+            var complete = rows.Count > 0 && unknown.Count == 0 && lines.Select(l => l.TypeId).Distinct().Count() == rows.Count;
             return new
             {
                 hub = h.Name,
                 ore_yield = Math.Round(oreYield, 3),
                 scrap_yield = Math.Round(scrapYield, 3),
-                total_sell_as_is = rows.Sum(r => r.sell_as_is),
-                total_best = rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is),
+                total_sell_as_is = complete ? CompleteValue(rows.Select(r => r.sell_as_is)) : null,
+                total_best = complete && rows.All(r => r.better is not null)
+                    ? rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is) : null,
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = rows,
                 note = "Instant-sell (buy order) prices. Ore yield includes Reprocessing and Reprocessing Efficiency, not ore-specific processing skills or implants; station tax not included."
@@ -119,12 +124,34 @@ public static class EconomyTools
             {
                 var vol = sde.Types[id].Volume ?? 1;
                 var portion = sde.PortionSizes.GetValueOrDefault(id, 1);
-                var raw = (quotes.GetValueOrDefault(id)?.BestBuy ?? 0) / vol;
-                var refined = (sde.TypeMaterials.GetValueOrDefault(id) ?? []).Sum(m => (quotes.GetValueOrDefault(m.TypeId)?.BestBuy ?? 0) * m.Quantity * y) / (portion * vol);
-                return new { ore = sde.Types[id].Name, isk_per_m3_raw = Math.Round(raw, 1), isk_per_m3_reprocessed = Math.Round(refined, 1), best = refined > raw ? "reprocess" : "sell raw" };
-            }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw, r.isk_per_m3_reprocessed)).ToList();
+                var raw = quotes[id].BestBuy / vol;
+                var materials = sde.TypeMaterials.GetValueOrDefault(id) ?? [];
+                var refined = materials.Count == 0 ? null
+                    : CompleteValue(materials.Select(m => quotes[m.TypeId].BestBuy * m.Quantity * y)) / (portion * vol);
+                return new
+                {
+                    ore = sde.Types[id].Name,
+                    status = raw is null || materials.Count > 0 && refined is null ? "missing_buy_prices" : null,
+                    isk_per_m3_raw = RoundValue(raw, 1),
+                    isk_per_m3_reprocessed = RoundValue(refined, 1),
+                    best = raw is null || refined is null ? null : refined > raw ? "reprocess" : "sell raw"
+                };
+            }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw ?? 0, r.isk_per_m3_reprocessed ?? 0)).ToList();
             return new { hub = h.Name, yield_used = Math.Round(y, 3), ores = rows, note = "ISK per m³ mined; multiply by your m³/hour. Instant-sell prices." };
         });
+
+    private static double? RoundValue(double? value, int digits = 0) => value is { } price ? Math.Round(price, digits) : null;
+
+    private static double? CompleteValue(IEnumerable<double?> values)
+    {
+        double total = 0;
+        foreach (var value in values)
+        {
+            if (value is not { } priced) return null;
+            total += priced;
+        }
+        return total;
+    }
 
     // ---- manufacturing ----
 
