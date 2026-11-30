@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EveBoardComputer.Modules.Ab
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EveBoardComputer.TestModule", "tests\EveBoardComputer.TestModule\EveBoardComputer.TestModule.csproj", "{F69C30C4-1719-4C8F-B349-4116394F22C5}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EveBoardComputer.McpLauncher", "src\EveBoardComputer.McpLauncher\EveBoardComputer.McpLauncher.csproj", "{8336B822-AE3E-48AA-A266-D4168FA21823}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -73,6 +75,18 @@ Global
 		{F69C30C4-1719-4C8F-B349-4116394F22C5}.Release|x64.Build.0 = Release|Any CPU
 		{F69C30C4-1719-4C8F-B349-4116394F22C5}.Release|x86.ActiveCfg = Release|Any CPU
 		{F69C30C4-1719-4C8F-B349-4116394F22C5}.Release|x86.Build.0 = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|x64.Build.0 = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Debug|x86.Build.0 = Debug|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|x64.ActiveCfg = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|x64.Build.0 = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|x86.ActiveCfg = Release|Any CPU
+		{8336B822-AE3E-48AA-A266-D4168FA21823}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -82,5 +96,6 @@ Global
 		{037E1568-8A90-479A-8BD6-E735E8308FE0} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{DDC60797-1093-4906-91A8-BC11748832C5} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{F69C30C4-1719-4C8F-B349-4116394F22C5} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{8336B822-AE3E-48AA-A266-D4168FA21823} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

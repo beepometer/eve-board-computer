@@ -15,7 +15,7 @@ public sealed class AssistantSetupTests
             File.WriteAllText(shim, "@echo off\r\necho %*\r\n");
             Assert.Equal(shim, AssistantSetup.FindCli("codex", directory.FullName));
 
-            const string exe = @"C:\Apps\100%PATH%! & EVE Board Computer\eve-board-computer.exe";
+            const string exe = @"C:\Apps\100%PATH%! & EVE Board Computer\eve-board-computer-mcp.exe";
             var start = AssistantSetup.StartInfo(shim, exe, claude: false);
             start.RedirectStandardOutput = true;
             using var process = Process.Start(start)!;
@@ -24,19 +24,20 @@ public sealed class AssistantSetupTests
             await process.WaitForExitAsync(timeout.Token);
 
             Assert.Equal(0, process.ExitCode);
-            Assert.Equal($"mcp add eve-board-computer -- \"{exe}\" --mcp", output.Trim());
+            Assert.Equal($"mcp add eve-board-computer -- \"{exe}\"", output.Trim());
         }
         finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
-    public void ClaudeExecutable_UsesUserScopeAndExplicitMcpMode()
+    public void ClaudeExecutable_RegistersLauncherInUserScope()
     {
         const string cli = @"C:\Apps\CLI\claude.exe";
-        const string exe = @"C:\Apps\EVE Board Computer\eve-board-computer.exe";
+        var exe = AssistantSetup.LauncherPath;
         var start = AssistantSetup.StartInfo(cli, exe, claude: true);
 
         Assert.Equal(cli, start.FileName);
-        Assert.Equal(["mcp", "add", "--scope", "user", "eve-board-computer", "--", exe, "--mcp"], start.ArgumentList);
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "eve-board-computer-mcp.exe"), exe);
+        Assert.Equal(["mcp", "add", "--scope", "user", "eve-board-computer", "--", exe], start.ArgumentList);
     }
 }

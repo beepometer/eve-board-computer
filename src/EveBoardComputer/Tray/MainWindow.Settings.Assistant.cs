@@ -27,7 +27,6 @@ internal sealed partial class MainWindow
         var body = Column();
         var card = Column(card: true);
         var service = _services.GetRequiredService<AssistantActivity>();
-        var exe = Application.ExecutablePath;
         body.Controls.Add(card);
         card.Controls.Add(Row(Cell("Client", 142), Cell("Status", 114), Cell("Last used · UTC", 145)));
         var rows = Column();
@@ -62,7 +61,7 @@ internal sealed partial class MainWindow
                 AddClient(client.Name, null);
             AddClient("Other MCP client", Action("Copy command", () =>
             {
-                Clipboard.SetText($"\"{exe}\" --mcp");
+                Clipboard.SetText($"\"{AssistantSetup.LauncherPath}\"");
                 Feedback("Copied", Theme.Good);
             }, 128), generic: true);
             rows.ResumeLayout();
@@ -114,7 +113,7 @@ internal sealed partial class MainWindow
                 Feedback(null);
                 try
                 {
-                    using var process = Process.Start(AssistantSetup.StartInfo(path, exe, claude: cli == "claude"));
+                    using var process = Process.Start(AssistantSetup.StartInfo(path, AssistantSetup.LauncherPath, claude: cli == "claude"));
                     if (process is null) Feedback("Setup failed", Theme.Bad);
                     else
                     {

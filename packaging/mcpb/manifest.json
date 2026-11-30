@@ -11,10 +11,10 @@
   "icon": "icon.png",
   "server": {
     "type": "binary",
-    "entry_point": "eve-board-computer.exe",
+    "entry_point": "eve-board-computer-mcp.exe",
     "mcp_config": {
-      "command": "${__dirname}/eve-board-computer.exe",
-      "args": ["--mcp"]
+      "command": "${__dirname}/eve-board-computer-mcp.exe",
+      "args": []
     }
   },
   "compatibility": { "platforms": ["win32"] },
