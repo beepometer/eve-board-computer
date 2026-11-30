@@ -73,5 +73,9 @@ public sealed class ToolSafetyTests
         Assert.True(save.Annotations.IdempotentHint);
         Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
         Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
+        foreach (var name in new[] { "eve_send_mail", "eve_set_contact", "eve_fleet_write", "eve_calendar_respond" })
+            Assert.EndsWith("Requires Settings → Assistant → Mail, contacts, fleet, calendar.", tools[name].ProtocolTool.Description);
+        foreach (var name in new[] { "eve_set_destination", "eve_save_fitting", "eve_open_window", "eve_computer_write" })
+            Assert.EndsWith("Works with the Assistant write setting off.", tools[name].ProtocolTool.Description);
     }
 }

@@ -102,7 +102,7 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result." + Auth.EveSsoService.UngatedWriteDescription)]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -123,7 +123,7 @@ public static class ActionTools
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
+    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise." + Auth.EveSsoService.UngatedWriteDescription)]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
@@ -169,7 +169,7 @@ public static class ActionTools
 
     // ---- fittings ----
 
-    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots.")]
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots." + Auth.EveSsoService.UngatedWriteDescription)]
     public static Task<string> SaveFitting(
         CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService, DogmaService dogmaService,
         [Description("EFT fit text")] string eft,
@@ -288,7 +288,7 @@ public static class ActionTools
 
     // ---- mail ----
 
-    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
+    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted." + Auth.EveSsoService.GatedWriteDescription)]
     public static Task<string> SendMail(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
@@ -322,7 +322,7 @@ public static class ActionTools
 
     // ---- contacts ----
 
-    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
+    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts." + Auth.EveSsoService.GatedWriteDescription)]
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated names")] string names,
@@ -392,7 +392,7 @@ public static class ActionTools
             return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
         });
 
-    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
+    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only)." + Auth.EveSsoService.GatedWriteDescription)]
     public static Task<string> FleetWrite(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("'invite', 'kick', 'motd' or 'clear_motd'")] string action,
@@ -448,7 +448,7 @@ public static class ActionTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () => await me.GetAsync<JsonElement>(me.ResolveCharacter(character), "calendar", ct));
 
-    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
+    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling." + Auth.EveSsoService.GatedWriteDescription)]
     public static Task<string> RespondToCalendar(
         CharacterDataService me, Auth.EveSsoService sso,
         [Description("Event ID")] long eventId,

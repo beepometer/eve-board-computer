@@ -208,7 +208,7 @@ internal sealed partial class MainWindow
     {
         var writes = Column(card: true);
         var allowed = _computer.Config.AllowAssistantWrites;
-        writes.Controls.Add(Toggle("Allow mail, contact, fleet and calendar writes", allowed, enabled =>
+        writes.Controls.Add(Toggle(EveSsoService.AssistantWritesLabel, allowed, enabled =>
         {
             if (!Set(c => c.AllowAssistantWrites = enabled)) return false;
             ShowSetting(AssistantSection);

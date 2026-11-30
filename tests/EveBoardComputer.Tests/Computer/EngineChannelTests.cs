@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -28,11 +29,12 @@ public class EngineChannelTests
         public readonly List<(string Text, int Priority, DateTime At)> Said = [];
         public Func<JsonObject, ComputerConfig>? Configure { get; init; }
         public Func<RouteRequest?, CancellationToken, long?, Task<object>>? OnRoute { get; set; }
+        public PilotNow? Pilot { get; init; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
         public Task<List<Alert>> RecentAsync(int count, CancellationToken ct)
             => Task.FromResult(Enumerable.Range(0, count).Select(i => new Alert(new DateTime(2026, 11, 29, 12, 0, i, DateTimeKind.Utc), i % 3, "kill", $"alert {i}")).ToList());
-        public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null) => Task.FromResult(new PilotNow("Demo Pilot", "InSpace", "Hek", null, false, true,
+        public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null) => Task.FromResult(Pilot ?? new PilotNow("Demo Pilot", "InSpace", "Hek", null, false, true,
             new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc),
             new PilotSession.Report(new DateTime(2026, 11, 29, 11, 0, 0, DateTimeKind.Utc), new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc), "Hek", 12_000_000, 4, 500, 900, "Guristas", 3, 0, 40)));
         public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct) => Task.FromResult(new List<string> { $"briefing for {characterId}" });
@@ -63,6 +65,83 @@ public class EngineChannelTests
                 ?? Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
         }
         public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Session_UsesTheGameLogFilesAndFallsBackWhenLocationIsUnknown(bool hasLogLocation)
+    {
+        const long id = 90000001;
+        using var data = new FakeSde();
+        var folder = Directory.CreateDirectory(Path.Combine(data.Folder, "Gamelogs"));
+        var now = DateTime.UtcNow.AddMinutes(-5);
+        void Write(string name, int age, params string[] lines)
+        {
+            var started = now.AddMinutes(-age);
+            var entries = lines.Select((line, i) => $" [ {started.AddMinutes(i):yyyy.MM.dd HH:mm:ss} ] {line}");
+            File.WriteAllLines(Path.Combine(folder.FullName, name),
+                ["Listener: Demo Pilot", $"Session Started: {started:yyyy.MM.dd HH:mm:ss}", .. entries]);
+        }
+        Write("old.txt", 60, "(info) Quiet login");
+        Write("20261128_193507_90000001.txt", 20, "(None) Jumping from Jita to Perimeter",
+            "(bounty) 1,000 ISK added", "(combat) 42 from Demo Target - Hits");
+        Write("20261128_193508_90000002.txt", 15, "(info) Another pilot's login");
+        Write("empty.txt", 10);
+
+        var logs = new EveLogService(new EveLogOptions { Path = data.Folder });
+        using var logSummary = JsonDocument.Parse(await LogTools.SummarizeGamelog(logs, hours: 2));
+        Assert.Equal(3, logSummary.RootElement.GetProperty("sessions").GetInt32());
+        var history = new HistoryStore(new ComputerOptions { DataPath = data.Folder });
+        var (esi, http) = TestEsiClientFactory.Create();
+        using var esiClient = esi;
+        using var ssoHttp = new HttpClient();
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
+        var tokens = new TokenStore(options);
+        tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
+        var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi, data.Tables, data.Service),
+            new SearchService(esi), new MarketService(esi));
+        if (!hasLogLocation)
+            http.QueueJsonResponse(new { solar_system_id = 30000142, station_id = 60003760 });
+        var engine = new FakeEngine
+        {
+            Pilot = new PilotNow("Demo Pilot", hasLogLocation ? "InSpace" : "Unknown", null, null, false, false, now, null, id)
+        };
+
+        using var result = JsonDocument.Parse(await ComputerTools.Session(engine, history, me, logs, sessions: 2));
+        var root = result.RootElement;
+        var recent = root.GetProperty("recent_sessions");
+        Assert.Equal(2, recent.GetArrayLength());
+        Assert.Equal(1000, recent[0].GetProperty("bounty_isk").GetDouble());
+        Assert.Equal(42, recent[0].GetProperty("damage_taken").GetInt64());
+        Assert.Equal("Jita", recent[0].GetProperty("from_system").GetString());
+        Assert.Equal(1, recent[0].GetProperty("jumps").GetInt32());
+        Assert.Equal(0, recent[1].GetProperty("bounty_isk").GetDouble());
+        var pilot = root.GetProperty("pilot");
+        Assert.Equal(hasLogLocation ? "InSpace" : "Docked", pilot.GetProperty("where").GetString());
+        if (hasLogLocation)
+            Assert.Empty(http.Requests);
+        else
+        {
+            Assert.Equal("Jita", pilot.GetProperty("system").GetString());
+            Assert.Contains("Jita IV", pilot.GetProperty("station").GetString());
+            Assert.Equal($"/characters/{id}/location", Assert.Single(http.Requests).RequestUri!.AbsolutePath.TrimEnd('/'));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    public async Task RerouteStop_ListsTheRouteIdParameterFirst(string? text)
+    {
+        var engine = new FakeEngine();
+        var result = await ComputerTools.ComputerWrite(engine, null!, "reroute_stop", text);
+
+        Assert.Equal("Invalid parameter: Pass the route ID in text.", result);
+        Assert.Empty(engine.Routes);
     }
 
     [Fact]

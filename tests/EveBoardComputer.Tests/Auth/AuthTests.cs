@@ -547,7 +547,7 @@ public sealed class AuthTests : IDisposable
 
         var result = await AuthTools.Login(sso, character: "Pilot", scope: "esi-fleets.write_fleet.v1");
 
-        Assert.Equal("Enable writes in Settings → Assistant.", result);
+        Assert.Equal("Enable Mail, contacts, fleet, calendar in Settings → Assistant.", result);
         Assert.Equal(["publicData"], Assert.Single(sso.Characters).Scopes);
     }
 

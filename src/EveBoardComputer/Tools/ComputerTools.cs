@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Text.Json.Nodes;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
@@ -38,7 +40,7 @@ public static class ComputerTools
             };
         });
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = true), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = true), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route." + EveSsoService.UngatedWriteDescription)]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
@@ -68,9 +70,10 @@ public static class ComputerTools
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct, actor, characterId),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
-                "reroute_stop" when characterId is > 0 && Guid.TryParse(text, out var id) =>
-                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
-                "reroute_stop" => throw new ArgumentException("A character ID and route ID are required."),
+                "reroute_stop" when Guid.TryParse(text, out var id) && id != Guid.Empty => characterId is > 0
+                    ? await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId)
+                    : throw new ArgumentException("Pass the pilot's ID in characterId."),
+                "reroute_stop" => throw new ArgumentException("Pass the route ID in text."),
                 "accept" => await Accept(computer, text, ct, actor),
                 _ => throw new ArgumentException("Use configure, say, route_set, route_clear, reroute_stop or accept.", nameof(action))
             };
@@ -142,11 +145,12 @@ public static class ComputerTools
         return new { speaking = text };
     }
 
-    [McpServerTool(Name = "eve_session"), Description("The pilot right now and recent play sessions, from the game log the client writes: docked or in space, current system, autopilot, in combat; the running session (bounty ISK and ISK/hour, damage taken and dealt, top attacker, jumps, ore); the last sessions with the pilot's usual ISK/hour; and the undock briefing (training, wallet since yesterday, best-paying solo work).")]
+    [McpServerTool(Name = "eve_session"), Description("Pilot location, autopilot, combat, current activity, recent game log sessions, usual bounty ISK/hour, and undock briefing. Uses ESI when the game log has no location.")]
     public static Task<string> Session(
         IBoardComputerView computer,
         HistoryStore history,
         CharacterDataService me,
+        EveLogService logs,
         [Description("Optional: character name or ID (needed only when several are logged in)")] string? character = null,
         [Description("How many past sessions (default 10)")] int sessions = 10,
         CancellationToken ct = default)
@@ -158,27 +162,75 @@ public static class ComputerTools
             catch (EngineCharacterMismatchException) { live = null; }
             if (live?.CharacterId != who.CharacterId) live = null;
 
-            var past = history.Sessions(who.CharacterId).TakeLast(Math.Clamp(sessions, 1, 50)).Reverse().ToList();
+            var pilot = await SessionLocationAsync(live, me, who, ct);
+            var limit = Math.Clamp(sessions, 1, 50);
+            var recent = RecentSessions(logs, who, limit, ct).ToList();
+            if (recent.Count == 0)
+                recent = history.Sessions(who.CharacterId).TakeLast(limit).Reverse().ToList();
             return new
             {
                 character = who.Name,
-                pilot = live is { LastLogLine: not null } ? new
+                pilot = pilot is null ? null : new
                 {
-                    where = live.Where,
-                    system = live.System,
-                    station = live.Station,
-                    autopilot = live.Autopilot,
-                    in_combat = live.InCombat,
-                    last_log_line = live.LastLogLine
-                } : null,
+                    where = pilot.Where,
+                    system = pilot.System,
+                    station = pilot.Station,
+                    autopilot = pilot.Autopilot,
+                    in_combat = pilot.InCombat,
+                    last_log_line = pilot.LastLogLine
+                },
                 current_session = live?.Session is { } r ? Describe(r) : null,
-                usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId),
-                recent_sessions = past.Select(Describe).ToList(),
+                usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId) is { } usual ? Math.Round(usual) : (double?)null,
+                recent_sessions = recent.Select(Describe).ToList(),
                 briefing = await computer.BriefingAsync(who.CharacterId, ct),
                 note = live is null ? "Live tracking is unavailable for this pilot."
-                    : live.LastLogLine is null ? "No game log lines yet." : null
+                    : live.LastLogLine is null ? "No live game log lines yet." : null
             };
         });
+
+    private static async Task<PilotNow?> SessionLocationAsync(PilotNow? live, CharacterDataService me, StoredCharacter who, CancellationToken ct)
+    {
+        if (live is { LastLogLine: not null, Where: nameof(PilotSession.Where.Docked) or nameof(PilotSession.Where.InSpace) })
+            return live;
+        var location = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharLocation>(who, "location", ct), ct);
+        if (location is not { SolarSystemId: > 0 })
+            return live?.LastLogLine is not null ? live : null;
+
+        var dock = location.StationId ?? location.StructureId;
+        var ids = dock is { } dockId ? new[] { location.SolarSystemId, dockId } : [location.SolarSystemId];
+        var names = await CharacterDataService.TryReadAsync(() => me.LookupNamesAsync(who, ids, ct), ct);
+        string DisplayName(long id) => names?.DisplayName(id) ?? $"Unknown (ID {id})";
+        return new PilotNow(who.Name, dock.HasValue ? nameof(PilotSession.Where.Docked) : nameof(PilotSession.Where.InSpace),
+            DisplayName(location.SolarSystemId), dock is { } station ? DisplayName(station) : null,
+            live?.LastLogLine is not null ? live.Autopilot : null, live?.LastLogLine is not null ? live.InCombat : null,
+            live?.LastLogLine, live?.Session, who.CharacterId);
+    }
+
+    private static IEnumerable<PilotSession.Report> RecentSessions(EveLogService logs, StoredCharacter who, int limit, CancellationToken ct)
+    {
+        var files = logs.ListFiles([LogKind.Game], 1000)
+            .Where(f => f.CharacterId is { } id ? id == who.CharacterId : string.Equals(f.Listener, who.Name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(f => f.SessionStarted ?? f.LastWriteUtc);
+        foreach (var file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            string? from = null;
+            var jumps = 0;
+            var summary = GamelogAnalyzer.Analyze(logs.ReadEntries(logs.Resolve(LogKind.Game, file.File), LogKind.Game).Select(line =>
+            {
+                var origin = PilotSession.JumpFromText(line.Text);
+                if (origin is not null) jumps++;
+                from ??= PilotSession.UndockSystem(line.Text) ?? origin;
+                return line;
+            }));
+            if (summary.From is not { } start || summary.To is not { } end)
+                continue;
+            yield return new PilotSession.Report(start, end, from, summary.BountyIsk, summary.BountyEvents,
+                summary.DamageTaken.Total, summary.DamageDealt.Total, summary.DamageTaken.ByCounterparty.Keys.FirstOrDefault(),
+                jumps, summary.MinedUnits.Values.Sum(), summary.Lines);
+            if (--limit == 0) yield break;
+        }
+    }
 
     private static object Describe(PilotSession.Report r) => new
     {

@@ -1,5 +1,6 @@
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using System.Text.Json;
 
 namespace EveBoardComputer.Tests.Tools;
 
@@ -53,6 +54,19 @@ public class GameplayToolsTests
     }
 
     private const string ValidHash = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0";
+
+    [Fact]
+    public async Task InsurancePrices_RoundsCostAndPayout()
+    {
+        _handler.QueueJsonResponse(new[] { new { type_id = 587, levels = new[]
+        {
+            new { name = "Basic", cost = 120514.09999999999, payout = 1931999.9999999998 }
+        } } });
+        using var result = JsonDocument.Parse(await GameplayTools.GetInsurancePrices(_svc, "587"));
+        var level = result.RootElement[0].GetProperty("levels")[0];
+        Assert.Equal("120514.1", level.GetProperty("cost").GetRawText());
+        Assert.Equal("1932000", level.GetProperty("payout").GetRawText());
+    }
 
     [Fact]
     public async Task GetKillmail_WhenNotFound_ReturnsMessage()

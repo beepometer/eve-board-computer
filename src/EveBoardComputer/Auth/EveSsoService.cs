@@ -147,6 +147,10 @@ public sealed class EveSsoService
 
     internal bool AssistantWritesAllowed => _allowAssistantWrites?.Invoke() == true;
 
+    internal const string AssistantWritesLabel = "Mail, contacts, fleet, calendar";
+    internal const string GatedWriteDescription = " Requires Settings → Assistant → " + AssistantWritesLabel + ".";
+    internal const string UngatedWriteDescription = " Works with the Assistant write setting off.";
+
     internal IReadOnlyList<string> RequestedScopes => _options.ScopesFor(AssistantWritesAllowed);
     internal string[] RequestedAssistantScopes => AllowedScopes(RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
 
@@ -160,7 +164,7 @@ public sealed class EveSsoService
     internal void RequireAssistantWrites()
     {
         if (!AssistantWritesAllowed)
-            throw new ToolUserException("Enable writes in Settings → Assistant.");
+            throw new ToolUserException("Enable " + AssistantWritesLabel + " in Settings → Assistant.");
     }
 
     public IReadOnlyList<StoredCharacter> Characters => ReadLogins().Characters;

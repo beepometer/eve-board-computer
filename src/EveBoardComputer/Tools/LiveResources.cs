@@ -28,7 +28,7 @@ public static class LiveResources
                 station = p.Station,
                 autopilot = p.Autopilot,
                 in_combat = p.InCombat,
-                session = r is null ? null : new { r.Start, bounty_isk = Math.Round(r.BountyIsk), isk_per_hour = r.IskPerHour, r.DamageTaken, r.DamageDealt, r.Jumps }
+                session = r is null ? null : new { r.Start, bounty_isk = Math.Round(r.BountyIsk), isk_per_hour = Format.IskAmount(r.IskPerHour), r.DamageTaken, r.DamageDealt, r.Jumps }
             }, Json);
         }
         catch (InvalidOperationException ex)

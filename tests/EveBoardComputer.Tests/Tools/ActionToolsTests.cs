@@ -5,6 +5,7 @@ using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
+using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -332,6 +333,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task SaveFitting_PreservesExportedMidSlotsWithEmptyLowSectionAndGap()
     {
+        _allowWrites = false;
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
         sde.Types[123] = new("Test Mid Module", 999, true, 1);
@@ -395,13 +397,15 @@ public sealed class ActionToolsTests : IDisposable
         var view = DispatchProxy.Create<IBoardComputerView, PilotView>();
         using var data = new FakeSde();
         var history = new HistoryStore(new ComputerOptions { DataPath = _dir });
+        var logs = new EveLogService(new EveLogOptions { Path = _dir });
         history.AddSession(bob.CharacterId, PilotView.SessionReport("Bob System"));
 
-        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Bob"));
+        _handler.Queue404();
+        using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Bob"));
         Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
         Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
         Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
-        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, "Test Pilot"));
+        using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Test Pilot"));
         Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
@@ -546,6 +550,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task SetDestination_PrefersTheSystemOverASameNamedCorporation()
     {
+        _allowWrites = false;
         _handler.QueueJsonResponse(JitaIds());
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
@@ -576,6 +581,7 @@ public sealed class ActionToolsTests : IDisposable
     [Fact]
     public async Task OpenWindow_MarketOpensTheItem()
     {
+        _allowWrites = false;
         _handler.QueueJsonResponse(new { inventory_types = new[] { new { id = 44992, name = "PLEX" } } });
         _handler.QueueResponse(HttpStatusCode.NoContent);
 

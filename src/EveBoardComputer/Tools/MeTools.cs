@@ -42,7 +42,7 @@ public static class MeTools
             var location = await Try("location", () => me.GetAsync<CharLocation>(who, "location", ct));
             var ship = await Try("ship", () => me.GetAsync<CharShip>(who, "ship", ct));
             var online = await Try("online", () => me.GetAsync<CharOnline>(who, "online", ct));
-            var wallet = await Try("wallet", async () => (object?)await me.GetAsync<double>(who, "wallet", ct));
+            var wallet = await Try("wallet", async () => (object?)Format.IskAmount(await me.GetAsync<double>(who, "wallet", ct)));
             var skills = await Try("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
             var queue = await Try("skill queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct));
             var clones = await Try("clones", () => me.GetAsync<CharClones>(who, "clones", ct));
@@ -384,7 +384,7 @@ public static class MeTools
             return new
             {
                 character = who.Name,
-                balance_isk = balance,
+                balance_isk = Format.IskAmount(balance),
                 days_analyzed = Math.Round(span, 1),
                 income = Math.Round(journal.Where(j => j.Amount > 0).Sum(j => j.Amount ?? 0)),
                 spent = Math.Round(journal.Where(j => j.Amount < 0).Sum(j => j.Amount ?? 0)),
@@ -394,7 +394,7 @@ public static class MeTools
                 {
                     date = j.Date,
                     type = j.RefType,
-                    amount = j.Amount,
+                    amount = Format.IskAmount(j.Amount),
                     description = j.Description,
                     reason = string.IsNullOrWhiteSpace(j.Reason) ? null : j.Reason
                 }).ToList(),
@@ -423,8 +423,8 @@ public static class MeTools
             {
                 character = who.Name,
                 open_orders = review.Orders.Count,
-                sell_value = review.Orders.Where(o => !o.Buy).Sum(o => o.RemainingValue),
-                buy_escrow = review.BuyEscrow,
+                sell_value = Format.IskAmount(review.Orders.Where(o => !o.Buy).Sum(o => o.RemainingValue)),
+                buy_escrow = Format.IskAmount(review.BuyEscrow),
                 orders = rows.Select(row =>
                 {
                     var o = row.At(now);
@@ -441,19 +441,19 @@ public static class MeTools
                         coverage = o.Coverage.ToString().ToLowerInvariant(),
                         ownership_complete = o.OwnershipComplete,
                         book_at = o.BookAt,
-                        price = o.Price,
-                        rival_price = o.RivalPrice,
+                        price = Format.IskAmount(o.Price),
+                        rival_price = Format.IskAmount(o.RivalPrice),
                         units_ahead = o.UnitsAhead,
                         filled_units_7d = o.RecentFills?.Units,
                         fills_through = o.RecentFills?.Through,
                         fill_units_per_day_7d = o.RecentFills is { } pace ? Math.Round(pace.UnitsPerDay, 2) : (decimal?)null,
                         remaining = o.Remaining,
                         expires = o.ExpiresAt,
-                        suggested = suggestion.Price,
+                        suggested = Format.IskAmount(suggestion.Price),
                         verdict = suggestion.Verdict.ToString().ToLowerInvariant(),
-                        estimated_relist_fee = suggestion.RelistFee,
-                        estimated_remaining_profit_at_current_price = suggestion.ProfitAtCurrentPrice,
-                        estimated_remaining_profit_after_relist = suggestion.ProfitAfterRelist,
+                        estimated_relist_fee = Format.IskAmount(suggestion.RelistFee),
+                        estimated_remaining_profit_at_current_price = Format.IskAmount(suggestion.ProfitAtCurrentPrice),
+                        estimated_remaining_profit_after_relist = Format.IskAmount(suggestion.ProfitAfterRelist),
                         missing_lot_units = o.BasisGap?.Units
                     };
                 }).ToArray()

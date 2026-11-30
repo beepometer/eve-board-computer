@@ -45,12 +45,12 @@ public static class HistoryTools
                 journal_entries = journal.Count,
                 net_worth = latest is null ? null : new
                 {
-                    now = latest.NetWorth,
+                    now = Format.IskAmount(latest.NetWorth),
                     partial = latest.NetWorth is null,
-                    wallet = latest.Wallet,
-                    assets = latest.AssetValue,
-                    buy_escrow = latest.BuyEscrow,
-                    sell_stock = latest.SellStock,
+                    wallet = Format.IskAmount(latest.Wallet),
+                    assets = Format.IskAmount(latest.AssetValue),
+                    buy_escrow = Format.IskAmount(latest.BuyEscrow),
+                    sell_stock = Format.IskAmount(latest.SellStock),
                     change = trend.Change,
                     per_day = trend.PerDay
                 },
@@ -71,7 +71,12 @@ public static class HistoryTools
                 time_spent = snaps.Where(s => s.SystemId is not null).GroupBy(s => s.SystemId!.Value)
                     .Select(g => new { system = sde.Systems.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(), snapshots = g.Count() })
                     .OrderByDescending(x => x.snapshots).Take(5).ToList(),
-                worth_by_day = daily.Select(d => new { day = d.Time.ToString("yyyy-MM-dd"), worth = d.NetWorth, partial = d.NetWorth is null, wallet = d.Wallet, assets = d.AssetValue, buy_escrow = d.BuyEscrow, sell_stock = d.SellStock, sp = d.TotalSp }).TakeLast(60).ToList(),
+                worth_by_day = daily.TakeLast(60).Select(d => new
+                {
+                    day = d.Time.ToString("yyyy-MM-dd"), worth = Format.IskAmount(d.NetWorth), partial = d.NetWorth is null,
+                    wallet = Format.IskAmount(d.Wallet), assets = Format.IskAmount(d.AssetValue), buy_escrow = Format.IskAmount(d.BuyEscrow),
+                    sell_stock = Format.IskAmount(d.SellStock), sp = d.TotalSp
+                }).ToList(),
                 note = "Net worth marks inventory and listed stock at CCP average prices, with adjusted prices as a fallback. Snapshots are taken hourly while the board computer runs (and whenever this tool is called)."
             };
         });

@@ -259,7 +259,7 @@ public static class WorldTools
                     gross_proceeds = Math.Round(miss.Fill.Proceeds, 2),
                     profit = Math.Round(miss.Fill.Profit, 2),
                     margin_pct = Math.Round(miss.Fill.Margin, 2),
-                    min_profit = minProfit,
+                    min_profit = Format.IskAmount(minProfit),
                     min_margin_pct = minMargin,
                     reason = ThresholdMiss(miss.Fill, minMargin, minProfit)
                 } : null,
@@ -294,8 +294,8 @@ public static class WorldTools
             destination_at = destination.ObservedAt,
             origin_coverage = origin.Fresh(now) ? QuoteStatus(origin.SellStatus(route.Units, buy)) : "unavailable",
             destination_coverage = destination.Fresh(now) ? QuoteStatus(destination.BuyStatus(route.Units, sell)) : "unavailable",
-            cost = buy.Quantity == route.Units ? buy.Total : (double?)null,
-            gross_proceeds = sell.Quantity == route.Units ? sell.Total : (double?)null
+            cost = buy.Quantity == route.Units ? Format.IskAmount(buy.Total) : (double?)null,
+            gross_proceeds = sell.Quantity == route.Units ? Format.IskAmount(sell.Total) : (double?)null
         };
 
         static string QuoteStatus(string status) => status == "available" ? "executable" : status;

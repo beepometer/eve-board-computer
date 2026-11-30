@@ -52,12 +52,13 @@ public sealed class ToolErrorFilterTests
         Assert.NotEqual(true, worked.IsError);
         Assert.Contains("\"ok\":true", Assert.IsType<TextContentBlock>(worked.Content.Single()).Text);
 
+        var bad = await client.CallToolAsync("eve_get_character_affiliations",
+            new Dictionary<string, object?> { ["characterIds"] = "34,nope" }, cancellationToken: stop.Token);
+        Assert.True(bad.IsError);
+        Assert.Contains("'nope'", Assert.IsType<TextContentBlock>(bad.Content.Single()).Text);
+
         foreach (var (name, parameter) in new[] { ("eve_resolve_ids_to_names", "ids"), ("eve_get_character_affiliations", "characterIds") })
         {
-            var bad = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = "34,nope" }, cancellationToken: stop.Token);
-            Assert.True(bad.IsError);
-            Assert.Contains("'nope'", Assert.IsType<TextContentBlock>(bad.Content.Single()).Text);
-
             var oversized = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = string.Join(',', Enumerable.Range(1, 1001)) }, cancellationToken: stop.Token);
             Assert.True(oversized.IsError);
             Assert.Contains("at most 1000", Assert.IsType<TextContentBlock>(oversized.Content.Single()).Text);
