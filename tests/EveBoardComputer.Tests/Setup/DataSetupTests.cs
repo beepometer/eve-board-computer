@@ -162,6 +162,7 @@ public sealed class DataSetupTests : IDisposable
             ["dogmaAttributes"] = "",
             ["dogmaEffects"] = "",
             ["cloneGrades"] = "",
+            ["races"] = "",
             ["mapRegions"] = "",
             ["mapConstellations"] = "",
             ["mapSolarSystems"] = """{"_key":30000142,"name":"Jita"}""",

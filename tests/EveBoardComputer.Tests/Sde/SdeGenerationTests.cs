@@ -11,7 +11,7 @@ public sealed class SdeGenerationTests : IDisposable
 {
     private static readonly string[] EmptyTables =
     [
-        "cloneGrades", "mapRegions", "mapConstellations", "mapSolarSystems", "mapStargates", "npcStations",
+        "cloneGrades", "races", "mapRegions", "mapConstellations", "mapSolarSystems", "mapStargates", "npcStations",
         "npcCorporations", "npcCorporationDivisions", "agentTypes", "typeLists", "dungeons", "missions",
         "typeMaterials", "blueprints", "certificates", "masteries", "npcCharacters", "dogmaAttributes", "dogmaEffects",
     ];

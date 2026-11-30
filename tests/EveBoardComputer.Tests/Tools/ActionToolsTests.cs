@@ -175,21 +175,27 @@ public sealed class ActionToolsTests : IDisposable
         sde.Skills[110] = new(1, 167, 168);
         sde.Skills[111] = new(2, 167, 168);
         sde.Skills[112] = new(1, 166, 167);
+        sde.AlphaCaps[112] = 5;
         sde.Requirements[100] = [new(110, 2)];
         sde.Requirements[101] = [new(111, 3)];
         sde.Index();
         var attributes = new { charisma = 20, intelligence = 20, memory = 20, perception = 20, willpower = 20 };
-        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() })
+        var skills = new { total_sp = 250, skills = new[] { new
+        {
+            skill_id = 112, active_skill_level = 1, trained_skill_level = 1, skillpoints_in_skill = 250
+        } } };
+        _handler.QueueJsonResponse(skills)
             .QueueJsonResponse(attributes).QueueJsonResponse(attributes).QueueJsonResponse(Array.Empty<long>());
 
         using var remap = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me,
             "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
-        var expected = SkillPlanner.SpForLevel(1, 2) + SkillPlanner.SpForLevel(2, 3) + SkillPlanner.SpForLevel(1, 4);
+        var expected = SkillPlanner.SpForLevel(1, 2) + SkillPlanner.SpForLevel(2, 3) + SkillPlanner.SpForLevel(1, 4) - 250;
         Assert.Equal(expected, remap.RootElement.GetProperty("sp").GetInt64());
 
-        _handler.QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(attributes);
-        using var plan = JsonDocument.Parse(await StrategyTools.SkillPlan(data.Service, _me,
+        _handler.QueueJsonResponse(skills).QueueJsonResponse(attributes);
+        using var plan = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data.Service, _me,
             "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
+        Assert.Equal("Test Pilot", plan.RootElement.GetProperty("character").GetString());
         Assert.Equal(expected, plan.RootElement.GetProperty("training").GetProperty("sp").GetInt64());
         Assert.Equal(new[] { "Heavy Pulse Laser I", "Heavy Pulse Laser II", "Drones IV" },
             plan.RootElement.GetProperty("targets").EnumerateArray().Select(target => target.GetProperty("target").GetString()));
@@ -197,6 +203,130 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
         Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
         Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
+    }
+
+    [SdeFact]
+    public async Task SkillPlan_FreshPaladinUsesStartingSkillsWithoutLogin()
+    {
+        File.Copy(TestData.SdeZip, Path.Combine(_dir, "sde.zip"));
+        var data = new SdeService(new SdeOptions { Path = _dir }, NullLogger<SdeService>.Instance);
+        const string targets = "Paladin, Mega Pulse Laser II";
+
+        // An explicit fresh request must also bypass an available login.
+        using var alpha = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data, _me, targets, baseline: "fresh_alpha"));
+        Assert.Equal("alpha", alpha.RootElement.GetProperty("clone").GetString());
+        Assert.False(alpha.RootElement.TryGetProperty("character", out _));
+        _sso.Logout(90000001);
+
+        using var omega = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data, _me, targets));
+        var root = omega.RootElement;
+        Assert.Equal("fresh_omega", root.GetProperty("baseline").GetString());
+        Assert.Equal("Amarr", root.GetProperty("empire").GetString());
+        Assert.Equal(386_739, root.GetProperty("starting_sp").GetInt64());
+        Assert.Equal(19, root.GetProperty("attributes").GetProperty("Charisma").GetInt32());
+        Assert.False(root.TryGetProperty("character", out _));
+        var training = root.GetProperty("training");
+        Assert.Equal(6_586_847, training.GetProperty("sp").GetInt64());
+        Assert.Equal("152d 11h", training.GetProperty("omega_time").GetString());
+        Assert.Equal("omega_required", training.GetProperty("alpha_status").GetString());
+        Assert.False(training.TryGetProperty("alpha_time", out _));
+        var steps = root.GetProperty("steps").EnumerateArray().Select(row => row.GetProperty("skill").GetString()).ToList();
+        Assert.Contains("Marauders I", steps);
+        Assert.Contains("Large Pulse Laser Specialization I", steps);
+        Assert.DoesNotContain("Gunnery IV", steps);
+        Assert.DoesNotContain("Amarr Frigate I", steps);
+
+        using var caldari = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data, _me, "Amarr Frigate I",
+            baseline: "fresh_omega", empire: "caldari", attributes: new(17, 17, 17, 27, 21), implants: new(0, 0, 0, 3, 3)));
+        var caldariRoot = caldari.RootElement;
+        Assert.Equal("Caldari", caldariRoot.GetProperty("empire").GetString());
+        Assert.Equal(30, caldariRoot.GetProperty("attributes").GetProperty("Perception").GetInt32());
+        var caldariTraining = caldariRoot.GetProperty("training");
+        Assert.Equal(500, caldariTraining.GetProperty("sp").GetInt64());
+        Assert.Equal("12m", caldariTraining.GetProperty("omega_time").GetString());
+        Assert.Equal("24m", caldariTraining.GetProperty("alpha_time").GetString());
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("skills", "ESI skill data")]
+    [InlineData("attributes", "ESI training attributes")]
+    public async Task SkillPlan_MissingPilotDataReturnsMcpError(string route, string reason)
+    {
+        using var data = new FakeSde();
+        await AddPlanTargetAsync(data);
+        if (route == "attributes")
+            _handler.QueueJsonResponse(new { total_sp = 250, skills = new[] { new
+            {
+                skill_id = 112, active_skill_level = 1, trained_skill_level = 1, skillpoints_in_skill = 250
+            } } });
+        _handler.Queue404();
+
+        var (message, failed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(data.Service, _me, "Drones IV"));
+        Assert.True(failed);
+        Assert.Contains(reason, message);
+        Assert.Contains("Test Pilot", message);
+        Assert.EndsWith($"/{route}", _handler.LastRequest.RequestUri!.AbsolutePath.TrimEnd('/'));
+    }
+
+    [Fact]
+    public async Task SkillPlan_FreeAlphaLimitSuppressesEtaEvenWhenAllLevelsAreAllowed()
+    {
+        using var data = new FakeSde();
+        await AddPlanTargetAsync(data);
+        _handler.QueueJsonResponse(new { total_sp = 250, unallocated_sp = 4_999_700, skills = new[] { new
+        {
+            skill_id = 112, active_skill_level = 1, trained_skill_level = 1, skillpoints_in_skill = 250
+        } } });
+        _handler.QueueJsonResponse(new { charisma = 19, intelligence = 20, memory = 20, perception = 20, willpower = 20 });
+
+        using var plan = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data.Service, _me, "Drones II"));
+        var training = plan.RootElement.GetProperty("training");
+        Assert.Equal(50, training.GetProperty("alpha_free_sp_remaining").GetInt64());
+        Assert.Equal("free_sp_limit", training.GetProperty("alpha_status").GetString());
+        Assert.False(training.TryGetProperty("alpha_time", out _));
+        Assert.Equal("39m", training.GetProperty("omega_time").GetString());
+    }
+
+    [Fact]
+    public async Task SkillPlan_ReportsUnknownTargetAndUnavailableStaticData()
+    {
+        using var data = new FakeSde();
+        var sde = await AddPlanTargetAsync(data);
+
+        var (unknown, failed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(data.Service, _me, "Drones IV, Unknown Ship", baseline: "fresh_omega"));
+        Assert.True(failed);
+        Assert.Contains("Unknown skill plan target 'Unknown Ship'", unknown);
+
+        var (missing, missingFailed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(_sde, _me, "Drones IV", baseline: "fresh_omega"));
+        Assert.True(missingFailed);
+        Assert.Contains("static data not found", missing);
+
+        sde.Requirements[112] = [new(500, 1)];
+        var (incomplete, incompleteFailed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(data.Service, _me, "Drones IV", baseline: "fresh_omega"));
+        Assert.True(incompleteFailed);
+        Assert.Contains("missing training details for 500", incomplete);
+
+        sde.Requirements.Remove(587);
+        var (missingDogma, missingDogmaFailed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(data.Service, _me, "Rifter", baseline: "fresh_omega"));
+        Assert.True(missingDogmaFailed);
+        Assert.Contains("No skill requirement data for Rifter", missingDogma);
+        Assert.Empty(_handler.Requests);
+    }
+
+    private static async Task<SdeLite> AddPlanTargetAsync(FakeSde data)
+    {
+        var sde = await data.Service.GetAsync();
+        sde.Types[112] = new("Drones", 2, true, 1);
+        sde.Skills[112] = new(1, 166, 167);
+        sde.AlphaCaps[112] = 5;
+        sde.Index();
+        return sde;
     }
 
     [Fact]
