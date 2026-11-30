@@ -161,10 +161,11 @@ public static partial class MarketAdvisorTools
                     quantity = m.Qty,
                     coverage = q.Coverage,
                     buy_now_status = q.SellStatus(m.Qty, buyNow),
+                    instant_sell_status = q.BuyStatus(m.Qty, instantSell),
                     sell_each = q.BestSell,
                     buy_each = q.BestBuy,
-                    buy_now_quantity = buyNow.Quantity,
-                    instant_sell_quantity = instantSell.Quantity,
+                    buy_now_quantity = q.Coverage == "unavailable" ? (long?)null : buyNow.Quantity,
+                    instant_sell_quantity = q.Coverage == "unavailable" ? (long?)null : instantSell.Quantity,
                     buy_now_total = buyNow.QuotedTotal,
                     instant_sell_total = instantSell.QuotedTotal
                 };
@@ -211,7 +212,8 @@ public static partial class MarketAdvisorTools
                 items = types.Select(t =>
                 {
                     if (global.TryGetValue(t.TypeId, out var worldwide))
-                        return (object)new { item = t.Name, market = "global", sell = worldwide.BestSell, buy = worldwide.BestBuy, coverage = worldwide.Coverage };
+                        return (object)new { item = t.Name, market = "global", sell = worldwide.BestSell, buy = worldwide.BestBuy,
+                            coverage = worldwide.Coverage, status = worldwide.EmptyStatus };
                     var q = Hubs.Select(h => (Hub: h.Key, Q: perHub[h.Key][t.TypeId])).ToList();
                     var cheapest = q.Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
                     var bestBid = q.Where(x => x.Q.BestBuy is not null).OrderByDescending(x => x.Q.BestBuy).FirstOrDefault();
@@ -219,7 +221,8 @@ public static partial class MarketAdvisorTools
                     return new
                     {
                         item = t.Name,
-                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy, coverage = x.Q.Coverage }),
+                        hubs = q.ToDictionary(x => x.Hub, x => new { sell = x.Q.BestSell, buy = x.Q.BestBuy,
+                            coverage = x.Q.Coverage, status = x.Q.EmptyStatus }),
                         buy_cheapest_at = cheapest.Hub,
                         instant_sell_best_at = bestBid.Hub,
                         // Buy at the cheapest sell order, sell into the best buy order elsewhere
@@ -357,19 +360,21 @@ public static partial class MarketAdvisorTools
                 await gate.WaitAsync(ct);
                 try
                 {
-                    var hist = await market.GetHistoryAsync(h.RegionId, t, ct) ?? [];
-                    return (t, hist.TakeLast(30).Sum(x => x.Volume) / 30.0);
+                    var hist = await CharacterDataService.TryReadAsync(() => market.GetHistoryAsync(h.RegionId, t, ct), ct);
+                    return (t, Daily: hist is { Count: > 0 } ? hist.TakeLast(30).Sum(x => (double)x.Volume) / 30 : (double?)null,
+                        Status: hist is null ? "unavailable" : hist.Count == 0 ? "no_market_history" : null);
                 }
-                catch (Esi.EsiApiException) { return (t, 0.0); }
                 finally { gate.Release(); }
-            }))).ToDictionary(x => x.t, x => x.Item2);
+            }))).ToDictionary(x => x.t);
 
             var all = candidates.Select(o =>
             {
-                var q = quotes.GetValueOrDefault(o.TypeId);
-                var reqCost = o.RequiredItems.Sum(r => (quotes.GetValueOrDefault(r.TypeId)?.BestSell ?? avg.GetValueOrDefault(r.TypeId)) * r.Quantity);
-                double? PerLp(double? price) => price is { } p ? Math.Round((p * o.Quantity - o.IskCost - reqCost) / o.LpCost, 0) : null;
-                var daily = volumes.GetValueOrDefault(o.TypeId);
+                var q = quotes[o.TypeId];
+                var inputs = o.RequiredItems.Select(r => quotes[r.TypeId].BestSell * r.Quantity).ToList();
+                var reqCost = inputs.All(v => v.HasValue) ? inputs.Sum() : null;
+                double? PerLp(double? price) => price is { } p && reqCost is { } cost
+                    ? Math.Round((p * o.Quantity - o.IskCost - cost) / o.LpCost, 0) : null;
+                var (_, daily, historyStatus) = volumes[o.TypeId];
                 return new
                 {
                     item = sde.TypeName(o.TypeId),
@@ -378,15 +383,18 @@ public static partial class MarketAdvisorTools
                     isk = o.IskCost,
                     required_items = o.RequiredItems.Count == 0 ? null
                         : o.RequiredItems.Select(r => $"{sde.TypeName(r.TypeId)} x{r.Quantity}").ToList(),
-                    isk_per_lp_instant_sell = PerLp(q?.BestBuy),
-                    isk_per_lp_sell_order = PerLp(q?.BestSell),
-                    daily_volume_30d = Math.Round(daily, 1),
-                    liquidity = daily >= 50 * o.Quantity ? "good" : daily >= 5 * o.Quantity ? "ok" : "thin",
+                    market_status = q.EmptyStatus ?? (q.Coverage == "unavailable" ? q.Coverage : null),
+                    required_prices_status = reqCost is null ? "unavailable" : null,
+                    history_status = historyStatus,
+                    isk_per_lp_instant_sell = PerLp(q.BestBuy),
+                    isk_per_lp_sell_order = PerLp(q.BestSell),
+                    daily_volume_30d = daily is { } v ? Math.Round(v, 1) : (double?)null,
+                    liquidity = daily is null ? null : daily >= 50 * o.Quantity ? "good" : daily >= 5 * o.Quantity ? "ok" : "thin",
                     affordable_now = balance is { } b ? b / o.LpCost : (long?)null
                 };
             })
-            .OrderByDescending(r => r.liquidity == "thin" ? 0 : 1)
-            .ThenByDescending(r => r.isk_per_lp_instant_sell ?? r.isk_per_lp_sell_order ?? 0)
+            .OrderByDescending(r => r.liquidity is "good" or "ok")
+            .ThenByDescending(r => r.isk_per_lp_instant_sell ?? r.isk_per_lp_sell_order)
             .ToList();
             var rows = all.Take(Math.Clamp(top, 1, 40)).ToList();
             var affordable = balance is null ? null : all.Where(r => r.affordable_now > 0).Take(5).ToList();

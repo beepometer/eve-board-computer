@@ -56,13 +56,15 @@ public static class MarketTools
             if (ids.Count == 0)
                 throw new ArgumentException("typeIds is required.", nameof(typeIds));
 
-            var books = await Task.WhenAll(ids.Select(id => svc.GetAllOrdersForTypeAsync(regionId, id, 5, ct)));
+            var books = await Task.WhenAll(ids.Select(id => CharacterDataService.TryReadAsync(
+                () => svc.GetOrderBookAsync(regionId, id, 5, ct), ct)));
             var summaries = ids.Zip(books, (id, book) =>
             {
+                if (book is null || book.TotalPages == 0) return new TypeSummary(id, null, null, false, Unavailable: true);
                 IReadOnlyCollection<MarketOrder> orders = locationId is { } loc
                     ? book.Orders.Where(o => o.LocationId == loc).ToList()
                     : book.Orders;
-                return BuildSummary(id, orders, book.Truncated);
+                return BuildSummary(id, orders, book.Partial);
             }).ToList();
 
             var nameIds = ids.Concat(summaries.SelectMany(s => s.LocationIds)).Append(regionId);
@@ -105,6 +107,7 @@ public static class MarketTools
             {
                 region_id = regionId,
                 page,
+                status = result.Data is null ? "unavailable" : list.Count == 0 ? "no_orders_on_page" : null,
                 total_pages = result.TotalPages,
                 matching_on_page = list.Count,
                 returned = Math.Min(limit, list.Count),
@@ -130,11 +133,16 @@ public static class MarketTools
         [Description("The item type ID")] long typeId,
         [Description("How many most recent days to return (default 30, max 400)")] int days = 30,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync(async () =>
+        => ToolRunner.RunAsync<object>(async () =>
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(days, 1);
             var history = await svc.GetHistoryAsync(regionId, typeId, ct);
-            return history?.TakeLast(Math.Min(days, 400)).ToList();
+            return history switch
+            {
+                null => new { status = "unavailable" },
+                { Count: 0 } => new { status = "no_market_history" },
+                _ => history.TakeLast(Math.Min(days, 400)).ToList()
+            };
         });
 
     [McpServerTool(Name = "eve_get_market_group"), Description("Get details about a specific market group including its name, description, parent group, and child type IDs.")]
@@ -160,7 +168,7 @@ public static class MarketTools
 
     internal sealed record SideSummary(double Best, long BestLocationId, int Orders, long TotalVolume, long VolumeNearBest);
 
-    internal sealed record TypeSummary(long TypeId, SideSummary? Sell, SideSummary? Buy, bool Truncated)
+    internal sealed record TypeSummary(long TypeId, SideSummary? Sell, SideSummary? Buy, bool Truncated, bool Unavailable = false)
     {
         public IEnumerable<long> LocationIds =>
             new[] { Sell?.BestLocationId, Buy?.BestLocationId }.OfType<long>();
@@ -174,8 +182,9 @@ public static class MarketTools
             spread_pct = Sell is not null && Buy is not null && Sell.Best > 0
                 ? Math.Round((Sell.Best - Buy.Best) / Sell.Best * 100, 2)
                 : (double?)null,
-            note = Truncated ? "order book has more than 5 pages; summary covers the first 5"
-                : Sell is null && Buy is null ? "no orders"
+            status = Unavailable ? "unavailable" : Truncated ? "partial" : Sell is null && Buy is null ? "no_orders" : null,
+            note = Truncated ? "summary covers part of the order book"
+                : !Unavailable && Sell is null && Buy is null ? "no orders"
                 : null
         };
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -10,6 +11,11 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class MarketAdvisorToolsTests
 {
+    private sealed class Factory(HttpClient http) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => http;
+    }
+
     [Fact]
     public async Task BuildCost_DistinguishesFailedAndEmptyMaterialBooks()
     {
@@ -38,6 +44,46 @@ public sealed class MarketAdvisorToolsTests
         handler.Queue500().QueueJsonResponse(Array.Empty<object>());
         using var prices = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, market, "Tritanium, Pyerite"));
         Assert.Equal("Pyerite", Assert.Single(prices.RootElement.GetProperty("no_sell_orders").EnumerateArray()).GetString());
+        var rows = prices.RootElement.GetProperty("items");
+        Assert.Equal("unavailable", rows[0].GetProperty("instant_sell_status").GetString());
+        Assert.Equal("empty", rows[1].GetProperty("instant_sell_status").GetString());
+        Assert.False(rows[0].TryGetProperty("instant_sell_quantity", out _));
+        Assert.Equal(0, rows[1].GetProperty("instant_sell_quantity").GetInt64());
+        foreach (var row in rows.EnumerateArray())
+            foreach (var field in new[] { "buy_each", "sell_each", "buy_now_total", "instant_sell_total" })
+                Assert.False(row.TryGetProperty(field, out _), field);
+        Assert.False(prices.RootElement.TryGetProperty("total_buy_now", out _));
+        Assert.False(prices.RootElement.TryGetProperty("total_instant_sell", out _));
+    }
+
+    [Theory]
+    [InlineData(true, "unavailable")]
+    [InlineData(false, "no_market_history")]
+    public async Task LpStore_OmitsMissingHistoryAndUnpricedOfferReturns(bool historyFailed, string status)
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.QueueJsonResponse(new[]
+        {
+            new { offer_id = 1, type_id = 587, quantity = 1, lp_cost = 100, isk_cost = 50,
+                required_items = new[] { new { type_id = 34, quantity = 10 } } }
+        }).QueueJsonResponse(Array.Empty<object>()) // CCP reference prices
+            .QueueJsonResponse(new[] { Order(1, 150, 10, buy: true) })
+            .QueueJsonResponse(Array.Empty<object>()); // no sell orders for the required item
+        if (historyFailed) handler.Queue500();
+        else handler.QueueJsonResponse(Array.Empty<object>());
+
+        using var result = JsonDocument.Parse(await MarketAdvisorTools.LpStore(data.Service, market, new InfrastructureService(esi), me, "1000035"));
+        var offer = Assert.Single(result.RootElement.GetProperty("best").EnumerateArray());
+        Assert.Equal(status, offer.GetProperty("history_status").GetString());
+        Assert.Equal("unavailable", offer.GetProperty("required_prices_status").GetString());
+        foreach (var field in new[] { "daily_volume_30d", "liquidity", "isk_per_lp_instant_sell", "isk_per_lp_sell_order" })
+            Assert.False(offer.TryGetProperty(field, out _), field);
     }
 
     [Fact]
@@ -73,16 +119,52 @@ public sealed class MarketAdvisorToolsTests
         var (esi, handler) = TestEsiClientFactory.Create();
         handler.QueueJsonResponse(new[] { Order(1, 500, 10, station: 123) });
         foreach (var hub in TradeHubs.All)
-            handler.QueueJsonResponse(new[] { Order(hub.StationId, 10, 100, station: hub.StationId) });
+        {
+            if (hub.Key == "amarr") handler.QueueJsonResponse(Array.Empty<object>());
+            else handler.QueueJsonResponse(new[] { Order(hub.StationId, 10, 100, station: hub.StationId) });
+        }
 
         using var quoted = JsonDocument.Parse(await MarketAdvisorTools.CompareHubs(data.Service, new MarketService(esi), "PLEX, Tritanium"));
-        Assert.Single(handler.Requests.Where(r => r.RequestUri!.Query.Contains("type_id=44992")));
+        Assert.Single(handler.Requests, r => r.RequestUri!.Query.Contains("type_id=44992"));
         var items = quoted.RootElement.GetProperty("items");
         Assert.Equal("global", items[0].GetProperty("market").GetString());
         Assert.Equal(500, items[0].GetProperty("sell").GetDouble());
         Assert.False(items[0].TryGetProperty("hubs", out _));
         Assert.False(items[0].TryGetProperty("instant_haul_margin_pct", out _));
         Assert.Equal(5, items[1].GetProperty("hubs").EnumerateObject().Count());
+        var empty = items[1].GetProperty("hubs").GetProperty("amarr");
+        Assert.Equal("no_orders", empty.GetProperty("status").GetString());
+        Assert.False(empty.TryGetProperty("sell", out _));
+        Assert.False(empty.TryGetProperty("buy", out _));
+    }
+
+    [Fact]
+    public async Task HaulPlanner_ReportsCandidatesWithUnavailableBooks()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        const long typeId = 88_000_001;
+        sde.Types[typeId] = new("Test material", 18, true, 1);
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var authHttp = new HttpClient();
+        var auth = new EveSsoService(options, new TokenStore(options), authHttp, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.QueueJsonResponse(new[] { new { type_id = typeId, average_price = 100_000 } })
+            .Queue500().QueueJsonResponse(Array.Empty<object>());
+        var aggregates = new Dictionary<long, object>
+        {
+            [typeId] = new { buy = new { percentile = "1000", volume = "100" }, sell = new { percentile = "500", volume = "100" } }
+        };
+        var fuzzwork = new MockHttpMessageHandler().QueueJsonResponse(aggregates).QueueJsonResponse(aggregates);
+        using var http = new HttpClient(fuzzwork);
+        var quoteIds = new HaulQuoteIds(new ComputerOptions { DataPath = data.Folder });
+
+        using var result = JsonDocument.Parse(await WorldTools.HaulPlanner(data.Service, market, me, new Factory(http), quoteIds));
+        Assert.Equal(1, result.RootElement.GetProperty("books_checked").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("items_with_incomplete_books").GetInt32());
+        Assert.Empty(result.RootElement.GetProperty("deals").EnumerateArray());
     }
 
     [Fact]

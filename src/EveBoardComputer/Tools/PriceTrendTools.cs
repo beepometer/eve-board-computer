@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text.Json;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -33,39 +34,47 @@ public static class PriceTrendTools
 
             using var http = ThirdPartyHttp.Create(httpFactory);
             var stats = new Dictionary<long, JsonElement>();
+            var historyRegions = new HashSet<long>();
             foreach (var group in known.GroupBy(id => MarketService.RegionFor(id, h.RegionId)))
             {
                 var url = $"https://mokaam.dk/API/market/items?regionid={group.Key}&typeid={string.Join(',', group)}";
-                try
-                {
-                    using var doc = JsonDocument.Parse(await http.GetStringAsync(url, ct));
-                    foreach (var p in doc.RootElement.EnumerateObject())
-                        if (long.TryParse(p.Name, out var t)) stats[t] = p.Value.Clone();
-                }
-                catch (HttpRequestException) { /* hobby server: report what we have */ }
+                var response = await ReadStatsAsync(http, url, ct);
+                if (response.ValueKind != JsonValueKind.Object || response.TryGetProperty("error", out _)) continue;
+                historyRegions.Add(group.Key);
+                foreach (var id in group)
+                    if (response.TryGetProperty(id.ToString(CultureInfo.InvariantCulture), out var row)) stats[id] = row;
             }
 
             var results = new List<object>();
             foreach (var id in known)
             {
                 var region = MarketService.RegionFor(id, h.RegionId);
-                double? bestSell = null, bestBuy = null;
-                try
-                {
-                    var live = $"https://evetycoon.com/api/v1/market/stats/{region}/{id}" + (region == h.RegionId ? $"?locationId={h.StationId}" : "");
-                    using var doc = JsonDocument.Parse(await http.GetStringAsync(live, ct));
-                    bestSell = Num(doc.RootElement, "minSell") is > 0 and var s ? s : null;
-                    bestBuy = Num(doc.RootElement, "maxBuy") is > 0 and var b ? b : null;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or JsonException) { }
+                var liveUrl = $"https://evetycoon.com/api/v1/market/stats/{region}/{id}" + (region == h.RegionId ? $"?locationId={h.StationId}" : "");
+                var live = await ReadStatsAsync(http, liveUrl, ct);
+                var bestSell = Price(live, "minSell");
+                var bestBuy = Price(live, "maxBuy");
+                var liveStatus = bestSell is not null || bestBuy is not null ? null
+                    : Num(live, "minSell") == 0 && Num(live, "maxBuy") == 0 ? "no_orders" : "unavailable";
 
                 stats.TryGetValue(id, out var m);
-                var has = m.ValueKind == JsonValueKind.Object;
-                var quarter = has ? Num(m, "vwap_quarter") ?? Num(m, "avg_price_quarter") : null;
-                var low = has ? Num(m, "_52w_low") : null;
-                var high = has ? Num(m, "_52w_high") : null;
-                var dataDate = has && m.TryGetProperty("last_data", out var ld) ? ld.GetString() : null;
-                var previous = has ? Num(m, "avg_price_yesterday") : null;
+                var lastData = m.ValueKind == JsonValueKind.Object && m.TryGetProperty("last_data", out var ld)
+                    && ld.ValueKind == JsonValueKind.String ? ld.GetString() : null;
+                var dataDate = DateOnly.TryParseExact(lastData, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+                    ? lastData : null;
+                // Mokaam sends a per-item error and zero-filled statistics for nonmarketable types.
+                var historyStatus = dataDate is not null ? null
+                    : historyRegions.Contains(region) && (lastData == "ERROR: 400" || m.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+                        ? "no_market_history" : "unavailable";
+                if (dataDate is null) m = default;
+
+                var week = Price(m, "avg_price_week");
+                var month = Price(m, "avg_price_month");
+                var quarterAverage = Price(m, "avg_price_quarter");
+                var year = Price(m, "avg_price_year");
+                var quarter = Price(m, "vwap_quarter") ?? quarterAverage;
+                var low = Price(m, "_52w_low");
+                var high = Price(m, "_52w_high");
+                var previous = Price(m, "avg_price_yesterday");
                 var buy = Compare(bestSell, quarter, forSale: false);
                 var sell = Compare(bestBuy, quarter, forSale: true);
                 var historical = bestSell is null && bestBuy is null && dataDate is not null
@@ -76,6 +85,8 @@ public static class PriceTrendTools
                 {
                     item = sde.Types[id].Name,
                     market = region == MarketService.GlobalPlexRegion ? "global PLEX market" : h.Name,
+                    history_status = historyStatus,
+                    live_status = liveStatus,
                     best_sell = bestSell,
                     best_buy = bestBuy,
                     buy_now = buy,
@@ -83,18 +94,13 @@ public static class PriceTrendTools
                     historical_comparison = historical is null ? null : new { data_date = dataDate, previous_daily_average = previous, comparison = historical },
                     position_in_52w_range_pct = now is { } q && low is { } l && high is { } hi && hi > l ? Math.Clamp(Math.Round(100 * (q - l) / (hi - l)), 0, 100) : (double?)null,
                     extreme = now is { } e && low is { } l2 && e <= l2 ? "at or below its 52-week low" : now is { } e2 && high is { } h2 && e2 >= h2 ? "at or above its 52-week high" : null,
-                    average = has ? new
-                    {
-                        week = Num(m, "avg_price_week"),
-                        month = Num(m, "avg_price_month"),
-                        quarter = Num(m, "avg_price_quarter"),
-                        year = Num(m, "avg_price_year")
-                    } : null,
+                    average = week.HasValue || month.HasValue || quarterAverage.HasValue || year.HasValue
+                        ? new { week, month, quarter = quarterAverage, year } : null,
                     vwap_quarter = quarter,
                     low_52w = low,
                     high_52w = high,
-                    daily_volume_week = has ? Num(m, "vol_week") : null,
-                    volatility_month = has && Num(m, "std_dev_month") is { } sd && Num(m, "avg_price_month") is > 0 and var am ? $"{100 * sd / am:0.#}%" : null,
+                    daily_volume_week = Num(m, "vol_week") is >= 0 and var volume ? volume : (double?)null,
+                    volatility_month = Num(m, "std_dev_month") is >= 0 and var sd && month is { } am ? $"{100 * sd / am:0.#}%" : null,
                     data_date = dataDate
                 });
             }
@@ -120,6 +126,16 @@ public static class PriceTrendTools
         return new Comparison(Math.Round(diff, 1), verdict);
     }
 
+    private static async Task<JsonElement> ReadStatsAsync(HttpClient http, string url, CancellationToken ct)
+    {
+        try { return JsonSerializer.Deserialize<JsonElement>(await http.GetStringAsync(url, ct)); }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || ex is OperationCanceledException && !ct.IsCancellationRequested) { return default; }
+    }
+
+    private static double? Price(JsonElement e, string name) => Num(e, name) is > 0 and var price ? price : null;
+
     private static double? Num(JsonElement e, string name)
-        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+           && v.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
 }
