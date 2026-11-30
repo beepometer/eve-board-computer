@@ -216,6 +216,11 @@ public static class TrayApp
             Capture("route-watching");
             window.ShowRouteDemo("watching", setBy: "Codex");
             Capture("route-assistant");
+            foreach (var state in new[] { "proposed", "armed", "paused" })
+            {
+                window.ShowRouteDemo("watching", assistantWatch: state);
+                Capture($"route-assistant-watch-{state}");
+            }
             window.ShowRouteDemo("off_route");
             Capture("route-off-route");
             window.ShowRouteDemo("unavailable");
@@ -373,7 +378,7 @@ public static class TrayApp
             _computer.ConfigChanged += OnConfigChanged;
             UpdateVoiceCommands();
             _computer.Interrupt += OnAlert;
-            _computer.AlertRaised += OnRerouteAlert;
+            _computer.AlertRaised += OnRouteAlert;
             Build();
 
             if (_sso.Characters.Count == 0) ShowWindow();
@@ -440,8 +445,13 @@ public static class TrayApp
             }, null);
         }
 
-        private void OnRerouteAlert(Alert alert)
+        private void OnRouteAlert(Alert alert)
         {
+            if (alert.RuleId == AssistantWatches.AlertRule)
+            {
+                _ui.Post(_ => ShowWatchAlert(alert), null);
+                return;
+            }
             if (alert.RuleId is not (RouteFeature.RerouteWarning or RouteFeature.RerouteResult or RouteFeature.RerouteStopped)) return;
             _ui.Post(_ =>
             {
@@ -469,6 +479,18 @@ public static class TrayApp
                 _rerouteNotification = new(cue, action => MainWindow.StopReroute(_computer, action));
                 _rerouteNotification.Show();
             }, null);
+        }
+
+        private void ShowWatchAlert(Alert alert)
+        {
+            if (_disposed || !_computer.Summary.Active || !_computer.Config.Notifications
+                || _computer.AlertsMutedUntil is not null || alert.CharacterId is not { } pilotId
+                || alert.Payload is not { } payload || !payload.TryGetProperty("watch_id", out var value)
+                || !value.TryGetGuid(out var ruleId) || !payload.TryGetProperty("fired_at", out var fired)
+                || !fired.TryGetDateTime(out var firedAt)) return;
+            if (_computer.Feature<AssistantWatches>()?.CurrentAlert(pilotId, phone: false, ruleId) is not { LastMatch: { } hit } rule
+                || hit.FiredAt != firedAt || hit.Place != alert.Subject) return;
+            Balloon(hit.Title, $"{rule.Pilot} · {hit.Place} · {hit.Source} · {rule.Actor} watch", ToolTipIcon.Warning);
         }
 
         private void Balloon(string title, string text, ToolTipIcon icon, Alert? alert = null)
@@ -501,7 +523,7 @@ public static class TrayApp
                 _disposed = true;
                 _computer.ConfigChanged -= OnConfigChanged;
                 _computer.Interrupt -= OnAlert;
-                _computer.AlertRaised -= OnRerouteAlert;
+                _computer.AlertRaised -= OnRouteAlert;
                 _rerouteNotification?.Dispose();
                 _showWait.Unregister(null);
                 _clipboard.Dispose();

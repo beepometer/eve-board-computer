@@ -132,6 +132,14 @@ h2 { color: var(--muted); font-size: .82rem; font-weight: 660; }
   font-size: .85rem;
 }
 .rules-list li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--mint); }
+.trip-watch-list { margin-top: 6px; }
+.trip-watch-list li + li { border-top: 1px solid var(--border); margin-top: 7px; padding-top: 7px; }
+.trip-watch-list .armed { color: var(--mint); }
+.trip-watch-list .route-state { padding-block: 2px; }
+.watch-match { margin-top: 4px; }
+.board:has(.trip-watch-list) { gap: 8px; }
+.board:has(.trip-watch-list) .timer { padding-block: 3px; }
+.board:has(.trip-watch-list) .timer:last-child { padding-bottom: 0; }
 
 .pair { padding: 18px; }
 .pair .muted { margin-top: 8px; }

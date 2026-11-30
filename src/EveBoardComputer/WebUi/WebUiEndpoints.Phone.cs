@@ -12,6 +12,7 @@ internal static partial class WebUiEndpoints
     internal sealed record Gate(string System, string State, IReadOnlyList<GateReport> Reports);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         KillfeedFeature.CoverageStatus? Feed, string? Issue, string? SetBy = null);
+    internal sealed record PhoneWatchRule(int MaxJumps, string State, string Actor, string Delivery, DateTime ExpiresAt, WatchMatch? LastMatch);
     internal sealed record Timer(string Kind, string Pilot, string? Subject, DateTime? At)
     {
         public string Label => Kind switch
@@ -25,7 +26,7 @@ internal static partial class WebUiEndpoints
     }
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
         string? System, string Position, DateTime? MutedUntil, Cue? Cue, Guid? StopRouteId, Route? Route,
-        IReadOnlyList<Timer> Soon, IReadOnlyList<string> WatchRules);
+        IReadOnlyList<Timer> Soon, IReadOnlyList<string> WatchRules, IReadOnlyList<PhoneWatchRule> TripWatches);
 
     internal static PhoneStatus StatusForPage(BoardComputer computer) =>
         computer.ForCharacter(null, fix => StatusForPage(computer, fix));
@@ -53,15 +54,20 @@ internal static partial class WebUiEndpoints
         var route = watched?.View is { State: not "arrived" } view
             ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), watched.Feed, view.Issue, view.SetBy)
             : null;
-        var cue = FlightCue(live, reroute, route, now);
+        var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
+        var rules = tripWatches?.Views(fix.Who!.CharacterId) ?? [];
+        var match = computer.AlertsMutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
+        var cue = FlightCue(live, reroute, route, now, match);
         var watchers = computer.Feature<WatchersFeature>();
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
             fix.SystemName ?? session?.System, position, computer.AlertsMutedUntil, cue, reroute?.Change?.StopRouteId,
             route, Soon(watchers?.Deadlines() ?? [], watchers?.OrderExceptions() ?? [], now),
-            WatchRules(config, computer.Receipts?.ContractWatch()));
+            WatchRules(config, computer.Receipts?.ContractWatch()),
+            rules.Where(rule => rule.State != "proposed")
+                .Select(rule => new PhoneWatchRule(rule.MaxJumps, rule.State, rule.Actor, rule.Delivery, rule.ExpiresAt, rule.LastMatch)).ToArray());
     }
 
-    internal static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now)
+    internal static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now, WatchRuleView? match = null)
     {
         if (live is { NextSystem: null } && live.Fresh(now))
             return new(live.Away == AwayAlerts.Tackle ? "danger" : "caution", live.Title, live.Place, live.Source, live.Observed);
@@ -75,6 +81,8 @@ internal static partial class WebUiEndpoints
             return new(change.Title == "Rerouted" ? "reroute" : "caution", change.Title, change.Place,
                 change is { ExtraJumps: null, Detail: { } detail } ? $"Board Computer · {detail}" : "Board Computer",
                 ExtraJumps: change.ExtraJumps);
+        if (match?.LastMatch is { } hit)
+            return new("caution", hit.Title, hit.Place, $"{hit.Source} · {match.Actor} watch", hit.EvidenceAt);
         return route?.Gates.Skip(1).SelectMany(gate => gate.Reports).FirstOrDefault(FreshCamp) is { } later ? CampCue(later) : null;
 
         bool FreshCamp(GateReport report) => (report.Kind is "likely_camp" or "intel_report")

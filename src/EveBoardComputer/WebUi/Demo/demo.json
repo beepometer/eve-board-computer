@@ -53,6 +53,7 @@
       }
     },
     "WatchRules": [],
+    "TripWatches": [],
     "Soon": [
       {
         "Kind": "courier_overdue",
@@ -83,7 +84,95 @@
       }
     ]
   },
+  "assistant-watch": {
+    "Id": "814c115b-949e-4483-b78e-dcf0f435ac35",
+    "PilotId": 1,
+    "Pilot": "Demo Pilot",
+    "TripId": "92119ee1-0638-416d-a37c-09b69b9a1cd1",
+    "Destination": "Rens",
+    "Trigger": "fresh_camp",
+    "MaxJumps": 2,
+    "Delivery": "both",
+    "ExpiresAt": "@5400",
+    "Actor": "Codex",
+    "State": "armed",
+    "LastMatch": {
+      "Title": "Hostiles reported",
+      "Place": "Auga / Rens gate",
+      "Source": "Ink Intel",
+      "Jumps": 2,
+      "EvidenceAt": "@-180",
+      "FiredAt": "@-120",
+      "System": 30002537,
+      "Other": 30002510
+    }
+  },
   "phone-states": {
+    "assistant-watch-armed": {
+      "TripWatches": [{
+        "MaxJumps": 2,
+        "State": "armed",
+        "Actor": "Codex",
+        "Delivery": "both",
+        "ExpiresAt": "@5400"
+      }]
+    },
+    "assistant-watch-match": {
+      "Cue": {
+        "Tone": "caution",
+        "Title": "Likely camp",
+        "Place": "Kari / Kamela gate",
+        "Source": "zKill · Codex watch",
+        "At": "@-43"
+      },
+      "Route": {
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 9,
+        "Gates": [{
+          "System": "Kari",
+          "State": "gap",
+          "Reports": []
+        }, {
+          "System": "Kamela",
+          "State": "camp",
+          "Reports": [{
+            "System": "Kari",
+            "Gate": "Kamela gate",
+            "Jumps": 1,
+            "Side": "departure",
+            "Kind": "likely_camp",
+            "At": "@-43",
+            "Source": "zKill",
+            "Coverage": "Feed gap",
+            "Evidence": "3 observed kills · same attackers"
+          }]
+        }],
+        "Feed": { "State": "gap", "Through": "@-165" }
+      },
+      "TripWatches": [{
+        "MaxJumps": 2,
+        "State": "armed",
+        "Actor": "Codex",
+        "Delivery": "both",
+        "ExpiresAt": "@5400",
+        "LastMatch": {
+          "Title": "Likely camp",
+          "Place": "Kari / Kamela gate",
+          "Source": "zKill",
+          "Jumps": 2,
+          "EvidenceAt": "@-43",
+          "FiredAt": "@-41"
+        }
+      }, {
+        "MaxJumps": 1,
+        "State": "paused",
+        "Actor": "Claude",
+        "Delivery": "phone",
+        "ExpiresAt": "@1800"
+      }]
+    },
     "docked": {
       "Position": "docked",
       "System": "Amarr",

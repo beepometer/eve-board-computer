@@ -94,6 +94,7 @@ internal sealed partial class MainWindow
             launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), pilotControl, check));
         }
         page.Controls.Add(launch);
+        if (pilot is not null) page.Controls.Add(AssistantWatchCards(pilot.CharacterId));
         Control? haulCard = null;
         if (haul is not null)
         {
@@ -627,7 +628,7 @@ internal sealed partial class MainWindow
         return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview", string? setBy = null)
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -639,6 +640,7 @@ internal sealed partial class MainWindow
         _demoRoutePreference = state is "shortest" or "detour" or "confirm-low-sec"
             ? Galaxy.RoutePreference.Shortest : Galaxy.RoutePreference.Safer;
         _demoRoute = null;
+        ShowAssistantWatchDemo(assistantWatch);
         RouteService.Preview? progress = null;
         var now = DateTime.UtcNow;
         var coverage = now.AddSeconds(-20);

@@ -31,8 +31,8 @@ public sealed class ToolSafetyTests
             With(ToolSafety.InGameAction));
 
     [Fact]
-    public void LocalChanges_AreTheRedListAndBoardSave()
-        => Assert.Equal(new HashSet<string> { "eve_redlist", "eve_board_save" }, With(ToolSafety.LocalChange));
+    public void LocalChanges_StayOnTheBoardComputer()
+        => Assert.Equal(new HashSet<string> { "eve_redlist", "eve_board_save", "eve_watch_propose" }, With(ToolSafety.LocalChange));
 
     [Fact]
     public void MethodAttribute_WinsOverItsClass()

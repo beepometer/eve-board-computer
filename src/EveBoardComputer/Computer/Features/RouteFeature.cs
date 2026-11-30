@@ -198,6 +198,8 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 watching = state == "watching",
                 state,
+                pilot_id = fix.Who?.CharacterId,
+                trip_id = s is { JumpsLeft: > 0, Following: true } && s.TripId != Guid.Empty && s.Here == fix.SystemId ? s.TripId : (Guid?)null,
                 destination = _destination,
                 destination_id = DestinationId(s),
                 issue = _failure,
@@ -363,7 +365,7 @@ public sealed partial class RouteFeature : IBoardFeature
     private void FollowMoves(DateTime now, PilotFix fix)
     {
         var original = Watch.Current;
-        var managed = _managedRouteId is not null;
+        var saved = _managedRouteId is not null || original is { WatchOnly: true };
         if (original is { } old && now - old.LastMove > RouteWatch.Idle) Reset();
         while (_moves.TryRead(out var move))
         {
@@ -395,7 +397,7 @@ public sealed partial class RouteFeature : IBoardFeature
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
             _leadTime?.Prune(now, Watch.Current);
         }
-        if (managed && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
+        if (saved && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
     }
 
     private bool WarnCampOnRoute(ThreatField.Camp camp, long? characterId) => _pilot.ForCharacter(null, fix =>
