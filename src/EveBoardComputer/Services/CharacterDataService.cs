@@ -41,12 +41,17 @@ public sealed class CharacterDataService
 
     internal const string WaypointScope = "esi-ui.write_waypoint.v1";
 
-    internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct)
+    internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct,
+        Guid? expectedGrant = null)
     {
         var pilot = RequireCharacter(characterId);
+        if (expectedGrant is { } grant && pilot.GrantId != grant)
+            throw new NotLoggedInException("Pilot login changed.");
         if (!pilot.Scopes.Contains(WaypointScope))
             throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Use eve_auth_login with character '{pilot.Name}' and scope '{WaypointScope}'.");
         var auth = await _sso.GetAuthAsync(characterId, ct);
+        if (expectedGrant is { } expected && RequireCharacter(characterId).GrantId != expected)
+            throw new NotLoggedInException("Pilot login changed.");
         await _client.WriteAsync(HttpMethod.Post,
             $"/ui/autopilot/waypoint?destination_id={destinationId}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(addWaypoint ? "false" : "true")}",
             null, auth, ct);

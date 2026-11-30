@@ -97,7 +97,7 @@ public sealed partial class WatchersFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         await Task.Delay(TimeSpan.FromSeconds(20), _time, stop);
-        await Task.WhenAll(PollDeadlinesAsync(stop), PollTradingAsync(stop), MaintainFollowedAsync(stop));
+        await Task.WhenAll(PollDeadlinesAsync(stop), PollTradingAsync(stop), MaintainPilotsAsync(stop));
     }
 
     private async Task PollDeadlinesAsync(CancellationToken stop)
@@ -120,30 +120,36 @@ public sealed partial class WatchersFeature : IBoardFeature
         }
     }
 
-    private async Task MaintainFollowedAsync(CancellationToken stop)
+    private async Task MaintainPilotsAsync(CancellationToken stop)
     {
         while (!stop.IsCancellationRequested)
         {
-            var config = _settings.Current;
-            if (config.Enabled)
+            if (_settings.Current is { Enabled: true } config)
             {
-                try
-                {
-                    if (config.Watchers && _position.PickCharacter() is { } who)
-                    {
-                        var online = _pilot.Now.Online && _pilot.Now.Who?.CharacterId == who.CharacterId;
-                        if (Cadence.ProfileWanted(online)) await _gamelog.RefreshShipProfileAsync(stop);
-                        if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), Now, online))
-                            await HistoryStore.CaptureAsync(_history, _me, who, stop);
-                    }
-                    await CheckEsiChangelogAsync(stop);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-                {
-                    _logger.LogDebug(ex, "Followed pilot watcher failed");
-                }
+                if (config.Watchers) await CapturePilotHistoryAsync(stop);
+                await CheckEsiChangelogAsync(stop);
             }
             await Cadence.WaitOrWake(_wake, Cadence.WatchRound(InGame), stop, _time);
+        }
+    }
+
+    internal async Task CapturePilotHistoryAsync(CancellationToken stop)
+    {
+        var followed = _pilot.Now;
+        var fixes = _pilot is PilotTracker tracker ? tracker.Pilots() : [followed];
+        foreach (var fix in fixes)
+        {
+            if (fix.Who is not { } who || !fix.Online && who.CharacterId != followed.Who?.CharacterId) continue;
+            try
+            {
+                if (Cadence.ProfileWanted(fix.Online)) await _gamelog.RefreshShipProfileAsync(stop, character: who);
+                if (Cadence.SnapshotDue(_history.LastSnapshot(who.CharacterId), Now, fix.Online))
+                    await HistoryStore.CaptureAsync(_history, _me, who, stop);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+            {
+                _logger.LogDebug(ex, "History check for {Pilot} failed", who.CharacterId);
+            }
         }
     }
 

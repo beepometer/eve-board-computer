@@ -142,7 +142,7 @@ public sealed partial class TrustFeature
     partial void FightEnded(Track track, bool left, string how, DateTime? leftAt, DateTime now)
     {
         FightEvidence evidence;
-        lock (_gamelog.Fight)
+        lock (track.State)
         {
             var graphEnd = leftAt ?? track.Recording.LogGaps.Extend(track.LastEvent, now);
             evidence = track.Recording.At(track.Start, graphEnd, leftAt is null ? null : FightMarker.Exit, track.LastEvent);

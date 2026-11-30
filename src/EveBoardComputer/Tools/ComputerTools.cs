@@ -16,7 +16,8 @@ public static class ComputerTools
         [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust")] string action = "status",
         [Description("Number of alerts or review entries (default 20)")] int count = 20,
         CancellationToken ct = default,
-        [Description("fight: encounter ID; fight_share: share ID")] string? id = null)
+        [Description("fight: encounter ID; fight_share: share ID")] string? id = null,
+        [Description("route: character ID (defaults to the followed pilot)")] long? characterId = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             return action.Trim().ToLowerInvariant() switch
@@ -24,7 +25,7 @@ public static class ComputerTools
                 "status" => await computer.StatusAsync(ct),
                 "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
                     .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
-                "route" => await computer.RouteAsync(null, ct),
+                "route" => await computer.RouteAsync(null, ct, characterId),
                 "fight" when !string.IsNullOrWhiteSpace(id) => await computer.TrustAsync("fight:" + id.Trim(), 1, ct),
                 "fight" => throw new ArgumentException("An encounter ID is required."),
                 "fight_share" when Guid.TryParse(id, out var shareId) => await computer.TrustAsync($"fight_share:{shareId:D}", 1, ct),
@@ -55,7 +56,7 @@ public static class ComputerTools
         [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
         [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
         [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null,
-        [Description("reroute_stop: followed pilot's character ID (required)")] long? characterId = null,
+        [Description("route_set and route_clear: optional character ID. reroute_stop: character ID (required)")] long? characterId = null,
         CancellationToken ct = default, McpServer? server = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -65,8 +66,8 @@ public static class ComputerTools
                 "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
                 "say" => await Say(computer, text, ct),
-                "route_set" => await SetRoute(computer, sdeService, text, ct, actor),
-                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct),
+                "route_set" => await SetRoute(computer, sdeService, text, ct, actor, characterId),
+                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
                 "reroute_stop" when characterId is > 0 && Guid.TryParse(text, out var id) =>
                     await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
                 "reroute_stop" => throw new ArgumentException("A character ID and route ID are required."),
@@ -75,13 +76,13 @@ public static class ComputerTools
             };
         });
 
-    private static async Task<object> SetRoute(IBoardComputerView computer, Sde.SdeService sdeService, string? destination, CancellationToken ct, string actor)
+    private static async Task<object> SetRoute(IBoardComputerView computer, Sde.SdeService sdeService, string? destination, CancellationToken ct, string actor, long? characterId)
     {
         if (string.IsNullOrWhiteSpace(destination))
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId);
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>

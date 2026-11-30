@@ -22,17 +22,17 @@ internal sealed partial class MainWindow
             foreach (Control previous in cards.Controls.Cast<Control>().ToArray()) previous.Dispose();
             if (state?.Warning is { } warning) cards.Controls.Add(Card(warning, Theme.Warn));
             if (state?.AvoidedCamp is { } camp) cards.Controls.Add(Card(camp, Theme.Warn));
-            if (state?.Change is { } change) cards.Controls.Add(Card(change, change.StopRouteId is null ? Theme.Text : Theme.Cyan, "Board Computer"));
+            if (state?.Change is { } change) cards.Controls.Add(Card(change, change.StopRouteId is null ? Theme.Text : Theme.Cyan));
             cards.Visible = state is not null;
             cards.ResumeLayout();
         };
         return cards;
 
-        Control Card(RouteFeature.RouteNotice cue, Color color, string? actor = null)
+        Control Card(RouteFeature.RouteNotice cue, Color color)
         {
             var card = Column(card: true);
             var title = Section(cue.Title).Also(l => l.ForeColor = color);
-            card.Controls.Add(actor is null ? title : Row(title, Caption(actor).Also(l => l.Margin = new Padding(8, 7, 0, 0))));
+            card.Controls.Add(Row(title, Caption(cue.Pilot).Also(l => l.Margin = new Padding(8, 7, 0, 0))));
             if (cue.Place is { } place) card.Controls.Add(Caption(place, color: Theme.Text));
             if (cue.Reason is { } reason) card.Controls.Add(Caption(reason));
             if (cue.Detail is { } detail) card.Controls.Add(Caption(detail));
@@ -51,9 +51,22 @@ internal sealed partial class MainWindow
     }
 
     private RouteFeature.RerouteState? PilotReroute(long pilotId)
-        => _computer.IsDemo ? _demoReroute
-            : _computer.FollowedPilot is { } fix && fix.Who?.CharacterId == pilotId
-                ? _computer.Feature<RouteFeature>()?.RerouteView(fix) : null;
+        => _computer.IsDemo ? pilotId == 2 && _demoMultibox
+            ? new(null, DemoReroute("auto") with { PilotId = 2, Pilot = "Demo Scout" })
+            : pilotId == 1 ? _demoReroute : null
+            : _computer.Feature<RouteFeature>()?.RerouteView(_computer.PilotFixFor(pilotId));
+
+    private bool _demoMultibox;
+
+    internal void ShowMultiboxDemo()
+    {
+        _demoMultibox = true;
+        ShowRerouteDemo(null);
+        _demoRoute = new("Rens", "watching", 3, ["Amamake", "Dal", "Rens"], [], null, WatchOnly: false);
+        ShowPage("Ship");
+    }
+
+    internal void EndMultiboxDemo() => _demoMultibox = false;
 
     internal static void StopReroute(BoardComputer computer, RouteFeature.RouteNotice cue)
     {

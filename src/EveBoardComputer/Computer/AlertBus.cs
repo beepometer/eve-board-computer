@@ -16,7 +16,7 @@ public sealed class AlertBus
     private readonly object _lock = new();
     private readonly Dictionary<(long? CharacterId, string Key), DateTime> _cooldowns = new();
     private readonly Dictionary<string, (Alert Alert, DateTime Until)> _incidents = [];
-    private Alert? _live;
+    private readonly Dictionary<long, Alert> _live = [];
     private DateTime _pruneAt;
 
     private readonly TimeProvider _time;
@@ -58,14 +58,16 @@ public sealed class AlertBus
     /// <summary>An actionable event, including deadline checks that can be sent once the PC is away.</summary>
     internal event Action<Alert>? OfferPush;
 
-    internal Alert? Live
+    internal Alert? Live => LiveAlerts().MaxBy(alert => alert.Time);
+
+    internal Alert[] LiveAlerts()
     {
-        get { lock (_lock) return !_speech.AlertsMuted && _live?.Delivery?.Fresh(Now) == true ? _live : null; }
+        lock (_lock) return _speech.AlertsMuted ? [] : _live.Values.Where(alert => alert.Delivery!.Fresh(Now)).ToArray();
     }
 
     internal void ClearLive()
     {
-        lock (_lock) _live = null;
+        lock (_lock) _live.Clear();
     }
 
     internal bool OnCooldown(long? characterId, string key, DateTime now)
@@ -92,6 +94,8 @@ public sealed class AlertBus
             var now = Now;
             if (now >= _pruneAt)
             {
+                foreach (var pilot in _live.Where(pair => !pair.Value.Delivery!.Fresh(now)).Select(pair => pair.Key).ToArray())
+                    _live.Remove(pilot);
                 foreach (var expired in _cooldowns.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
                     _cooldowns.Remove(expired);
                 foreach (var expired in _incidents.Where(kv => kv.Value.Until <= now).Select(kv => kv.Key).ToList())
@@ -136,9 +140,10 @@ public sealed class AlertBus
                 Deliver("journal", kind, () => _journal.Append(alert));
                 if (delivery is not null)
                     _incidents[delivery.Incident] = (alert, delivery.IncidentUntil);
-                if (interrupt && (_live?.Delivery is not { NextSystem: null } combat || !combat.Fresh(now)
-                    || (delivery!.NextSystem is null && (delivery.Stage >= combat.Stage || delivery.PilotId != combat.PilotId))))
-                    _live = alert;
+                if (interrupt && delivery is { } live
+                    && (_live.GetValueOrDefault(live.PilotId)?.Delivery is not { NextSystem: null } combat || !combat.Fresh(now)
+                        || live.NextSystem is null && live.Stage >= combat.Stage))
+                    _live[live.PilotId] = alert;
             }
         }
 

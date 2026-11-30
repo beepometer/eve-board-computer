@@ -191,7 +191,11 @@ public sealed partial class PilotSession
     /// <summary>Call periodically: ends a session after <see cref="IdleEnd"/> without log lines.</summary>
     public List<Event> Tick(DateTime now)
     {
-        if (_start is null || now - LastLine <= IdleEnd) return [];
+        return _start is null || now - LastLine <= IdleEnd ? [] : Close();
+    }
+
+    internal List<Event> Close()
+    {
         var events = End(LastLine);
         Publish();
         return events;

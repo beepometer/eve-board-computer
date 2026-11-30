@@ -81,7 +81,6 @@ public sealed class BoardComputer : BackgroundService
         Receipts = receipts;
         if (receipts is not null) Settings.Written += RecordSettings;
         _pilot.Resize(() => Settings.Current.Radius);
-        _pilot.CharacterChanged += _bus.ClearLive;
         _bus.OfferPush += alert =>
         {
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
@@ -132,20 +131,21 @@ public sealed class BoardComputer : BackgroundService
         remove => _bus.Interrupt -= value;
     }
 
-    internal Alert? LiveAlert => _bus.Live is { } alert && CanInterrupt(alert) ? alert : null;
+    internal Alert? LiveAlert => _bus.LiveAlerts().Where(CanInterrupt)
+        .MaxBy(alert => (alert.Delivery!.NextSystem is null, alert.Delivery.Stage, alert.Time));
 
     internal bool CanInterrupt(Alert alert)
     {
         if (!Config.Enabled || !_voice.CanInterrupt(alert) || alert.Delivery is not { } delivery) return false;
-        var fix = _pilot.Now;
+        var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (delivery.NextSystem is { } next)
             return Config.Killfeed
-                && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.Watch.Current is { Following: true, JumpsLeft: > 0 } route
+                && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.WatchFor(fix).Current is { Following: true, JumpsLeft: > 0 } route
                 && route.Here == fix.SystemId && route.Systems[route.Index + 1] == next;
 
-        var session = _gamelog.Session;
-        return Config.CombatAlerts && session?.State != PilotSession.Where.Docked
+        var session = _gamelog.SessionFor(delivery.PilotId);
+        return Config.CombatAlerts && !fix.ConfirmedDocked(Now) && session?.State != PilotSession.Where.Docked
             && (session?.System is { } logged && delivery.Place is { } place ? logged == place
                 : delivery.FromSystem is null or 0 || delivery.FromSystem == fix.SystemId);
     }
@@ -182,10 +182,10 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Demo Pilot · Large Skill Injector · Undercut", RuleId: "market.undercut"),
             new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
-            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Svipul).", RuleId: "fight.tackle",
-                Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scram attempt", 1,
+            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Demo Ship).", RuleId: "fight.tackle",
+                Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scrambled", 1,
                     "Demo Pilot", "Amamake", now.AddMinutes(-3), now.AddMinutes(-3).AddSeconds(20), now.AddHours(24),
-                    AwayAlerts.Tackle, Source: "Hostile Pilot · Svipul")),
+                    AwayAlerts.Tackle, Source: "Hostile Pilot · Demo Ship")),
         });
     }
 
@@ -282,6 +282,14 @@ public sealed class BoardComputer : BackgroundService
 
     internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action) => _pilot.ForCharacter(characterId, action);
     internal PilotFix FollowedPilot => _pilot.Now;
+    internal PilotFix PilotFixFor(long pilotId) => _pilot.FixFor(pilotId);
+    internal PilotFix[] PilotFixes() => _pilot.Pilots();
+    internal T ForPilot<T>(long? pilotId, Func<PilotFix, T> action) => _pilot.ForPilot(pilotId, action);
+    internal FightState FightFor(long pilotId) => _gamelog.FightFor(pilotId);
+    internal PilotSession.Snapshot? SessionFor(long? pilotId) => _gamelog.SessionFor(pilotId);
+    internal FightState.PlayerPressure? CombatPressure(PilotFix fix)
+        => Config is { Enabled: true, CombatAlerts: true } && Config.Events.GetValueOrDefault("combat")?.Enabled != false
+            && AlertsMutedUntil is null ? _gamelog.PlayerPressure(fix, Now) : null;
     internal bool KnowsPilot(long characterId) => FollowedPilot.Who?.CharacterId == characterId
         || _me.Characters.Any(p => p.CharacterId == characterId);
     internal DateTime UtcNow => Now;
@@ -289,10 +297,10 @@ public sealed class BoardComputer : BackgroundService
     internal FightState.MissionProgress? FlightMission(PilotFix fix)
         => Active && Config.Enabled && fix.Online && fix.Who is not null
             && _gamelog.SessionFor(fix.Who.CharacterId)?.State == PilotSession.Where.InSpace
-            && Fight.TrackedMission() is { Next: not null } tracking ? tracking : null;
+            && FightFor(fix.Who.CharacterId).TrackedMission() is { Next: not null } tracking ? tracking : null;
 
 
-    internal PilotNow PilotState(long? characterId) => ForCharacter(characterId, fix =>
+    internal PilotNow PilotState(long? characterId) => ForPilot(characterId, fix =>
     {
         var s = _gamelog.SessionFor(fix.Who?.CharacterId);
         var now = Now;

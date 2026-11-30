@@ -126,7 +126,7 @@ public sealed class RouteWatchTests
         route.Apply(new RouteRequest(Alsavoinon));
         Assert.Equal([Galaxy.Zarzakh, Alsavoinon], route.Watch.Current!.Systems);
 
-        replay.Get<PositionFeature>().MovedByLog(Galaxy.Zarzakh, Turnur, T0, undocked: false);
+        replay.Get<PositionFeature>().MovedByLog(null, Galaxy.Zarzakh, Turnur, T0, undocked: false);
         route.Step();
         Assert.Empty(route.Watch.Current!.Systems);
         Assert.Null(replay.Pilot.JumpsTo(Alsavoinon));

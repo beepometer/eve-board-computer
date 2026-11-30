@@ -53,6 +53,7 @@ public sealed partial class FightState
     public sealed record Attacker(string Name, string? Ship, bool Player, long Damage, DateTime LastHit, int Hits, int Misses);
     public sealed record Tackle(string Kind, string Source, DateTime LastSeen);
     internal sealed record CombatCue(string Kind, string Source, string? Ship, DateTime At, DateTime Expires, bool Player);
+    internal static string CueTitle(string kind) => kind switch { "scram" => "Scrambled", "point" => "Pointed", _ => "Under fire" };
     internal sealed record MissionTrigger(string Trigger, string? Effect, string? Pocket, string Wave);
     internal sealed record MissionProgress(string Title, long Revision, MissionTrigger? Next);
 
@@ -378,18 +379,6 @@ public sealed partial class FightState
         StartFight(default);
         Started = null;
         LastEvent = default;
-    }
-
-    [MethodImpl(MethodImplOptions.Synchronized)]
-    internal void ClearFollowedPilot()
-    {
-        Ship = null;
-        SetMission("", null);
-        StartFight(default);
-        Started = null;
-        LastEvent = default;
-        LastWhy = null;
-        _lagSeconds.Clear();
     }
 
     private static bool HasTankCapacity(ShipProfile profile)

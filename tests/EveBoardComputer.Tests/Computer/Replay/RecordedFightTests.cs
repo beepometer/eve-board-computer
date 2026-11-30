@@ -27,7 +27,7 @@ public sealed class RecordedFightTests
         replay.Pilot.MoveTo(Amarr, 0);
         if (signedIn) replay.Pilot.SetWho(new StoredCharacter(PilotId, "Demo Pilot", "", [], start));
         replay.Pilot.SetOnline(true);
-        replay.GameLog.Fight.Ship = new("Replay Ship", 720, 1740, 1172, 23.8, 0, 6.83);
+        replay.GameLog.Fight.Ship = new("Demo Ship", 720, 1740, 1172, 23.8, 0, 6.83);
         return replay;
     }
 
@@ -92,7 +92,7 @@ public sealed class RecordedFightTests
                 Assert.Equal(("fight.tackle", at), (a.RuleId, a.Time));
                 var label = kind == "scram" ? "Scram attempt" : "Warp disruption attempt";
                 Assert.Equal($"{label} from Hostile Pilot ({hull}).", a.Text);
-                if (signedIn) Assert.Equal("Warp disruption attempt", a.Delivery?.Title);
+                if (signedIn) Assert.Equal("Pointed", a.Delivery?.Title);
             });
 
         if (signedIn)

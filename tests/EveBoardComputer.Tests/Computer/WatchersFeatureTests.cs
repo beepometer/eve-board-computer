@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -75,6 +76,53 @@ public sealed class WatchersFeatureTests
 
         replay.Get<EveSsoService>().Logout(2);
         Assert.Equal(1, Assert.Single(watch.Deadlines()).PilotId);
+    }
+
+    [Fact]
+    public async Task PositionsAndHistoryUseEachPilotsOwnTokenAndCadence()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var requests = new ConcurrentQueue<(long Pilot, string Path)>();
+        using var esi = Client(clock, request =>
+        {
+            var parts = request.RequestUri!.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var id = long.Parse(parts[1]);
+            Assert.Equal($"token-{id}", request.Headers.Authorization?.Parameter);
+            requests.Enqueue((id, parts[2]));
+            return parts[2] switch
+            {
+                "online" => Json(new { online = id != 3 }),
+                "location" => Json(new { solar_system_id = id == 1 ? ReplayEngine.Tama : ReplayEngine.Nourvukaiken }),
+                "wallet" => Json(id * 100.0),
+                "skills" => Json(new { total_sp = id * 1000, skills = Array.Empty<object>() }),
+                "ship" => Json(new { ship_type_id = 587, ship_item_id = 123, ship_name = "Rifter" }),
+                "assets" or "orders" => Json(Array.Empty<object>()),
+                _ => new(HttpStatusCode.Forbidden)
+            };
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig { SystemReports = false }, esi);
+        Login(replay, 1);
+        Login(replay, 2);
+        Login(replay, 3);
+        var position = replay.Get<PositionFeature>();
+        await position.PollPositionsAsync(true, true, default);
+        Assert.Equal(ReplayEngine.Tama, replay.Pilot.FixFor(1).SystemId);
+        Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.FixFor(2).SystemId);
+        Assert.False(replay.Pilot.FixFor(3).Online);
+
+        position.MovedByLog(2, ReplayEngine.Kedama, ReplayEngine.Tama, Start, undocked: false);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        await position.PollPositionsAsync(true, false, default);
+        Assert.Equal(ReplayEngine.Tama, replay.Pilot.FixFor(1).SystemId);
+        Assert.Equal(ReplayEngine.Kedama, replay.Pilot.FixFor(2).SystemId);
+
+        await replay.Get<WatchersFeature>().CapturePilotHistoryAsync(default);
+        var history = replay.Get<HistoryStore>();
+        Assert.Equal(1000, Assert.Single(history.Snapshots(1)).TotalSp);
+        Assert.Equal(2000, Assert.Single(history.Snapshots(2)).TotalSp);
+        Assert.Empty(history.Snapshots(3));
+        Assert.Equal(2, requests.Count(r => r.Path == "wallet"));
     }
 
     [Fact]

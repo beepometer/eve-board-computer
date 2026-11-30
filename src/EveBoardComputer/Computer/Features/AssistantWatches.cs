@@ -14,7 +14,7 @@ public sealed record WatchRuleView(Guid Id, long PilotId, string Pilot, Guid Tri
     internal bool Phone => Delivery is "phone" or "both";
 }
 
-/// <summary>Evaluates locally armed rules against the followed pilot's remaining gate crossings.</summary>
+/// <summary>Evaluates locally armed rules against each pilot's remaining gate crossings.</summary>
 internal sealed class AssistantWatches(ComputerOptions options, SettingsStore settings, RouteFeature routes,
     KillfeedFeature killfeed, ChatIntelFeature chat, AlertBus alerts, WriteReceipts receipts, TimeProvider time) : IBoardFeature
 {
@@ -48,6 +48,8 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
 
         return routes.ForWatchTrip(draft.PilotId, refresh: true, (fix, trip) =>
         {
+            if (fix.Who?.CharacterId != draft.PilotId)
+                throw new EngineCharacterMismatchException("The pilot is not linked.");
             if (trip is not { Tracking: true } || trip.Id != draft.TripId)
                 throw new ArgumentException("Trip changed. Read eve_computer route again.");
 
@@ -73,8 +75,10 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
             or ("armed", "paused") or ("paused", "armed")))
             throw new ArgumentException("Invalid watch state.");
 
-        routes.ForWatchTrip(pilotId, refresh: true, (_, trip) =>
+        routes.ForWatchTrip(pilotId, refresh: true, (fix, trip) =>
         {
+            if (fix.Who?.CharacterId != pilotId)
+                throw new EngineCharacterMismatchException("The pilot is not linked.");
             var now = Now;
             var current = trip is null ? null : ForTrip(pilotId, trip, now).FirstOrDefault(rule => rule.Id == id);
             if (current is null || current.State != expected)
@@ -87,12 +91,12 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
         });
     }
 
-    internal WatchRuleView[] Views(long pilotId) => routes.ForWatchTrip(null, refresh: false, (fix, trip) =>
+    internal WatchRuleView[] Views(long pilotId) => routes.ForWatchTrip(pilotId, refresh: false, (fix, trip) =>
         trip is null || fix.Who?.CharacterId != pilotId ? []
             : ForTrip(pilotId, trip, Now).Select(rule => View(rule, fix, trip)).ToArray());
 
     internal WatchRuleView? CurrentAlert(long pilotId, bool phone, Guid? id = null)
-        => routes.ForWatchTrip(null, refresh: false, (fix, trip) =>
+        => routes.ForWatchTrip(pilotId, refresh: false, (fix, trip) =>
         {
             if (trip is null || fix.Who?.CharacterId != pilotId || !CanMatch(fix, trip)) return null;
             var now = Now;
@@ -115,12 +119,12 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
         }
     }
 
-    internal void Step() => routes.ForWatchTrip(null, refresh: true, (fix, trip) =>
+    internal void Step() => routes.ForWatchTrips((fix, trip) =>
     {
-        if (fix.Who is not { } pilot || trip is null || !CanMatch(fix, trip)) return false;
+        if (fix.Who is not { } pilot || trip is null || !CanMatch(fix, trip)) return;
         var now = Now;
         var armed = ForTrip(pilot.CharacterId, trip, now).Where(rule => rule.State == "armed").ToList();
-        if (armed.Count == 0) return false;
+        if (armed.Count == 0) return;
 
         var signals = Signals(fix, now).OrderByDescending(signal => signal.At).ToArray();
         foreach (var rule in armed)
@@ -152,7 +156,6 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
                     facts: new AlertFacts(AlertRule, confidence, hit.System, hit.Place,
                         new { WatchId = rule.Id, rule.Draft.TripId, hit.Jumps, hit.Source, hit.EvidenceAt, hit.FiredAt }, pilot.CharacterId));
         }
-        return true;
     });
 
     private IEnumerable<Signal> Signals(PilotFix fix, DateTime now)

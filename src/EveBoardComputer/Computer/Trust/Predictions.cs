@@ -38,6 +38,7 @@ public sealed record Prediction(
 
     public FightEncounter? Encounter { get; init; }
     public long? OpponentId { get; init; }
+    public long? CharacterId { get; init; }
     public DateTime? LeftAt { get; init; }
 }
 
@@ -76,10 +77,10 @@ public abstract record Evidence(DateTime Time)
         long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
-    public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId) : Evidence(Time);
+    public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId, long? CharacterId = null) : Evidence(Time);
 
     /// <summary>A player shot at the pilot (combat log).</summary>
-    public sealed record PlayerEngaged(DateTime Time, long SystemId, string Pilot) : Evidence(Time);
+    public sealed record PlayerEngaged(DateTime Time, long SystemId, string Pilot, long? CharacterId = null) : Evidence(Time);
 
     /// <summary>The fight ended at its last combat line.</summary>
     public sealed record FightEnded(DateTime Time, FightEncounter Encounter, string How, DateTime? LeftAt) : Evidence(Time);
@@ -158,9 +159,9 @@ public static class PredictionRules
     public static Prediction? Open(Alert a, Func<long, long?>? gateDestination = null)
     {
         var rule = a.RuleId ?? a.Kind;
-        var id = $"{a.Time:yyyyMMddHHmmss}-{rule}-{(uint)HashCode.Combine(a.Text, a.Subject):x8}";
+        var id = $"{a.Time:yyyyMMddHHmmss}-{rule}-{(uint)HashCode.Combine(a.Text, a.Subject, a.CharacterId):x8}";
         Prediction Make(string claim, double? confidence, TimeSpan window, bool implied = false) =>
-            new(id, a.Time, rule, claim, confidence, SpokenBand(rule, confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied);
+            new(id, a.Time, rule, claim, confidence, SpokenBand(rule, confidence), a.SystemId, a.Subject, a.Time + window, a.Text, Implied: implied) { CharacterId = a.CharacterId };
         switch (rule)
         {
             case "threat.camp" when Long(a.Payload, "gate_id") is { } gate:
@@ -188,16 +189,26 @@ public static class PredictionRules
         public static Step Update(Prediction p) => new(p, null);
     }
 
-    public static Step Resolve(Prediction p, Evidence e) => p.Claim switch
+    public static Step Resolve(Prediction p, Evidence e)
     {
-        "camp" => Camp(p, e),
-        "hostiles" => Hostiles(p, e),
-        "clear" => Clear(p, e),
-        "gang_closing" => Gang(p, e),
-        "duel_win" => Duel(p, e),
-        "lose_if_stay" => LoseIfStay(p, e),
-        _ => e.Time > p.Due ? Settle(p, e, PredictionOutcome.Unresolved, "no rule checks this claim") : Step.None
-    };
+        var observedBy = e switch
+        {
+            Evidence.Arrived arrived => arrived.CharacterId,
+            Evidence.PlayerEngaged engaged => engaged.CharacterId,
+            _ => null
+        };
+        if (observedBy is not null && p.CharacterId is not null && observedBy != p.CharacterId) return Step.None;
+        return p.Claim switch
+        {
+            "camp" => Camp(p, e),
+            "hostiles" => Hostiles(p, e),
+            "clear" => Clear(p, e),
+            "gang_closing" => Gang(p, e),
+            "duel_win" => Duel(p, e),
+            "lose_if_stay" => LoseIfStay(p, e),
+            _ => e.Time > p.Due ? Settle(p, e, PredictionOutcome.Unresolved, "no rule checks this claim") : Step.None
+        };
+    }
 
     private static Step Settle(Prediction p, Evidence e, string outcome, string why, bool? happened = null)
         => new(null, new PredictionOutcome(p, outcome, e.Time, why, happened));

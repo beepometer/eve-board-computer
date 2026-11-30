@@ -119,7 +119,7 @@ public sealed class MainWindowTests
             Assert.DoesNotContain(Labels(), l => l.Text == "Deadlines");
             window.OpenEvent(computer.Recent(1).Single());
             AssertSelected("Timers");
-            Assert.Contains(Labels(), l => l.Text == "Scram attempt");
+            Assert.Contains(Labels(), l => l.Text == "Scrambled");
 
             window.ShowLossDemo();
             AssertSelected("Fights");

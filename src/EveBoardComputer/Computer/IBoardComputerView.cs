@@ -13,7 +13,7 @@ public interface IBoardComputerView
     /// <summary>Engine state for eve_computer status.</summary>
     Task<object> StatusAsync(CancellationToken ct);
     Task<List<Alert>> RecentAsync(int count, CancellationToken ct);
-    /// <summary>The followed pilot right now, from the game log.</summary>
+    /// <summary>The requested or followed pilot right now, from the game log.</summary>
     Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null);
     Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct);
     Task<object> FightAsync(CancellationToken ct);
@@ -68,7 +68,7 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
         if (route is null) throw new InvalidOperationException("This board computer has no route watch.");
         ct.ThrowIfCancellationRequested();
         return request is null
-            ? Task.FromResult(computer.ForCharacter(characterId, _ => route.Status()))
+            ? Task.FromResult(computer.ForPilot(characterId, route.Status))
             : route.ApplyAsync(request, characterId, ct);
     }
 
@@ -112,9 +112,10 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)
     {
         ct.ThrowIfCancellationRequested();
-        computer.ForCharacter(characterId, _ =>
+        computer.ForPilot(characterId, fix =>
         {
-            computer.FightMission(title, waves);
+            if (fix.Who is { } who) computer.FightFor(who.CharacterId).SetMission(title, waves);
+            else computer.FightMission(title, waves);
             return true;
         });
         return Task.CompletedTask;

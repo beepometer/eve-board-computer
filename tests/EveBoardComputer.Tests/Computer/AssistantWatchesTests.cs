@@ -87,7 +87,7 @@ public sealed class AssistantWatchesTests
     }
 
     [Fact]
-    public void ValidationBindsTheDraftToTheFollowedPilotAndTheExactTrip()
+    public void ValidationBindsTheDraftToALinkedPilotAndTheExactTrip()
     {
         using var flight = NewFlight();
         var route = SetTrip(flight);

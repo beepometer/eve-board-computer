@@ -70,6 +70,17 @@ h1 { font-size: clamp(25px, 9.5vw, 38px); letter-spacing: -.045em; line-height: 
 }
 
 .cue-head { justify-content: flex-start; gap: 13px; }
+.cue-title { min-width: 0; }
+.cue-pilot { margin-top: 5px; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.cue.combat h1 { font-size: clamp(23px, 7.6vw, 32px); }
+.small-cue {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  border: 1px solid var(--line); margin-top: 6px; padding: 4px 10px; min-height: 34px;
+  font-size: 14px; overflow-wrap: anywhere;
+}
+.small-cue.combat { color: var(--red); }
+.small-cue.reroute { color: var(--green); }
+.small-cue.warning { color: var(--amber); }
 .cue h1, .summary h2, .setter, .watch { text-transform: uppercase; }
 .cue svg { width: 34px; height: 34px; flex: none; stroke: currentColor; fill: none; stroke-width: 3.2; stroke-linecap: square; }
 .cue-foot { font-size: 17px; font-weight: 700; gap: 8px; color: var(--ink); }
@@ -109,6 +120,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 
 .panel { position: relative; margin-top: 22px; padding: 19px 14px 4px; background: var(--panel); border: 1px solid var(--line); }
 .tab { position: absolute; top: 0; transform: translateY(-55%); background: var(--bg); color: var(--dim); padding: 0 7px; left: 9px; }
+.route-pilot { max-width: 55%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.route-pilot + .setter { max-width: 35%; }
 .setter { left: auto; right: 9px; max-width: 65%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .summary { gap: 12px; }
 .summary h2, .count { font-size: 36px; font-weight: 800; line-height: 1; letter-spacing: -.03em; }

@@ -21,10 +21,10 @@ public sealed partial class TrustFeature
 
     partial void ApplySettings()
     {
-        var fight = _gamelog.Fight;
         var want = ReactionSetting;
-        if (Math.Abs(fight.ReactionSeconds - want) > 0.01)
-            lock (fight) fight.ReactionSeconds = want;
+        foreach (var pilot in _gamelog.FightPilots())
+            if (Math.Abs(pilot.Fight.ReactionSeconds - want) > 0.01)
+                lock (pilot.Fight) pilot.Fight.ReactionSeconds = want;
     }
 
     /// <summary>One more measured reaction (kept in trust-state.json).</summary>

@@ -17,20 +17,26 @@ public sealed partial class TrustFeature
         if (kill.Esi is not { } esi) return;
         lock (_reviewLock)
         {
-            var fix = _pilot.Now;
-            var me = fix.Who?.CharacterId;
+            var followed = _pilot.Now;
             var ids = esi.Attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
-            var victim = me is not null && esi.Victim?.CharacterId == me;
-            var attacker = me is { } id && ids.Contains(id);
             var jumps = _pilot.JumpsTo(esi.SolarSystemId);
-            if (jumps is null or > 10 && !victim && !attacker) return;
-            var character = victim || attacker ? me : null;
-            if (!_seenKills.Add((kill.KillmailId, character))) return;
-            var gate = fix.Sde is { } sde ? GateReport.GateId(sde, kill) : null;
-            var (ship, pod) = Hull(fix, esi.Victim?.ShipTypeId);
-            AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true, victim, attacker, pod,
-                ship, ids, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId)),
-                character, esi.Victim?.CharacterId));
+            var gate = followed.Sde is { } sde ? GateReport.GateId(sde, kill) : null;
+            var (ship, pod) = Hull(followed, esi.Victim?.ShipTypeId);
+            var attackers = AttackersText(followed, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId));
+            var members = _pilot.Pilots().Where(f => f.Who is { } who
+                && (who.CharacterId == esi.Victim?.CharacterId || ids.Contains(who.CharacterId))).ToArray();
+            if (jumps is <= 10 && !members.Any(f => f.Who?.CharacterId == followed.Who?.CharacterId))
+                Record(null, jumps);
+            foreach (var member in members)
+                Record(member.Who!.CharacterId, member.Who.CharacterId == followed.Who?.CharacterId ? jumps : null);
+
+            void Record(long? character, int? distance)
+            {
+                if (!_seenKills.Add((kill.KillmailId, character))) return;
+                AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true,
+                    character is not null && character == esi.Victim?.CharacterId, character is { } id && ids.Contains(id), pod,
+                    ship, ids, distance, kill.KillmailId, attackers, character, esi.Victim?.CharacterId));
+            }
         }
     }
 
@@ -38,9 +44,9 @@ public sealed partial class TrustFeature
     {
         var track = TrackFor(kill);
         FightEncounter? encounter = track?.Encounter;
-        if (encounter is null && kill.CharacterId is not null)
+        if (encounter is null && kill.CharacterId is { } id)
         {
-            var fight = _gamelog.Fight;
+            var fight = _gamelog.FightFor(id);
             lock (fight)
                 if (CurrentEncounter(fight.Recording) is { } active && active.Contains(kill, fight.LastEvent, null))
                     encounter = active;
@@ -51,8 +57,8 @@ public sealed partial class TrustFeature
 
     private Track? TrackFor(Evidence.Kill kill)
     {
-        if (kill.CharacterId is null) return null;
-        if (_track is { } running && running.Encounter.Contains(kill, running.LastEvent, running.LeftAt)) return running;
+        if (kill.CharacterId is not { } id) return null;
+        if (_tracks.GetValueOrDefault(id) is { } running && running.Encounter.Contains(kill, running.LastEvent, running.LeftAt)) return running;
         return _finishedFights.LastOrDefault(t => t.Encounter.Contains(kill, t.LastEvent, t.LeftAt));
     }
 
@@ -74,13 +80,10 @@ public sealed partial class TrustFeature
         // A loss can have a killmail even if the game log missed the fight entirely.
         while (!stop.IsCancellationRequested)
         {
-            var who = _pilot.Now.Who;
-            if (who is not null && CanReadEsi(who) && _settings.Current.Enabled)
-            {
-                await ReadKillmailsAsync(who, stop);
-                await Task.Delay(TimeSpan.FromMinutes(5), _time, stop);
-            }
-            else await Task.Delay(TimeSpan.FromSeconds(15), _time, stop);
+            var pilots = _settings.Current.Enabled ? _pilot.Pilots().Where(fix =>
+                (fix.Online || fix.Who?.CharacterId == _pilot.Now.Who?.CharacterId) && CanReadEsi(fix.Who)).ToArray() : [];
+            foreach (var pilot in pilots) await ReadKillmailsAsync(pilot.Who!, stop);
+            await Task.Delay(pilots.Length > 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(15), _time, stop);
         }
     }
 
@@ -90,7 +93,7 @@ public sealed partial class TrustFeature
         lock (_reviewLock)
         {
             due = _finishedFights.Where(t => CanReadEsi(t.Who) && t.NextCheck < t.Checks.Length && t.Checks[t.NextCheck] <= now).ToList();
-            if (_track is { InitialCheckDone: false } active && CanReadEsi(active.Who)) due.Add(active);
+            due.AddRange(_tracks.Values.Where(t => !t.InitialCheckDone && CanReadEsi(t.Who)));
         }
         foreach (var group in due.GroupBy(t => t.Who!.CharacterId))
         {
@@ -130,7 +133,7 @@ public sealed partial class TrustFeature
 
         lock (_reviewLock)
         {
-            var fix = _pilot.Now;
+            var fix = _pilot.FixFor(who.CharacterId);
             foreach (var k in batch.Mails.OrderBy(k => k.KillmailTime))
             {
                 if (!_seenKills.Add((k.KillmailId, who.CharacterId))) continue;
@@ -139,7 +142,7 @@ public sealed partial class TrustFeature
                 var (ship, pod) = Hull(fix, k.Victim?.ShipTypeId);
                 AddKill(new Evidence.Kill(k.KillmailTime.ToUniversalTime(), k.SolarSystemId, null, ids.Count == 0,
                     k.Victim?.CharacterId == who.CharacterId, ids.Contains(who.CharacterId), pod, ship, ids,
-                    _pilot.JumpsTo(k.SolarSystemId), k.KillmailId,
+                    fix.Who?.CharacterId == _pilot.Now.Who?.CharacterId ? _pilot.JumpsTo(k.SolarSystemId) : null, k.KillmailId,
                     k.Attackers is null ? null : AttackersText(fix, attackers.Count, attackers.Select(a => a.ShipTypeId)),
                     who.CharacterId, k.Victim?.CharacterId));
             }
@@ -159,8 +162,7 @@ public sealed partial class TrustFeature
             }
             else
             {
-                var through = !track.FeedInterrupted && track.Encounter.CharacterId is { } id && _pilot.Now.Who?.CharacterId == id
-                    ? _killfeed.CoveredThrough(track.SystemId, track.Start) : null;
+                var through = _killfeed.CoveredThrough(track.SystemId, track.Start);
                 covered = through >= track.Checks[^1];
                 if (!covered && through >= now - KillfeedFeature.Freshness && now < track.Checks[^1] + KillfeedFeature.Freshness) continue;
                 _lossSource = covered ? "Killmails" : "Loss unconfirmed";

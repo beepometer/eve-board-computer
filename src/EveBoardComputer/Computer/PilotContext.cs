@@ -5,7 +5,7 @@ using EveBoardComputer.Sde;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Where the followed pilot is, as one immutable value: who, which system, online, the systems
+/// Where a pilot is, as one immutable value: who, which system, online, the systems
 /// within the alert radius (jumps), and the static data it was worked out with. Replaced whole on
 /// every change, so a reader that holds one sees fields that agree with each other.
 /// </summary>
@@ -45,7 +45,12 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
     private readonly object _write = new();
     private readonly object _character = new();
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private volatile PilotFix _now = PilotFix.Unknown;
+    private readonly Dictionary<long, PilotFix> _fixes = [];
+    private PilotFix _local = PilotFix.Unknown;
+    private long? _followed;
+
+    private PilotFix GetLocked(long? characterId) => characterId is { } id
+        ? _fixes.GetValueOrDefault(id) ?? _local : _local;
     private readonly List<ChannelWriter<Movement>> _movements = [];
 
     internal sealed record Movement(long From, long To, DateTime? At, long? CharacterId, bool GateCrossing, DateTime Observed);
@@ -56,7 +61,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         {
             var channel = Channel.CreateUnbounded<Movement>(new UnboundedChannelOptions { SingleReader = true });
             _movements.Add(channel.Writer);
-            return (_now.SystemId, channel.Reader);
+            return (GetLocked(_followed).SystemId, channel.Reader);
         }
     }
     // Distances up to 12 jumps from one system, worked out on first use after a jump (replaced whole, never changed)
@@ -64,20 +69,32 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
 
     private sealed record Wide(long System, SdeLite Sde, long? ZarzakhExit, Dictionary<long, int> Jumps);
 
-    public PilotFix Now
+    public PilotFix Now => FixFor(null);
+    internal PilotFix LocalFix { get { lock (_write) return ReadLocked(null); } }
+
+    internal PilotFix FixFor(long? characterId)
     {
-        get
-        {
-            var fix = _now;
-            if (fix.ZarzakhLock is null || fix.ZarzakhLock.Until > _time.GetUtcNow().UtcDateTime) return fix;
-            lock (_write)
-            {
-                fix = _now;
-                if (fix.ZarzakhLock is { } gate && gate.Until <= _time.GetUtcNow().UtcDateTime)
-                    _now = fix = WithWatch(fix with { ZarzakhLock = null }, fix.SystemId, fix.Radius);
-                return fix;
-            }
-        }
+        lock (_write) return ReadLocked(characterId ?? _followed);
+    }
+
+    internal PilotFix[] Pilots()
+    {
+        lock (_write) return _fixes.Keys.Select(id => ReadLocked(id)).ToArray();
+    }
+
+    private PilotFix ReadLocked(long? id)
+    {
+        var fix = GetLocked(id);
+        if (fix.ZarzakhLock is not { } gate || gate.Until > _time.GetUtcNow().UtcDateTime) return fix;
+        fix = WithWatch(fix with { ZarzakhLock = null }, fix.SystemId, fix.Radius);
+        PutLocked(id, fix);
+        return fix;
+    }
+
+    private void PutLocked(long? id, PilotFix fix)
+    {
+        if (id is null) _local = fix;
+        else if (_fixes.ContainsKey(id.Value)) _fixes[id.Value] = fix;
     }
 
     public int? JumpsTo(long systemId)
@@ -91,26 +108,43 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         return wide.Jumps.TryGetValue(systemId, out var j) ? j : null;
     }
 
-    public void SetSde(SdeLite sde) => Change(f => WithWatch(f with { Sde = sde }, f.SystemId, f.Radius));
+    public void SetSde(SdeLite sde) => ChangeAll(f => WithWatch(f with { Sde = sde }, f.SystemId, f.Radius));
 
-    internal event Action? CharacterChanged;
+    public void SetWho(StoredCharacter? who) => SetRoster(who is null ? [] : [who], who);
 
-    public void SetWho(StoredCharacter? who)
+    internal void SetRoster(IReadOnlyList<StoredCharacter> roster, StoredCharacter? followed)
     {
         lock (_character)
         {
-            bool changed;
             lock (_write)
             {
-                var fix = _now;
-                if (ReferenceEquals(fix.Who, who)) return;
-                changed = fix.Who?.CharacterId != who?.CharacterId;
-                if (changed && fix.Who is not null)
-                    fix = WithWatch(fix with { Online = false, Docked = null, PhaseAt = null, ZarzakhLock = null }, 0, fix.Radius);
-                _now = fix with { Who = who };
+                var followId = followed?.CharacterId;
+                var ids = roster.Select(who => who.CharacterId).ToHashSet();
+                var carryLocal = _fixes.Count == 0 && _local.SystemId != 0;
+                foreach (var id in _fixes.Keys.Where(id => !ids.Contains(id)).ToArray()) _fixes.Remove(id);
+                foreach (var who in roster)
+                {
+                    var id = who.CharacterId;
+                    var previous = _fixes.GetValueOrDefault(id);
+                    if (ReferenceEquals(previous?.Who, who)) continue;
+                    var fix = previous?.Who?.GrantId == who.GrantId ? previous!
+                        : carryLocal && id == followId ? _local
+                        : PilotFix.Unknown with { Sde = _local.Sde, Radius = _local.Radius };
+                    _fixes[id] = fix with { Who = who };
+                }
+                if (carryLocal && followId is not null)
+                    _local = PilotFix.Unknown with { Sde = _local.Sde, Radius = _local.Radius };
+                _followed = followId;
             }
-            if (changed) CharacterChanged?.Invoke();
         }
+    }
+
+    internal T ForPilot<T>(long? characterId, Func<PilotFix, T> action)
+    {
+        var fix = FixFor(characterId);
+        if (characterId is not null && fix.Who?.CharacterId != characterId)
+            throw new EngineCharacterMismatchException("The pilot is not linked.");
+        return action(fix);
     }
 
     internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action)
@@ -124,17 +158,19 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         }
     }
 
-    public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online, Docked = null, PhaseAt = null });
+    public void SetOnline(bool online, long? characterId = null) => Change(characterId, f => f.Online == online ? f : f with { Online = online, Docked = null, PhaseAt = null });
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
     public void MoveTo(long systemId, int radius, DateTime? at = null, long? fromLog = null)
         => MoveTo(systemId, () => radius, at, fromLog);
 
-    internal void MoveTo(long systemId, Func<int> latestRadius, DateTime? at = null, long? fromLog = null, bool? docked = null)
+    internal void MoveTo(long systemId, Func<int> latestRadius, DateTime? at = null, long? fromLog = null, bool? docked = null, long? characterId = null)
     {
         lock (_write)
         {
-            var old = _now;
+            var id = characterId ?? _followed;
+            if (id is { } target && !_fixes.ContainsKey(target)) return;
+            var old = GetLocked(id);
             var radius = latestRadius();
             var gate = systemId == old.SystemId ? old.ZarzakhLock : null;
             if (systemId == Galaxy.Zarzakh && fromLog is { } entry && at is { } crossedAt
@@ -146,9 +182,9 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
             var position = docked ?? (old.SystemId == systemId ? old.Docked : null);
             var phaseAt = docked is not null ? _time.GetUtcNow().UtcDateTime : old.SystemId == systemId ? old.PhaseAt : null;
             if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
-                _now = WithWatch(old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt }, systemId, radius);
+                PutLocked(id, WithWatch(old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt }, systemId, radius));
             else if (old.Docked != position || old.PhaseAt != phaseAt)
-                _now = old with { Docked = position, PhaseAt = phaseAt };
+                PutLocked(id, old with { Docked = position, PhaseAt = phaseAt });
             // The log records the actual crossing even if the location poll already reached its destination.
             var from = fromLog ?? old.SystemId;
             if (systemId != 0 && from != systemId)
@@ -164,7 +200,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
 
     /// <summary>The alert radius changed: the same system, a new set of near systems.</summary>
     internal void Resize(Func<int> latestRadius)
-        => Change(f =>
+        => ChangeAll(f =>
         {
             var radius = latestRadius();
             return f.Radius == radius ? f : WithWatch(f, f.SystemId, radius);
@@ -179,9 +215,21 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         return fix with { SystemId = systemId, Radius = radius, Near = near };
     }
 
-    private void Change(Func<PilotFix, PilotFix> change)
+    private void Change(long? characterId, Func<PilotFix, PilotFix> change)
     {
         lock (_write)
-            _now = change(_now);
+        {
+            var id = characterId ?? _followed;
+            PutLocked(id, change(GetLocked(id)));
+        }
+    }
+
+    private void ChangeAll(Func<PilotFix, PilotFix> change)
+    {
+        lock (_write)
+        {
+            _local = change(_local);
+            foreach (var id in _fixes.Keys.ToArray()) _fixes[id] = change(_fixes[id]);
+        }
     }
 }

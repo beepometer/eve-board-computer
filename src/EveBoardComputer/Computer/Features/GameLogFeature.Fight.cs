@@ -1,4 +1,5 @@
 using System.Text.Json;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -7,48 +8,85 @@ namespace EveBoardComputer.Computer;
 /// <summary>The fight (flight assistant phase A): combat lines into <see cref="FightState"/>, its calls into alerts.</summary>
 public sealed partial class GameLogFeature
 {
-    private readonly FightState _fight = new();
-    private readonly SemaphoreSlim _duelGate = new(2);
-    private bool _duelHooked;
-    private readonly Queue<FightRecording> _completedRecordings = new();
-
-    // Read and written under the FightState lock.
-    internal FightRecording[] TakeCompletedRecordings()
+    internal sealed class LivePilot(long? id, Guid grant = default)
     {
-        var recordings = _completedRecordings.ToArray();
-        _completedRecordings.Clear();
-        return recordings;
-    }
+        internal long? Id { get; } = id;
+        internal Guid Grant { get; } = grant;
+        internal FightState Fight { get; } = new();
+        internal readonly Queue<FightRecording> Completed = new();
+        internal string? Log;
+        internal volatile bool LogAvailable;
+        internal DateTime ProfileAt;
 
-    private void QueueRecording(FightRecording recording)
-    {
-        if (recording.LastCombat == default) return;
-        _completedRecordings.Enqueue(recording);
-        if (_completedRecordings.Count > 64) _completedRecordings.Dequeue();
-    }
-
-    private void SealFight(DateTime? dockedAt)
-    {
-        lock (_fight)
+        // Caller holds the fight lock.
+        internal FightRecording[] TakeCompletedRecordings()
         {
-            var recording = _fight.Recording;
-            recording.DockedAt = dockedAt;
-            QueueRecording(recording);
-            _fight.ResetCombat();
+            var recordings = Completed.ToArray();
+            Completed.Clear();
+            return recordings;
+        }
+
+        internal void QueueRecording(FightRecording recording)
+        {
+            if (recording.LastCombat == default) return;
+            Completed.Enqueue(recording);
+            if (Completed.Count > 64) Completed.Dequeue();
         }
     }
 
-    /// <summary>The live fight rebuilt from the combat log.</summary>
-    public FightState Fight => _fight;
+    private readonly LivePilot _local = new(null);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, LivePilot> _fights = new();
+    private readonly SemaphoreSlim _duelGate = new(2);
+
+    private LivePilot LiveFor(PilotFix fix)
+    {
+        if (fix.Who is not { } who) return _local;
+        var live = _fights.GetOrAdd(who.CharacterId, _ => Create());
+        if (live.Grant == who.GrantId) return live;
+        return _fights.AddOrUpdate(who.CharacterId, _ => Create(), (_, prior) => prior.Grant == who.GrantId ? prior : Create());
+
+        LivePilot Create()
+        {
+            var state = new LivePilot(who.CharacterId, who.GrantId);
+            state.Fight.Npcs = name => _npcs.Ready(ScheduleCatalog)?.Find(name);
+            state.Fight.ReactionSeconds = _settings.Current.ReactionSeconds ?? ReactionLearning.DefaultSeconds;
+            state.Fight.PlayerSeen += (pilot, ship) => OnPlayerSeen(state.Fight, who.CharacterId, pilot, ship);
+            return state;
+        }
+    }
+
+    internal LivePilot[] FightPilots() => [.. _fights.Values, _local];
+
+    private static void SealFight(LivePilot live, DateTime? dockedAt)
+    {
+        lock (live.Fight)
+        {
+            var recording = live.Fight.Recording;
+            recording.DockedAt = dockedAt;
+            live.QueueRecording(recording);
+            live.Fight.ResetCombat();
+        }
+    }
+
+    public FightState Fight => LiveFor(_pilot.Now).Fight;
+    internal FightState FightFor(long characterId) => LiveFor(FixFor(characterId)).Fight;
+
+    internal FightState.PlayerPressure? PlayerPressure(PilotFix fix, DateTime now)
+    {
+        if (fix.Who is not { } who || !_fights.TryGetValue(who.CharacterId, out var live) || live.Grant != who.GrantId
+            || !live.LogAvailable || fix.ConfirmedDocked(now) || SessionFor(who.CharacterId)?.State == PilotSession.Where.Docked)
+            return null;
+        return live.Fight.ReadPlayerPressure(fix, now);
+    }
 
     internal event Action<Alert>? DuelEstimated;
 
-    private void OnPlayerSeen(string pilot, string? ship)
+    private void OnPlayerSeen(FightState state, long characterId, string pilot, string? ship)
     {
-        var fix = _fight.Recording.Site ?? _pilot.Now;
-        var started = _fight.Started;
+        var fix = state.Recording.Site ?? FixFor(characterId);
+        var started = state.Started;
         if (DuelEstimated is null || ship is null || _dogma is null || fix.Who is not { } who) return;
-        var context = DuelContext(pilot);
+        var context = DuelContext(pilot, state, fix);
         _settings.TryStartEngineWork(async stop =>
         {
             var entered = false;
@@ -62,10 +100,10 @@ public sealed partial class GameLogFeature
                     pilot, ship, 3, who.Name, cts.Token, context);
                 if (result.Fits.Count == 0 || cts.IsCancellationRequested) return;
                 var at = Now;
-                var current = _pilot.Now;
+                var current = FixFor(who.CharacterId);
                 bool sameFight;
-                lock (_fight) sameFight = _fight.Started == started && _fight.Active(at);
-                if (sameFight && current.Who?.CharacterId == who.CharacterId && current.SystemId == fix.SystemId)
+                lock (state) sameFight = state.Started == started && state.Active(at);
+                if (sameFight && current.Who?.GrantId == who.GrantId && current.SystemId == fix.SystemId)
                     DuelEstimated?.Invoke(new Alert(at, 1, "combat", DuelEstimateText(result), RuleId: "fight.duel",
                         Confidence: result.PWin, SystemId: fix.SystemId == 0 ? null : fix.SystemId, Subject: pilot,
                         Payload: JsonSerializer.SerializeToElement(new
@@ -90,129 +128,118 @@ public sealed partial class GameLogFeature
     /// (players on you minus this one), the last Local paste in this system, and the weapon named
     /// on most of their hits with their biggest hit.
     /// </summary>
-    internal DuelService.Context DuelContext(string pilot)
+    internal DuelService.Context DuelContext(string pilot) => DuelContext(pilot, Fight, _pilot.Now);
+
+    private DuelService.Context DuelContext(string pilot, FightState fight, PilotFix fix)
     {
         var now = Now;
         int others;
         FightState.PlayerFire? fire;
-        lock (_fight)
+        lock (fight)
         {
-            others = Math.Max(0, _fight.PlayersOnYou(now) - 1);
-            fire = _fight.FireOf(pilot);
+            others = Math.Max(0, fight.PlayersOnYou(now) - 1);
+            fire = fight.FireOf(pilot);
         }
-        var local = _scans?.RecentLocal(ScanMemory.Scope.For(_pilot.Now), now);
+        var local = _scans?.RecentLocal(ScanMemory.Scope.For(fix), now);
         return new DuelService.Context(others, local, fire is null ? null : new DuelModel.Observed(fire.Weapon, fire.TopHit > 0 ? fire.TopHit : null));
     }
 
     internal static string DuelEstimateText(DuelService.Result result)
         => $"Win chance vs {result.Pilot} ({result.Ship}) · {result.PWin:P0} ({result.PWinLow:P0}–{result.PWinHigh:P0})";
 
-    /// <summary>One stripped combat-log line of the followed pilot.</summary>
-    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null, string? initialSystem = null,
-        string? listener = null)
+    internal void HandleCombat(string line)
     {
-        if (!_duelHooked)
-        {
-            _fight.PlayerSeen += OnPlayerSeen;
-            _duelHooked = true;
-            _ = _npcs.Ready(ScheduleCatalog);
-        }
         var fix = _pilot.Now;
-        var pilot = fix.Who is { } who && who.CharacterId == logPilot
-            && session?.State != PilotSession.Where.Docked ? who : null;
+        HandleCombat(LiveFor(fix), fix, line, null, null, fix.Who?.Name);
+    }
+
+    private void HandleCombat(LivePilot live, PilotFix fix, string line, PilotSession.Snapshot? session,
+        string? initialSystem, string? listener)
+    {
+        var fight = live.Fight;
+        var pilot = session?.State == PilotSession.Where.Docked ? null : fix.Who;
         var place = session?.System ?? initialSystem ?? fix.SystemName;
         var system = place is null ? fix.SystemId : fix.Sde?.SystemByName.GetValueOrDefault(place) ?? 0;
         var site = fix with { SystemId = system };
 
         List<FightState.Call> calls;
         DateTime? started;
-        lock (_fight)
+        lock (fight)
         {
-            var previous = _fight.Recording;
-            calls = _fight.Feed(line, Now, site, listener);
-            if (previous != _fight.Recording) QueueRecording(previous);
-            started = _fight.Started;
+            var previous = fight.Recording;
+            calls = fight.Feed(line, Now, site, listener);
+            if (previous != fight.Recording) live.QueueRecording(previous);
+            started = fight.Started;
         }
-        RaiseFightCalls(calls, pilot, started, system, place);
+        RaiseFightCalls(calls, pilot, started, system, place, live.Id);
     }
 
     /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
-    private void TickFight()
+    private void TickFight(LivePilot live)
     {
         List<FightState.Call> calls;
         long system;
-        lock (_fight)
+        lock (live.Fight)
         {
-            calls = _fight.Tick(Now);
-            system = _fight.Recording.Site?.SystemId ?? 0;
+            calls = live.Fight.Tick(Now);
+            system = live.Fight.Recording.Site?.SystemId ?? 0;
         }
-        RaiseFightCalls(calls, system: system);
+        RaiseFightCalls(calls, system: system, characterId: live.Id);
     }
 
     private void RaiseFightCalls(List<FightState.Call> calls, Auth.StoredCharacter? pilot = null, DateTime? started = null,
-        long system = 0, string? place = null)
+        long system = 0, string? place = null, long? characterId = null)
     {
         foreach (var c in calls)
         {
             AlertDelivery? delivery = null;
-            if (c.Cue is { } cue && pilot is not null && started is { } fight && _pilot.Now.Who?.CharacterId == pilot.CharacterId)
+            if (c.Cue is { } cue && pilot is not null && started is { } fight)
             {
-                var (stage, title) = cue.Kind switch
-                {
-                    "scram" => (3, "Scram attempt"),
-                    "point" => (2, "Warp disruption attempt"),
-                    _ => (1, "Player contact")
-                };
-                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage, title, pilot.CharacterId, pilot.Name,
+                var stage = cue.Kind switch { "scram" => 3, "point" => 2, _ => 1 };
+                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage,
+                    FightState.CueTitle(cue.Kind), pilot.CharacterId, pilot.Name,
                     place, cue.At, cue.Expires, cue.At.AddHours(24), cue.Player && stage > 1 ? AwayAlerts.Tackle : AwayAlerts.None,
                     FromSystem: system, Source: cue.Ship is null ? cue.Source : $"{cue.Source} · {cue.Ship}");
             }
-            _alerts.Raise(c.Priority, "combat", c.Text, c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
-                facts: new AlertFacts(c.Rule, SystemId: system == 0 ? null : system, Subject: c.Speech, Payload: new { why = c.Why }),
-                delivery: delivery);
+            var alt = pilot is not null && pilot.CharacterId != _pilot.Now.Who?.CharacterId;
+            _alerts.Raise(c.Priority, "combat", alt ? $"{pilot!.Name} · {c.Text}" : c.Text,
+                alt && c.Speech is not null ? $"{pilot!.Name}. {c.Speech}" : c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
+                facts: new AlertFacts(c.Rule, SystemId: system == 0 ? null : system, Subject: c.Speech, Payload: new { why = c.Why }, CharacterId: characterId),
+                delivery: delivery, useFollowedPilot: false);
         }
     }
 
     /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
     public void FightAnchor(double? shield, double? armor, double? hull, string source)
     {
-        lock (_fight) _fight.Anchor(Now, shield, armor, hull, source);
+        var fight = Fight;
+        lock (fight) fight.Anchor(Now, shield, armor, hull, source);
     }
 
-    /// <summary>Fly this mission: its waves and triggers feed the fight calls.</summary>
-    public void FightMission(string title, List<FightState.MissionWave>? waves) => _fight.SetMission(title, waves);
+    public void FightMission(string title, List<FightState.MissionWave>? waves) => Fight.SetMission(title, waves);
 
     public void FightRepairer(bool running)
     {
-        lock (_fight) _fight.Repairer(Now, running);
+        var fight = Fight;
+        lock (fight) fight.Repairer(Now, running);
     }
 
     public object FightSnapshot()
     {
-        lock (_fight) return _fight.Snapshot(Now);
+        var fight = Fight;
+        lock (fight) return fight.Snapshot(Now);
     }
 
-    private DateTime _profileAt = DateTime.MinValue;
-
-    private void ResetFollowedFight()
+    /// <summary>The flown ship through the fitting engine, refreshed every 15 minutes.</summary>
+    public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false, StoredCharacter? character = null)
     {
-        lock (_fight)
+        var fix = character is null ? _pilot.Now : FixFor(character.CharacterId);
+        if (_dogma is null || fix.Who is not { } who) return;
+        var live = LiveFor(fix);
+        lock (live.Fight)
         {
-            QueueRecording(_fight.Recording);
-            _fight.ClearFollowedPilot();
-            _combatLog = null;
-            _profileAt = DateTime.MinValue;
-        }
-    }
-
-    /// <summary>The flown ship through the fitting engine (raw HP per layer, repairs, align), refreshed every 15 minutes.</summary>
-    public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false)
-    {
-        if (_dogma is null || _pilot.Now.Who is not { } who) return;
-        lock (_fight)
-        {
-            if (_pilot.Now.Who?.CharacterId != who.CharacterId || !force && Now - _profileAt < TimeSpan.FromMinutes(15)) return;
-            _profileAt = Now;
+            if (!force && Now - live.ProfileAt < TimeSpan.FromMinutes(15)) return;
+            live.ProfileAt = Now;
         }
         try
         {
@@ -224,11 +251,8 @@ public sealed partial class GameLogFeature
                 s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
                 s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares(),
                 TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank), main?.Weapon, main?.Charge);
-            lock (_fight)
-            {
-                if (_pilot.Now.Who?.CharacterId != who.CharacterId) return;
-                _fight.Ship = profile;
-            }
+            lock (live.Fight)
+                if (FixFor(who.CharacterId).Who?.GrantId == who.GrantId) live.Fight.Ship = profile;
             _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException

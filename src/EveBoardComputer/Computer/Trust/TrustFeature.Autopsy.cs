@@ -21,7 +21,7 @@ public sealed partial class TrustFeature
         var alerts = _bus.Recent(AlertJournal.Keep, loss.Time - AutopsyBuilder.Lookback - TimeSpan.FromSeconds(10))
             .Where(a => a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) != true).ToList();
         if (encounterId is { } fight) alerts.AddRange(CallsFor(fight));
-        var fix = _pilot.Now;
+        var fix = _pilot.FixFor(loss.CharacterId);
         var system = fix.Sde?.Systems.GetValueOrDefault(loss.SystemId)?.Name;
         var evidence = LossEvidence(loss.Time, track, debrief, encounterId);
         var analysis = AutopsyBuilder.Build(loss with { Encounter = encounterId }, system,
@@ -53,7 +53,7 @@ public sealed partial class TrustFeature
     private FightEvidence? LossEvidence(DateTime at, Track? track, Debrief? debrief, FightEncounter? encounter)
     {
         if (track is null && debrief?.Evidence is { } saved) return saved.Through(at, FightMarker.Loss);
-        var state = _gamelog.Fight;
+        var state = track?.State ?? (encounter?.CharacterId is { } id ? _gamelog.FightFor(id) : _gamelog.Fight);
         lock (state)
         {
             if (track is not null) return track.Recording.At(track.Start, at, FightMarker.Loss);
