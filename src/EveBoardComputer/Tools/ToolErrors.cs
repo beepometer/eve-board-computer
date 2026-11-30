@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -12,5 +13,20 @@ public static class ToolErrorFilter
 {
     public static McpRequestHandler<CallToolRequestParams, CallToolResult> MarkErrors(
         McpRequestHandler<CallToolRequestParams, CallToolResult> next)
-        => (request, ct) => ToolRunner.TrackErrorsAsync(() => next(request, ct));
+        => async (request, ct) =>
+        {
+            try
+            {
+                return await ToolRunner.TrackErrorsAsync(() => next(request, ct));
+            }
+            catch (JsonException)
+            {
+                // Argument binding happens before the tool's own validation wrapper.
+                return new CallToolResult
+                {
+                    IsError = true,
+                    Content = [new TextContentBlock { Text = "Invalid argument type or format. Use the tool's input schema." }]
+                };
+            }
+        };
 }
