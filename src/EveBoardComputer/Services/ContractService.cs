@@ -212,8 +212,11 @@ public static partial class ContractAppraiser
     public sealed record Line(string Name, long Quantity, double? UnitValue, string? Note);
 
     public sealed record Appraisal(
-        double Price, double Value, double ResaleValue, double Profit, double DiscountPct,
-        List<Line> Included, List<Line> Asked, List<string> Warnings, bool Unvalued);
+        double Price, double? Value, double? ResaleValue, double? Profit, double? DiscountPct,
+        List<Line> Included, List<Line> Asked, List<string> Warnings, bool Unvalued)
+    {
+        public bool NeedsItems => Asked.Any(a => a.UnitValue is null);
+    }
 
     internal static bool IsMutated(SdeLite sde, long typeId) =>
         sde.Types.GetValueOrDefault(typeId)?.Name.StartsWith("Abyssal ", StringComparison.OrdinalIgnoreCase) == true
@@ -237,7 +240,7 @@ public static partial class ContractAppraiser
                 return new Line(Name(i.TypeId) + " (copy)", i.Quantity, null, $"blueprint copy, {i.Runs} runs: no market price");
             if (IsMutated(sde, i.TypeId))
                 return new Line(Name(i.TypeId), i.Quantity, null, "mutated (abyssal) module: its rolled stats decide the price");
-            if (!sell.TryGetValue(i.TypeId, out var unit) || unit <= 0)
+            if (!sell.TryGetValue(i.TypeId, out var unit) || !double.IsFinite(unit) || unit <= 0)
                 return new Line(Name(i.TypeId), i.Quantity, null, "no market price");
             v = unit * i.Quantity;
             r = buy.GetValueOrDefault(i.TypeId) * i.Quantity;
@@ -255,15 +258,20 @@ public static partial class ContractAppraiser
             included.Add(line);
         }
         var asked = new List<Line>();
-        double askedValue = 0;
+        double? askedValue = 0;
         foreach (var i in items.Where(i => !i.IsIncluded))
         {
             var line = Value(i, out var v, out _);
-            askedValue += v;
+            askedValue += line.UnitValue is null ? null : v;
             asked.Add(line);
         }
         if (asked.Count > 0)
-            warnings.Add($"You must also hand over {string.Join(", ", asked.Select(a => $"{a.Quantity}× {a.Name}"))} (worth {Isk(askedValue)}): the real price is higher than shown.");
+        {
+            var summary = string.Join(", ", asked.Select(a => $"{a.Quantity}× {a.Name}"));
+            warnings.Add(askedValue is { } known
+                ? $"You must also hand over {summary} (worth {Isk(known)})."
+                : $"You must also hand over {summary} (market value unknown).");
+        }
 
         // A title that names something the contract does not contain (a ship "sold" as its blueprint copy, a look-alike)
         if (!string.IsNullOrWhiteSpace(c.Title) && TitleNames(c.Title, sde) is { } named)
@@ -285,10 +293,13 @@ public static partial class ContractAppraiser
         if (c.DateExpired < DateTime.UtcNow.AddHours(2))
             warnings.Add($"Expires {c.DateExpired:HH:mm} UTC.");
 
-        var net = value - askedValue;
         var unvalued = included.Count > 0 && unvaluedShare / included.Count >= 0.5;
-        return new Appraisal(price, Math.Round(net), Math.Round(resale - askedValue), Math.Round(net - price),
-            value > 0 ? Math.Round(100 * (value - askedValue - price) / value, 1) : 0, included, asked, warnings, unvalued);
+        if (askedValue is not { } handInCost)
+            return new Appraisal(price, null, null, null, null, included, asked, warnings, unvalued);
+
+        var net = value - handInCost;
+        return new Appraisal(price, Math.Round(net), Math.Round(resale - handInCost), Math.Round(net - price),
+            value > 0 ? Math.Round(100 * (net - price) / value, 1) : 0, included, asked, warnings, unvalued);
     }
 
     /// <summary>The longest item or ship name in the title (whole words), if any.</summary>

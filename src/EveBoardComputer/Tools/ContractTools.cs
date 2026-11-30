@@ -47,26 +47,8 @@ public static class ContractTools
                     ? $"contents known for all {r.Listed} contracts in range"
                     : $"contents known for {r.Known} of {r.Listed} contracts in range (newest first); call again to cover more",
                 prices = $"parts valued at {TradeHubs.Resolve(priceHub).Name} sell prices (5th percentile, Fuzzwork); resale = its buy orders, before tax",
-                results = r.Deals.Select(d => new
-                {
-                    contract_id = d.ContractId,
-                    where = d.Location,
-                    jumps = d.Jumps,
-                    security = Math.Round(d.Security, 1),
-                    title = string.IsNullOrWhiteSpace(d.Contract.Title) ? null : d.Contract.Title,
-                    price = Format.Isk(d.Appraisal.Price),
-                    parts_value = d.Appraisal.Unvalued ? "unknown" : Format.Isk(d.Appraisal.Value),
-                    discount_pct = d.Appraisal.Unvalued ? (double?)null : d.Appraisal.DiscountPct,
-                    verdict = d.Appraisal.Unvalued ? "cannot value (mostly blueprint copies or mutated modules)"
-                        : d.Appraisal.DiscountPct >= 0 ? $"{d.Appraisal.DiscountPct:0}% under the parts" : $"{-d.Appraisal.DiscountPct:0}% over the parts: buying the parts is cheaper",
-                    saving = d.Appraisal.Unvalued ? null : Format.Isk(d.Appraisal.Profit),
-                    instant_resale = d.Appraisal.ResaleValue > d.Appraisal.Price ? $"{Format.Isk(d.Appraisal.ResaleValue)} into buy orders (profit before tax {Format.Isk(d.Appraisal.ResaleValue - d.Appraisal.Price)})" : null,
-                    contains = d.Appraisal.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).Take(8)
-                        .Select(l => $"{(l.Quantity > 1 ? l.Quantity + "× " : "")}{l.Name}{(l.Note is null ? "" : $" ({l.Note})")}").ToList(),
-                    more_lines = Math.Max(0, d.Appraisal.Included.Count - 8),
-                    warnings = d.Appraisal.Warnings.Count == 0 ? null : d.Appraisal.Warnings,
-                    expires = d.Contract.DateExpired.ToString("yyyy-MM-dd HH:mm") + " UTC"
-                }).ToList(),
+                results = r.Deals.Select(Describe).ToList(),
+                needs_items = r.NeedsItems.Select(Describe).ToList(),
                 notes = new[]
                 {
                     "Always read the contract window before accepting: check every line, the price's digits and the location.",
@@ -74,4 +56,35 @@ public static class ContractTools
                 }
             };
         });
+
+    private static object Describe(ContractFinder.Deal deal)
+    {
+        var a = deal.Appraisal;
+        var discount = a.Unvalued ? null : a.DiscountPct;
+        return new
+        {
+            contract_id = deal.ContractId,
+            where = deal.Location,
+            jumps = deal.Jumps,
+            security = Math.Round(deal.Security, 1),
+            title = string.IsNullOrWhiteSpace(deal.Contract.Title) ? null : deal.Contract.Title,
+            price = Format.Isk(a.Price),
+            parts_value = !a.Unvalued && a.Value is { } value ? Format.Isk(value) : "unknown",
+            discount_pct = discount,
+            verdict = discount switch
+            {
+                >= 0 => $"{discount:0}% under the parts",
+                < 0 => $"{-discount:0}% over the parts: buying the parts is cheaper",
+                _ => a.NeedsItems ? "required items unpriced" : "cannot value (mostly blueprint copies or mutated modules)"
+            },
+            saving = !a.Unvalued && a.Profit is { } profit ? Format.Isk(profit) : null,
+            instant_resale = a.ResaleValue is { } resale && resale > a.Price
+                ? $"{Format.Isk(resale)} into buy orders (profit before tax {Format.Isk(resale - a.Price)})" : null,
+            contains = a.Included.OrderByDescending(l => (l.UnitValue ?? 0) * l.Quantity).Take(8)
+                .Select(l => $"{(l.Quantity > 1 ? l.Quantity + "× " : "")}{l.Name}{(l.Note is null ? "" : $" ({l.Note})")}").ToList(),
+            more_lines = Math.Max(0, a.Included.Count - 8),
+            warnings = a.Warnings.Count == 0 ? null : a.Warnings,
+            expires = deal.Contract.DateExpired.ToString("yyyy-MM-dd HH:mm") + " UTC"
+        };
+    }
 }

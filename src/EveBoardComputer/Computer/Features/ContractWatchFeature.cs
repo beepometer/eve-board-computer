@@ -115,7 +115,7 @@ public sealed class ContractWatchFeature : IBoardFeature
         try
         {
             var options = new ContractFinder.Options(query.Want, query.Jumps, "jita,amarr", 0, 0,
-                query.MaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3));
+                query.MaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3), IncludeNeedsItems: false);
             var result = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory,
                 options, who.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture), stop);
             var checkedAt = Now;
