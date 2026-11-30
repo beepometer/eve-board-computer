@@ -62,4 +62,48 @@ public sealed class EconomyToolsTests
         Assert.False(row.TryGetProperty(oreValues ? "best" : "better", out _));
         Assert.False(result.RootElement.TryGetProperty("total_best", out _));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WormholeShortcutsRequirePositiveSavingsAgainstTheGateRoute(bool directRoute)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        for (var id = 1; id <= 4; id++)
+            sde.Systems[id] = new($"System {id}", 0.9, 1, 1);
+        sde.Gates[1] = [2];
+        sde.Gates[2] = [1, 3];
+        sde.Gates[3] = directRoute ? [2, 4] : [2];
+        sde.Gates[4] = directRoute ? [3] : [];
+        sde.Index();
+        var scout = new MockHttpMessageHandler().QueueJsonResponse(new[] { 1, 2, 4 }.Select(id => new
+        {
+            id = $"hole-{id}", out_system_name = "Thera", in_system_id = id, in_system_name = $"System {id}",
+            in_system_class = "hs", in_signature = $"SIG-00{id}", max_ship_size = "medium", remaining_hours = 7
+        }).ToArray());
+        using var result = JsonDocument.Parse(await EconomyTools.WormholeShortcut(
+            data.Service, null!, new Factory(scout), "System 4", "System 1", highSecOnly: true));
+        var root = result.RootElement;
+        var shortcuts = root.GetProperty("shortcuts").EnumerateArray();
+
+        if (!directRoute)
+        {
+            Assert.Empty(shortcuts);
+            Assert.Equal("No stargate route to compare.", root.GetProperty("note").GetString());
+            return;
+        }
+
+        Assert.Equal(3, root.GetProperty("gate_route_jumps").GetInt32());
+        var shortcut = Assert.Single(shortcuts);
+        Assert.Equal(2, shortcut.GetProperty("total_jumps").GetInt32());
+        Assert.Equal(1, shortcut.GetProperty("saves").GetInt32());
+        Assert.StartsWith("System 1", shortcut.GetProperty("enter").GetString());
+        Assert.StartsWith("System 4", shortcut.GetProperty("exit").GetString());
+    }
+
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
 }
