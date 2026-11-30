@@ -45,7 +45,7 @@ public sealed class RouteWatch
     private readonly List<PositionEdge> _positionEdges = [];
     private DateTime? _positionArrival;
 
-    private sealed record PositionEdge(long From, long To, DateTime Observed);
+    private sealed record PositionEdge(long From, long To, int ArrivalIndex, DateTime Observed);
 
     public State? Current
     {
@@ -107,8 +107,20 @@ public sealed class RouteWatch
                     && edge.From == move.From && edge.To == move.To);
                 if (confirmed >= 0)
                 {
+                    var edge = _positionEdges[confirmed];
                     _positionEdges.RemoveAt(confirmed);
-                    return Change.None;
+                    if (_state is not { } route || edge.ArrivalIndex != NextDestinationIndex(route))
+                        return Change.None;
+
+                    // The log can complete a waypoint behind the latest position.
+                    var remaining = Reach(route.Destinations, move.To);
+                    if (remaining.Count == 0)
+                    {
+                        ClearPlan();
+                        return Change.Arrived;
+                    }
+                    _state = route with { Destinations = remaining };
+                    return Change.Waypoint;
                 }
 
                 if (_state is { WatchOnly: true, Systems.Count: > 0 } watch)
@@ -154,13 +166,12 @@ public sealed class RouteWatch
             return Change.Replanned;
         }
         if (system == s.Here) return Change.None;
-        var dests = s.Destinations.ToList();
-        var reached = false;
-        while (dests.Count > 0 && dests[0] == system) { dests.RemoveAt(0); reached = true; }
+        var dests = Reach(s.Destinations, system);
+        var reached = dests.Count < s.Destinations.Count;
         var at = IndexOf(s.Systems, system, s.Index + 1);
         if (positionOnly && at > s.Index)
             for (var i = s.Index; i < at; i++)
-                _positionEdges.Add(new(s.Systems[i], s.Systems[i + 1], now));
+                _positionEdges.Add(new(s.Systems[i], s.Systems[i + 1], i + 1, now));
 
         if (dests.Count == 0)
         {
@@ -246,6 +257,23 @@ public sealed class RouteWatch
         for (var i = index; i < systems.Count && i - index <= ahead; i++)
             yield return new(i - index, i > index ? systems[i - 1] : null, systems[i],
                 i + 1 < systems.Count ? systems[i + 1] : null);
+    }
+
+    private static int NextDestinationIndex(State route)
+    {
+        // Walk back from the endpoint to identify the intended visit on routes that revisit a system.
+        var at = route.Systems.Count - 1;
+        foreach (var destination in route.Destinations.Reverse())
+            while (at >= 0 && route.Systems[at] != destination)
+                at--;
+        return at;
+    }
+
+    private static IReadOnlyList<long> Reach(IReadOnlyList<long> destinations, long system)
+    {
+        var count = 0;
+        while (count < destinations.Count && destinations[count] == system) count++;
+        return count == 0 ? destinations : destinations.Skip(count).ToArray();
     }
 
     private static int IndexOf(IReadOnlyList<long> list, long value, int from)

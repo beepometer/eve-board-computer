@@ -470,6 +470,8 @@ internal sealed partial class MainWindow
             {
                 if (!page.IsDisposed)
                 {
+                    _routeResult = _routeConfirmation = null;
+                    _routeUseDetour = false;
                     if (results is not null) results.Visible = false;
                     Feedback(ex is ToolUserException or NotFoundException ? ex.Message : "Route check unavailable", Theme.Bad);
                 }

@@ -23,7 +23,14 @@ public sealed class MainWindowTests
     }
 
     [Fact]
-    public async Task LeavingRouteDuringARecheckPreservesOnlyTheCompletedPreview()
+    public Task LeavingRouteDuringARecheckPreservesOnlyTheCompletedPreview()
+        => CheckRouteReentry(fails: false);
+
+    [Fact]
+    public Task FailedRouteRecheckClearsTheCompletedPreviewAndConfirmation()
+        => CheckRouteReentry(fails: true);
+
+    private static async Task CheckRouteReentry(bool fails)
     {
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ui = new Thread(() =>
@@ -39,6 +46,7 @@ public sealed class MainWindowTests
                     b.AddWebUi();
                     b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
                 });
+                if (fails) replay.Get<BoardComputer>().UseDemoData();
                 using var window = new MainWindow(replay.Services)
                 {
                     ShowInTaskbar = false,
@@ -52,22 +60,42 @@ public sealed class MainWindowTests
                         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                         window.ShowPage("Route");
                         Input("Origin").Text = "Tama";
-                        Input("Destination").Text = "Kedama";
-                        Check().PerformClick();
+                        Input("Destination").Text = ReplayEngine.Kedama.ToString();
+                        FindButton("Check").PerformClick();
                         await Until(() => TextIs("0 observed gate kills"), timeout.Token);
 
-                        handler.Block = true;
-                        clock.UtcNow = now.AddMinutes(6);
-                        Check().PerformClick();
-                        await Until(() => ControlsOf<Label>().Any(label => label.Text == "Kills · 0/2 systems checked"), timeout.Token);
-                        await handler.Started.Task.WaitAsync(timeout.Token);
+                        if (fails)
+                        {
+                            FindButton("Set destination & watch").PerformClick();
+                            Assert.True(TextIs("Replace waypoints"));
+
+                            // The same destination ID no longer exists in the current map.
+                            var map = ReplayEngine.Sde();
+                            map.Systems.Remove(ReplayEngine.Kedama);
+                            map.Index();
+                            replay.Pilot.SetSde(map);
+                            FindButton("Check").PerformClick();
+                            await Until(() => TextIs("Enter a system or NPC station."), timeout.Token);
+                        }
+                        else
+                        {
+                            handler.Block = true;
+                            clock.UtcNow = now.AddMinutes(6);
+                            FindButton("Check").PerformClick();
+                            await Until(() => TextIs("Kills · 0/2 systems checked"), timeout.Token);
+                            await handler.Started.Task.WaitAsync(timeout.Token);
+                        }
 
                         window.ShowPage("Home");
                         window.ShowPage("Route");
-                        Assert.True(TextIs("0 observed gate kills"));
+                        Assert.Equal(!fails, TextIs("0 observed gate kills"));
+                        Assert.False(TextIs("Replace waypoints"));
                         Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
-                        Assert.True(Check().Enabled);
-                        await handler.Cancelled.Task.WaitAsync(timeout.Token);
+                        Assert.True(FindButton("Check").Enabled);
+                        if (fails)
+                            Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
+                        else
+                            await handler.Cancelled.Task.WaitAsync(timeout.Token);
                         finished.TrySetResult();
                     }
                     catch (Exception ex) { finished.TrySetException(ex); }
@@ -76,7 +104,7 @@ public sealed class MainWindowTests
                 Application.Run(window);
 
                 TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
-                Button Check() => ControlsOf<Button>().Single(button => button.Text == "Check");
+                Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
                 bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
                 IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
             }

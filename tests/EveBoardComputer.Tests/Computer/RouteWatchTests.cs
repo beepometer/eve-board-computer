@@ -200,6 +200,87 @@ public sealed class RouteWatchTests
         Assert.Equal([Delta], w.Current!.Destinations);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateLoggedCrossingRetiresItsWaypointWithoutRewindingThePlan(bool appendWaypoint)
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Delta));
+        route.Apply(new(Bravo, AddWaypoint: true, First: true));
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(4), Alpha);
+        route.Step();
+        var confirmed = route.Watch.Current!;
+        Assert.Equal([Delta], confirmed.Destinations);
+        Assert.Equal(Charlie, confirmed.Here);
+        Assert.Equal(T0.AddSeconds(10), confirmed.LastMove);
+
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(7), Bravo);
+        route.Step();
+        if (appendWaypoint)
+        {
+            route.Apply(new(Lima, AddWaypoint: true));
+            Assert.Equal([Delta, Lima], route.Watch.Current!.Destinations);
+            Assert.Equal([Charlie, Delta, Lima], route.Watch.Current.Systems);
+        }
+
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Delta, 5, T0.AddSeconds(12), Charlie);
+        route.Step();
+        if (appendWaypoint)
+        {
+            Assert.Equal([Lima], route.Watch.Current!.Destinations);
+            replay.Time.Advance(TimeSpan.FromSeconds(2));
+            replay.Pilot.MoveTo(Lima, 5, T0.AddSeconds(14), Delta);
+            route.Step();
+        }
+        Assert.Null(route.Watch.Current);
+        Assert.Equal("arrived", route.View(replay.Pilot.Now)!.State);
+    }
+
+    [Fact]
+    public void LateCrossingCannotRetireALaterWaypointInTheSameSystem()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Alpha, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new(Bravo));
+        route.Apply(new(Charlie, AddWaypoint: true));
+        route.Apply(new(Bravo, AddWaypoint: true));
+        route.Apply(new(Delta, AddWaypoint: true));
+        Assert.Equal([Alpha, Bravo, Charlie, Bravo, Charlie, Delta], route.Watch.Current!.Systems);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(10));
+        replay.Pilot.MoveTo(Bravo, 5);
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(1));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(9), Alpha);
+        replay.Pilot.MoveTo(Charlie, 5, T0.AddSeconds(11), Bravo);
+        route.Step();
+        Assert.Equal([Bravo, Delta], route.Watch.Current!.Destinations);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(2));
+        replay.Pilot.MoveTo(Bravo, 5, T0.AddSeconds(14), Charlie);
+        route.Step();
+        Assert.Equal([Delta], route.Watch.Current!.Destinations);
+    }
+
     private static ThreatField.Kill GateKill(DateTime at, long system, long gate, bool pod = false) =>
         new(at, system, gate, pod ? ThreatField.CapsuleGroup : 25, pod ? "Capsule" : "Rifter", pod,
             [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]);
