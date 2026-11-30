@@ -34,55 +34,53 @@ public sealed class MainWindowTests
         replay.Pilot.SetWho(pilot);
         Assert.False(replay.Pilot.Now.Online);
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var engineReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopEngine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var engine = replay.Get<SettingsStore>().Ownership.RunAsync($"ship-test-{Guid.NewGuid():N}",
-            TimeSpan.FromSeconds(5), () => { }, _ =>
+            TimeSpan.Zero, () => { }, _ =>
             {
                 engineReady.SetResult();
                 return stopEngine.Task;
-            }, timeout.Token);
+            }, CancellationToken.None);
         try
         {
-            await engineReady.Task.WaitAsync(timeout.Token);
-            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var ui = new Thread(() =>
+            Assert.Same(engineReady.Task, await Task.WhenAny(engineReady.Task, engine));
+            await RunOnSta(() =>
             {
-                try
+                RunWindow(replay.Services, async window =>
                 {
-                    using var window = new MainWindow(replay.Services)
+                    var label = Descendants(window).OfType<Label>().Single(l => l.AccessibleName == "Ship");
+                    const string ship = "Confessor · Deas Mumhain";
+                    var lastKnown = $"{ship} · Last known";
+                    await AssertShipLabelAsync(lastKnown);
+                    Assert.EndsWith("/characters/42/ship", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
+
+                    replay.Pilot.SetOnline(true);
+                    await AssertShipLabelAsync(ship, previous: lastKnown);
+                    replay.Time.Advance(TimeSpan.FromSeconds(31));
+                    await AssertShipLabelAsync(lastKnown, previous: ship);
+                    Assert.Equal(2, http.Requests.Count);
+
+                    async Task AssertShipLabelAsync(string expected, string? previous = null)
                     {
-                        ShowInTaskbar = false,
-                        StartPosition = FormStartPosition.Manual,
-                        Location = new System.Drawing.Point(-20_000, -20_000)
-                    };
-                    window.Shown += async (_, _) =>
-                    {
-                        try
+                        if (WaitingForUpdate())
                         {
-                            var label = Descendants(window).OfType<Label>().Single(l => l.AccessibleName == "Ship");
-                            const string ship = "Confessor · Deas Mumhain";
-                            var lastKnown = $"{ship} · Last known";
-                            await Until(() => label.Text == lastKnown, timeout.Token);
-                            Assert.EndsWith("/characters/42/ship", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
-                            replay.Pilot.SetOnline(true);
-                            await Until(() => label.Text == ship, timeout.Token);
-                            replay.Time.Advance(TimeSpan.FromSeconds(31));
-                            await Until(() => label.Text == lastKnown, timeout.Token);
-                            Assert.Equal(2, http.Requests.Count);
-                            finished.SetResult();
+                            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            void OnTextChanged(object? sender, EventArgs args)
+                            {
+                                if (!WaitingForUpdate()) changed.TrySetResult();
+                            }
+
+                            label.TextChanged += OnTextChanged;
+                            try { await changed.Task; }
+                            finally { label.TextChanged -= OnTextChanged; }
                         }
-                        catch (Exception ex) { finished.TrySetException(ex); }
-                        finally { window.Close(); }
-                    };
-                    Application.Run(window);
-                }
-                catch (Exception ex) { finished.TrySetException(ex); }
-            }) { IsBackground = true };
-            ui.SetApartmentState(ApartmentState.STA);
-            ui.Start();
-            await finished.Task.WaitAsync(timeout.Token);
+                        Assert.Equal(expected, label.Text);
+
+                        bool WaitingForUpdate() => label.Text is "Checking…" or "—" || label.Text == previous;
+                    }
+                });
+            });
         }
         finally
         {
@@ -92,114 +90,88 @@ public sealed class MainWindowTests
     }
 
     [Fact]
-    public async Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations()
+    public Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations() => RunOnSta(() =>
     {
-        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ui = new Thread(() =>
-        {
-            try
-            {
-                using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: b => b.AddWebUi());
-                var computer = replay.Get<BoardComputer>();
-                computer.UseDemoData();
-                using var window = new MainWindow(replay.Services)
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new System.Drawing.Point(-20_000, -20_000)
-                };
-                window.Show();
-                var rail = window.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
-                Assert.Equal(["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"], rail.Select(b => b.Text));
-                AssertSelected("Ship");
-                Assert.DoesNotContain(Labels(), l => l.Text is "Static data" or "Combat logs");
+        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: b => b.AddWebUi());
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        using var window = CreateWindow(replay.Services);
+        window.Show();
+        var rail = window.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
+        Assert.Equal(["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"], rail.Select(b => b.Text));
+        AssertSelected("Ship");
+        Assert.DoesNotContain(Labels(), l => l.Text is "Static data" or "Combat logs");
 
-                window.ShowPrepDemo("flight");
-                Children(window).OfType<Button>().Single(b => b.Text == "Mission").PerformClick();
-                AssertSelected("Route");
-                Assert.Contains(Labels(), l => l.Text == "Mission");
-                Assert.Contains(Children(window).OfType<Button>(), b => b.Text == "Mark triggered");
+        window.ShowPrepDemo("flight");
+        Descendants(window).OfType<Button>().Single(b => b.Text == "Mission").PerformClick();
+        AssertSelected("Route");
+        Assert.Contains(Labels(), l => l.Text == "Mission");
+        Assert.Contains(Descendants(window).OfType<Button>(), b => b.Text == "Mark triggered");
 
-                rail.Single(b => b.Name == "Timers").PerformClick();
-                AssertSelected("Timers");
-                Assert.Contains(Labels(), l => l.Text == "Deadlines");
-                Children(window).OfType<CheckBox>().Single(b => b.Text == "History").Checked = true;
-                Assert.DoesNotContain(Labels(), l => l.Text == "Deadlines");
-                window.OpenEvent(computer.Recent(1).Single());
-                AssertSelected("Timers");
-                Assert.Contains(Labels(), l => l.Text == "Scram attempt");
+        rail.Single(b => b.Name == "Timers").PerformClick();
+        AssertSelected("Timers");
+        Assert.Contains(Labels(), l => l.Text == "Deadlines");
+        Descendants(window).OfType<CheckBox>().Single(b => b.Text == "History").Checked = true;
+        Assert.DoesNotContain(Labels(), l => l.Text == "Deadlines");
+        window.OpenEvent(computer.Recent(1).Single());
+        AssertSelected("Timers");
+        Assert.Contains(Labels(), l => l.Text == "Scram attempt");
 
-                window.ShowLossDemo();
-                AssertSelected("Fights");
-                var encounters = Children(window).OfType<DataGridView>().Single();
-                Assert.Equal("Vexor", encounters.SelectedRows[0].Cells[2].Value);
-                Assert.Contains(Labels(), l => l.Text == "Ship lost");
-                encounters.Rows[0].Selected = true;
-                Assert.Contains(Labels(), l => l.Text == "Logged damage");
-                Assert.DoesNotContain(Labels(), l => l.Text == "Debrief");
-                window.DemoAssistant = MainWindow.AssistantDemo.Connected;
-                window.OpenFights();
-                Assert.Contains(Children(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
-                window.DemoAssistant = MainWindow.AssistantDemo.Saved;
-                window.OpenFights();
-                Assert.Contains(Labels(), l => l.Text.StartsWith("Claude · ", StringComparison.Ordinal));
-                Assert.DoesNotContain(Children(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+        window.ShowLossDemo();
+        AssertSelected("Fights");
+        var encounters = Descendants(window).OfType<DataGridView>().Single();
+        Assert.Equal("Vexor", encounters.SelectedRows[0].Cells[2].Value);
+        Assert.Contains(Labels(), l => l.Text == "Ship lost");
+        encounters.Rows[0].Selected = true;
+        Assert.Contains(Labels(), l => l.Text == "Logged damage");
+        Assert.DoesNotContain(Labels(), l => l.Text == "Debrief");
+        window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+        window.OpenFights();
+        Assert.Contains(Descendants(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+        window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+        window.OpenFights();
+        Assert.Contains(Labels(), l => l.Text.StartsWith("Claude · ", StringComparison.Ordinal));
+        Assert.DoesNotContain(Descendants(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
 
-                window.ShowConnectedDemo(quiet: true);
-                Assert.Contains(Labels(), l => l.Text == "Vexor · Saved to fittings by Claude");
-                window.DemoAssistant = MainWindow.AssistantDemo.None;
+        window.ShowConnectedDemo(quiet: true);
+        Assert.Contains(Labels(), l => l.Text == "Vexor · Saved to fittings by Claude");
+        window.DemoAssistant = MainWindow.AssistantDemo.None;
 
-                window.OpenEvent(new(DateTime.UtcNow, 1, "market", "Outbid", RuleId: "market.outbid",
-                    Payload: JsonSerializer.SerializeToElement(new { pilot_id = 2, order_id = 6 })));
-                AssertSelected("Trading");
+        window.OpenEvent(new(DateTime.UtcNow, 1, "market", "Outbid", RuleId: "market.outbid",
+            Payload: JsonSerializer.SerializeToElement(new { pilot_id = 2, order_id = 6 })));
+        AssertSelected("Trading");
 
-                window.ShowOpportunityDemo("haul");
-                Children(window).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
-                AssertSelected("Route");
-                Assert.Contains(Children(window).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible && b.Enabled);
-                rail.Single(b => b.Name == "Route").PerformClick();
-                Assert.Contains(Children(window).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
+        window.ShowOpportunityDemo("haul");
+        Descendants(window).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
+        AssertSelected("Route");
+        Assert.Contains(Descendants(window).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible && b.Enabled);
+        rail.Single(b => b.Name == "Route").PerformClick();
+        Assert.Contains(Descendants(window).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
 
-                window.DemoAssistant = MainWindow.AssistantDemo.Saved;
-                window.ShowOpportunityDemo("haul", withoutQuotes: true);
-                Assert.Contains(Labels(), l => l.Text == "Plans");
-                Assert.Contains(Labels(), l => l.Text == "No quotes");
-                Assert.Contains(Labels(), l => l.Text.StartsWith("Quote ", StringComparison.Ordinal));
-                Assert.Contains(Labels(), l => l.Text == "Stale");
-                var plans = Assert.Single(Children(window).OfType<ComboBox>(), c => c.AccessibleName == "Saved haul plans");
-                Assert.Contains("Amarr → Jita · 294", plans.Text);
-                Assert.Contains(Children(window).OfType<ComboBox>(), c => c.AccessibleName == "Origin" && c.Text == "Amarr");
-                Assert.Single(Children(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
-                AssertSelected("Route");
+        window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+        window.ShowOpportunityDemo("haul", withoutQuotes: true);
+        Assert.Contains(Labels(), l => l.Text == "Plans");
+        Assert.Contains(Labels(), l => l.Text == "No quotes");
+        Assert.Contains(Labels(), l => l.Text.StartsWith("Quote ", StringComparison.Ordinal));
+        Assert.Contains(Labels(), l => l.Text == "Stale");
+        var plans = Assert.Single(Descendants(window).OfType<ComboBox>(), c => c.AccessibleName == "Saved haul plans");
+        Assert.Contains("Amarr → Jita · 294", plans.Text);
+        Assert.Contains(Descendants(window).OfType<ComboBox>(), c => c.AccessibleName == "Origin" && c.Text == "Amarr");
+        Assert.Single(Descendants(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+        AssertSelected("Route");
 
-                window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
-                window.ShowOpportunityDemo("haul");
-                Assert.Contains(Labels(), l => l.Text == "Below your floor");
-                var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
-                Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
-                Assert.Single(Children(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
-                AssertSelected("Route");
-                finished.SetResult();
+        window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
+        window.ShowOpportunityDemo("haul");
+        Assert.Contains(Labels(), l => l.Text == "Below your floor");
+        var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
+        Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
+        Assert.Single(Descendants(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+        AssertSelected("Route");
 
-                IEnumerable<Label> Labels() => Children(window).OfType<Label>().Where(l => l.Visible);
-                void AssertSelected(string destination) =>
-                    Assert.Equal($"{destination}, selected", Assert.Single(rail, b => b.AccessibleName!.EndsWith(", selected")).AccessibleName);
-            }
-            catch (Exception ex) { finished.TrySetException(ex); }
-        }) { IsBackground = true };
-        ui.SetApartmentState(ApartmentState.STA);
-        ui.Start();
-        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
-
-        static IEnumerable<Control> Children(Control parent)
-        {
-            foreach (Control child in parent.Controls)
-            {
-                yield return child;
-                foreach (var descendant in Children(child)) yield return descendant;
-            }
-        }
-    }
+        IEnumerable<Label> Labels() => Descendants(window).OfType<Label>().Where(l => l.Visible);
+        void AssertSelected(string destination) =>
+            Assert.Equal($"{destination}, selected", Assert.Single(rail, b => b.AccessibleName!.EndsWith(", selected")).AccessibleName);
+    });
 
     [Fact]
     public void HaulPlanPrefersTheExactQuoteAndKeepsSavedLoadsScopedToPilotRouteItemAndQuantity()
@@ -269,89 +241,130 @@ public sealed class MainWindowTests
     public Task FailedRouteRecheckClearsTheCompletedPreviewAndConfirmation()
         => CheckRouteReentry(fails: true);
 
-    private static async Task CheckRouteReentry(bool fails)
+    private static Task CheckRouteReentry(bool fails) => RunOnSta(() =>
+    {
+        var now = DateTime.UtcNow;
+        var clock = new RouteClock(now);
+        var handler = new RouteKills();
+        using var http = new HttpClient(handler);
+        using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
+        });
+        if (fails) replay.Get<BoardComputer>().UseDemoData();
+        RunWindow(replay.Services, async window =>
+        {
+            window.ShowPage("Route");
+            Input("Origin").Text = "Tama";
+            Input("Destination").Text = ReplayEngine.Kedama.ToString();
+            await StartCheck();
+            Assert.True(TextIs("0 observed gate kills"));
+
+            if (fails)
+            {
+                FindButton("Set destination & watch").PerformClick();
+                Assert.True(TextIs("Replace waypoints"));
+
+                // The same destination ID no longer exists in the current map.
+                var map = ReplayEngine.Sde();
+                map.Systems.Remove(ReplayEngine.Kedama);
+                map.Index();
+                replay.Pilot.SetSde(map);
+                await StartCheck();
+                Assert.True(TextIs("Enter a system or NPC station."));
+            }
+            else
+            {
+                handler.Block = true;
+                clock.UtcNow = now.AddMinutes(6);
+                var check = StartCheck();
+                Assert.Same(handler.Started.Task, await Task.WhenAny(handler.Started.Task, check));
+                // Let the UI process the preview posted before the HTTP request started.
+                await Task.Yield();
+                Assert.True(TextIs("Kills · 0/2 systems checked"));
+            }
+
+            window.ShowPage("Ship");
+            window.ShowPage("Route");
+            Assert.Equal(!fails, TextIs("0 observed gate kills"));
+            Assert.False(TextIs("Replace waypoints"));
+            Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
+            Assert.True(FindButton("Check").Enabled);
+            if (fails)
+                Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
+            else
+                await handler.Cancelled.Task;
+
+            Task StartCheck()
+            {
+                var check = FindButton("Check");
+                Assert.True(check.Enabled);
+                var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                check.EnabledChanged += OnEnabledChanged;
+                check.PerformClick();
+                Assert.False(check.Enabled);
+                return completed.Task;
+
+                void OnEnabledChanged(object? sender, EventArgs args)
+                {
+                    if (!check.Enabled) return;
+                    check.EnabledChanged -= OnEnabledChanged;
+                    completed.TrySetResult();
+                }
+            }
+
+            TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
+            Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
+            bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
+            IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
+        });
+    });
+
+    private static MainWindow CreateWindow(IServiceProvider services) => new(services)
+    {
+        ShowInTaskbar = false,
+        StartPosition = FormStartPosition.Manual,
+        Location = new System.Drawing.Point(-20_000, -20_000)
+    };
+
+    private static Task RunOnSta(Action run)
     {
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ui = new Thread(() =>
         {
             try
             {
-                var now = DateTime.UtcNow;
-                var clock = new RouteClock(now);
-                var handler = new RouteKills();
-                using var http = new HttpClient(handler);
-                using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
-                {
-                    b.AddWebUi();
-                    b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
-                });
-                if (fails) replay.Get<BoardComputer>().UseDemoData();
-                using var window = new MainWindow(replay.Services)
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new System.Drawing.Point(-20_000, -20_000)
-                };
-                window.Shown += async (_, _) =>
-                {
-                    try
-                    {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                        window.ShowPage("Route");
-                        Input("Origin").Text = "Tama";
-                        Input("Destination").Text = ReplayEngine.Kedama.ToString();
-                        FindButton("Check").PerformClick();
-                        await Until(() => TextIs("0 observed gate kills"), timeout.Token);
-
-                        if (fails)
-                        {
-                            FindButton("Set destination & watch").PerformClick();
-                            Assert.True(TextIs("Replace waypoints"));
-
-                            // The same destination ID no longer exists in the current map.
-                            var map = ReplayEngine.Sde();
-                            map.Systems.Remove(ReplayEngine.Kedama);
-                            map.Index();
-                            replay.Pilot.SetSde(map);
-                            FindButton("Check").PerformClick();
-                            await Until(() => TextIs("Enter a system or NPC station."), timeout.Token);
-                        }
-                        else
-                        {
-                            handler.Block = true;
-                            clock.UtcNow = now.AddMinutes(6);
-                            FindButton("Check").PerformClick();
-                            await Until(() => TextIs("Kills · 0/2 systems checked"), timeout.Token);
-                            await handler.Started.Task.WaitAsync(timeout.Token);
-                        }
-
-                        window.ShowPage("Ship");
-                        window.ShowPage("Route");
-                        Assert.Equal(!fails, TextIs("0 observed gate kills"));
-                        Assert.False(TextIs("Replace waypoints"));
-                        Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
-                        Assert.True(FindButton("Check").Enabled);
-                        if (fails)
-                            Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
-                        else
-                            await handler.Cancelled.Task.WaitAsync(timeout.Token);
-                        finished.TrySetResult();
-                    }
-                    catch (Exception ex) { finished.TrySetException(ex); }
-                    finally { window.Close(); }
-                };
-                Application.Run(window);
-
-                TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
-                Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
-                bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
-                IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
+                run();
+                finished.SetResult();
             }
-            catch (Exception ex) { finished.TrySetException(ex); }
+            catch (Exception ex) { finished.SetException(ex); }
         }) { IsBackground = true };
         ui.SetApartmentState(ApartmentState.STA);
         ui.Start();
-        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        return finished.Task;
+    }
+
+    private static void RunWindow(IServiceProvider services, Func<MainWindow, Task> run)
+    {
+        var window = CreateWindow(services);
+        try
+        {
+            Task? result = null;
+            window.Shown += async (_, _) =>
+            {
+                try { await (result = run(window)); }
+                catch (Exception ex) { result = Task.FromException(ex); }
+                finally { window.Close(); }
+            };
+            Application.Run(window);
+            Assert.True(result?.IsCompleted == true, "The window closed before the test finished.");
+            result!.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            if (!window.IsDisposed) window.Dispose();
+        }
     }
 
     private static IEnumerable<Control> Descendants(Control parent)
@@ -362,11 +375,6 @@ public sealed class MainWindowTests
             foreach (var nested in Descendants(child))
                 yield return nested;
         }
-    }
-
-    private static async Task Until(Func<bool> ready, CancellationToken ct)
-    {
-        while (!ready()) await Task.Delay(20, ct);
     }
 
     private sealed class RouteClock(DateTime utcNow) : TimeProvider
