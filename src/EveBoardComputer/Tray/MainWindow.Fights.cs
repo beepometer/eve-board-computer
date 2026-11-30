@@ -51,11 +51,13 @@ internal sealed partial class MainWindow
         var details = Column();
         page.Controls.AddRange([encounters, details]);
 
+        var board = _computer.Feature<AssistantBoard>();
         var previous = Array.Empty<TrustFeature.EncounterSummary>();
         var rebuilding = false;
         if (_reviewId is { } requested && Load(requested) is { } linked) _reviewId = linked.Id;
         TrustFeature.EncounterSummary? rendered = null;
         string? renderedId = null;
+        Action? refreshDebrief = null;
         var initialized = false;
         encounters.SelectionChanged += (_, _) =>
         {
@@ -73,7 +75,12 @@ internal sealed partial class MainWindow
             var rows = _computer.IsDemo ? demos.Select(f => new TrustFeature.EncounterSummary(f.Id, f.PilotId, f.Pilot,
                 f.Ship, f.System, f.At, f.Outcome)).OrderByDescending(f => f.At).ToArray()
                 : trust?.Encounters() ?? [];
-            if (initialized && rows.SequenceEqual(previous)) return;
+            if (initialized && rows.SequenceEqual(previous))
+            {
+                var selected = _reviewId ?? rows.FirstOrDefault()?.Id;
+                RenderDetails(selected, rows.FirstOrDefault(row => row.Id == selected));
+                return;
+            }
             initialized = true;
             previous = rows;
             var id = _reviewId ?? rows.FirstOrDefault()?.Id;
@@ -107,13 +114,18 @@ internal sealed partial class MainWindow
 
         void RenderDetails(string? id, TrustFeature.EncounterSummary? row)
         {
-            if (renderedId == id && rendered == row && details.Controls.Count > 0) return;
+            if (renderedId == id && rendered == row && details.Controls.Count > 0)
+            {
+                refreshDebrief?.Invoke();
+                return;
+            }
+            refreshDebrief = null;
             renderedId = id;
             rendered = row;
             details.SuspendLayout();
             foreach (Control child in details.Controls.Cast<Control>().ToArray()) child.Dispose();
             if (id is not null && Load(id) is { } fight)
-                AddFightDetails(details, fight with { Pilot = PilotName(fight.PilotId, fight.Pilot) });
+                refreshDebrief = AddFightDetails(details, fight with { Pilot = PilotName(fight.PilotId, fight.Pilot) }, board);
             else
                 details.Controls.Add(Column(card: true).Also(card => card.Controls.Add(Caption(id is null ? "No encounters" : "Encounter unavailable"))));
             if (!_updating)
@@ -126,7 +138,7 @@ internal sealed partial class MainWindow
         }
     }
 
-    private void AddFightDetails(FlowLayoutPanel details, FightReview fight)
+    private Action AddFightDetails(FlowLayoutPanel details, FightReview fight, AssistantBoard? board)
     {
         var card = Column(card: true);
         details.Controls.Add(card);
@@ -137,9 +149,10 @@ internal sealed partial class MainWindow
         if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
             ? Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")) : null;
-        card.Controls.Add(ShareActions(ShareReport.Fight(fight), AssistantQuestions.Fight(fight), killmail));
+        card.Controls.Add(ShareActions(ShareReport.Fight(fight), link: killmail));
 
         if (fight.Evidence is { } graph) details.Controls.Add(EvidenceGraph(fight, graph));
+        var refreshDebrief = AddDebriefSlot(details, fight, board);
 
         if (fight.Timeline.Count > 0)
         {
@@ -175,9 +188,49 @@ internal sealed partial class MainWindow
             if (fight.Change is { } change) estimates.Controls.Add(Caption(change, color: Theme.Text));
             details.Controls.Add(estimates);
         }
+        return refreshDebrief;
     }
 
-    private Control ShareActions(ShareReport share, AskQuestion question, Control? link = null)
+    private Action AddDebriefSlot(FlowLayoutPanel details, FightReview fight, AssistantBoard? board)
+    {
+        var slot = Column(card: true);
+        var title = Section("Debrief");
+        var meta = Caption("");
+        var conclusion = Caption("", color: Theme.Text);
+        var ask = AskActions(() => AssistantQuestions.Fight(fight).Text(ShareReport.Fight(fight)), "Ask for a debrief");
+        slot.Controls.AddRange([title, meta, conclusion, ask]);
+        details.Controls.Add(slot);
+        (bool Connected, long Revision)? last = null;
+        Update();
+        return Update;
+
+        void Update()
+        {
+            var key = (HasAssistant(), board?.Revision ?? 0);
+            if (key == last) return;
+            last = key;
+            var show = key.Item1 && fight.PilotId is > 0;
+            slot.Visible = show;
+            if (!show) return;
+            BoardResultView? saved = null;
+            if (_computer.IsDemo)
+            {
+                if (DemoAssistant == AssistantDemo.Saved && fight.Id == Demo<FightReview>("fight").Id)
+                    saved = new(Demo<BoardResult>("assistant-debrief"), "current");
+            }
+            else if (fight.PilotId is { } pilot)
+                saved = board?.Results(pilot, AssistantBoard.FightDebrief, fight.Id).FirstOrDefault();
+            meta.Text = saved is null ? "" : string.Join(" · ", new[]
+            {
+                saved.Result.Actor, EveTime.Stamp(saved.Result.SavedAt.UtcDateTime), saved.Label
+            }.OfType<string>());
+            conclusion.Text = saved?.Result.Draft.Conclusion ?? "";
+            meta.Visible = conclusion.Visible = saved is not null;
+            ask.Visible = saved is null;
+        }
+    }
+
+    private Control ShareActions(ShareReport share, Control? ask = null, Control? link = null)
     {
         var block = Column();
         var options = Column();
@@ -189,20 +242,16 @@ internal sealed partial class MainWindow
             options.Visible = !options.Visible;
             toggle.Text = options.Visible ? "Close" : "Share";
         };
-        block.Controls.Add(link is null ? Row(toggle) : Row(toggle, link));
+        var tools = Row(toggle);
+        if (ask is not null) tools.Controls.Add(ask);
+        if (link is not null) tools.Controls.Add(link);
+        block.Controls.Add(tools);
         var pilot = SummaryField("Pilot", share.Pilot);
         var ship = SummaryField("Ship", share.Ship);
         var location = SummaryField("Location", share.Location);
-        string Prompt() => question.Text(share, pilot.Checked, ship.Checked, location.Checked);
-        var ask = Action(question.Label, () => Copy(Prompt()));
-        var preview = new ToolTip();
-        block.Disposed += (_, _) => preview.Dispose();
-        void RefreshPreview() => preview.SetToolTip(ask, Prompt());
-        foreach (var field in new[] { pilot, ship, location })
-            field.CheckedChanged += (_, _) => RefreshPreview();
-        RefreshPreview();
         options.Controls.Add(Row(Caption("Include").Also(l => l.Margin = new Padding(0, 7, 10, 0)), pilot, ship, location));
-        options.Controls.Add(Row(Action("Copy summary", () => Copy(share.Text(pilot.Checked, ship.Checked, location.Checked))), ask));
+        options.Controls.Add(Action("Copy summary",
+            () => CopyAssistantText(share.Text(pilot.Checked, ship.Checked, location.Checked))));
         block.Controls.Add(options);
         return block;
 
@@ -211,11 +260,5 @@ internal sealed partial class MainWindow
             Text = label, Enabled = value is not null, AutoSize = true, Margin = new Padding(0, 5, 10, 4)
         };
 
-        void Copy(string value)
-        {
-            Clipboard.SetText(value);
-            Feedback("Copied", Theme.Good);
-        }
     }
-
 }

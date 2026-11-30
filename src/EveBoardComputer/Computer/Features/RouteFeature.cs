@@ -32,6 +32,7 @@ public sealed partial class RouteFeature : IBoardFeature
     private readonly ChannelReader<PilotTracker.Movement> _moves;
     private readonly object _routeGate = new();
     private string? _destination;
+    private (long Id, string Actor)? _unwatchedDestination;
     private string? _failure;
     private string? _ended;
 
@@ -82,6 +83,7 @@ public sealed partial class RouteFeature : IBoardFeature
         List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null)
     {
         internal bool AutoRerouteStopped { get; init; }
+        internal string? SetBy { get; init; }
     }
 
     private void Reset()
@@ -93,6 +95,7 @@ public sealed partial class RouteFeature : IBoardFeature
             _lastCrossing = null;
             _watchOnly = false;
             _destination = _failure = _ended = null;
+            _unwatchedDestination = null;
             ForgetWaypoints();
         }
     }
@@ -143,6 +146,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 throw new ArgumentException("Pilot location or route changed.");
             _leadTime?.Reset();
             ForgetWaypoints();
+            _unwatchedDestination = null;
             _watchOnly = request.WatchOnly;
             if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
                 request.First, path, Plan, now, request.WatchOnly, request.Actor) is null)
@@ -161,7 +165,8 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    private long? DestinationId(RouteWatch.State? route) => _waypoints?.LastOrDefault()?.Id ?? route?.Destinations.LastOrDefault();
+    private long? DestinationId(RouteWatch.State? route)
+        => _waypoints?.LastOrDefault()?.Id ?? route?.Destinations.LastOrDefault() ?? _unwatchedDestination?.Id;
 
     private static string SystemName(PilotFix fix, long id) => fix.Sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
 
@@ -216,19 +221,12 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute,
-        KillfeedFeature.CoverageStatus Feed, bool AutoReroute, string? SetBy);
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, KillfeedFeature.CoverageStatus Feed);
 
     internal PhoneWatch PhoneRoute(PilotFix fix)
     {
         lock (_routeGate)
-        {
-            var current = Watch.Current;
-            var auto = current is { WatchOnly: false, Pinned: true } route && _managedRouteId is not null
-                && QueueMatches(route, _waypoints) && AutoEnabled(fix);
-            var actor = current?.SetBy is { Length: > 0 } name && name != "You" ? name : null;
-            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage(), auto, actor);
-        }
+            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage());
     }
 
     internal WatchedRoute? View(PilotFix fix)
@@ -238,7 +236,11 @@ public sealed partial class RouteFeature : IBoardFeature
             var route = Watch.Current;
             var state = State(fix, route);
             if (route is null)
-                return state == "idle" || _destination is null ? null : new(_destination, state, null, [], [], _failure, _watchOnly);
+                return state == "idle" || _destination is null ? null
+                    : new(_destination, state, null, [], [], _failure, _watchOnly, DestinationId(null))
+                    {
+                        SetBy = WriteReceipt.AssistantActor(_unwatchedDestination?.Actor)
+                    };
             var sde = fix.Sde;
             var watching = state == "watching" && sde is not null;
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
@@ -246,7 +248,8 @@ public sealed partial class RouteFeature : IBoardFeature
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
                 watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route))
             {
-                AutoRerouteStopped = _managedRouteId is not null && _autoStopped
+                AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
+                SetBy = WriteReceipt.AssistantActor(route.SetBy)
             };
         }
     }

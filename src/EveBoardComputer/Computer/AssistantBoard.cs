@@ -10,13 +10,21 @@ public sealed record HaulBoardRoute(string From, string To, long TypeId, long Un
     internal string QuoteId(DateTimeOffset originAt, DateTimeOffset destinationAt)
         => QuotePrefix + FormattableString.Invariant($"{originAt.UtcTicks}:{destinationAt.UtcTicks}");
 
-    internal bool Matches(string quoteId)
+    internal bool Matches(string quoteId) => QuotedAt(quoteId) is not null;
+
+    internal DateTimeOffset? QuotedAt(string quoteId)
     {
-        if (!quoteId.StartsWith(QuotePrefix, StringComparison.Ordinal)) return false;
+        if (!quoteId.StartsWith(QuotePrefix, StringComparison.Ordinal)) return null;
         var times = quoteId[QuotePrefix.Length..].Split(':');
-        return times.Length == 2 && times.All(s =>
-            long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) && ticks > 0 && ticks <= DateTime.MaxValue.Ticks);
+        if (times is not [var first, var second] || !ReadTicks(first, out var origin) || !ReadTicks(second, out var destination))
+            return null;
+        return new DateTimeOffset(Math.Min(origin, destination), TimeSpan.Zero);
+
+        static bool ReadTicks(string text, out long ticks) =>
+            long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out ticks)
+            && ticks > 0 && ticks <= DateTime.MaxValue.Ticks;
     }
+
     internal static HaulBoardRoute Parse(string quoteId)
     {
         var parts = quoteId.Length <= 160 ? quoteId.Split(':') : [];

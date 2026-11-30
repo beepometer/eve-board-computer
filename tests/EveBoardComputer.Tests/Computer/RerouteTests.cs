@@ -166,7 +166,7 @@ public sealed class RerouteTests
         Assert.Equal("Avoided 13 / 12 gate", change.Place);
         Assert.Equal("+1 jump", change.Detail);
         Assert.Equal(1, change.ExtraJumps);
-        Assert.Equal("Codex", test.Route.PhoneRoute(test.Engine.Pilot.Now).SetBy);
+        Assert.Equal("Codex", test.Route.PhoneRoute(test.Engine.Pilot.Now).View?.SetBy);
         Assert.Equal(test.RouteId(), change.StopRouteId);
         Assert.Equal([Start, Next, Bypass, Rejoin, End], test.Route.Watch.Current!.Systems);
         Assert.Equal([Next, Next, Station, Next, Bypass, Station], test.Writes());

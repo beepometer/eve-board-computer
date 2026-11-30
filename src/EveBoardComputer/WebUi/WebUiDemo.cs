@@ -39,6 +39,7 @@ internal static class WebUiDemo
     [
         new("web-docked", "docked"),
         new("web-flight"),
+        new("web-route-unattributed", "route-unattributed"),
         new("web-tackle", "tackle"),
         new("web-contact", "contact"),
         new("web-camp", "camp"),
@@ -78,6 +79,8 @@ internal static class WebUiDemo
             scenario = scenario switch { "gate-evidence" => "camp", "reroute-stopped" => "reroute", _ => scenario };
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
+            if (scenario == "route-unattributed" && sample["Route"] is JsonObject route)
+                route.Remove("SetBy");
             if (stopped) Overlay(states["stopped"]!.AsObject());
             ResolveTimes(sample, computer.UtcNow);
             return Results.Json(sample, WebUiEndpoints.Json);

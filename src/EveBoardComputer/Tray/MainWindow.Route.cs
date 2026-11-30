@@ -102,9 +102,10 @@ internal sealed partial class MainWindow
         var watchTitle = RouteTitle("");
         var watchState = Caption("");
         var watchPath = Caption("");
+        var attribution = Caption("");
         var liveEvidence = Column();
         var stopWatch = ActionButton("Stop watch");
-        watch.Controls.AddRange([watchTitle, watchState, watchPath, liveEvidence, stopWatch]);
+        watch.Controls.AddRange([watchTitle, watchState, attribution, watchPath, liveEvidence, stopWatch]);
         page.Controls.Add(watch);
 
         Button? arm = null;
@@ -197,12 +198,14 @@ internal sealed partial class MainWindow
             var feed = _computer.Feature<KillfeedFeature>()?.PhoneCoverage();
             watchState.Text = state is null ? "" : string.Join(" · ", new[]
             {
-                armed?.WatchOnly == true ? "Watch only" : "Destination set",
+                armed?.SetBy is not null ? null : armed?.WatchOnly == true ? "Watch only" : "Destination set",
                 state == "watching" && armed?.WatchOnly == true ? null : WatchLabel(state), warning?.Item3 ?? armed?.Issue,
                 armed?.AutoRerouteStopped == true ? "Auto reroute stopped" : null,
                 state == "watching" && feed?.State == "gap" && reports.All(r => r.Coverage != "Feed gap") ? "Feed gap" : null
             }.OfType<string>().Distinct());
             watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
+            attribution.Visible = warning is null && armed?.SetBy is not null;
+            attribution.Text = armed?.SetBy is { } actor ? $"Set by {actor}" : "";
             watchPath.Text = armed is { State: "watching", Ahead.Count: > 0 }
                 ? string.Join(" → ", armed.Ahead) : "";
             watchPath.Visible = watchPath.Text.Length > 0;
@@ -559,7 +562,7 @@ internal sealed partial class MainWindow
         return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview")
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -600,7 +603,10 @@ internal sealed partial class MainWindow
                         "Ink Intel", "Partial", "Rens gate in Auga +3 hostiles"),
                     new("Amamake", "Vard gate", 0, "arrival", "crossing", now.AddMinutes(-1), now.AddSeconds(-58),
                         "Own log", "Position only", "")] : [],
-                state == "unavailable" ? "No stargate route" : null, state != "unavailable");
+                state == "unavailable" ? "No stargate route" : null, state != "unavailable" && setBy is null)
+            {
+                SetBy = setBy
+            };
         }
         ShowPage("Route", progress);
         _demoFirstRun = false;

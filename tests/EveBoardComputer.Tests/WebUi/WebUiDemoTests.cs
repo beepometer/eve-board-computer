@@ -17,6 +17,7 @@ public sealed class WebUiDemoTests
         Assert.Equal("Demo Pilot", (string?)phone["Character"]);
         Assert.Equal("Codex", (string?)phone["Route"]!["SetBy"]);
         Assert.Equal(5, phone["Soon"]!.AsArray().Count);
+        Assert.Empty(phone["WatchRules"]!.AsArray());
         Assert.Equal("Scram attempt", (string?)states["tackle"]!["Cue"]!["Title"]);
         Assert.Equal(5, (int?)states["reroute"]!["Cue"]!["ExtraJumps"]);
         Assert.NotNull(states["reroute"]!["StopRouteId"]);
@@ -27,7 +28,7 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverFlightEvidenceAndPairing()
     {
-        Assert.Equal(["web-docked", "web-flight", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
+        Assert.Equal(["web-docked", "web-flight", "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
             "web-gate-gap", "web-reroute", "web-reroute-stopped", "web-off-route", "web-offline", "web-pair"],
             WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);

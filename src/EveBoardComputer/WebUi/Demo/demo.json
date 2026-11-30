@@ -52,11 +52,7 @@
         "Through": "@-165"
       }
     },
-    "WatchRules": [
-      "Camp ahead",
-      "Auto reroute",
-      "Tackle"
-    ],
+    "WatchRules": [],
     "Soon": [
       {
         "Kind": "courier_overdue",
@@ -93,7 +89,6 @@
       "Position": "docked",
       "System": "Amarr",
       "Route": null,
-      "WatchRules": [],
       "Soon": []
     },
     "tackle": {
@@ -182,6 +177,7 @@
       "Cue": {
         "Tone": "reroute",
         "Title": "Rerouted",
+        "Source": "Board Computer",
         "Place": "Avoided Kari \u00b7 Sarum Prime gate",
         "ExtraJumps": 5
       },
@@ -194,10 +190,6 @@
         "Place": "Kari \u00b7 Sarum Prime gate",
         "At": "@-90"
       },
-      "WatchRules": [
-        "Camp ahead",
-        "Tackle"
-      ],
       "StopRouteId": null
     },
     "off-route": {
@@ -206,10 +198,28 @@
         "State": "off_route",
         "SetBy": "Codex",
         "Gates": []
-      },
-      "WatchRules": [
-        "Tackle"
-      ]
+      }
+    }
+  },
+  "assistant-fitting": {
+    "Actor": "Claude", "PilotId": 1, "Kind": "fitting", "ObjectId": "77", "ObjectName": "Vexor",
+    "At": "@-300", "Outcome": "Saved to fittings"
+  },
+  "assistant-debrief": {
+    "Id": "32000000-0000-0000-0000-000000000001", "Actor": "Claude", "SavedAt": "@-480",
+    "Draft": {
+      "Kind": "fight_debrief", "PilotId": 1, "ObjectRef": "1-30002544-20261129190000",
+      "Conclusion": "Align on first contact. The scram attempt came after the Svipul appeared on grid.",
+      "EvidenceRefs": ["combat-log"], "EvidenceAt": "@-1080", "DedupeKey": "demo-fight"
+    }
+  },
+  "assistant-haul": {
+    "Id": "32000000-0000-0000-0000-000000000002", "Actor": "Codex", "SavedAt": "@-90",
+    "Draft": {
+      "Kind": "haul_plan", "PilotId": 2, "ObjectRef": "demo-quote",
+      "Conclusion": "Buy the quoted load in Jita. Review the Ahbazon crossing before undocking.",
+      "EvidenceRefs": ["market-quote", "route"], "EvidenceAt": "@-120", "DedupeKey": "demo-haul",
+      "FloorPrice": 40000, "MaxSpend": 100000000
     }
   },
   "scans": [

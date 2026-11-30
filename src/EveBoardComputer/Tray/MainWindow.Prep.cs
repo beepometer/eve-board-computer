@@ -30,7 +30,7 @@ internal sealed partial class MainWindow
         listener.Margin = new Padding(12, 12, 0, 0);
         page.Controls.AddRange([Heading("Scans", utc: true), context, Row(analyze, listener), cards]);
 
-        (ScanMemory.Scope? Scope, long Revision)? snapshot = null;
+        (ScanMemory.Scope? Scope, long Revision, bool Assistant)? snapshot = null;
         _refreshPage = () =>
         {
             var fix = _computer.FollowedPilot;
@@ -39,7 +39,7 @@ internal sealed partial class MainWindow
                 : fix.Who is null ? "No pilot"
                 : $"{fix.Who.Name} · {fix.SystemName ?? "Unknown system"}";
             analyze.Enabled = _computer.IsDemo || _clipboard is not null;
-            var key = (scope, _computer.Scans.Revision(scope));
+            var key = (scope, _computer.Scans.Revision(scope), HasAssistant());
             if (snapshot == key) return;
             snapshot = key;
             cards.SuspendLayout();
@@ -59,7 +59,9 @@ internal sealed partial class MainWindow
                     foreach (var finding in scan.Findings)
                         card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
                     var share = scan.Share();
-                    card.Controls.Add(ShareActions(share, AssistantQuestions.Scan(scan)));
+                    var ask = key.Item3 && scan.Previous is not null
+                        ? AskActions(() => AssistantQuestions.Scan(scan).Text(share), "Ask about these scans") : null;
+                    card.Controls.Add(ShareActions(share, ask));
                 }
                 else card.Controls.Add(Caption("No capture"));
                 card.Scale(new SizeF(S, S));
@@ -301,10 +303,17 @@ internal sealed partial class MainWindow
         return card;
     }
 
+    internal Form CreateScanPreviewDemo()
+    {
+        var scan = _computer.Scans.Results(DemoScanScope).Single(row => row.Kind == "D-scan");
+        return CreateAskPreview(AssistantQuestions.Scan(scan).Text(scan.Share()));
+    }
+
     internal void ShowPrepDemo(string state)
     {
         var now = _computer.UtcNow;
-        foreach (var scan in WebUiDemo.ScanDetails(now)) _computer.Scans.RecordResult(DemoScanScope, scan);
+        if (_computer.Scans.Revision(DemoScanScope) == 0)
+            foreach (var scan in WebUiDemo.ScanDetails(now)) _computer.Scans.RecordResult(DemoScanScope, scan);
         const string title = "The Blockade (Guristas Pirates) (Level 3)";
         var plan = MissionTools.Parse(title, """
             === Single Pocket ===

@@ -80,7 +80,8 @@ internal sealed partial class MainWindow
         var location = ShipValue("Location");
         var shipRow = Row(Field("Ship", 94), ship);
         var locationRow = Row(Field("Location", 94), location);
-        profile.Controls.AddRange([Row(pilotControl, status), shipRow, locationRow]);
+        var lastAction = Caption("");
+        profile.Controls.AddRange([Row(pilotControl, status), shipRow, locationRow, lastAction]);
         page.Controls.Add(profile);
         page.Controls.Add(FlightMissionCard(pilot.CharacterId));
 
@@ -136,6 +137,10 @@ internal sealed partial class MainWindow
             ship.Text = demo ? "Vexor" : value is null ? (pending ? "Checking…" : "—")
                 : string.Join(" · ", new[] { hull, shipName }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct()).Trim();
             if (ship.Text.Length == 0) ship.Text = "—";
+
+            var receipt = matches && HasAssistant() ? LatestAssistantReceipt(pilot.CharacterId) : null;
+            lastAction.Text = receipt?.Text ?? "";
+            lastAction.Visible = receipt is not null;
 
             if (demo || !canReadShip || !online || pending || _computer.UtcNow < nextCheck) return;
             _ = ReadShipAsync();

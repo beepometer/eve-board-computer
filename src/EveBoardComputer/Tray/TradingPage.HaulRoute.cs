@@ -7,7 +7,7 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     internal sealed record HaulTrip(TradeHub Origin, TradeHub Destination, TradingOpportunities.Haul Quote,
-        long PilotId, string PilotName)
+        long PilotId, string PilotName, string? PlanStatus = null)
     {
         public bool MatchesPilot(long? pilotId) => PilotId == pilotId;
 
@@ -128,7 +128,7 @@ internal sealed partial class MainWindow
             profit.Text = fresh ? $"{Amount(quote.Profit)} ISK" : "—";
             profit.ForeColor = fresh ? Sign(quote.Profit) ?? Theme.Text : Theme.Dim;
             depth.Text = fresh ? $"Executable depth · {quote.BuyDepth:N0} buy / {quote.SellDepth:N0} sell    ·    Sales tax · {trip.PilotName}"
-                : "Quote stale";
+                : trip.PlanStatus ?? "Quote stale";
             depth.ForeColor = fresh ? Theme.Dim : Theme.Warn;
             var show = route is not null && showRouteEvidence();
             detour.Parent!.Visible = show;

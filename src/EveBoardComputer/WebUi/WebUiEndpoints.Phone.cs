@@ -40,22 +40,12 @@ internal static partial class WebUiEndpoints
         var reroute = active ? watched?.Reroute : null;
         var live = active && computer.AlertsMutedUntil is null ? computer.LiveAlert?.Delivery : null;
         var route = watched?.View is { State: not "arrived" } view
-            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), watched.Feed, view.Issue, watched.SetBy)
+            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), watched.Feed, view.Issue, view.SetBy)
             : null;
         var cue = FlightCue(live, reroute, route, now);
-        var rules = new List<string>();
-        if (active && route?.State == "watching")
-        {
-            if (config.Events.GetValueOrDefault("intel")?.Enabled != false) rules.Add("Camp ahead");
-            if (watched?.AutoReroute == true) rules.Add("Auto reroute");
-        }
-        if (active && position == "space" && session is not null && config is { Enabled: true, CombatAlerts: true }
-            && config.Events.GetValueOrDefault("combat")?.Enabled != false)
-            rules.Add("Tackle");
-
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
             fix.SystemName ?? session?.System, position, computer.AlertsMutedUntil, cue, reroute?.Change?.StopRouteId,
-            route, Soon(computer.Feature<WatchersFeature>()?.Deadlines() ?? []), rules);
+            route, Soon(computer.Feature<WatchersFeature>()?.Deadlines() ?? []), []);
     }
 
     private static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now)
@@ -64,7 +54,8 @@ internal static partial class WebUiEndpoints
             return new(live.Away == AwayAlerts.Tackle ? "danger" : "caution", live.Title, live.Place, live.Source, live.Observed);
         if (reroute?.Change is { } change)
             return new(change.Title == "Rerouted" ? "reroute" : "caution", change.Title, change.Place,
-                change.ExtraJumps is null ? change.Detail : null, ExtraJumps: change.ExtraJumps);
+                change is { ExtraJumps: null, Detail: { } detail } ? $"Board Computer · {detail}" : "Board Computer",
+                ExtraJumps: change.ExtraJumps);
         if (live is not null && live.Fresh(now))
             return new("caution", live.Title == "Likely gate camp" ? "Camp ahead" : live.Title, live.Place, At: live.Observed);
         if (reroute?.Warning is { } warning)

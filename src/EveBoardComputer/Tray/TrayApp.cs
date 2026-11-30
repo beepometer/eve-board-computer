@@ -97,6 +97,10 @@ public static class TrayApp
             Capture("settings-diagnostics-ready");
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-quiet");
+            window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+            window.ShowConnectedDemo(quiet: true);
+            Capture("ship-assistant");
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
             foreach (var state in new[] { "scans", "variants", "preview", "tracked", "flight" })
             {
                 window.ShowPrepDemo(state);
@@ -109,9 +113,28 @@ public static class TrayApp
             window.Controls.Find("scan-D-scan", true).Single().Controls.Find("share", true)
                 .OfType<Button>().Single().PerformClick();
             Capture("scans-share");
+            window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+            window.ShowPage("Scans");
+            Capture("scans-ask");
+            using (var dialog = window.CreateScanPreviewDemo())
+            {
+                dialog.FormBorderStyle = FormBorderStyle.None;
+                dialog.Show();
+                Application.DoEvents();
+                using var bmp = new Bitmap(dialog.Width, dialog.Height);
+                dialog.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                bmp.Save(Path.Combine(dir, "window-scans-question.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
             computer.Fight.SetMission("", null);
             window.ShowTradingDemo("review");
             Capture("trading-orders");
+            window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+            window.ShowTradingDemo("review");
+            Capture("trading-orders-ask");
+            window.ShowTradingDemo("buy");
+            Capture("trading-buy-ask");
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
             window.ShowTradingDemo("buy");
             Capture("trading-buy");
             window.ShowTradingDemo("unchecked");
@@ -157,6 +180,15 @@ public static class TrayApp
                     Capture("trading-haul-off-route");
                 }
             }
+            window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+            window.ShowOpportunityDemo("haul");
+            Capture("trading-haul-plan");
+            window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
+            window.ShowOpportunityDemo("haul");
+            Capture("trading-haul-below-floor");
+            ClickRow("haul-plan-route");
+            Capture("trading-haul-plan-route");
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
             window.ShowOpportunityMatchDemo();
             Capture("trading-contract-match");
             window.ShowRouteDemo();
@@ -171,6 +203,8 @@ public static class TrayApp
             Capture("route-confirm");
             window.ShowRouteDemo("watching");
             Capture("route-watching");
+            window.ShowRouteDemo("watching", setBy: "Codex");
+            Capture("route-assistant");
             window.ShowRouteDemo("off_route");
             Capture("route-off-route");
             window.ShowRouteDemo("unavailable");
@@ -204,6 +238,13 @@ public static class TrayApp
             Capture("fights");
             window.Controls.Find("share", true).OfType<Button>().Single().PerformClick();
             Capture("fights-share");
+            window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+            window.OpenFights();
+            Capture("fights-ask");
+            window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+            window.OpenFights();
+            Capture("fights-debrief");
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
             window.ShowPartialReviewDemo();
             Capture("fights-partial");
             window.ShowLossDemo();

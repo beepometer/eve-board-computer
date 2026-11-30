@@ -133,7 +133,7 @@ public sealed partial class RouteFeature
                 throw;
             }
             Record(request.AddWaypoint ? "Added" : "Set");
-            ForgetWrittenRoute(characterId);
+            ForgetWrittenRoute(characterId, request.AddWaypoint ? null : (waypoint, destination, request.Actor));
             RecordWatch(request.Actor, characterId, waypoint, destination, "Watch unavailable");
             return new RouteService.WatchFailure(false, "unavailable",
                 position.Who?.CharacterId == characterId ? "Route unavailable" : "Followed pilot changed");
@@ -217,7 +217,7 @@ public sealed partial class RouteFeature
             => Galaxy.Route(sde, from, to, secure, from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null);
     }
 
-    private void ForgetWrittenRoute(long characterId)
+    private void ForgetWrittenRoute(long characterId, (long Id, string Name, string Actor)? written = null)
     {
         _pilot.ForCharacter(null, fix =>
         {
@@ -226,6 +226,12 @@ public sealed partial class RouteFeature
                 if (fix.Who?.CharacterId == characterId)
                 {
                     Reset();
+                    if (written is { } target)
+                    {
+                        _destination = target.Name;
+                        _unwatchedDestination = (target.Id, target.Actor);
+                        _failure = "Route unavailable";
+                    }
                     SaveRoute(characterId);
                 }
                 else DeleteSavedRoute(characterId);
@@ -495,6 +501,7 @@ public sealed partial class RouteFeature
         var queueKnown = waypoints.Take(passed).All(point => point.Id == point.SystemId);
         var targets = waypoints.Skip(passed).ToList();
         _destination = destination;
+        _unwatchedDestination = null;
         _watchOnly = false;
         _ended = null;
         _failure = null;

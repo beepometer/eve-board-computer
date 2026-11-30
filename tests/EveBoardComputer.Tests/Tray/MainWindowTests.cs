@@ -56,6 +56,18 @@ public sealed class MainWindowTests
                 Assert.Contains(Labels(), l => l.Text == "Ship lost");
                 encounters.Rows[0].Selected = true;
                 Assert.Contains(Labels(), l => l.Text == "Logged damage");
+                Assert.DoesNotContain(Labels(), l => l.Text == "Debrief");
+                window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+                window.OpenFights();
+                Assert.Contains(Children(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+                window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+                window.OpenFights();
+                Assert.Contains(Labels(), l => l.Text.StartsWith("Claude · ", StringComparison.Ordinal));
+                Assert.DoesNotContain(Children(window).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+
+                window.ShowConnectedDemo(quiet: true);
+                Assert.Contains(Labels(), l => l.Text == "Vexor · Saved to fittings by Claude");
+                window.DemoAssistant = MainWindow.AssistantDemo.None;
 
                 window.OpenEvent(new(DateTime.UtcNow, 1, "market", "Outbid", RuleId: "market.outbid",
                     Payload: JsonSerializer.SerializeToElement(new { pilot_id = 2, order_id = 6 })));
@@ -66,6 +78,14 @@ public sealed class MainWindowTests
                 AssertSelected("Route");
                 rail.Single(b => b.Name == "Route").PerformClick();
                 Assert.Contains(Children(window).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
+
+                window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
+                window.ShowOpportunityDemo("haul");
+                Assert.Contains(Labels(), l => l.Text == "Below your floor");
+                var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
+                Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
+                Assert.Single(Children(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+                AssertSelected("Route");
                 finished.SetResult();
 
                 IEnumerable<Label> Labels() => Children(window).OfType<Label>().Where(l => l.Visible);
@@ -86,6 +106,30 @@ public sealed class MainWindowTests
                 foreach (var descendant in Children(child)) yield return descendant;
             }
         }
+    }
+
+    [Fact]
+    public void HaulPlanPrefersTheExactQuoteAndKeepsSavedLoadsScopedToPilotRouteAndItem()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        var load = new HaulBoardRoute("jita", "amarr", 34, 200);
+        var original = load.QuoteId(now.AddMinutes(-3), now.AddMinutes(-4));
+        var refreshed = load.QuoteId(now, now);
+        var saved = Plan(2, load, original);
+        var plans = new[]
+        {
+            Plan(1, load, refreshed), Plan(2, load with { To = "rens" }, refreshed),
+            Plan(2, load with { TypeId = 99 }, refreshed), Plan(2, load, refreshed), saved
+        };
+
+        Assert.Equal(now.AddMinutes(-4), load.QuotedAt(original));
+        Assert.Same(saved, MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, original));
+        Assert.Same(plans[3], MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, "new-quote"));
+        Assert.Null(MainWindow.FindHaulPlan(plans, 3, "jita", "amarr", 34, original));
+
+        BoardResultView Plan(long pilot, HaulBoardRoute route, string quote) =>
+            new(new(Guid.NewGuid(), "Codex", now, new(AssistantBoard.HaulPlan, pilot, quote, "Plan",
+                ["quote"], now, quote, HaulRoute: route)), "current");
     }
 
     [Fact]

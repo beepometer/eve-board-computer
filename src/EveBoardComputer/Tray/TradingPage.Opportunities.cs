@@ -66,13 +66,14 @@ internal sealed partial class MainWindow
     private Control CreateOpportunities(Func<StoredCharacter?> pilot, CancellationToken ct, out Func<Task> start,
         out Action tick, out Action pilotChanged)
     {
-        var pane = new TableLayoutPanel { ColumnCount = 1, RowCount = 4, Dock = DockStyle.Fill,
+        var pane = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill,
             BackColor = Theme.Back, Margin = Padding.Empty };
         pane.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 53));
         pane.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        pane.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var modes = Enum.GetValues<OpportunityMode>();
         var modeButtons = modes.Select(mode => ActionButton(mode.ToString())).ToArray();
         foreach (var button in modeButtons) { button.Height = 28; button.Margin = new Padding(0, 0, 5, 0); }
@@ -95,8 +96,37 @@ internal sealed partial class MainWindow
         action.Margin = new Padding(0, 4, 8, 0);
         var status = Theme.Label("", Theme.Small, Theme.Dim);
         status.Margin = new Padding(0, 11, 0, 0);
-        var footer = Row(action, status);
+        var askHaul = AskActions(() => Selected()?.Trip is { Quote: { QuoteId: { } id, HaulRoute: { } route } } trip
+            && CanCheckRoute(trip) ? AssistantQuestions.Haul(trip.PilotId, id, route).Instruction : null, "Ask about this haul");
+        askHaul.Margin = Padding.Empty;
+        var footer = Row(action, askHaul, status);
         pane.Controls.Add(footer, 0, 3);
+
+        var planCard = Column(card: true);
+        planCard.Margin = new Padding(0, 4, 0, 0);
+        planCard.Padding = new Padding(16, 4, 16, 5);
+        planCard.Visible = false;
+        var planTitle = Section("").Also(l =>
+        {
+            l.AutoEllipsis = true;
+            l.AutoSize = false;
+            l.Size = new Size(448, 27);
+            l.TextAlign = ContentAlignment.MiddleLeft;
+            l.Margin = new Padding(0, 1, 8, 0);
+        });
+        var planMeta = Caption("").Also(l => l.Margin = new Padding(0, 0, 12, 4));
+        var planState = Caption("", color: Theme.Warn).Also(l => l.Margin = new Padding(0, 0, 0, 4));
+        var planText = Caption("", color: Theme.Text).Also(l => l.Margin = new Padding(0, 0, 0, 3));
+        var planReview = ActionButton("Review route");
+        planReview.Name = "haul-plan-route";
+        planReview.Height = 28;
+        planReview.Margin = Padding.Empty;
+        planCard.Controls.AddRange([Row(planTitle, planReview), Row(planMeta, planState), planText]);
+        pane.Controls.Add(planCard, 0, 4);
+        var board = _computer.Feature<AssistantBoard>();
+        (long Pilot, long Revision, long Minute)? loadedPlans = null;
+        IReadOnlyList<BoardResultView> plans = [];
+        BoardResultView? selectedPlan = null;
         var tip = new ToolTip();
         pane.Disposed += (_, _) => tip.Dispose();
         var cache = new Dictionary<OpportunityMode, OpportunityResult>();
@@ -112,6 +142,7 @@ internal sealed partial class MainWindow
         Control? strip = null;
         Button search = null!;
         OpportunityResult? result = null;
+        BindAction(planReview, ReviewPlan);
         for (var i = 0; i < modes.Length; i++)
         {
             var mode = modes[i];
@@ -134,7 +165,7 @@ internal sealed partial class MainWindow
         };
         tick = () =>
         {
-            if (result is null || !pane.Visible) return;
+            if (!pane.Visible) return;
             foreach (DataGridViewRow visual in grid.Rows) WriteQuoteValues(visual);
             grid.Invalidate();
             UpdateAction();
@@ -429,6 +460,78 @@ internal sealed partial class MainWindow
                 _ => false
             });
             tip.SetToolTip(action, _opportunityMode == OpportunityMode.Contracts && pilot() is { } who ? who.Name : "");
+            UpdatePlan(row?.Trip);
+        }
+
+        void UpdatePlan(HaulTrip? trip)
+        {
+            var owner = pilot();
+            var visible = _opportunityMode == OpportunityMode.Haul && owner is not null && HasAssistant();
+            askHaul.Visible = visible && trip?.Quote.QuoteId is not null && CanCheckRoute(trip);
+            if (!visible || owner is null)
+            {
+                selectedPlan = null;
+                planCard.Visible = false;
+                return;
+            }
+
+            var input = OpportunityInputs(OpportunityMode.Haul);
+            var from = TradeHubs.All[input.Origin];
+            var to = TradeHubs.All[input.Destination];
+            var now = _computer.UtcNow;
+            var key = (owner.CharacterId, board?.Revision ?? 0, now.Ticks / TimeSpan.TicksPerMinute);
+            if (_computer.IsDemo) plans = DemoHaulPlans(trip);
+            else if (loadedPlans != key)
+            {
+                loadedPlans = key;
+                plans = board?.Results(owner.CharacterId, AssistantBoard.HaulPlan) ?? [];
+            }
+
+            selectedPlan = FindHaulPlan(plans, owner.CharacterId, from.Key, to.Key, trip?.Quote.TypeId, trip?.Quote.QuoteId);
+            planCard.Visible = selectedPlan is not null;
+            if (selectedPlan is not { Result: var saved } plan || saved.Draft.HaulRoute is not { } load) return;
+            planTitle.Text = $"Haul plan · {PlanItem(load.TypeId, trip)}";
+            var quoted = load.QuotedAt(saved.Draft.ObjectRef);
+            planMeta.Text = string.Join(" · ", new[]
+            {
+                $"{load.Units:N0} units", quoted is { } at ? $"Quote {EveTime.Age(at.UtcDateTime, now)}" : null, saved.Actor
+            }.OfType<string>());
+            planState.Visible = plan.Label is not null;
+            planState.Text = plan.Label ?? "";
+            var conclusion = saved.Draft.Conclusion;
+            planText.Text = conclusion.Length <= 160 ? conclusion : conclusion[..159].TrimEnd() + "…";
+            tip.SetToolTip(planText, conclusion);
+        }
+
+        Task ReviewPlan()
+        {
+            if (selectedPlan is { Result.Draft: { HaulRoute: { } load } draft } plan && pilot() is { } owner
+                && owner.CharacterId == draft.PilotId)
+            {
+                var live = Selected()?.Trip;
+                var trip = plan.State == "current" && live is not null && live.MatchesPilot(owner.CharacterId)
+                    && live.Quote.QuoteId == draft.ObjectRef && live.Fresh(DateTimeOffset.UtcNow)
+                    ? live : new HaulTrip(TradeHubs.Resolve(load.From), TradeHubs.Resolve(load.To),
+                        new TradingOpportunities.Haul(PlanItem(load.TypeId, live), load.TypeId, null, load.Units,
+                            null, null, null, new Books(load.QuotedAt(draft.ObjectRef), null, "Quote stale"),
+                            QuoteId: draft.ObjectRef, HaulRoute: load), owner.CharacterId, owner.Name, PlanStatus: plan.Label);
+                if (result is not null)
+                    _haulReturn = (result, live ?? trip);
+                OpenHaulRoute(trip);
+            }
+            return Task.CompletedTask;
+        }
+
+        string PlanItem(long typeId, HaulTrip? trip) => trip?.Quote.TypeId == typeId ? trip.Quote.Item
+            : _computer.FollowedPilot.Sde?.Types.GetValueOrDefault(typeId)?.Name ?? $"Type {typeId}";
+
+        IReadOnlyList<BoardResultView> DemoHaulPlans(HaulTrip? trip)
+        {
+            if (DemoAssistant is not (AssistantDemo.Saved or AssistantDemo.BelowFloor)
+                || trip?.Quote is not { QuoteId: { } id, HaulRoute: { } route, Books.ObservedAt: { } at }) return [];
+            var saved = Demo<BoardResult>("assistant-haul");
+            saved = saved with { Draft = saved.Draft with { ObjectRef = id, HaulRoute = route, EvidenceAt = at } };
+            return [new(saved, DemoAssistant == AssistantDemo.BelowFloor ? "below_floor" : "current")];
         }
 
         async Task Activate()
@@ -471,6 +574,14 @@ internal sealed partial class MainWindow
 
         bool CanCheckRoute(HaulTrip? trip) => trip is not null && trip.MatchesPilot(pilot()?.CharacterId)
             && trip.Fresh(DateTimeOffset.UtcNow);
+    }
+
+    internal static BoardResultView? FindHaulPlan(IEnumerable<BoardResultView> plans, long pilotId,
+        string from, string to, long? typeId, string? quoteId)
+    {
+        var matching = plans.Where(plan => plan.Result.Draft is { HaulRoute: { } route } draft
+            && draft.PilotId == pilotId && route.From == from && route.To == to && (typeId is null || route.TypeId == typeId));
+        return matching.FirstOrDefault(plan => plan.Result.Draft.ObjectRef == quoteId) ?? matching.FirstOrDefault();
     }
 
     private void PaintOpportunityCell(object? sender, DataGridViewCellPaintingEventArgs e)
@@ -594,6 +705,7 @@ internal sealed partial class MainWindow
         input.MaxPrice = "150,000,000";
         input.Freight = _opportunityMode switch { OpportunityMode.Haul => "900,000", OpportunityMode.Contracts => "", _ => "0" };
         OpportunityResult Sample(OpportunityRow[] rows, string? coverage = null) => new(rows, coverage);
+        var paste = new HaulBoardRoute(from.Key, to.Key, 1, 2860);
         _opportunityDemo = _opportunityMode switch
         {
             OpportunityMode.Hubs => Sample([
@@ -602,7 +714,8 @@ internal sealed partial class MainWindow
                 GapRow(new(new(3, "Warp Disruptor II", 1, false), from, to, 1_380_000, null, 178, partial)),
                 GapRow(new(new(4, "Oxygen Isotopes", 1, false), from, to, 991.5, 1085, 740172, stale))]),
             OpportunityMode.Haul => Sample([
-                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860), from, to, pilot),
+                HaulRow(new("Nanite Repair Paste", 1, 28.6, 2860, 99_814_000, 114_120_000, 13_406_000, fresh, 2865, 2860,
+                    paste.QuoteId(fresh.ObservedAt!.Value, fresh.ObservedAt.Value), paste), from, to, pilot),
                 HaulRow(new("Hobgoblin II", 2, 625, 125, 42_200_000, 42_248_500, -851_500, fresh, 280, 125), from, to, pilot),
                 HaulRow(new("Oxygen Isotopes", 3, null, null, null, null, null, partial), from, to, pilot),
                 HaulRow(new("Warp Disruptor II", 4, null, null, null, null, null, fresh.With("No load")), from, to, pilot)],
