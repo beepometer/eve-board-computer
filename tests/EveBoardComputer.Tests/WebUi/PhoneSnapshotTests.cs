@@ -7,6 +7,7 @@ namespace EveBoardComputer.Tests.WebUi;
 public sealed class PhoneSnapshotTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly PilotFix Site = new(new(1, "Pilot", "", [], Now), 10, true, new Dictionary<long, int>(), null);
 
     [Fact]
     public void CrossingsCarryProgressAndCampEvidenceFromEitherSide()
@@ -51,16 +52,76 @@ public sealed class PhoneSnapshotTests
         var reroute = new RouteFeature.RerouteState(warning, new(1, "Pilot", "Rerouted", ExtraJumps: 5));
         var gates = WebUiEndpoints.NextGates(Route(Report(0, "departure", "likely_camp")), warning);
         var route = new WebUiEndpoints.Route("Hek", "watching", 3, gates, Passed: 2, SetBy: "Codex");
-        var cue = WebUiEndpoints.FlightCue(null, reroute, route, Now);
+        var cue = WebUiEndpoints.FlightCue(null, reroute, route);
         Assert.Equal("Not rerouted", cue?.Title);
         Assert.Equal("NEXT GATE", cue?.Detail);
         Assert.Equal(gates[0].System, cue?.Place);
 
-        var tackle = new AlertDelivery("fight", 3, "Scram attempt", 1, "Pilot", "Kari", Now,
-            Now.AddSeconds(20), Now.AddMinutes(1), AwayAlerts.Tackle, Source: "Rook Venn · Svipul");
-        Assert.Equal("Scrambled", WebUiEndpoints.FlightCue(tackle, reroute, route, Now)?.Title);
-        Assert.Equal("NO WARP", WebUiEndpoints.FlightCue(tackle, reroute, route, Now)?.Detail);
-        Assert.Equal("Not rerouted", WebUiEndpoints.FlightCue(tackle, reroute, route, tackle.Expires)?.Title);
+        var fight = new FightState();
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        var pressure = fight.ReadPlayerPressure(Site, Now);
+        Assert.Equal("Scrambled", WebUiEndpoints.FlightCue(pressure, reroute, route)?.Title);
+        var expired = fight.ReadPlayerPressure(Site, Now.AddSeconds(20));
+        Assert.Equal("Not rerouted", WebUiEndpoints.FlightCue(expired, reroute, route)?.Title);
+    }
+
+    [Fact]
+    public void ScramOutranksPointAndIncomingFireUntilItExpires()
+    {
+        var fight = new FightState();
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "Warp disruption attempt from Nia Vol[STAR](Garmur) to you!");
+        Feed(fight, 19, "60 from Varo Jin[ABCD](Comet) - Light Ion Blaster II - Hits");
+
+        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul"), Combat(fight, 19));
+        Assert.Equal(new("point", "Pointed", Source: "Nia Vol · Garmur"), Combat(fight, 20));
+        Assert.Equal(new("fire", "Under fire", Source: "Varo Jin · Comet"), Combat(fight, 21));
+        Assert.Null(Combat(fight, 29));
+        Assert.Null(fight.ReadPlayerPressure(Site with { SystemId = 11 }, Now.AddSeconds(19)));
+    }
+
+    [Fact]
+    public void RepeatedTackleAndTankFadingKeepTheCountdownOnTheTackleCue()
+    {
+        var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 15, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Assert.Equal("Scrambled", Combat(fight, 20)?.Title);
+
+        Feed(fight, 21, "280 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Feed(fight, 21, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul", HullSeconds: 27, Webbed: true), Combat(fight, 21));
+    }
+
+    [Fact]
+    public void LeaveVerdictAddsOnlyTheHullCountdownToUnderFire()
+    {
+        var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
+        Feed(fight, 0, "100 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Assert.Equal(new("fire", "Under fire", Source: "Rook Venn · Svipul"), Combat(fight, 0));
+        Feed(fight, 1, "220 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Feed(fight, 1, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "42 GJ energy neutralized Rook Venn[VOID](Svipul) - Small Energy Neutralizer");
+
+        Assert.Equal(FightState.Verdict.Leave, fight.Current);
+        Assert.Equal(new("fire", "Under fire", Source: "Rook Venn · Svipul", HullSeconds: 7, Webbed: true, Neuted: true), Combat(fight, 1));
+    }
+
+    [Fact]
+    public void NpcCallsLowCapacitorPlayerMissesAndStandaloneEffectsHaveNoCombatCue()
+    {
+        var fight = new FightState
+        {
+            Ship = new("Confessor", 1020, 0, 450, 0, 0, 2,
+                CapCapacity: 100, CapRechargeSeconds: 300, CapUsagePerSecond: 20)
+        };
+        var calls = Feed(fight, 0, "990 from Corpii Herald - Hits");
+        Assert.Contains(calls, call => call.Rule == "fight.capacitor");
+        Feed(fight, 1, "Warp scramble attempt from Corpii Herald to you!");
+        Feed(fight, 1, "Rook Venn[VOID](Svipul) misses you completely - Autocannon");
+        Feed(fight, 1, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "Energy neutralizer from Rook Venn[VOID](Svipul) to you!");
+        Assert.Null(Combat(fight, 1));
     }
 
     [Fact]
@@ -68,13 +129,13 @@ public sealed class PhoneSnapshotTests
     {
         var route = new WebUiEndpoints.Route("Hek", "watching", 3, [new("Kari", "camp")]);
         var result = new RouteFeature.RouteNotice(1, "Pilot", "Rerouted", ExtraJumps: 5, Crossing: 3, CampSystem: "Austraka");
-        var rerouted = WebUiEndpoints.FlightCue(null, new(null, result), route, Now);
+        var rerouted = WebUiEndpoints.FlightCue(null, new(null, result), route);
         Assert.Equal(5, rerouted?.ExtraJumps);
         Assert.Equal("Austraka", rerouted?.Place);
         Assert.Equal("3 ahead", rerouted?.Detail);
 
         var failure = result with { Title = "Reroute failed", ExtraJumps = null, Reason = RouteFeature.WaypointAccess, Crossing = 1 };
-        var failed = WebUiEndpoints.FlightCue(null, new(null, failure), route, Now);
+        var failed = WebUiEndpoints.FlightCue(null, new(null, failure), route);
         Assert.Equal("Reroute failed", failed?.Title);
         Assert.Equal("WAYPOINT ACCESS", failed?.Detail);
 
@@ -87,6 +148,15 @@ public sealed class PhoneSnapshotTests
         using var body = JsonDocument.Parse(json);
         Assert.Equal(2, body.RootElement.GetProperty("Watch").GetProperty("MaxJumps").GetInt32());
     }
+
+    private static List<FightState.Call> Feed(FightState fight, int seconds, string line)
+    {
+        var at = Now.AddSeconds(seconds);
+        return fight.Feed($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {line}", at, Site);
+    }
+
+    private static WebUiEndpoints.Cue? Combat(FightState fight, int seconds)
+        => WebUiEndpoints.FlightCue(fight.ReadPlayerPressure(Site, Now.AddSeconds(seconds)), null, null);
 
     private static RouteFeature.WatchedRoute Route(params GateReport[] reports)
         => new("Hek", "watching", 3, ["Kari", "Kamela", "Hek"], [.. reports], null, true);

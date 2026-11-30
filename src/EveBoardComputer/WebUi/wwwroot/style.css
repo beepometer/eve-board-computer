@@ -99,9 +99,13 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .cue.warning { border-color: var(--amber); color: var(--amber); }
 .warning h1 { font-size: clamp(22px, 8vw, 32px); }
 .location { font-size: 14px; color: var(--dim); font-weight: 500; text-align: right; overflow-wrap: anywhere; }
-.cue.scram { background: var(--red); border-color: var(--red); color: #1c0906; }
-.scram .cue-foot { color: inherit; }
-.scram .source { font-size: 13px; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.cue.combat { color: var(--red); border-color: var(--red); }
+.cue.combat.critical { background: var(--red); color: #1c0906; }
+.combat .cue-foot { color: inherit; }
+.combat .source { overflow-wrap: anywhere; }
+.hull-seconds { margin-left: auto; font-size: clamp(17px, 6vw, 24px); font-weight: 800; white-space: nowrap; }
+.combat-marks { margin-left: auto; display: flex; flex: none; gap: 8px; }
+.cue .combat-marks svg { width: 18px; height: 18px; }
 
 .panel { position: relative; margin-top: 22px; padding: 19px 14px 4px; background: var(--panel); border: 1px solid var(--line); }
 .tab { position: absolute; top: 0; transform: translateY(-55%); background: var(--bg); color: var(--dim); padding: 0 7px; left: 9px; }

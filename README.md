@@ -71,7 +71,7 @@ flowchart TD
 
 ## Tackle on your phone
 
-- See point and scram attempts from your combat log alongside upcoming gates.
+- See incoming player fire and warp tackle from your combat log alongside upcoming gates.
 - Check route progress, camp evidence and reroute decisions.
 - Pair over LAN or Tailscale under **Settings → Phone → Pair phone**. Scan the QR code and enter the four-digit PIN.
 

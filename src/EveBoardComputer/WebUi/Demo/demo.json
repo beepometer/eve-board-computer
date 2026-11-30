@@ -148,7 +148,6 @@
       "Cue": {
         "Tone": "scram",
         "Title": "Scrambled",
-        "Detail": "NO WARP",
         "Source": "Rook Venn · Svipul"
       }
     },
@@ -188,6 +187,22 @@
         "Place": "Kronsur",
         "Crossing": 1
       }
+    }
+  },
+  "phone-combat-cues": {
+    "pointed": {
+      "Tone": "point", "Title": "Pointed", "Source": "Rook Venn · Svipul"
+    },
+    "scrambled-fading": {
+      "Tone": "scram", "Title": "Scrambled", "Source": "Rook Venn · Svipul",
+      "HullSeconds": 28, "Webbed": true
+    },
+    "under-fire": {
+      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul"
+    },
+    "under-fire-critical": {
+      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul",
+      "HullSeconds": 8, "Webbed": true, "Neuted": true
     }
   },
   "phone-event": {

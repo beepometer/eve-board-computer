@@ -7,7 +7,8 @@ namespace EveBoardComputer.WebUi;
 internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        int? ExtraJumps = null, string? Detail = null, int? Crossing = null);
+        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, int? HullSeconds = null,
+        bool Webbed = false, bool Neuted = false);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record CampEvidence(int? Kills, int? SpanMinutes, DateTime? At, string Side);
     internal sealed record Gate(string System, string State, bool Checked = false, CampEvidence? Camp = null);
@@ -38,21 +39,29 @@ internal static partial class WebUiEndpoints
         var watch = match ?? tripWatches?.Views(fix.Who!.CharacterId).FirstOrDefault(rule => rule.Phone && rule.State == "armed");
         var watched = computer.Feature<RouteFeature>()?.PhoneRoute(fix, match?.LastMatch);
         var reroute = active ? watched?.Reroute : null;
-        var live = active && computer.AlertsMutedUntil is null ? computer.LiveAlert?.Delivery : null;
+        var pressure = active && config is { Enabled: true, CombatAlerts: true }
+            && config.Events.GetValueOrDefault("combat")?.Enabled != false && computer.AlertsMutedUntil is null
+            && position != "docked" && session?.State != PilotSession.Where.Docked
+                ? computer.Fight.ReadPlayerPressure(fix, now) : null;
         var warning = reroute?.Warning is { Crossing: not null, Reason: not null } decision ? decision : null;
         var route = watched?.View is { State: not "arrived" } view
             ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view, warning), view.Passed, view.SetBy, watched.WatchCrossing)
             : null;
-        var cue = FlightCue(live, reroute, route, now);
+        var cue = FlightCue(pressure, reroute, route);
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
             fix.SystemName ?? session?.System, position, cue, reroute?.Change?.StopRouteId, route,
             watch is null ? null : new(watch.MaxJumps, watch.Actor));
     }
 
-    internal static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now)
+    internal static Cue? FlightCue(FightState.PlayerPressure? pressure, RouteFeature.RerouteState? reroute, Route? route)
     {
-        if (live is { Away: AwayAlerts.Tackle } && live.Fresh(now))
-            return new("scram", live.Stage >= 3 ? "Scrambled" : "Pointed", Source: live.Source, Detail: "NO WARP");
+        if (pressure is not null)
+        {
+            var title = pressure.Kind switch { "scram" => "Scrambled", "point" => "Pointed", _ => "Under fire" };
+            var source = pressure.Hull is { } hull ? $"{pressure.Attacker} · {hull}" : pressure.Attacker;
+            return new(pressure.Kind, title, Source: source, HullSeconds: pressure.HullSeconds,
+                Webbed: pressure.Webbed, Neuted: pressure.Neuted);
+        }
         if (reroute?.Change is { Title: "Reroute failed" } failure)
         {
             var place = GateAt(route, failure.Crossing) is { State: "camp" } failedGate && failedGate.System == failure.CampSystem

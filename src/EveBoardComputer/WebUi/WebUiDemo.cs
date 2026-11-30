@@ -43,6 +43,10 @@ internal static class WebUiDemo
         new("web-reroute", "reroute"),
         new("web-camp", "camp"),
         new("web-tackle", "tackle"),
+        new("web-pointed", "pointed"),
+        new("web-scrambled-fading", "scrambled-fading"),
+        new("web-under-fire", "under-fire"),
+        new("web-under-fire-critical", "under-fire-critical"),
         new("web-reroute-failed", "failed"),
         new("web-reroute-stopped", "reroute-stopped"),
         new("web-event", "event"),
@@ -77,6 +81,11 @@ internal static class WebUiDemo
             if (scenario == "reroute-stopped") scenario = "reroute";
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
+            else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
+            {
+                Overlay(states["tackle"]!.AsObject());
+                sample["Cue"] = cue.DeepClone();
+            }
             if (stopped) Overlay(states["stopped"]!.AsObject());
             ResolveTimes(sample, sample["At"]!.GetValue<DateTime>());
             return Results.Json(sample.Deserialize<WebUiEndpoints.PhoneStatus>(WebUiEndpoints.Json), WebUiEndpoints.Json);

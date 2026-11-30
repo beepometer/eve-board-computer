@@ -106,15 +106,26 @@ const marks = {
   clear: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
   reroute: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
   warning: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
-  scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]]
+  scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
+  point: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9M18 9v18M9 18h18" }]],
+  fire: [["path", { d: "m2 5 8 8M2 18h9M2 31l8-8m11-9 4-9 2 9 8-3-5 7 5 7-8-3-2 9-4-9-7 3 4-7-4-7z" }]],
+  web: [["path", { d: "M18 3 31 10.5v15L18 33 5 25.5v-15L18 3v30M5 10.5l26 15M5 25.5l26-15" }]],
+  neut: [["path", { d: "M3 9h27v18H3zm27 6h3v6h-3m-20-3h13" }]]
 };
 
-function mark(kind) {
+const combatCue = tone => tone === "scram" || tone === "point" || tone === "fire";
+
+function mark(kind, label) {
   if (!marks[kind]) return null;
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 36 36");
-  svg.setAttribute("aria-hidden", "true");
+  if (label) {
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", label);
+  } else {
+    svg.setAttribute("aria-hidden", "true");
+  }
   for (const [tag, attrs] of marks[kind]) {
     const shape = document.createElementNS(ns, tag);
     for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
@@ -180,24 +191,30 @@ function render() {
 }
 
 function cueSlab(cue, current, stop) {
-  const { Tone, Title, Detail, Place, Source, ExtraJumps } = cue;
+  const { Tone, Title, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
   const delta = ExtraJumps == null ? null : (ExtraJumps >= 0 ? "+" : "") + ExtraJumps;
-  const foot = {
+  const combat = combatCue(Tone);
+  const critical = combat && (Tone !== "fire" || HullSeconds != null);
+  const foot = combat ? [
+    Source ? h("span", { class: "source" }, Source) : null,
+    Webbed || Neuted ? h("span", { class: "combat-marks" },
+      Webbed ? mark("web", "Webbed") : null, Neuted ? mark("neut", "Neuted") : null) : null
+  ] : {
     dock: [current?.System],
     clear: [join(current?.System, "In space")],
     reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(current) : null],
-    warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null],
-    scram: [h("strong", {}, Detail), Source ? h("span", { class: "source" }, Source) : null]
+    warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
   }[Tone] ?? [current?.System];
-  return h("section", { class: "cue " + Tone },
+  return h("section", { class: ["cue", Tone, combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
     h("div", { class: "cue-head" }, mark(Tone), h("h1", {}, Title),
-      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS"))),
+      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
+      HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),
     foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
 }
 
 function routePanel(route, cue) {
   const passed = route.Passed ?? 0;
-  const rows = route.Gates.slice(0, cue.Tone === "scram" ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
+  const rows = route.Gates.slice(0, combatCue(cue.Tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
   const crossing = cue.Crossing ?? route.WatchCrossing;
   if (crossing > rows.length && route.Gates[crossing - 1]?.State === "camp")
     rows.splice(-1, 1, { gate: route.Gates[crossing - 1], jump: crossing });
