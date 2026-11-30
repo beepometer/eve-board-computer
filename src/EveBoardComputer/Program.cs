@@ -4,7 +4,8 @@ using Microsoft.Extensions.Logging;
 
 // Modes:
 //   (double-click, no args)        → tray app: the board computer with a menu in the notification area
-//   started by an MCP client       → MCP server over stdio (detected: stdin is a pipe), or --mcp
+//   --mcp                          → MCP server over stdio, started by eve-board-computer-mcp.exe
+//   stdin pipe, no mode flag       → MCP server over stdio (direct launches)
 //   --computer                     → headless board computer, no tray, no MCP
 //   --computer --on-demand         → the same, started by the MCP process when no engine answered;
 //                                    exits if another engine host is active, steps aside when the tray starts

@@ -19,7 +19,7 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 ## App modes
 
 - Double-click the executable to open the tray, or pass `--tray` to force tray mode.
-- Use `--mcp` for MCP over stdio. An stdin pipe also selects MCP mode unless a mode flag is given.
+- Use `eve-board-computer-mcp.exe` for MCP over stdio. The build and publish output place it next to `eve-board-computer.exe`.
 - Use `--computer` to run the board computer without the tray. The tray or `--computer` hosts the engine and writes `computer.json`. The MCP process connects to that engine and starts it on demand if needed.
 
 ## Screenshots

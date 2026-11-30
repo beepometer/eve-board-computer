@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- WinExe: no console window when double-clicked; MCP still works over the pipes the MCP client provides -->
+    <!-- WinExe keeps the tray silent. The console launcher supplies pipes for MCP. -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -46,6 +46,10 @@
   <ItemGroup>
     <!-- The optional-module API: the one assembly the app shares with modules -->
     <ProjectReference Include="..\EveBoardComputer.Modules.Abstractions\EveBoardComputer.Modules.Abstractions.csproj" />
+    <ProjectReference Include="..\EveBoardComputer.McpLauncher\EveBoardComputer.McpLauncher.csproj"
+                      ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile"
+                      OutputItemType="McpLauncher" />
   </ItemGroup>
 
   <ItemGroup>
@@ -59,5 +63,12 @@
     <!-- Settings for the standalone board computer mode; env vars still override -->
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="IncludeMcpLauncher" AfterTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <None Include="@(McpLauncher)" Link="eve-board-computer-mcp.exe" CopyToOutputDirectory="PreserveNewest"
+            CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
 
 </Project>
