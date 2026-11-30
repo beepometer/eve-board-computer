@@ -1,91 +1,57 @@
-using EveBoardComputer.Dogma;
-
 namespace EveBoardComputer.Services.Abyss;
 
-internal sealed record AbyssScenario(int Roll, AbyssSimulation.RunResult Run, bool Mixed = false)
-{
-    public double RankTime => Run.Outcome == "ship_lost" ? -Run.Elapsed : Run.Elapsed;
-    public int Severity => Run.Outcome switch { "ship_lost" => 3, "timeout" => 2, _ => Run.Verdict == "risky" ? 1 : 0 };
-}
+internal enum AbyssPlan { Fresh, Repeat, Mixed }
 
-internal sealed record AbyssTier(int Tier, string Verdict, string? Reason, string? CoveredVerdict,
-    string[] Families, AbyssGap[] Pending, string[] Gaps, AbyssScenario[] Scenarios)
+internal sealed record AbyssScenario(int Roll, AbyssSimulation.Policy Policy, AbyssPlan Plan, AbyssSimulation.RunResult Run,
+    AbyssEncounter[] Sequence);
+
+internal sealed record AbyssWarning(AbyssScenario Scenario, int FailedCases, int TestedCases)
 {
-    public AbyssScenario? Limiting => Scenarios.OrderByDescending(s => s.Severity)
-        .ThenByDescending(s => s.RankTime).FirstOrDefault();
+    public AbyssSimulation.RoomResult Room => Scenario.Run.Rooms[^1];
+    public int Pocket => Scenario.Run.Rooms.Count;
 }
 
 internal static class AbyssAssessment
 {
-    public static AbyssTier Assess(int tier, AbyssRoomPack pack, IEnumerable<(AbyssWeather Weather, AbyssFit Fit,
-            AbyssEncounter[] Encounters)> cases, CancellationToken ct)
+    public static AbyssScenario[] Assess(AbyssWeather weather, AbyssFit fit, AbyssEncounter[] encounters, bool stress,
+        CancellationToken ct)
     {
-        var simulations = new List<AbyssScenario>();
-        var families = new HashSet<string>();
-        var gaps = new HashSet<string>();
-        if (pack.HazardScope != "verified") gaps.Add("pylon_cloud_boundary");
-        if (pack.SequenceScope != "verified") gaps.Add("room_sequence_unverified");
-        foreach (var (weather, fit, encounters) in cases)
+        var scenarios = new List<AbyssScenario>();
+        foreach (var policy in AbyssSimulation.Policies)
         {
-            gaps.UnionWith(fit.Gaps);
             foreach (var encounter in encounters)
-            {
-                families.Add(encounter.Room.Family);
-                gaps.UnionWith(encounter.Members.SelectMany(m => m.Npc.Gaps));
-            }
-            foreach (var policy in AbyssSimulation.Policies)
-            {
-                var repeats = new List<AbyssScenario>();
-                foreach (var encounter in encounters)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var run = AbyssSimulation.Run(fit, [encounter, encounter, encounter], policy, ct);
-                    repeats.Add(new(weather.Roll, run));
-                }
-                simulations.AddRange(repeats);
-                var distinctFamilies = repeats.OrderByDescending(s => s.Severity).ThenByDescending(s => s.RankTime)
-                    .Select(s => s.Run.Rooms[0].Encounter).DistinctBy(e => e.Room.Family).Take(3).ToArray();
-                if (distinctFamilies.Length == 3)
-                    simulations.Add(new(weather.Roll, AbyssSimulation.Run(fit, distinctFamilies, policy, ct), Mixed: true));
-            }
+                scenarios.Add(Simulate(AbyssPlan.Fresh, policy, [encounter]));
+            if (!stress) continue;
+
+            var repeats = encounters.Select(e => Simulate(AbyssPlan.Repeat, policy, [e, e, e])).ToArray();
+            scenarios.AddRange(repeats);
+            var distinct = WorstFirst(repeats).Select(s => s.Sequence[0]).DistinctBy(e => e.Room.Family).Take(3).ToArray();
+            if (distinct.Length == 3)
+                scenarios.Add(Simulate(AbyssPlan.Mixed, policy, distinct));
         }
-        var pending = pack.Pending.Where(g => g.Tier == tier).ToArray();
-        var verdict = simulations.Count == 0 ? null : simulations.All(s => s.Run.Verdict == "pass") ? "pass"
-            : simulations.All(s => s.Run.Verdict == "fail") ? "fail" : "risky";
-        // The published room tables give conditional examples without class, weather or sequence coverage.
-        var complete = pack.ClassScope == "verified" && pack.WeatherScope == "verified"
-            && pending.Length == 0 && gaps.Count == 0 && verdict is not null;
-        return new(tier, complete ? verdict! : "unknown", complete ? null : "room_coverage", verdict,
-            [.. families.Order()], pending, [.. gaps.Order()], [.. simulations]);
+        return [.. scenarios];
+
+        AbyssScenario Simulate(AbyssPlan plan, AbyssSimulation.Policy policy, AbyssEncounter[] sequence)
+            => new(weather.Roll, policy, plan, AbyssSimulation.Run(fit, sequence, policy, ct), sequence);
     }
 
-    public static AbyssTier OutOfScope(int tier, string reason = "out_of_scope") =>
-        new(tier, "unknown", reason, null, [], [], [], []);
-}
-
-internal static class AbyssUpgrade
-{
-    internal sealed record Candidate(string Change, long TypeId, long Quantity, AbyssTier Before, AbyssTier After);
-    internal sealed record Price(double Cost, DateTimeOffset Time);
-
-    internal static object Choose(int tier, AbyssTier from, AbyssTier to, IReadOnlyList<Candidate> candidates,
-        IReadOnlyDictionary<(long TypeId, long Quantity), Price> prices, string hub, int searched)
+    public static IEnumerable<AbyssWarning> Warnings(IEnumerable<AbyssScenario> scenarios)
     {
-        if (tier == 6) return new { status = "max_tier" };
-        if (to.Verdict == "pass") return new { status = "already_passes" };
-        if (from.Verdict == "unknown" || to.Verdict == "unknown") return new { status = "next_tier_unassessed", searched };
-        var passing = candidates.Where(c => c.Before.Verdict == "pass" && c.After.Verdict == "pass").ToArray();
-        if (passing.Length == 0) return new { status = "none_in_search", searched };
-        if (!passing.Any(c => c.Quantity == 0) && passing.Any(c => !prices.ContainsKey((c.TypeId, c.Quantity))))
-            return new { status = "incomplete_prices", searched };
-        var best = passing.Where(c => c.Quantity == 0 || prices.ContainsKey((c.TypeId, c.Quantity)))
-            .OrderBy(c => c.Quantity == 0 ? 0 : prices[(c.TypeId, c.Quantity)].Cost).ThenBy(c => c.Change, StringComparer.Ordinal).First();
-        var quote = best.Quantity == 0 ? null : prices[(best.TypeId, best.Quantity)];
-        return new
-        {
-            status = "found", from_tier = tier, to_tier = tier + 1, change = best.Change, qty = best.Quantity,
-            cost_isk = quote?.Cost ?? 0, hub, quoted_at = quote?.Time, searched,
-            before = to.Limiting?.Run.Margin, after = best.After.Limiting?.Run.Margin
-        };
+        var cases = scenarios.ToLookup(s => (s.Plan, Key(s)));
+        return WorstFirst(scenarios.Where(s => s.Run.Outcome != "cleared"))
+            .DistinctBy(s => (s.Plan, Key(s), s.Run.Rooms[^1].Encounter.Room.Id, s.Run.Rooms.Count))
+            .Select(s =>
+            {
+                var group = cases[(s.Plan, Key(s))];
+                return new AbyssWarning(s, group.Count(c => c.Run.Outcome != "cleared" &&
+                    c.Run.Rooms.Count == s.Run.Rooms.Count &&
+                    c.Run.Rooms[^1].Encounter.Room.Id == s.Run.Rooms[^1].Encounter.Room.Id), group.Count());
+            });
+
+        static string Key(AbyssScenario s) => string.Join("|", s.Sequence.Select(e => e.Room.Id));
     }
+
+    private static IOrderedEnumerable<AbyssScenario> WorstFirst(IEnumerable<AbyssScenario> scenarios) => scenarios
+        .OrderBy(s => s.Run.Outcome switch { "ship_lost" => 0, "timeout" => 1, _ => 2 })
+        .ThenBy(s => s.Run.Outcome == "ship_lost" ? s.Run.Elapsed : -s.Run.Elapsed);
 }

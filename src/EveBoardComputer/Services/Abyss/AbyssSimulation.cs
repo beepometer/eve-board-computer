@@ -19,18 +19,23 @@ internal static class AbyssSimulation
     internal sealed record TargetTime(long TypeId, double Seconds);
     internal sealed record RoomResult(AbyssEncounter Encounter, string Outcome, double Elapsed, double? Combat,
         double MinCap, double? FirstMissedRep, int Boosters, double[] EndHp, long AmmoSpent, double DeliveredRepair,
-        double[] Incoming, string Layer, double RepUncapped, string[] Threats, List<TargetTime> Kills, double EndCap,
+        double[] DamageByLayer, string Layer, double RepUncapped, string[] Threats, List<TargetTime> Kills, double EndCap,
         long BoosterChargesLeft, double AppliedDamage, double DamageReceived, double RangeLowM, double RangeHighM,
         double MinBuffer, double LargestHit, long[] DryCharges, double? FirstCapEmpty, double? FirstArmorGone, int HeatedCycles = 0)
     {
         public List<ModeChange> Modes { get; init; } = [];
+        public PocketEntry? Entry { get; init; }
+        public double? FirstIncoming { get; init; }
+        public double? GateReached { get; init; }
+        public double? LastRangeM { get; init; }
+        public double LastSpeed { get; init; }
+        public double LastSignature { get; init; }
+        public string? LastMode { get; init; }
+        public Dictionary<long, double> DamageByNpc { get; init; } = [];
     }
+    internal sealed record PocketEntry(double[] Hp, double Cap, long Boosters, long Ammo, string? Mode);
     internal sealed record ModeChange(string Mode, double Seconds);
-    internal sealed record RunResult(string Outcome, double Elapsed, List<RoomResult> Rooms, bool Adverse)
-    {
-        public double Margin => Budget - Elapsed;
-        public string Verdict => Outcome == "cleared" ? Margin >= Reserve && Rooms.All(r => r.MinBuffer > r.LargestHit) ? "pass" : "risky" : "fail";
-    }
+    internal sealed record RunResult(string Outcome, double Elapsed, List<RoomResult> Rooms, bool Adverse);
 
     private sealed class Target(AbyssNpc npc, AbyssMember member, double entry)
     {
@@ -51,7 +56,7 @@ internal static class AbyssSimulation
             : Npc.Effects.Any(e => e.Kind.StartsWith("remote_")) ? 2 : 1;
     }
 
-    private readonly record struct Impact(double[] Damage, Target? Target, WeaponApplication? Missile = null);
+    private readonly record struct Impact(double[] Damage, Target? Target, WeaponApplication? Missile = null, long? Source = null);
 
     private sealed class Module(AbyssModule spec)
     {
@@ -83,6 +88,9 @@ internal static class AbyssSimulation
         var cargo = new Dictionary<long, long>(fit.Cargo);
         var modules = fit.Modules.Select(m => new Module(m)).OrderBy(m => m.Spec.Inject > 0 ? 0 :
             m.Spec.RepairLayer >= 0 ? 1 : m.Spec.Hardener ? 2 : m.Spec.Prop ? 3 : 4).ToArray();
+        var injectorTypes = modules.Where(m => m.Spec.Inject > 0).Select(m => m.Spec.Charge).OfType<long>().Distinct().ToArray();
+        var ammoTypes = fit.Modes.Values.Append(fit).SelectMany(p => p.Modules.Concat(p.Ammo.Values.SelectMany(a => a)))
+            .Where(m => m.Weapon is not null).Select(m => m.Charge).OfType<long>().Distinct().ToArray();
         var drones = fit.Drones.Select(d => new Drone(d)).ToArray();
         var hostiles = new PriorityQueue<Impact, double>();
         var repairs = new PriorityQueue<(int Layer, double Amount), double>();
@@ -115,13 +123,19 @@ internal static class AbyssSimulation
             var kills = new List<TargetTime>();
             var modeChanges = new List<ModeChange>();
             var start = now;
+            var entry = new PocketEntry((double[])hp.Clone(), cap, ChargesLeft(injectorTypes, m => m.Spec.Inject > 0),
+                ChargesLeft(ammoTypes, m => m.Spec.Weapon is not null), profile.Mode);
             var gate = policy.GateM;
             double? exitAt = null, combat = null, missedRep = null;
             double minCap = cap, repaired = 0, previousKill = start, appliedDamage = 0;
             double rangeLow = policy.EntryM, rangeHigh = policy.EntryM, damageReceived = 0;
             int boosters = 0, heatedCycles = 0;
             long ammo = 0;
-            var incoming = new double[4];
+            var damageByLayer = new double[3];
+            var damageByNpc = new Dictionary<long, double>();
+            double? firstIncoming = null, gateReached = null, lastRange = null;
+            double lastSpeed = 0, lastSignature = profile.Signature;
+            var lastMode = profile.Mode;
             double minBuffer = hp.Sum(), largestHit = 0;
             var dryCharges = new HashSet<long>();
             double? firstCapEmpty = null, firstArmorGone = null;
@@ -156,9 +170,12 @@ internal static class AbyssSimulation
                 var recovering = policy.Maneuver && !last && combat is { } clearedAt && now - start - clearedAt < 60 &&
                     Budget - now > Reserve && (cap < profile.Cap * .58 ||
                         hp[primaryLayer] < fit.Hp[primaryLayer] * .9 && repUncapped > 0);
-                if (!anyBlocks && !recovering && gate <= (policy.Maneuver ? AbyssMovement.GateActivationRange : 0) &&
-                    drones.All(d => !d.Deployed))
-                    exitAt ??= now + policy.GateSeconds;
+                if (!anyBlocks && gate <= (policy.Maneuver ? AbyssMovement.GateActivationRange : 0))
+                {
+                    gateReached ??= now - start;
+                    if (!recovering && drones.All(d => !d.Deployed))
+                        exitAt ??= now + policy.GateSeconds;
+                }
 
                 cap = Recharge(cap, profile.Cap, profile.CapRecharge, Tick);
                 hp[0] = Recharge(hp[0], fit.Hp[0], fit.ShieldRecharge, Tick);
@@ -302,7 +319,7 @@ internal static class AbyssSimulation
                         var flight = weapon.FlightSpeed > 0 ? t.Range / weapon.FlightSpeed : 0;
                         var missile = policy.Maneuver && flight > 0 ? weapon.Application : null;
                         var damage = Scale(weapon.Volley, (missile is null ? factor : 1) * weapon.Spool.Multiplier(t.Shots[i]++));
-                        hostiles.Enqueue(new(damage, null, missile), now + flight);
+                        hostiles.Enqueue(new(damage, null, missile, t.Npc.Id), now + flight);
                         t.NextShot[i] = Next(t.NextShot[i], now, weapon.Cycle);
                     }
                 }
@@ -466,9 +483,14 @@ internal static class AbyssSimulation
                     {
                         var damage = hit.Missile is { } missile
                             ? Scale(hit.Damage, DuelModel.Missile(missile, 0, sig, pilotVelocity.Length())) : hit.Damage;
-                        for (var d = 0; d < 4; d++) incoming[d] += damage[d] * resonance[primaryLayer][d];
-                        var actual = Damage(hp, resonance, damage);
+                        var actual = Damage(hp, resonance, damage, damageByLayer);
                         damageReceived += actual;
+                        if (actual > 0)
+                        {
+                            firstIncoming ??= now - start;
+                            if (hit.Source is { } source)
+                                damageByNpc[source] = damageByNpc.GetValueOrDefault(source) + actual;
+                        }
                         if (fit.Hp[1] > 0 && hp[1] <= 1e-6) firstArmorGone ??= now - start;
                         largestHit = Math.Max(largestHit, actual);
                         minBuffer = Math.Min(minBuffer, hp.Sum());
@@ -485,6 +507,10 @@ internal static class AbyssSimulation
                         }
                     }
                 }
+                lastSpeed = policy.Maneuver ? pilotVelocity.Length() : speed;
+                lastSignature = sig;
+                lastMode = profile.Mode;
+                lastRange = (target ?? navigation)?.Range;
                 minCap = Math.Min(minCap, cap);
                 if (cap <= 1e-6) firstCapEmpty ??= now - start;
                 if (hp[2] <= 0) { outcome = "ship_lost"; break; }
@@ -497,14 +523,20 @@ internal static class AbyssSimulation
             // Gate transitions remove projectiles and target locks; module cooldowns and repair cycles carry.
             hostiles.Clear();
             foreach (var m in modules) { m.LastTarget = null; m.Spool = 0; }
-            var injectorTypes = modules.Where(m => m.Spec.Inject > 0 && m.Spec.Charge.HasValue)
-                .Select(m => m.Spec.Charge!.Value).Distinct();
-            var boosterLeft = injectorTypes.Sum(id => (double)cargo.GetValueOrDefault(id)) +
-                modules.Where(m => m.Spec.Inject > 0).Sum(m => (double)m.Loaded);
             return new(encounter, outcome, now - start, combat, fit.Cap > 0 ? minCap / fit.Cap : 0, missedRep, boosters,
-                (double[])hp.Clone(), ammo, repaired, incoming, FitStats.Layers[primaryLayer].Layer, repUncapped, [.. threats.Order()], kills,
-                cap, (long)Math.Min(boosterLeft, long.MaxValue / 2), appliedDamage, damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()], firstCapEmpty, firstArmorGone, heatedCycles) { Modes = modeChanges };
+                (double[])hp.Clone(), ammo, repaired, damageByLayer, FitStats.Layers[primaryLayer].Layer, repUncapped,
+                [.. threats.Order()], kills, cap, ChargesLeft(injectorTypes, m => m.Spec.Inject > 0), appliedDamage,
+                damageReceived, rangeLow, rangeHigh, minBuffer, largestHit, [.. dryCharges.Order()], firstCapEmpty, firstArmorGone,
+                heatedCycles)
+            {
+                Entry = entry, Modes = modeChanges, FirstIncoming = firstIncoming, GateReached = gateReached,
+                LastRangeM = lastRange, LastSpeed = lastSpeed, LastSignature = lastSignature, LastMode = lastMode,
+                DamageByNpc = damageByNpc
+            };
         }
+
+        long ChargesLeft(long[] types, Func<Module, bool> matches) =>
+            types.Sum(id => cargo.GetValueOrDefault(id)) + modules.Where(matches).Sum(m => (long)m.Loaded);
 
         double Separation(Target a, Target b) => policy.Maneuver ? Vector2.Distance(a.Position, b.Position) : Math.Abs(a.Range - b.Range);
     }
@@ -578,7 +610,7 @@ internal static class AbyssSimulation
         return actual;
     }
 
-    internal static double Damage(double[] hp, double[][] resonance, double[] volley)
+    internal static double Damage(double[] hp, double[][] resonance, double[] volley, double[]? byLayer = null)
     {
         double remaining = 1, total = 0;
         for (var i = 0; i < hp.Length && remaining > 0; i++)
@@ -588,6 +620,7 @@ internal static class AbyssSimulation
             if (damage <= 0) break;
             var taken = Math.Min(damage, hp[i]);
             hp[i] -= taken;
+            if (byLayer is not null) byLayer[i] += taken;
             total += taken;
             remaining *= 1 - taken / damage;
         }

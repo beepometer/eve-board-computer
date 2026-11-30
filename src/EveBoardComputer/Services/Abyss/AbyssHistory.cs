@@ -40,9 +40,8 @@ internal sealed record AbyssLogRun(DateTime Start, int? Tier, string? Weather, l
     string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null);
 
 internal sealed record AbyssLoss(long KillId, DateTime At, long Hull, string Trace, long[] Npcs, string Source);
-internal sealed record AbyssPersonal(int Runs, int Comparable, int Losses, int Unfinished, double? Upper95,
-    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes,
-    int FirstRooms = 0, int UncertainSetup = 0);
+internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictionary<string, int> Outcomes,
+    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes);
 
 /// <summary>Local-only evidence shared by the engine writer and the read-only MCP process.</summary>
 public sealed partial class AbyssHistory(ComputerOptions options)
@@ -339,22 +338,11 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         var cell = runs.Where(r => r.Tier == tier && r.Weather == weather).ToArray();
         var comparable = cell.Where(r => r.EntryMarked && r.Solo == true && r.Fit?.Key == fit.Key &&
             (fit.Mode is null || r.Mode == fit.Mode)).ToArray();
-        var failures = comparable.Count(r => r.Outcome == "lost" ||
-            (r.Outcome is "escaped" or "completed") && r.End >= r.Start.AddSeconds(AbyssSimulation.Budget));
-        // Missing configuration can be outcome-dependent. Once the same fit has appeared, count a
-        // plausible but unverified contemporary attempt pessimistically in that cohort.
-        var uncertain = comparable.Length == 0 ? 0 : runs.Count(r =>
-            r.Start >= comparable[0].Start && !comparable.Contains(r) && r.Solo != false &&
-            (r.Tier is null || r.Tier == tier) && (r.Weather is null || r.Weather == weather) &&
-            (r.Mode is null || r.Mode == fit.Mode) && (r.Fit is null || r.Fit.Key == fit.Key));
-        var unresolved = comparable.Count(r => r.Outcome == "unfinished" || r.End is null);
-        var n = comparable.Length + uncertain;
+        var outcomes = cell.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
         var rooms = cell.SelectMany(r => r.Rooms).Where(r => r.Index > 0).ToArray();
         var first = rooms.Where(r => r.Index == 1).Select(RoomType).OfType<string>()
             .GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count());
-        return new(cell.Length, n, failures, unresolved,
-            n == 0 ? null : AbyssDecision.UpperLoss95(n, failures + unresolved + uncertain),
-            rooms.Count(r => RoomType(r) is not null), rooms.Length, first, rooms.Count(r => r.Index == 1), uncertain);
+        return new(cell.Length, comparable.Length, outcomes, rooms.Count(r => RoomType(r) is not null), rooms.Length, first);
 
         string? RoomType(AbyssLogRoom room)
         {

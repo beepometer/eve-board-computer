@@ -208,9 +208,14 @@ public sealed class AbyssTests
         }
         var room = AbyssRoomPack.Current.Rooms.First(r => r.Tier == tier);
         var encounter = new AbyssEncounter(room, room.Members.Select(m => (AbyssNpc.Read(m.TypeId, sde, dogma, model), m)).ToArray());
-        var prediction = AbyssAssessment.Assess(tier, AbyssRoomPack.Current, [(model, state, [encounter])], default);
-        Assert.Equal("unknown", prediction.Verdict);
-        Assert.NotEmpty(prediction.Scenarios);
+        var cases = AbyssAssessment.Assess(model, state, [encounter], stress: false, default);
+        Assert.Equal(AbyssSimulation.Policies.Length, cases.Length);
+        Assert.All(cases, c =>
+        {
+            Assert.Equal(AbyssPlan.Fresh, c.Plan);
+            Assert.Single(c.Sequence);
+            Assert.Single(c.Run.Rooms);
+        });
     }
 
     [SdeFact]
@@ -257,32 +262,106 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
-    public async Task ToolReturnsHazardFirstAndKeepsDocumentedRoomEvidence()
+    public async Task ToolReportsRequestedTierAndOnlyTheFailingKnownRosterByDefault()
     {
         var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
         var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
-        var numericTier = JsonSerializer.SerializeToElement(2);
         var (raw, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,
-            null!, null!, null!, Confessor, numericTier, "firestorm", "destroyer", skills: "all5"));
+            null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "destroyer", skills: "all5"));
         Assert.False(failed);
         using var document = JsonDocument.Parse(raw);
         var result = document.RootElement;
-        Assert.Equal("verdict", result.EnumerateObject().First().Name);
-        Assert.Equal("hazard", result.GetProperty("verdict").GetString());
-        Assert.Equal(0, result.GetProperty("your_runs").GetInt32());
-        Assert.NotEmpty(result.GetProperty("limiting").GetProperty("room").GetString()!);
-        Assert.Equal(2, result.GetProperty("filament_count").GetInt32());
-        Assert.Equal(7, result.GetProperty("tier_verdicts").EnumerateObject().Count());
-        var sleeper = Assert.Single(result.GetProperty("spawns").EnumerateArray(),
-            s => s.GetProperty("neut_ceiling_gj_s").GetDouble() == 40);
-        Assert.Equal(173.2, sleeper.GetProperty("paper_total_dps").GetDouble(), 4);
+        Assert.Equal("dangerous_rooms", result.EnumerateObject().First().Name);
+        Assert.Equal("unknown", result.GetProperty("solo_viability").GetString());
+        Assert.Equal(2, result.GetProperty("tier").GetInt32());
+        Assert.Equal(0, result.GetProperty("your_runs").GetProperty("recorded").GetInt32());
+        Assert.Equal(2, result.GetProperty("entry").GetProperty("filament_count").GetInt32());
+        Assert.True(result.GetProperty("entry").GetProperty("fleet_required").GetBoolean());
+        Assert.Equal("defense", result.GetProperty("assumptions").GetProperty("initial_mode").GetString());
+        foreach (var key in new[] { "verdict", "tier_verdicts", "spawns", "upgrade", "crystal_trial", "stress_dangerous_rooms" })
+            Assert.False(result.TryGetProperty(key, out _), key);
+        var coverage = result.GetProperty("coverage");
+        Assert.Equal(17, coverage.GetProperty("known_room_types").GetInt32());
+        Assert.Equal(19, coverage.GetProperty("total_listed").GetInt32());
+        Assert.NotEmpty(coverage.GetProperty("pending").EnumerateArray());
+        Assert.Contains(coverage.GetProperty("unmodeled_hazards").EnumerateArray(), g => g.GetString() == "pylons_clouds_boundary");
+
+        var weather = result.GetProperty("weather_fit").EnumerateArray().ToArray();
+        Assert.Equal(new[] { 30, 50 }, weather.Select(w => w.GetProperty("roll_pct").GetInt32()));
+        Assert.Equal(weather[0].GetProperty("hp").GetProperty("armor").GetDouble(),
+            weather[1].GetProperty("hp").GetProperty("armor").GetDouble());
+        Assert.True(weather[0].GetProperty("resist_pct").GetProperty("armor").GetProperty("thermal").GetDouble() >
+            weather[1].GetProperty("resist_pct").GetProperty("armor").GetProperty("thermal").GetDouble());
+
+        var warnings = result.GetProperty("dangerous_rooms").EnumerateArray().ToArray();
+        Assert.All(warnings, w =>
+        {
+            Assert.Equal(1, w.GetProperty("pocket").GetInt32());
+            if (w.GetProperty("breakdown").TryGetProperty("last_mode_changes", out var changes))
+                Assert.InRange(changes.GetArrayLength(), 1, 3);
+        });
+        var kikis = Assert.Single(warnings, w => w.GetProperty("roster").EnumerateArray().Any(npc =>
+            npc.GetProperty("npc").GetString() == "Striking Kikimora" && npc.GetProperty("count").GetInt32() == 3));
+        var breakdown = kikis.GetProperty("breakdown");
+        Assert.Equal(6, kikis.GetProperty("roster").EnumerateArray().Sum(npc => npc.GetProperty("count").GetInt32()));
+        Assert.Equal(322, breakdown.GetProperty("paper_dps").GetDouble(), 2);
+        Assert.Equal(25, breakdown.GetProperty("neut_ceiling_gj_s").GetDouble(), 2);
+        Assert.Equal("ship_lost", kikis.GetProperty("failure").GetString());
+        Assert.Equal(0, breakdown.GetProperty("end").GetProperty("hp").GetProperty("hull").GetDouble());
+        Assert.All(breakdown.GetProperty("damage_by_npc").EnumerateArray(), source => Assert.Contains(
+            kikis.GetProperty("roster").EnumerateArray(), npc => npc.GetProperty("type_id").GetInt64() == source.GetProperty("type_id").GetInt64()));
         Assert.Equal(ToolSafety.ReadOnly, ToolSafetyAttribute.Of(ToolSafetyAttribute.ToolMethods["eve_abyss_check"]));
 
         var (error, invalid) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,
-            null!, null!, null!, Confessor, numericTier, "firestorm", "cruiser", skills: "all5"));
+            null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "cruiser", skills: "all5"));
         Assert.True(invalid);
         Assert.Equal("ineligible_hull", JsonDocument.Parse(error).RootElement.GetProperty("code").GetString());
+    }
+
+    [SdeFact]
+    public async Task OptInStressShowsTheSecondMarshalPocketAndItsOwnEntryState()
+    {
+        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+        var raw = await AbyssTools.Check(dogma, sde, null!, null!, Confessor, JsonSerializer.SerializeToElement(1),
+            "firestorm", "destroyer", skills: "all5", stress: true);
+        using var response = JsonDocument.Parse(raw);
+        var result = response.RootElement;
+        Assert.All(result.GetProperty("dangerous_rooms").EnumerateArray(), w => Assert.Equal(1, w.GetProperty("pocket").GetInt32()));
+        var marshal = Assert.Single(result.GetProperty("stress_dangerous_rooms").EnumerateArray(), w =>
+            w.GetProperty("stress").GetString() == "repeat" && w.GetProperty("pocket").GetInt32() == 2 &&
+            w.GetProperty("room").GetString() == "Attacker Marshal Disparu Troop");
+        Assert.True(marshal.GetProperty("run_elapsed_s").GetDouble() > marshal.GetProperty("pocket_elapsed_s").GetDouble());
+        var npc = Assert.Single(marshal.GetProperty("roster").EnumerateArray());
+        Assert.Equal(.28, npc.GetProperty("start_hp_fraction").GetProperty("armor").GetDouble());
+        var breakdown = marshal.GetProperty("breakdown");
+        Assert.Equal(427.5, breakdown.GetProperty("paper_dps").GetDouble());
+        Assert.Equal(0, breakdown.GetProperty("neut_ceiling_gj_s").GetDouble());
+        Assert.True(breakdown.GetProperty("entry").GetProperty("cap_gj").GetDouble() <
+            result.GetProperty("weather_fit")[0].GetProperty("cap_gj").GetDouble());
+        var damage = Assert.Single(breakdown.GetProperty("damage_by_npc").EnumerateArray());
+        Assert.Equal(npc.GetProperty("type_id").GetInt64(), damage.GetProperty("type_id").GetInt64());
+    }
+
+    [SdeFact]
+    public async Task AssaultDamageControlFitShowsPassiveStatsAndAnExplicitCoverageGap()
+    {
+        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+        const string fit = "[Retribution, ADC fixture]\nAssault Damage Control II";
+        var raw = await AbyssTools.Check(dogma, sde, null!, null!, fit, JsonSerializer.SerializeToElement(1),
+            "firestorm", "frigate", skills: "all5");
+        using var response = JsonDocument.Parse(raw);
+        var result = response.RootElement;
+        Assert.Empty(result.GetProperty("dangerous_rooms").EnumerateArray());
+        Assert.Equal("assault_damage_control_passive", result.GetProperty("assumptions").GetProperty("tank").GetString());
+        Assert.Equal(2, result.GetProperty("weather_fit").GetArrayLength());
+        var coverage = result.GetProperty("coverage");
+        Assert.Equal("assault_damage_control_activation", coverage.GetProperty("status").GetString());
+        Assert.Equal(0, coverage.GetProperty("checked_rosters").GetInt32());
     }
 
     [Fact]
@@ -290,8 +369,10 @@ public sealed class AbyssTests
     {
         double[] hp = [10, 50, 100];
         double[][] resonance = [[.5, 1, 1, 1], [1.5, 1, 1, 1], [1, 1, 1, 1]];
-        Assert.Equal(40, AbyssSimulation.Damage(hp, resonance, [40, 0, 0, 0]), 5);
+        var byLayer = new double[3];
+        Assert.Equal(40, AbyssSimulation.Damage(hp, resonance, [40, 0, 0, 0], byLayer), 5);
         Assert.Equal(new[] { 0.0, 20, 100 }, hp);
+        Assert.Equal(new[] { 10.0, 30, 0 }, byLayer);
         var turret = new WeaponApplication(false, 5000, 2000, 40, 40_000, 0, 0, 0, 0);
         Assert.Equal(.39505, DuelModel.Turret(turret, 7000, 0, 40), 5);
         var missile = new WeaponApplication(true, 0, 0, 0, 0, 9000, 100, 100, .5);
@@ -346,36 +427,21 @@ public sealed class AbyssTests
                 [ 2026.01.01 00:00:03 ] (combat) 50 from Ephialtes Lancer - Hits
                 """);
             var logs = new EveLogService(new EveLogOptions { Path = root.FullName });
-            var tier = AbyssAssessment.OutOfScope(2);
             var entry = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
             var input = new AbyssReviewInput("fixture", "fixture.txt", "Test Pilot", entry, entry.AddSeconds(20),
                 Samples: [new(entry.AddSeconds(5), 82), new(entry.AddSeconds(10), 70)]);
-            var result = JsonSerializer.SerializeToElement(AbyssReview.Compare(logs, "fixture", input, tier, "Test Pilot"),
+            var result = JsonSerializer.SerializeToElement(AbyssReview.Compare(logs, "fixture", input, [], "Test Pilot"),
                 CompactJson.Options);
             Assert.Equal("reviewed", result.GetProperty("status").GetString());
             Assert.Equal(5, result.GetProperty("comparisons")[0].GetProperty("observed_in_hp_s").GetDouble());
             Assert.Equal(70, result.GetProperty("observed_min_armor_pct").GetDouble());
             Assert.False(result.TryGetProperty("observed_min_hull_pct", out _));
             Assert.Equal("prediction_mismatch", JsonSerializer.SerializeToElement(
-                AbyssReview.Compare(logs, "wrong", input, tier, null)).GetProperty("status").GetString());
+                AbyssReview.Compare(logs, "wrong", input, [], null)).GetProperty("status").GetString());
         }
         finally { root.Delete(recursive: true); }
     }
 
     [Fact]
-    public void UpgradeRequiresBothTiersAndFreshDepthForPotentiallyCheaperPassingEdits()
-    {
-        AbyssTier Tier(int n, string verdict) => new(n, verdict, null, null, [], [], [], []);
-        var from = Tier(1, "pass"); var to = Tier(2, "risky"); var passed = Tier(2, "pass");
-        AbyssUpgrade.Candidate[] changes = [new("B", 1, 4, from, passed), new("A", 2, 4, from, passed)];
-        var prices = new Dictionary<(long, long), AbyssUpgrade.Price> { [(1, 4)] = new(60, DateTimeOffset.UnixEpoch) };
-        string Status(object choice) => JsonSerializer.SerializeToElement(choice).GetProperty("status").GetString()!;
-        Assert.Equal("incomplete_prices", Status(AbyssUpgrade.Choose(1, from, to, changes, prices, "jita", 2)));
-        Assert.Equal("next_tier_unassessed", Status(AbyssUpgrade.Choose(1, from, Tier(2, "unknown"), changes, prices, "jita", 2)));
-        changes[1] = changes[1] with { Quantity = 0 };
-        var result = JsonSerializer.SerializeToElement(AbyssUpgrade.Choose(1, from, to, changes, prices, "jita", 2));
-        Assert.Equal("found", result.GetProperty("status").GetString());
-        Assert.Equal("A", result.GetProperty("change").GetString());
-        Assert.Equal(2, AbyssTools.ParseTier("Agitated"));
-    }
+    public void NamedTierResolves() => Assert.Equal(2, AbyssTools.ParseTier("Agitated"));
 }

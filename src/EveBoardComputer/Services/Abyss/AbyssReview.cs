@@ -11,7 +11,7 @@ public sealed record AbyssHpSample(DateTimeOffset Time, double? ArmorPct = null,
 
 internal static class AbyssReview
 {
-    public static object Compare(EveLogService logs, string fingerprint, AbyssReviewInput input, AbyssTier tier,
+    public static object Compare(EveLogService logs, string fingerprint, AbyssReviewInput input, IReadOnlyList<AbyssScenario> scenarios,
         string? resolvedListener)
     {
         if (!string.Equals(input.PredictionId, fingerprint, StringComparison.Ordinal))
@@ -30,7 +30,8 @@ internal static class AbyssReview
             var full = LogTools.GameLines(logs, input.File, 1, input.Listener)
                 .Select(l => l.Line).Where(l => l.Time >= input.Entry.UtcDateTime && l.Time <= input.Exit.UtcDateTime).ToArray();
             if (full.Length == 0) return new { status = "no_matching_log_evidence" };
-            var available = tier.Scenarios.Where(s => !s.Mixed && s.Run.Rooms.FirstOrDefault()?.Encounter.Room.Id == input.Room
+            var expectedPlan = gates.Length == 2 ? AbyssPlan.Repeat : AbyssPlan.Fresh;
+            var available = scenarios.Where(s => s.Plan == expectedPlan && s.Sequence[0].Room.Id == input.Room
                 && s.Roll == input.Roll && s.Run.Adverse == input.Adverse).ToArray();
             var plan = available.Length == 1 ? available[0] : null;
             var comparisons = new List<object>();
@@ -40,7 +41,7 @@ internal static class AbyssReview
                 var seconds = (times[i + 1] - times[i]).TotalSeconds;
                 var summary = GamelogAnalyzer.Analyze(full.Where(l => l.Time >= times[i].UtcDateTime &&
                     (i == times.Length - 2 ? l.Time <= times[i + 1].UtcDateTime : l.Time < times[i + 1].UtcDateTime)));
-                var predicted = gates.Length == 2 && plan?.Run.Rooms.Count > i ? plan.Run.Rooms[i] : null;
+                var predicted = plan?.Run.Rooms.Count > i ? plan.Run.Rooms[i] : null;
                 var names = predicted?.Encounter.Members.Select(m => m.Npc.Name.Split(" (")[0])
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var actors = summary.DamageTaken.ByCounterparty.Keys.Concat(summary.DamageDealt.ByCounterparty.Keys).Distinct().ToArray();

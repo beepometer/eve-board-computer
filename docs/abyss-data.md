@@ -96,18 +96,35 @@ verdict policy.
 
 ## Runtime evidence
 
-`eve_abyss_check` reports a modeled hazard before a history-based pass. The
-witness names the room, weather roll, stress sequence and failure time. When
-the tested sequences clear, the limiting room and the smallest tested run
-margin are shown. Coverage counts distinct EVE University family/table keys
-with a modeled variant against all listed keys. Observed extra rosters are
-shown separately. The live server's full room catalogue is unknown.
+`eve_abyss_check` checks one tier and weather. It reports known rooms where
+the modeled fit loses a ship or reaches the 1,200-second timer on fresh entry.
+Each warning identifies the full NPC roster, source, weather strength and
+entry policy. Its breakdown comes from that same pocket. It includes the
+entry and end state, layer damage, damage by NPC type, capacitor and repair
+events, and timestamps relative to the pocket or run as labeled. An empty
+warning list means the tested fresh entries did not trigger either failure.
+Solo viability remains unknown.
+
+Set `stress: true` to also see separate warnings from hypothetical repeated
+and mixed three-pocket sequences. Their entry snapshots include carry-over
+from earlier pockets. The tool also reports hull eligibility, the filament
+requirement, fit and skill assumptions, and fit stats for both weather rolls.
+The entry rules describe the hull and trace. Activation location and
+inventory require separate evidence.
+
+Coverage counts distinct EVE University family/table keys and known variants.
+Pending entries can include partially filled tables that also contribute to
+the known count. Runtime roster observations are counted separately.
+Unmodeled hazards and simulation limitations appear in coverage, even when
+there are no warnings. A newer SDE generation without a matching room pack
+still supplies fit stats and entry rules. Fits with active Assault Damage
+Controls receive passive-module stats and an explicit encounter-coverage gap.
 
 The engine keeps a local ledger for the followed pilot. It uses confirmed
 entry, exit and transfer messages from the gamelog, plus the SDE-mapped
 in-pocket ESI position as a fallback for a late or missed entry. A filament
 label requires a matching activation message. A lower-class entry needs
-explicit solo evidence to qualify for a pass bound. Each entry records its
+explicit solo evidence to count as a confirmed matching solo run. Each entry records its
 ESI fit when an authorized snapshot can be captured at entry. The matching
 signature includes skills, implants, tactical mode, loaded ammunition, cargo
 and SDE build. A tactical destroyer needs observed mode to count as a
@@ -120,12 +137,9 @@ A missing transfer or exit marker leaves timing or outcome unresolved.
 The history result includes observed first-room family labels and the
 denominator of reached rooms. These are local observations of partial logs.
 
-Pass uses the one-sided exact fixed-sample 95% upper loss-or-timeout bound
-for the matching pilot and loadout. The default risk limit is 5%. Unfinished
-entries and later entries with a plausible but unverified setup count against
-the bound. Run dependence and changing
-conditions limit the interpretation of this fixed-sample statistic. Public
-telemetry and killmail counts do not enter its denominator.
+Personal history reports recorded outcomes in the requested tier and
+weather, with a separate count of confirmed solo runs matching the loadout.
+Public telemetry and killmail evidence are separate sources.
 
 The existing CCP/zKillboard and EVE-KILL feeds supply in-pocket ship losses
 with Abyss NPC attackers. The cache stores the victim hull, attacker type IDs

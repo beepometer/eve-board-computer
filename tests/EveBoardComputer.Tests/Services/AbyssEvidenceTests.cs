@@ -78,7 +78,7 @@ public sealed class AbyssEvidenceTests : IDisposable
 
         var local = AbyssHistory.Summarize([run], 2, "firestorm", Loadout, AbyssData.Family);
         Assert.Equal(1, local.Comparable);
-        Assert.Equal(.95, local.Upper95!.Value, 8);
+        Assert.Equal(1, local.Outcomes["completed"]);
         Assert.Equal(1, local.FirstRoomTypes["sleepers"]);
         Assert.Equal(0, AbyssHistory.Summarize([run], 2, "firestorm", Loadout with { Key = "changed" },
             AbyssData.Family).Comparable);
@@ -117,46 +117,17 @@ public sealed class AbyssEvidenceTests : IDisposable
     }
 
     [Fact]
-    public void RiskBoundUsesActualComparableStartsAndCountsUnknownEndsPessimistically()
+    public void HistoryReportsRecordedOutcomesAndConfirmedMatchingSoloStartsSeparately()
     {
-        Assert.Equal(.13910834, AbyssDecision.UpperLoss95(20, 0), 7);
-        Assert.True(AbyssDecision.UpperLoss95(59, 0) < .05);
-        Assert.True(AbyssDecision.UpperLoss95(58, 0) > .05);
-        Assert.Equal(.237660915, AbyssDecision.UpperLoss95(18, 1), 7);
-        Assert.Equal(1, AbyssDecision.UpperLoss95(3, 3));
-
         var run = new AbyssLogRun(Start, 2, "firestorm", Abyss, true, true, "defense", "unfinished",
             Start.AddSeconds(20), null, [], Loadout);
-        var summary = AbyssHistory.Summarize([run, run with { Solo = null }, run with { Mode = null }],
-            2, "firestorm", Loadout, AbyssData.Family);
+        var summary = AbyssHistory.Summarize([run, run with { Solo = null, Outcome = "completed" },
+            run with { Mode = null, Outcome = "lost" }], 2, "firestorm", Loadout, AbyssData.Family);
         Assert.Equal(3, summary.Runs);
-        Assert.Equal(3, summary.Comparable);
-        Assert.Equal(2, summary.UncertainSetup);
-        Assert.Equal(1, summary.Unfinished);
-        Assert.Equal(1, summary.Upper95);
-    }
-
-    [Fact]
-    public void HazardTakesPrecedenceAndOnlyPersonalBoundsCanPass()
-    {
-        var member = new AbyssMember(48234, 1);
-        var npc = new AbyssNpc(48234, "Ephialtes Lancer", [0, 0, 100], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
-            0, 50, 0, 0, 0, 10000, 10000, [], [], []);
-        var encounter = new AbyssEncounter(new("fixture", 2, "sleepers", 1, [member], Label: "Sleeper fixture"), [(npc, member)]);
-        var witness = new AbyssSimulation.RoomResult(encounter, "ship_lost", 130, null, 0, 41, 0, [0, 0, 0],
-            0, 0, [0, 0, 0, 0], "armor", 0, [], [], 0, 0, 0, 0, 0, 0, 0, 0, [], 40, 130);
-        var failed = new AbyssScenario(50, new("ship_lost", 130, [witness], true));
-        var tier = new AbyssTier(2, "unknown", "room_coverage", "risky", [], [], [], [failed]);
-        var well = new AbyssPersonal(60, 60, 0, 0, .047, 0, 0, new Dictionary<string, int>());
-        var danger = AbyssDecision.For(tier, well, .05);
-        Assert.Equal("hazard", danger.Verdict);
-        Assert.Equal("Sleeper fixture", danger.Room);
-        Assert.Equal(40, danger.CapEmpty);
-        Assert.Equal(130, danger.ArmorGone);
-        var safe = tier with { Scenarios = [new(50, new("cleared", 800, [witness with { Outcome = "cleared", MinBuffer = 1 }], false))] };
-        Assert.Equal("pass", AbyssDecision.For(safe, well, .05).Verdict);
-        Assert.Equal("limited", AbyssDecision.For(safe, well with { Comparable = 0, Upper95 = null }, .05).Verdict);
-        Assert.Equal(400, AbyssDecision.For(safe, well, .05).Margin);
+        Assert.Equal(1, summary.Comparable);
+        Assert.Equal(1, summary.Outcomes["unfinished"]);
+        Assert.Equal(1, summary.Outcomes["completed"]);
+        Assert.Equal(1, summary.Outcomes["lost"]);
     }
 
     [Fact]
