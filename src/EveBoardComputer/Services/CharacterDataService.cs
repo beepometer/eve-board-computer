@@ -40,6 +40,7 @@ public sealed class CharacterDataService
            ?? throw new NotLoggedInException("Pilot signed out.");
 
     internal const string WaypointScope = "esi-ui.write_waypoint.v1";
+    internal const string LocationScope = "esi-location.read_location.v1";
 
     internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct,
         Guid? expectedGrant = null)
@@ -288,7 +289,7 @@ public sealed class CharacterDataService
         {
             try
             {
-                var structure = await _client.GetAsync<StructureName>($"/universe/structures/{id}/", auth, ct);
+                var structure = await GetStructureAsync(id, auth, ct);
                 if (!string.IsNullOrWhiteSpace(structure?.Name))
                     names.Add(id, structure.Name, "structure");
                 else
@@ -321,7 +322,13 @@ public sealed class CharacterDataService
         return (null, "");
     }
 
-    private sealed record StructureName(string? Name);
+    internal async Task<StructureInfo?> GetStructureAsync(StoredCharacter who, long id, CancellationToken ct)
+        => await GetStructureAsync(id, await _sso.GetAuthAsync(who.CharacterId, ct), ct);
+
+    private Task<StructureInfo?> GetStructureAsync(long id, EsiAuth auth, CancellationToken ct)
+        => _client.GetAsync<StructureInfo>($"/universe/structures/{id}/", auth, ct);
+
+    internal sealed record StructureInfo(string? Name, [property: JsonPropertyName("solar_system_id")] long SystemId);
 
     /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
     public Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)
