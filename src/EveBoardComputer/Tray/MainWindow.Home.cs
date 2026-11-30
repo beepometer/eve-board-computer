@@ -117,7 +117,7 @@ internal sealed partial class MainWindow
             });
             warning.Controls.AddRange([cue, evidence, warningAction]);
             page.Controls.Add(warning);
-            route = Action("Check route", () => ShowPage("Route"), primary: true);
+            route = Action("Check route", () => { ClearHaulRoute(); ShowPage("Route"); }, primary: true);
             page.Controls.Add(FlightMissionCard(pilot.CharacterId));
             page.Controls.Add(Row(route, Action("Scans", () => ShowPage("Scans")), Action("Mission", () => ShowPage("Mission")),
                 Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
@@ -261,19 +261,26 @@ internal sealed partial class MainWindow
     private Control RoutePage()
     {
         var page = Page();
+        var haul = _haulTrip;
+        Action? updateHaul = null;
         var checkOnOpen = _checkRouteOnOpen;
         _checkRouteOnOpen = false;
         page.Controls.Add(Heading("Check route"));
         var pilot = Followed(Characters());
         if (pilot is null)
         {
+            if (haul is not null)
+            {
+                page.Controls.Add(Action("‹ Haul", BackToHaul));
+                page.Controls.Add(HaulRouteCard(haul, null, out updateHaul));
+                _refreshPage = updateHaul;
+            }
             page.Controls.Add(Action("Connect EVE", LoginAsync, primary: true));
             return page;
         }
         var liveFix = _computer.FollowedPilot;
         var from = liveFix.Who?.CharacterId == pilot.CharacterId ? liveFix.SystemName : null;
         var launch = Column(card: true);
-        launch.Controls.Add(Section(pilot.Name));
         var origin = Input("Origin", _routeOrigin ?? (_computer.IsDemo ? "Amamake" : from), 206);
         var destination = Input("Destination", _routeDestination, 360);
         var watch = Column(card: true);
@@ -287,9 +294,19 @@ internal sealed partial class MainWindow
         var previewReports = new List<(Label Label, GateReport Report)>();
         Button check = null!;
         check = Action("Check", CheckAsync, primary: true);
-        launch.Controls.Add(Row(Field("Origin"), origin));
-        launch.Controls.Add(Row(Field("Destination"), destination, check));
+        if (haul is null)
+        {
+            launch.Controls.Add(Section(pilot.Name));
+            launch.Controls.Add(Row(Field("Origin"), origin));
+            launch.Controls.Add(Row(Field("Destination"), destination, check));
+        }
+        else launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), Field(pilot.Name, 170), check));
         page.Controls.Add(launch);
+        if (haul is not null)
+        {
+            var haulPreview = _routeResult ?? _haulWatchedPreview;
+            page.Controls.Add(HaulRouteCard(haul, haulPreview?.CharacterId == pilot.CharacterId ? haulPreview : null, out updateHaul));
+        }
         page.Controls.Add(watch);
 
         Control? results = null;
@@ -339,12 +356,13 @@ internal sealed partial class MainWindow
             if (fix is null) return "Followed pilot changed";
             if (!fix.Online) return "Pilot offline";
             if (fix.SystemId != preview.Path[0]) return "Origin differs from pilot location";
-            if (!fix.Who!.Scopes.Contains(CharacterDataService.WaypointScope)) return "Reconnect EVE for waypoint access";
+            if (haul is null && !fix.Who!.Scopes.Contains(CharacterDataService.WaypointScope)) return "Reconnect EVE for waypoint access";
             return null;
         }
 
         void Update()
         {
+            updateHaul?.Invoke();
             var current = CurrentFix();
             if (_routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
                 origin.Text = known;
@@ -367,7 +385,7 @@ internal sealed partial class MainWindow
             var feed = _computer.Feature<KillfeedFeature>()?.PhoneCoverage();
             watchState.Text = state is null ? "" : string.Join(" · ", new[]
             {
-                state is "unavailable" or "pending" or "paused" ? "Destination set" : null,
+                haul is null && state is ("unavailable" or "pending" or "paused") ? "Destination set" : null,
                 WatchLabel(state), warning?.Item3 ?? armed?.Issue,
                 state == "watching" && !_computer.IsDemo && feed?.State == "gap" ? "Killfeed gap" : null
             }.OfType<string>().Distinct());
@@ -400,7 +418,8 @@ internal sealed partial class MainWindow
                     var ct = _lifetime.Token;
                     var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
                     return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
-                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct);
+                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
+                        haul?.Origin, haul?.Destination);
                 }, _lifetime.Token);
                 if (page.IsDisposed) return;
                 if (CurrentFix() is null)
@@ -428,10 +447,11 @@ internal sealed partial class MainWindow
         Control PreviewCard(RouteService.Preview route)
         {
             var results = Column(card: true);
-            results.Controls.Add(RouteTitle($"{route.Stops[0].Name} → {route.Target.Name}"));
+            if (haul is null) results.Controls.Add(RouteTitle($"{route.Stops[0].Name} → {route.Target.Name}"));
             results.Controls.Add(Caption($"{route.Path.Count - 1} {((route.Path.Count == 2) ? "jump" : "jumps")} · Shorter route · {(route.Complete ? "Last hour" : "Partial killfeed")}"));
             foreach (var report in route.Reports)
             {
+                if (haul is not null && report == route.WorstObservedGate) continue;
                 var label = Caption(GateText(report), color: Theme.Warn);
                 previewReports.Add((label, report));
                 results.Controls.Add(label);
@@ -439,7 +459,13 @@ internal sealed partial class MainWindow
             if (route.Path.Count > 1 && route.Reports.Count == 0 && route.Complete)
                 results.Controls.Add(Caption("No gate reports"));
 
-            if (_routeConfirmation == route)
+            if (haul is not null)
+            {
+                set = Action("Arm watch", () => Blocked(route) is null ? ArmHaulWatchAsync(route, page, Update)
+                    : Task.CompletedTask, primary: true).Also(b => b.Name = "haul-watch");
+                results.Controls.Add(set);
+            }
+            else if (_routeConfirmation == route)
             {
                 results.Controls.Add(Section("Replace waypoints"));
                 results.Controls.Add(Caption($"{route.Pilot} → {route.Target.Name}", color: Theme.Text));
@@ -527,6 +553,7 @@ internal sealed partial class MainWindow
 
     internal void ShowRouteDemo(string state = "preview")
     {
+        ClearHaulRoute();
         _routeDestination = "Rens";
         _routeResult = _routeConfirmation = null;
         _demoRoute = null;

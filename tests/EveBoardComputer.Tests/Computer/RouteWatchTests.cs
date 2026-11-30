@@ -56,6 +56,17 @@ public sealed class RouteWatchTests
     }
 
     [Fact]
+    public void HaulDetour_PricesTheSameGateOnArrivalAndExit()
+    {
+        var path = new List<long> { Alpha, Lima, Delta };
+        var arrival = new GateReport("Lima", "Alpha gate", 1, "arrival", "gate_kill", T0);
+        var exit = new GateReport("Alpha", "Lima gate", 0, "exit", "gate_kill", T0);
+        Assert.Equal(1, RouteService.DetourJumps(Sde, path, arrival));
+        Assert.Equal(1, RouteService.DetourJumps(Sde, path, exit));
+        Assert.Null(RouteService.DetourJumps(Sde, [Alpha, Echo], exit with { Gate = "Echo gate" }));
+    }
+
+    [Fact]
     public void SaferPrefersThreeJumpsThroughLowSecOverTwoThroughNullSec()
     {
         var sde = Map();

@@ -318,10 +318,16 @@ function drawInbox(data) {
   });
   const deadlines = section("Deadlines", !data.Deadlines.length ? muted("No pilots")
     : !data.Watching ? muted("Paused") : data.Deadlines.map(pilotDeadlines));
-  const orders = section("Order exceptions", data.Orders.map(group => pilotGroup(
-    group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial check"),
-    group.Items.length ? group.Items.map(order => orderException(group.PilotId, order))
-      : group.State === "ready" ? muted("No exceptions") : null)));
+  const exceptions = data.Orders.flatMap(group => group.Items.map(order => ({ group, order })));
+  const priority = { ready: 0, partial: 1, stale: 2 };
+  const observed = order => order.BookAt || order.EvidenceAt || order.At;
+  exceptions.sort((a, b) => (priority[a.order.Coverage] ?? 3) - (priority[b.order.Coverage] ?? 3)
+    || Date.parse(observed(b.order)) - Date.parse(observed(a.order)));
+  const orders = section("Order exceptions",
+    exceptions.length ? exceptions.map(({ group, order }) => orderException(group, order, observed(order)))
+      : muted(data.Orders.every(group => group.State === "ready") ? "No exceptions" : "No verified exceptions"),
+    details("order-checks", "Order checks", data.Orders.map(group => pilotGroup(
+      group.Pilot, checkBadge(group.State, group.LastSuccess, "Partial check")))));
   orders.id = "inbox-orders";
   const matches = section("Watch matches", data.Matches.map(group => {
     const items = group.Items.map(m => contractMatch(group.PilotId, m));
@@ -330,10 +336,10 @@ function drawInbox(data) {
       !items.length && group.State === "ready" ? muted("No matches") : null);
   }));
   matches.id = "inbox-matches";
-  return [deadlines, ...(data.Matches.length ? [matches] : []),
+  return [...(data.Orders.length && exceptions.length ? [orders] : []), deadlines, ...(data.Matches.length ? [matches] : []),
     section("Last fight", fight ? detailLink(fightLink(fight.Id), fight.Ship || "Unknown ship", titleCase(fight.Outcome),
       [fight.System, time(fight.At, true)].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])) : muted("No fights")),
-    ...(data.Orders.length ? [orders] : []), h("section", { class: "card history" }, history)];
+    ...(data.Orders.length && !exceptions.length ? [orders] : []), h("section", { class: "card history" }, history)];
 }
 
 const price = value => `${isk.format(value)} ISK`;
@@ -356,10 +362,10 @@ function inboxTarget(event) {
   }
 }
 
-function tradingOpen(path, name, unavailable) {
+function tradingOpen(path, name, unavailable, label = "") {
   const result = h("span", { class: "meta", role: "status" });
-  const action = h("button", { class: "order-open", type: "button", "aria-label": `Open ${name} on PC` },
-    h("strong", {}, name), h("span", { "aria-hidden": "true", class: "order-arrow" }, "↗"));
+  const action = h("button", { class: "order-open", type: "button", "aria-label": `${label || "Open on PC"} · ${name}` },
+    h("strong", {}, name), h("span", { "aria-hidden": "true", class: "order-arrow" }, label ? `${label} ↗` : "↗"));
   action.addEventListener("click", async () => {
     action.disabled = true;
     try {
@@ -383,16 +389,18 @@ function contractMatch(pilotId, match) {
       match.DiscountPct == null ? null : match.DiscountPct < 0 ? `${-match.DiscountPct}% above` : `${match.DiscountPct}% off`, time(match.Expires, true)), result);
 }
 
-function orderException(pilotId, order) {
-  const [action, result] = tradingOpen(`/api/inbox/orders/${pilotId}/${order.OrderId}/open`, order.Item, "Order unavailable");
-  const at = order.BookAt ?? order.EvidenceAt;
+function orderException(group, order, at) {
+  const [action, result] = tradingOpen(`/api/inbox/orders/${group.PilotId}/${order.OrderId}/open`, order.Item,
+    "Order unavailable", "Review on PC");
   const state = order.Coverage === "ready" ? badge(order.Status, "bad")
-    : checkBadge(order.Coverage, at, "Partial book");
+    : badge(order.Coverage === "partial" ? `${order.Status} · Partial` : "Stale", "warn");
   return h("div", { class: "item order-item" },
-    action, h("div", { class: "row" }, h("span", { class: "meta" }, order.Station), state),
-    h("div", { class: "row meta" }, h("span", { "aria-label": "Own / rival price" }, orderIsk.format(order.Price),
-      " / ", order.RivalPrice == null ? "—" : orderIsk.format(order.RivalPrice), " ISK"),
-      h("time", { datetime: order.At, "data-age": order.At }, age(order.At))),
+    action, h("div", { class: "row" }, h("strong", { class: "meta" }, group.Pilot), state),
+    h("div", { class: "row meta" }, order.Station,
+      at ? h("time", { datetime: at, "data-age": at, title: clock.format(new Date(at)) + " UTC" }, age(at)) : null),
+    order.Coverage === "ready" && order.RivalPrice != null
+      ? h("div", { class: "meta", "aria-label": "Own / rival price" }, orderIsk.format(order.Price),
+        " / ", orderIsk.format(order.RivalPrice), " ISK") : null,
     result);
 }
 

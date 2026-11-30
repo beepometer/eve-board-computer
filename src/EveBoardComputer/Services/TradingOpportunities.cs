@@ -31,7 +31,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
     }
 
     internal sealed record Haul(string Item, long TypeId, double? CubicMetres, long? Units, double? Cost, double? Net,
-        double? Profit, Books Books)
+        double? Profit, Books Books, long? BuyDepth = null, long? SellDepth = null)
     {
         public double? PerCubicMetre => Profit / CubicMetres;
     }
@@ -104,7 +104,8 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
                     double.NegativeInfinity, double.NegativeInfinity);
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
                 fill?.Proceeds * (1 - tax), fill?.Profit - freight,
-                books.With(volume is null ? "Volume unknown" : tax is null ? TaxState(pilot) : fill is null ? "No load" : null));
+                books.With(volume is null ? "Volume unknown" : tax is null ? TaxState(pilot) : fill is null ? "No load" : null),
+                fill?.BuyDepth, fill?.SellDepth);
         }).OrderByDescending(r => r.Profit).ToList();
         return (rows, discover ? $"Shortlist · {ids.Count:N0} books" : null);
     }

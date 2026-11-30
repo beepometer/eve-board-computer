@@ -95,6 +95,8 @@ public sealed class MarketAdvisorToolsTests
         var fill = Assert.IsType<WorldTools.HaulFill>(WorldTools.VerifyHaul(origin, destination, 100, 10_000, 0, 8, 1));
         Assert.Equal(1, fill.Units);
         Assert.Equal(50, fill.Profit);
+        Assert.Equal(100, fill.BuyDepth);
+        Assert.Equal(100, fill.SellDepth);
     }
 
     [Theory]

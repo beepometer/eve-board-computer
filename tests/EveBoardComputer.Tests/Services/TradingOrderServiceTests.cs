@@ -41,7 +41,8 @@ public sealed class TradingOrderServiceTests
         var tied = TradingOrderService.Compare(Pilot, order, book, own, Now);
         Assert.Equal(TradingOrderStatus.Tied, tied.Status);
         Assert.Equal(100m, tied.RivalPrice);
-        Assert.Null(tied.Suggest().Price);
+        Assert.Equal(TradingVerdict.Wait, tied.Suggest(Now).Verdict);
+        Assert.Equal(0, tied.UnitsAhead);
         Assert.Equal(TradingBookCoverage.Stale, tied.At(Now.AddMinutes(5)).Coverage);
         Assert.Null(tied.At(Now.AddMinutes(5)).RivalPrice);
 
@@ -94,19 +95,44 @@ public sealed class TradingOrderServiceTests
         var order = Sell();
         var book = new MarketService.OrderBook([Listing(1, 100), Listing(2, 90)], 1, false, Now, Now.AddMinutes(5));
         var fees = new TradingFees(0.03m, 0.5m, 0.075m);
-        var row = TradingOrderService.Compare(Pilot, order, book, new HashSet<long> { 1 }, Now) with { Fees = fees };
-        Assert.Equal(new TradingSuggestion(null, null), row.Suggest());
-        Assert.Equal(new TradingSuggestion(89.99m, 134.985m), (row with { SellBasis = 7_000m }).Suggest());
-        Assert.Equal(new TradingSuggestion(null, 134.985m, Hold: true), (row with { SellBasis = 9_000m }).Suggest());
+        var row = TradingOrderService.Compare(Pilot, order, book, new HashSet<long> { 1 }, Now) with { Fees = fees, RecentFills = new(70) };
+        Assert.Equal(100, row.UnitsAhead);
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold, RelistFee: 134.985m), row.Suggest(Now));
+        var profitable = row with { SellBasis = 7_000m };
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Reprice, 89.99m, 134.985m, 1189.09m, 2250m), profitable.Suggest(Now));
+        Assert.Equal(TradingVerdict.Wait, (profitable with { RecentFills = new(1400) }).Suggest(Now).Verdict);
+        Assert.Equal(TradingVerdict.Hold, (profitable with { RecentFills = null }).Suggest(Now).Verdict);
+        Assert.Equal(TradingVerdict.Hold, (row with { SellBasis = 9_000m }).Suggest(Now).Verdict);
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold), profitable.Suggest(Now.AddMinutes(5)));
 
         var partial = row with { Coverage = TradingBookCoverage.Partial, SellBasis = 7_000m };
-        Assert.Null(partial.Suggest().Price);
-        Assert.Null(partial.Suggest().RelistFee);
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold), partial.Suggest(Now));
 
         var buy = row with { Buy = true, Status = TradingOrderStatus.Outbid, Price = 85m };
-        Assert.Null(buy.Suggest().Price);
-        Assert.Equal(new TradingSuggestion(90.01m, 150.045m), buy.Suggest(110m));
-        Assert.True(buy.Suggest(90m).Hold);
+        Assert.Null(buy.Suggest(Now).Price);
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Reprice, 90.01m, 150.045m, 1023.955m, 1675m), buy.Suggest(Now, 110m));
+        Assert.Equal(TradingVerdict.Hold, buy.Suggest(Now, 90m).Verdict);
+    }
+
+    [Fact]
+    public void Compare_AccountsForOffStationBuyRangesOrLeavesOrderUnchecked()
+    {
+        var order = Sell();
+        order.IsBuyOrder = true;
+        var own = Listing(order.OrderId, order.Price, buy: true);
+        own.SystemId = 30000142;
+        var rival = Listing(2, 101, order.LocationId + 1, buy: true);
+        rival.SystemId = own.SystemId;
+        rival.Range = "solarsystem";
+        var book = new MarketService.OrderBook([own, rival], 1, false, Now, Now.AddMinutes(5));
+        var ids = new HashSet<long> { order.OrderId };
+        Assert.Equal(100, TradingOrderService.Compare(Pilot, order, book, ids, Now).UnitsAhead);
+        rival.SystemId++;
+        Assert.Equal(0, TradingOrderService.Compare(Pilot, order, book, ids, Now).UnitsAhead);
+        rival.Range = "5";
+        var uncheckedRow = TradingOrderService.Compare(Pilot, order, book, ids, Now);
+        Assert.Equal(TradingBookCoverage.Unchecked, uncheckedRow.Coverage);
+        Assert.Null(uncheckedRow.UnitsAhead);
     }
 
     [Fact]

@@ -28,6 +28,7 @@ internal sealed partial class MainWindow
 
     internal void OpenTradingOrder(long pilotId, long orderId)
     {
+        _basisDraft = null;
         _allTraders = false;
         _tradingPilotId = pilotId;
         _allOrders = true;
@@ -46,6 +47,7 @@ internal sealed partial class MainWindow
 
     private Control TradingPage()
     {
+        if (_basisDraft is { } draft) return BasisEditor(draft);
         var service = _services.GetRequiredService<TradingOrderService>();
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var ct = cancel.Token;
@@ -134,16 +136,25 @@ internal sealed partial class MainWindow
 
         var copy = ActionButton("Copy price");
         var open = ActionButton("Open market in EVE");
-        copy.Height = open.Height = 32;
-        copy.Margin = open.Margin = new Padding(0, 4, 8, 0);
+        var orderBasis = ActionButton("Add lot basis");
+        orderBasis.Name = "order-lot-basis";
+        copy.Height = open.Height = orderBasis.Height = 32;
+        copy.Margin = open.Margin = orderBasis.Margin = new Padding(0, 4, 8, 0);
         var exit = Input("Exit price · ISK", width: 110);
         exit.PlaceholderText = "—";
         var exitLabel = Theme.Label("Exit price · ISK", Theme.Small, Theme.Dim);
         exitLabel.Margin = new Padding(8, 12, 0, 0);
-        var actions = Row(open, copy, exitLabel, exit);
-        actions.Dock = DockStyle.Fill;
-        actions.Margin = Padding.Empty;
-        actions.Padding = new Padding(0, 5, 0, 0);
+        var buttons = Row(open, copy, orderBasis, exitLabel, exit);
+        var metrics = new TableLayoutPanel { ColumnCount = 4, Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = new Padding(0, 4, 0, 0) };
+        var ahead = Metric("Units ahead", "Better-priced rival orders");
+        var pace = Metric("Your fills · 7D", "Personal fills for this item, station and side");
+        var fee = Metric("Est. relist fee", "");
+        var after = Metric("Est. profit after relist", "");
+        var actions = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        actions.Controls.Add(metrics, 0, 0);
+        actions.Controls.Add(buttons, 0, 1);
         tooltips.SetToolTip(exit, "Gross immediate resale price per unit");
         tooltips.SetToolTip(copy, "Copy suggested ISK per unit");
 
@@ -152,7 +163,11 @@ internal sealed partial class MainWindow
         var missingBasis = Theme.Label("", Theme.Small, Theme.Dim);
         foreach (var label in new[] { ledgerState, unallocated, missingBasis })
             label.Margin = new Padding(0, 12, 18, 0);
-        var performanceFooter = Row(ledgerState, unallocated, missingBasis);
+        var performanceBasis = ActionButton("Add lot basis");
+        performanceBasis.Name = "performance-lot-basis";
+        performanceBasis.Height = 32;
+        performanceBasis.Margin = new Padding(0, 4, 12, 0);
+        var performanceFooter = Row(performanceBasis, ledgerState, unallocated, missingBasis);
         performanceFooter.Dock = DockStyle.Fill;
         performanceFooter.Margin = Padding.Empty;
         var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -180,10 +195,25 @@ internal sealed partial class MainWindow
         list.Controls.Add(opportunities);
         BindAction(refresh, Load);
         BindAction(open, OpenMarket);
+        BindAction(orderBasis, () =>
+        {
+            if (Selected() is { BasisGap: { } gap } row) EditBasis(row.Item, [gap]);
+            return Task.CompletedTask;
+        });
+        BindAction(performanceBasis, () =>
+        {
+            if (review?.Summary is { } summary && ActiveReport() is { } report)
+            {
+                var selected = (tradesGrid.CurrentRow?.Tag as TradingItemPerformance)?.TypeId;
+                var gaps = report.BasisGaps.OrderByDescending(g => g.TypeId == selected).ToArray();
+                if (gaps.Length > 0) EditBasis(null, gaps, summary.ItemNames);
+            }
+            return Task.CompletedTask;
+        });
         BindAction(copy, () =>
         {
             var now = DateTimeOffset.UtcNow;
-            if (Selected() is { } row && row.ExpiresAt > now && row.At(now).Suggest(ExitPrice()).Price is { } price)
+            if (Selected() is { } row && row.Suggest(now, ExitPrice()).Price is { } price)
             {
                 Clipboard.SetText(price.ToString("0.00", CultureInfo.InvariantCulture));
                 Feedback("Copied", Theme.Good);
@@ -250,7 +280,7 @@ internal sealed partial class MainWindow
                 _exitPrices.Remove(key);
             if (grid.CurrentCell is { } cell)
                 WriteOrderCell(grid.Rows[cell.RowIndex], row, DateTimeOffset.UtcNow);
-            copy.Enabled = row.At(DateTimeOffset.UtcNow).Suggest(ExitPrice()).Price is not null;
+            UpdateOrderMetrics(row);
         };
 
         _refreshPage = () =>
@@ -322,6 +352,21 @@ internal sealed partial class MainWindow
             }
             strip.Controls.Add(cell);
             return (value, note);
+        }
+
+        Label Metric(string title, string tip)
+        {
+            metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            var cell = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                Dock = DockStyle.Fill, Padding = new Padding(8, 4, 0, 0), Margin = Padding.Empty };
+            var label = Theme.Label(title, Theme.Small, Theme.Dim);
+            var value = Theme.Label("—", Theme.Body);
+            label.Margin = value.Margin = Padding.Empty;
+            cell.Controls.AddRange([label, value]);
+            tooltips.SetToolTip(label, tip);
+            tooltips.SetToolTip(value, tip);
+            metrics.Controls.Add(cell);
+            return value;
         }
 
         void CenterEmpty() => empty.Location = new Point(Math.Max(12, (list.Width - empty.Width) / 2),
@@ -453,7 +498,7 @@ internal sealed partial class MainWindow
             opportunities.Visible = trading;
             refresh.Visible = !trading;
             footer.Visible = !trading;
-            page.RowStyles[4].Height = trading ? 0 : 44;
+            page.RowStyles[4].Height = trading ? 0 : orders ? 96 : 44;
             if (orders)
             {
                 RenderOrders();
@@ -477,7 +522,9 @@ internal sealed partial class MainWindow
             var column = table.SortedColumn;
             var descending = table.SortOrder == SortOrder.Descending;
             table.Rows.Clear();
-            ledgerState.Text = report is { FillsCovered: false } or { FeesCovered: false } ? "Partial ledger" : "";
+            performanceBasis.Visible = report?.BasisGaps.Count > 0;
+            performanceBasis.Enabled = !loading;
+            ledgerState.Text = report is { FillsCovered: false } ? "Missing fills" : report is { FeesCovered: false } ? "Missing journal" : "";
             unallocated.Text = report?.UnallocatedFees is { } fees ? $"Unallocated fees  {Isk(fees)}" : "";
             missingBasis.Text = report?.MissingBasis is > 0 ? $"Missing basis  {report.MissingBasis:N0} units" : "";
             foreach (var label in new[] { ledgerState, unallocated, missingBasis }) label.Visible = label.Text.Length > 0;
@@ -490,7 +537,11 @@ internal sealed partial class MainWindow
                     var row = AddPerformanceRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
                         volume, item.SalesWithBasisPercent, item.Gross, item.Fees, item.Net);
                     row.Tag = item;
-                    row.Cells[4].ToolTipText = "Attributed fees · ISK";
+                    row.Cells[3].ToolTipText = item.Gross is null && report.BasisGaps.Any(g => g.TypeId == item.TypeId)
+                        ? "Unmatched lot" : ledgerState.Text;
+                    row.Cells[4].ToolTipText = item.Fees is null ? "Missing journal" : "Attributed fees · ISK";
+                    row.Cells[5].ToolTipText = item.Net is not null ? "" : item.Gross is null ? row.Cells[3].ToolTipText
+                        : !report.FeesCovered ? "Missing journal" : "Unallocated fees";
                 }
             }
             else if (!trades && closed is not null)
@@ -596,7 +647,8 @@ internal sealed partial class MainWindow
             }
             actions.Visible = row is not null;
             open.Enabled = !loading;
-            copy.Enabled = !loading && row?.At(DateTimeOffset.UtcNow).Suggest(ExitPrice()).Price is not null;
+            orderBasis.Visible = row?.BasisGap is not null;
+            orderBasis.Enabled = !loading;
             var needsExit = row is { Buy: true, Status: TradingOrderStatus.Outbid, Coverage: TradingBookCoverage.Complete, Fees: not null };
             exitLabel.Visible = exit.Visible = needsExit;
             (long, long)? key = needsExit && row is not null ? (row.PilotId, row.OrderId) : null;
@@ -607,11 +659,36 @@ internal sealed partial class MainWindow
                 exit.Text = key is null ? "" : ExitPrice()?.ToString("#,0.############################", CultureInfo.CurrentCulture) ?? "";
                 updatingRows = false;
             }
+            UpdateOrderMetrics(row);
         }
+
+        void UpdateOrderMetrics(TradingOrderReview? row)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var current = row?.At(now);
+            var quote = current?.Suggest(now, ExitPrice());
+            var fills = current?.RecentFills;
+            copy.Enabled = !loading && quote?.Price is not null;
+            ahead.Text = current?.UnitsAhead?.ToString("N0") ?? "—";
+            pace.Text = fills is null ? "—" : $"{fills.Units:N0} · {fills.UnitsPerDay.ToString(fills.UnitsPerDay >= 10 ? "N0" : "#,0.##")}/day";
+            fee.Text = quote?.RelistFee is { } amount ? $"{OrderMoney(amount)} ISK" : "—";
+            after.Text = quote?.ProfitAfterRelist is { } profit ? $"{OrderMoney(profit)} ISK"
+                : current?.BasisGap is not null ? "Missing lot basis"
+                : current is { Corporation: true, Beaten: true } ? "Corp order"
+                : current is { Buy: false, Beaten: true, Coverage: TradingBookCoverage.Complete, SellBasis: null } ? "Missing fills"
+                : current is { Beaten: true, Coverage: TradingBookCoverage.Complete, Fees: null } ? "Fees unavailable" : "—";
+            after.ForeColor = ProfitTone(quote?.ProfitAfterRelist);
+            tooltips.SetToolTip(pace, fills?.Through is { } at ? $"Through {at:MMM d, HH:mm} UTC" : "");
+            tooltips.SetToolTip(fee, quote?.RelistFee is { } relist ? $"{Price(relist)} ISK" : "");
+            tooltips.SetToolTip(after, quote?.ProfitAfterRelist is { } estimate
+                ? $"After relist · {Price(estimate)} ISK\nCurrent price · {Price(quote.ProfitAtCurrentPrice)} ISK" : "");
+        }
+
+        static string OrderMoney(decimal value) => Math.Abs(value) >= 1_000_000 ? Isk(value) : Price(value);
 
         void WriteOrderCell(DataGridViewRow cells, TradingOrderReview row, DateTimeOffset now)
         {
-            var suggestion = row.Suggest(_exitPrices.TryGetValue((row.PilotId, row.OrderId), out var exitPrice) ? exitPrice : null);
+            var suggestion = row.Suggest(now, _exitPrices.TryGetValue((row.PilotId, row.OrderId), out var exitPrice) ? exitPrice : null);
             var stationParts = row.Station.Split(" - ", 3);
             var station = stationParts.Length == 3 ? string.Join(" - ", stationParts.Take(2)) : row.Station;
             var (status, tone) = DisplayStatus(row.Status);
@@ -627,16 +704,16 @@ internal sealed partial class MainWindow
             var left = row.ExpiresAt - now;
             Set(0, row.Item, row.Buy ? "Buy" : "Sell", secondaryColor: row.Buy ? Theme.Cyan : Theme.Gold);
             Set(1, station, row.Pilot, tooltip: $"{row.Station}\n{row.Pilot}");
-            Set(2, status, coverage, tone, Theme.Warn, row.BookAt is null ? coverage : $"Book · {bookAge}");
-            Set(3, Price(row.Price), Price(row.RivalPrice));
+            if (row.Status == TradingOrderStatus.Unknown && coverage.Length > 0)
+                Set(2, coverage, "", Theme.Warn, tooltip: row.BookAt is null ? coverage : $"Book · {bookAge}");
+            else
+                Set(2, status, coverage, tone, Theme.Warn, row.BookAt is null ? coverage : $"Book · {bookAge}");
+            Set(3, GridPrice(row.Price), GridPrice(row.RivalPrice), tooltip: $"Yours · {Price(row.Price)} ISK\nRival · {Price(row.RivalPrice)} ISK");
             Set(4, row.Remaining.ToString("N0"), Age(left), secondaryColor: left <= TimeSpan.FromDays(1) ? Theme.Warn : Theme.Dim,
                 tooltip: $"{row.Remaining:N0} remaining\n{row.ExpiresAt:MMM d, HH:mm} UTC");
-            var priceInfo = suggestion.Hold ? "Hold · Break-even" : Price(suggestion.Price);
-            var feeInfo = suggestion.RelistFee is { } fee ? $"Est. relist fee · {Price(fee)} ISK" : "Est. relist fee · —";
-            var basisInfo = row.SellBasis is { } basis ? $"\nFIFO basis · {Price(basis)} ISK" : "";
-            Set(5, suggestion.Hold ? "Hold" : Price(suggestion.Price), Price(suggestion.RelistFee),
-                suggestion.Hold ? Theme.Warn : suggestion.Price.HasValue ? Theme.Good : Theme.Dim,
-                tooltip: $"{priceInfo}\n{feeInfo}{basisInfo}");
+            Set(5, suggestion.Verdict.ToString(), suggestion.Price is { } price ? GridPrice(price) : "",
+                suggestion.Verdict switch { TradingVerdict.Reprice => Theme.Good, TradingVerdict.Hold => Theme.Warn, _ => Theme.Text },
+                tooltip: suggestion.Price is { } suggested ? $"{Price(suggested)} ISK" : suggestion.Verdict.ToString());
 
             void Set(int column, string top, string bottom, Color? color = null, Color? secondaryColor = null, string? tooltip = null)
             {
@@ -698,7 +775,7 @@ internal sealed partial class MainWindow
         AddTradingColumn(grid, "Status", 108);
         AddTradingColumn(grid, "Price / rival", 110, right: true);
         AddTradingColumn(grid, "Qty / expiry", 91, right: true);
-        AddTradingColumn(grid, "Suggested / fee", 111, right: true);
+        AddTradingColumn(grid, "Decision / price", 111, right: true);
         return grid;
     }
 
@@ -841,52 +918,66 @@ internal sealed partial class MainWindow
         : age.TotalHours >= 1 ? $"{(int)age.TotalHours}h {age.Minutes}m" : $"{Math.Max(0, (int)age.TotalMinutes)}m";
 
     private static string Price(decimal? value) => value?.ToString("N2") ?? "—";
+    private static string GridPrice(decimal? value) => value >= 100_000_000 ? Isk(value) : Price(value);
 
     internal void ShowTradingDemo(string state)
     {
+        _basisDraft = null;
         var now = DateTimeOffset.UtcNow;
         var day = now.UtcDateTime.Date;
         var fees = new TradingFees(0.016m, 0.74m, 0.042m);
         TradingOrderReview Row(long id, string item, bool buy, decimal price, decimal? rival, long left,
             double hours, TradingOrderStatus status, TradingBookCoverage coverage = TradingBookCoverage.Complete,
-            decimal? basis = null, bool alt = false) => new(id, id, alt ? 2 : 1, alt ? "Demo Trader" : "Demo Pilot",
-                60003760, coverage == TradingBookCoverage.Unchecked ? "Demo Trade Center" : "Jita IV - Moon 4 - Caldari Navy Assembly Plant",
+            decimal? basis = null, bool alt = false, long ahead = 0, long recent = 28) => new(id, id, alt ? 2 : 1, alt ? "Demo Trader" : "Demo Pilot",
+                60003760, "Jita IV - Moon 4 - Caldari Navy Assembly Plant",
                 item, buy, price, left, now.AddHours(hours), status, coverage, rival,
                 BookAt: coverage == TradingBookCoverage.Stale ? now.AddMinutes(-24) : now.AddMinutes(-1),
-                BookUntil: now.AddMinutes(4), Fees: fees, SellBasis: basis);
+                BookUntil: now.AddMinutes(4), Fees: fees, SellBasis: basis,
+                UnitsAhead: coverage == TradingBookCoverage.Complete ? ahead : null, RecentFills: new(recent));
 
         _allTraders = state == "all";
         _allOrders = state is "all" or "alt";
         _tradingPilotId = state == "alt" ? 2 : null;
         _tradingView = state switch
         {
-            "performance" or "partial" => TradingView.Trades,
+            "performance" or "partial" or "journal" => TradingView.Trades,
             "closed" => TradingView.Closed,
             _ => TradingView.Orders
         };
         _tradingDays = 7;
         _locatingTradingOrder = false;
-        _tradingSelection = state switch { "review" => (1L, 1L), "buy" => (1L, 2L), "all" or "alt" => (2L, 6L), _ => null };
-        _exitPrices[(1, 2)] = 41_000_000m;
+        _tradingSelection = state switch
+        {
+            "review" => (1L, 1L), "buy" => (1L, 2L), "unchecked" => (1L, 5L),
+            "basis" => (1L, 10L), "all" or "alt" => (2L, 6L), _ => null
+        };
+        _exitPrices[(1, 2)] = 104m;
         _exitPrices[(2, 6)] = 43_000m;
         IReadOnlyList<TradingOrderReview> rows = state switch
         {
-            "review" or "buy" =>
+            "review" or "buy" or "basis" =>
             [
-                Row(1, "Large Skill Injector", false, 921_500_000m, 919_900_000m, 8, 29, TradingOrderStatus.Undercut, basis: 6_100_000_000m),
-                Row(2, "Mexallon", true, 40_100_000m, 40_200_000m, 24, 70, TradingOrderStatus.Outbid),
+                Row(1, "Large Skill Injector", false, 921_500_000m, 919_900_000m, 8, 29, TradingOrderStatus.Undercut,
+                    basis: 6_100_000_000m, ahead: 34),
+                Row(2, "Mexallon", true, 97.15m, 97.17m, 240_000, 70, TradingOrderStatus.Outbid, ahead: 12_000, recent: 950_000),
+                Row(10, "Vexor", false, 12_930_000m, 12_910_000m, 6, 102, TradingOrderStatus.Undercut, ahead: 6)
+                    with { BasisGap = new(1, 10, 60003760, now, 4, null, 10, 0, "Demo Pilot", "Jita IV - Moon 4 - Caldari Navy Assembly Plant") },
                 Row(3, "Warp Disruptor II", false, 1_380_000m, 1_380_000m, 19, 8.5, TradingOrderStatus.Tied),
                 Row(4, "Oxygen Isotopes", false, 991.50m, null, 84_000, 96, TradingOrderStatus.Undercut, TradingBookCoverage.Partial),
                 Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked)
             ],
+            "unchecked" =>
+            [
+                Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown, TradingBookCoverage.Unchecked)
+            ],
             "alt" =>
             [
-                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true),
+                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true, ahead: 2800),
                 Row(9, "Vexor", false, 12_930_000m, null, 6, 102, TradingOrderStatus.OnlyOrder, alt: true)
             ],
             "all" =>
             [
-                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true),
+                Row(6, "Nanite Repair Paste", true, 38_500m, 38_510m, 1_000, 51, TradingOrderStatus.Outbid, alt: true, ahead: 2800),
                 Row(7, "Hobgoblin II", false, 337_600m, 338_700m, 27, 14, TradingOrderStatus.Best),
                 Row(8, "Core Scanner Probe I", false, 13_880m, null, 72, 70, TradingOrderStatus.Unknown, TradingBookCoverage.Stale),
                 Row(9, "Vexor", false, 12_930_000m, null, 6, 102, TradingOrderStatus.OnlyOrder, alt: true),
@@ -909,8 +1000,11 @@ internal sealed partial class MainWindow
             new(5, 5_210, 4_864, 100, -11_200_000, 2_000_000, isPartial ? null : -13_200_000, -11_200_000),
             new(6, 8, 0, null, 0, 250_000, isPartial ? null : -250_000, null)
         ];
-        var performance = new TradingPerformance(day.AddDays(-7), day, true, true, isPartial ? 19_320 : 0,
-            isPartial ? null : items.Sum(i => i.Net), isPartial ? 1_820_000 : null, items);
+        var journalMissing = state == "journal";
+        var performance = new TradingPerformance(day.AddDays(-7), day, true, !journalMissing, isPartial ? 19_320 : 0,
+            isPartial || journalMissing ? null : items.Sum(i => i.Net), isPartial ? 1_820_000 : null,
+            journalMissing ? items.Select(i => i with { Fees = null, Net = null }).ToArray() : items,
+            isPartial ? [new(1, 2, 60003760, now.AddDays(-2), 19_320, 801, null, 0, "Demo Pilot", "Jita IV - Moon 4 - Caldari Navy Assembly Plant")] : []);
         var summary = state == "empty" ? null : new TradingSummary(4_283_000_000m, 1_180_000_000m,
             performance, names, 17_860_000_000, now.UtcDateTime.AddMinutes(-12),
             [12, 12.6, 13.1, 12.9, null, 15.2, 16.8, 17.86]);

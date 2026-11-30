@@ -11,7 +11,10 @@ internal static class RouteService
     internal sealed record Destination(long Id, long? SystemId, string Name);
     internal sealed record Stop(string Name, double Security, bool Checked);
     internal sealed record Preview(long CharacterId, string Pilot, Destination Target, List<long> Path,
-        List<Stop> Stops, List<GateReport> Reports, bool Complete);
+        List<Stop> Stops, List<GateReport> Reports, bool Complete, int? DetourExtraJumps = null)
+    {
+        public GateReport? WorstObservedGate => Reports.FirstOrDefault(r => r.At.HasValue);
+    }
     internal sealed record WatchFailure(
         [property: JsonPropertyName("watching")] bool Watching,
         [property: JsonPropertyName("outcome")] string Outcome,
@@ -43,14 +46,17 @@ internal static class RouteService
     }
 
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
-        SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct)
+        SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
+        TradeHub? haulOrigin = null, TradeHub? haulDestination = null)
     {
         var pilot = fix.Who ?? throw new ToolUserException("Select a pilot.");
-        var from = string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.ResolveSystem(origin);
-        if (from == 0) throw new ToolUserException("Enter an origin.");
-        var target = await ResolveAsync(destination, sde, search, nameRequired: true, ct);
-        var path = Galaxy.Route(sde, from, target.SystemId!.Value,
-            zarzakhExitSystem: from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null)
+        var from = haulOrigin is not null ? sde.StationSystem.GetValueOrDefault(haulOrigin.StationId)
+            : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.ResolveSystem(origin);
+        if (from == 0) throw new ToolUserException(haulOrigin is null ? "Enter an origin." : "Origin station unavailable.");
+        var target = haulDestination is null ? await ResolveAsync(destination, sde, search, nameRequired: true, ct)
+            : new Destination(haulDestination.StationId, sde.StationSystem.GetValueOrDefault(haulDestination.StationId), haulDestination.Name);
+        var exit = from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null;
+        var path = Galaxy.Route(sde, from, target.SystemId!.Value, zarzakhExitSystem: exit)
             ?? throw new ToolUserException("No stargate route.");
         var coverage = await StrategyTools.CheckRouteKillsAsync(zkill, path, _ => true, 1, ct);
         var checks = coverage.ToDictionary(row => row.Key, row =>
@@ -95,10 +101,22 @@ internal static class RouteService
                         leg.Side(sde, gate.Key)!, recent > 1 ? "repeated_kills" : "gate_kill", newest));
             }
         }
+        var ordered = reports.OrderByDescending(r => r.Kind == "repeated_kills").ThenBy(r => r.Jumps)
+            .ThenByDescending(r => r.At).ToList();
+        var worst = haulOrigin is not null ? ordered.FirstOrDefault(r => r.At.HasValue) : null;
         return new Preview(pilot.CharacterId, pilot.Name, target, path,
             path.Select(id => new Stop(sde.Systems[id].Name, sde.Systems[id].Security, checks[id])).ToList(),
-            reports.OrderByDescending(r => r.Kind == "repeated_kills").ThenBy(r => r.Jumps).ThenByDescending(r => r.At).ToList(),
-            checks.Values.All(complete => complete));
+            ordered, checks.Values.All(complete => complete),
+            worst is null ? null : DetourJumps(sde, path, worst, exit));
+    }
+
+    internal static int? DetourJumps(SdeLite sde, List<long> path, GateReport gate, long? exit = null)
+    {
+        // An arrival report concerns the same jump as the exit from the preceding system.
+        var index = gate.Side == "arrival" ? gate.Jumps - 1 : gate.Jumps;
+        var detour = Galaxy.Route(sde, path[0], path[^1], zarzakhExitSystem: exit,
+            avoidGate: (path[index], path[index + 1]));
+        return detour is null ? null : detour.Count - path.Count;
     }
 
     /// <summary>Write the bound pilot's waypoint, then arm the same route in the live engine.</summary>
