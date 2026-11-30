@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -23,7 +24,7 @@ internal sealed partial class MainWindow
 
     private sealed class OpportunityInput
     {
-        public string Items = "", Budget = 100_000_000m.ToString("N0"), Cargo = "5000", Freight = "0", MaxPrice = "";
+        public string Items = "", Budget = 100_000_000m.ToString("N0"), Cargo = 5_000m.ToString("N0"), Freight = "0", MaxPrice = "";
         public int Origin, Destination = 1;
     }
 
@@ -38,7 +39,7 @@ internal sealed partial class MainWindow
     [
         [("Item", 154), ("Buy at / ask", 128), ("Sell at / bid", 128), ("Gap / unit", 102), ("Dest. units/day", 112)],
         [("Item", 150), ("Units / m³", 97), ("Buy cost", 93), ("After tax", 96), ("Trip profit", 96), ("ISK/m³", 86)],
-        [("Contents", 148), ("Pickup", 120), ("Price", 74), ("Parts / disc.", 93), ("Resale est.", 91), ("Expires", 114)]
+        [("Contents", 144), ("Pickup", 124), ("Price", 68), ("Parts / disc.", 86), ("Resale est.", 80), ("Expires", 138)]
     ];
 
     private OpportunityInput OpportunityInputs(OpportunityMode mode)
@@ -214,6 +215,7 @@ internal sealed partial class MainWindow
             inputs.Controls.Add(layout);
             if (!_updating) { layout.Scale(new SizeF(S, S)); Theme.Apply(layout); }
             grid.Columns.Clear();
+            grid.RowTemplate.Height = Px(mode == OpportunityMode.Contracts ? 54 : 44);
             var columns = OpportunityColumns[(int)mode];
             for (var i = 0; i < columns.Length; i++)
                 AddTradingColumn(grid, columns[i].Name, columns[i].Weight, right: i > (mode == OpportunityMode.Contracts ? 1 : 0));
@@ -484,7 +486,7 @@ internal sealed partial class MainWindow
         var bottomTone = cell.SubTone ?? Theme.Dim;
         if (e.ColumnIndex == row.EvidenceColumn)
         {
-            var age = row.Books.ObservedAt is { } at ? Age(now - at) : null;
+            var age = row.Books.ObservedAt is { } at ? EveTime.Age(at.UtcDateTime, now.UtcDateTime) : null;
             var state = expired ? "Expired" : row.Books.State(now);
             bottom = string.Join(" · ", new[] { cell.Sub.Length > 0 ? cell.Sub : null, state ?? (age is not null ? "Book" : null), age }.OfType<string>());
             bottomTone = state is null ? Theme.Dim : Theme.Warn;
@@ -496,11 +498,15 @@ internal sealed partial class MainWindow
             flags |= TextFormatFlags.Right;
         var value = hidden ? "—" : cell.Value;
         var size = Px(17);
-        var y = bounds.Y + (bounds.Height - (bottom.Length == 0 ? size : size * 2)) / 2;
-        TextRenderer.DrawText(graphics, value, Theme.Body, new Rectangle(bounds.X, y, bounds.Width, size),
-            value == "—" ? Theme.Dim : cell.Tone ?? Theme.Text, flags);
+        var wrap = e.ColumnIndex == 0 || _opportunityMode == OpportunityMode.Contracts && e.ColumnIndex == 1;
+        var secondaryHeight = bottom.Length == 0 ? 0 : size;
+        var height = wrap ? Math.Min(bounds.Height - secondaryHeight - Px(2),
+            TextHeight(graphics, value, Theme.Body, Math.Max(1, bounds.Width))) : size;
+        var y = bounds.Y + (bounds.Height - height - secondaryHeight) / 2;
+        TextRenderer.DrawText(graphics, value, Theme.Body, new Rectangle(bounds.X, y, bounds.Width, height),
+            value == "—" ? Theme.Dim : cell.Tone ?? Theme.Text, wrap ? OrderWrap | TextFormatFlags.EndEllipsis : flags);
         if (bottom.Length > 0)
-            TextRenderer.DrawText(graphics, bottom, Theme.Small, new Rectangle(bounds.X, y + size, bounds.Width, size), bottomTone, flags);
+            TextRenderer.DrawText(graphics, bottom, Theme.Small, new Rectangle(bounds.X, y + height, bounds.Width, size), bottomTone, flags);
         if (e.ColumnIndex == 0 && (e.State & DataGridViewElementStates.Selected) != 0)
         {
             using var accent = new SolidBrush(Theme.Gold);
@@ -557,8 +563,7 @@ internal sealed partial class MainWindow
     private static OpportunityRow ContractRow(ContractFinder.Opportunity row) => new(
         [new(row.Contents, row.Flags, false, Detail: row.Detail, SubTone: Theme.Warn), new(row.Pickup, row.PickupFlag, false, SubTone: Theme.Warn),
             Money(row.Price, quoted: false, sub: row.Buyout ? "Buyout" : ""), Money(row.Parts, sub: row.Discount is { } discount ? discount < 0 ? $"{-discount:0.#}% above" : $"{discount:0.#}% off" : ""),
-            Money(row.Resale, profit: true), new(row.Expires.ToLocalTime().ToString("MMM d, HH:mm"), Quoted: false,
-                Detail: row.Expires.ToString("MMM d, HH:mm 'UTC'"))],
+            Money(row.Resale, profit: true), new(EveTime.Stamp(row.Expires.UtcDateTime), Quoted: false)],
         row.Books, EvidenceColumn: 5, ContractId: row.Id, Expires: row.Expires);
 
     private static OpportunityResult ContractMatchRow(ContractMatch match) => new(

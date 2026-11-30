@@ -30,7 +30,7 @@ internal sealed partial class MainWindow
     {
         var page = Page();
         page.Controls.Add(Row(Action("‹ Inbox", () => ShowInbox(_history))));
-        page.Controls.Add(Heading("Contract"));
+        page.Controls.Add(Heading("Contract", utc: true));
         var match = _contract!;
         var pilot = Characters().FirstOrDefault(c => c.CharacterId == match.PilotId);
         if (pilot is null && _computer.IsDemo && match.PilotId == 2)
@@ -44,7 +44,7 @@ internal sealed partial class MainWindow
         card.Controls.Add(Caption($"{match.PickupRisk} · {match.Security:0.0} sec"
             + (match.Jumps is { } jumps ? $" · {jumps} {(jumps == 1 ? "jump" : "jumps")}" : ""),
             color: match.Security < 0.5 ? Theme.Warn : Theme.Dim));
-        card.Controls.Add(Row(Field(match.Buyout ? "Buyout" : "Price"), Field($"{match.Price:N2} ISK", 170)
+        card.Controls.Add(Row(DataField(match.Buyout ? "Buyout" : "Price"), DataField($"{match.Price:N2} ISK", 170)
             .Also(l => l.ForeColor = Theme.Text)));
         if (match.PartsValue is { } value)
         {
@@ -54,18 +54,17 @@ internal sealed partial class MainWindow
                 < 0 => $"{-match.DiscountPct:0.#}% above",
                 _ => "At estimate"
             };
-            card.Controls.Add(Row(Field("Jita parts est."), Field(Price(value), 170), Field(comparison, 160)));
+            card.Controls.Add(Row(DataField("Jita parts est."), DataField(Price(value), 170), DataField(comparison, 160)));
         }
         else card.Controls.Add(Caption("Valuation incomplete", color: Theme.Warn));
-        card.Controls.Add(Caption($"Scanned {Stamp(match.Checked)}"));
-        card.Controls.Add(Caption(expired ? $"Expired {Stamp(match.Expires)}" : $"Expires {Stamp(match.Expires)}",
-            color: expired ? Theme.Warn : Theme.Dim));
+        card.Controls.Add(Row(DataField("Scanned"), DataField(EveTime.Stamp(match.Checked), 170)));
+        card.Controls.Add(Row(DataField(expired ? "Expired" : "Expires").Also(l => l.ForeColor = expired ? Theme.Warn : Theme.Dim),
+            DataField(EveTime.Stamp(match.Expires), 170)));
         if (!expired && pilot is not null)
         {
             if (_confirmContract)
             {
-                card.Controls.Add(Caption($"Open {match.Name} #{match.ContractId} for {pilot.Name}?", color: Theme.Text));
-                var confirm = ActionButton("Open contract", primary: true);
+                var confirm = ActionButton("Confirm open in EVE", primary: true);
                 BindAction(confirm, () => OpenContractAsync(match, pilot, confirm));
                 card.Controls.Add(Row(confirm, Action("Cancel", () => { _confirmContract = false; ShowPage("Contract"); })));
             }
@@ -84,6 +83,12 @@ internal sealed partial class MainWindow
             ShowPage("Contract");
         };
         return page;
+
+        static Label DataField(string text, int width = 114) => Field(text, width).Also(label =>
+        {
+            label.Height = 25;
+            label.Margin = new Padding(0, 1, 8, 1);
+        });
     }
 
     private async Task OpenContractAsync(ContractMatch match, StoredCharacter pilot, Button button)
@@ -110,8 +115,6 @@ internal sealed partial class MainWindow
         }
         finally { if (!button.IsDisposed) button.Enabled = true; }
     }
-
-    private static string Stamp(DateTime at, bool seconds = false) => at.ToString(seconds ? "MMM d, HH:mm:ss 'UTC'" : "MMM d, HH:mm 'UTC'");
 
     private T Demo<T>(string key) => WebUiDemo.Detail<T>(key, _computer.UtcNow);
 

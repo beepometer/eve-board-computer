@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -69,7 +70,7 @@ internal sealed partial class MainWindow
         var picker = TradingPicker("Trading character", 182);
         var refresh = ActionButton("Refresh");
         refresh.Margin = Padding.Empty;
-        var header = TradingBar(Heading("Trading").Also(l => l.Margin = Padding.Empty), picker, refresh);
+        var header = TradingBar(Heading("Trading", utc: true).Also(l => l.Margin = Padding.Empty), picker, refresh);
         page.Controls.Add(header, 0, 0);
 
         var strip = new TableLayoutPanel { ColumnCount = 4, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -102,17 +103,17 @@ internal sealed partial class MainWindow
         var orderFilters = Row(reviewFilter, allFilter);
         var tradesFilter = TabButton("Trades", _tradingView == TradingView.Trades);
         var closedFilter = TabButton("Closed orders", _tradingView == TradingView.Closed);
-        var sevenDays = TabButton("7D", _tradingDays == 7);
-        var thirtyDays = TabButton("30D", _tradingDays == 30);
+        var sevenDays = TabButton("7 d", _tradingDays == 7);
+        var thirtyDays = TabButton("30 d", _tradingDays == 30);
         sevenDays.Margin = new Padding(14, 0, 4, 0);
-        var ninetyDays = Theme.Label("90D", Theme.Small, Theme.Dim);
+        var ninetyDays = Theme.Label("90 d", Theme.Small, Theme.Dim);
         ninetyDays.Margin = new Padding(14, 6, 0, 0);
         var performanceFilters = Row(tradesFilter, closedFilter, sevenDays, thirtyDays, ninetyDays);
         page.Controls.Add(TradingBar(tabs, orderFilters, performanceFilters).Also(p => p.Padding = new Padding(0, 8, 0, 4)), 0, 2);
 
         var grid = OrdersGrid();
-        var tradesGrid = PerformanceGrid(("Item", 150), ("Bought / sold", 140), ("Sales with basis %", 127),
-            ("Gross", 95), ("Fees", 88), ("Net", 96));
+        var tradesGrid = PerformanceGrid(("Item", 220), ("Bought / sold", 137), ("Basis %", 80),
+            ("Gross", 91), ("Fees", 89), ("Net", 91));
         var closedGrid = PerformanceGrid(("Item", 176), ("Side", 66), ("Closed", 71), ("Volume filled %", 126),
             ("Expired", 85), ("Cancelled", 93));
         tradesGrid.SortCompare += (_, e) =>
@@ -147,7 +148,7 @@ internal sealed partial class MainWindow
         var buttons = Row(open, copy, orderBasis, exitLabel, exit);
         var metrics = new TableLayoutPanel { ColumnCount = 4, Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = new Padding(0, 4, 0, 0) };
         var ahead = Metric("Units ahead", "Better-priced rival orders");
-        var pace = Metric("Your fills · 7D", "Personal fills for this item, station and side");
+        var pace = Metric("Your fills · 7 d", "Personal fills for this item, station and side");
         var fee = Metric("Est. relist fee", "");
         var after = Metric("Est. profit after relist", "");
         var actions = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -470,11 +471,12 @@ internal sealed partial class MainWindow
             period.Text = report is null ? "" : $"{report.From:MMM d}–{report.Until.AddDays(-1):MMM d}";
             profit.Text = Isk(report?.PerDay);
             profit.ForeColor = ProfitTone(report?.PerDay);
-            var worthAge = DateTime.UtcNow - summary?.WorthAt;
-            worth.Text = worthAge > TimeSpan.FromHours(2) ? "—" : Isk((decimal?)summary?.NetWorth);
-            worthBasis.Text = worthAge > TimeSpan.FromHours(2) ? $"Stale · {Age(worthAge!.Value)}" : "";
+            var now = _computer.UtcNow;
+            var stale = summary?.WorthAt is { } updated && now - updated > TimeSpan.FromHours(2);
+            worth.Text = stale ? "—" : Isk((decimal?)summary?.NetWorth);
+            worthBasis.Text = stale && summary?.WorthAt is { } last ? $"Stale · {EveTime.Age(last, now)}" : "";
             trend.SetValues(summary?.WorthByDay ?? []);
-            tooltips.SetToolTip(worth, summary?.WorthAt is { } at ? $"{at:MMM d, HH:mm} UTC" : "");
+            tooltips.SetToolTip(worth, summary?.WorthAt is { } at ? $"{EveTime.Stamp(at)} UTC" : "");
         }
 
         TradingPerformance? ActiveReport() => review?.Summary?.Performance is { } report
@@ -502,7 +504,8 @@ internal sealed partial class MainWindow
             opportunities.Visible = trading;
             refresh.Visible = !trading;
             footer.Visible = !trading;
-            page.RowStyles[4].Height = trading ? 0 : orders ? 96 : 44;
+            var footerHeight = trading ? 0 : orders ? 96 : trades ? 44 : 0;
+            page.RowStyles[4].Height = _updating ? footerHeight : Px(footerHeight);
             if (orders)
             {
                 RenderOrders();
@@ -682,7 +685,7 @@ internal sealed partial class MainWindow
                 : current is { Buy: false, Beaten: true, Coverage: TradingBookCoverage.Complete, SellBasis: null } ? "Missing fills"
                 : current is { Beaten: true, Coverage: TradingBookCoverage.Complete, Fees: null } ? "Fees unavailable" : "—";
             after.ForeColor = ProfitTone(quote?.ProfitAfterRelist);
-            tooltips.SetToolTip(pace, fills?.Through is { } at ? $"Through {at:MMM d, HH:mm} UTC" : "");
+            tooltips.SetToolTip(pace, fills?.Through is { } at ? $"Through {EveTime.Stamp(at.UtcDateTime)} UTC" : "");
             tooltips.SetToolTip(fee, quote?.RelistFee is { } relist ? $"{Price(relist)} ISK" : "");
             tooltips.SetToolTip(after, quote?.ProfitAfterRelist is { } estimate
                 ? $"After relist · {Price(estimate)} ISK\nCurrent price · {Price(quote.ProfitAtCurrentPrice)} ISK" : "");
@@ -696,7 +699,7 @@ internal sealed partial class MainWindow
             var stationParts = row.Station.Split(" - ", 3);
             var station = stationParts.Length == 3 ? string.Join(" - ", stationParts.Take(2)) : row.Station;
             var (status, tone) = DisplayStatus(row.Status);
-            var bookAge = row.BookAt is { } at ? Age(now - at) : "—";
+            var bookAge = row.BookAt is { } at ? EveTime.Age(at.UtcDateTime, now.UtcDateTime) : "—";
             var coverage = !row.OwnershipComplete ? "Ownership unknown" : row.Coverage switch
             {
                 TradingBookCoverage.Partial => "Partial book",
@@ -713,8 +716,8 @@ internal sealed partial class MainWindow
             else
                 Set(2, status, coverage, tone, Theme.Warn, row.BookAt is null ? coverage : $"Book · {bookAge}");
             Set(3, GridPrice(row.Price), GridPrice(row.RivalPrice), tooltip: $"Yours · {Price(row.Price)} ISK\nRival · {Price(row.RivalPrice)} ISK");
-            Set(4, row.Remaining.ToString("N0"), Age(left), secondaryColor: left <= TimeSpan.FromDays(1) ? Theme.Warn : Theme.Dim,
-                tooltip: $"{row.Remaining:N0} remaining\n{row.ExpiresAt:MMM d, HH:mm} UTC");
+            Set(4, row.Remaining.ToString("N0"), TimeLeft(left), secondaryColor: left <= TimeSpan.FromDays(1) ? Theme.Warn : Theme.Dim,
+                tooltip: $"{row.Remaining:N0} remaining\n{EveTime.Stamp(row.ExpiresAt.UtcDateTime)} UTC");
             Set(5, suggestion.Verdict.ToString(), suggestion.Price is { } price ? GridPrice(price) : "",
                 suggestion.Verdict switch { TradingVerdict.Reprice => Theme.Good, TradingVerdict.Hold => Theme.Warn, _ => Theme.Text },
                 tooltip: suggestion.Price is { } suggested ? $"{Price(suggested)} ISK" : suggestion.Verdict.ToString());
@@ -803,11 +806,14 @@ internal sealed partial class MainWindow
             var column = AddTradingColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
             column.SortMode = DataGridViewColumnSortMode.Automatic;
             column.ValueType = i < 2 ? typeof(string) : trades || i == 3 ? typeof(decimal) : typeof(long);
+            if (trades && i == 2) column.ToolTipText = "Sales with a known cost basis";
             if (trades && i > 2) column.ToolTipText = i == 4 ? "Attributed fees · ISK" : "ISK";
         }
         grid.DefaultCellStyle.ForeColor = grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
         grid.DefaultCellStyle.Font = Theme.Body;
-        grid.DefaultCellStyle.Padding = new Padding(Px(8), 0, Px(8), 0);
+        grid.DefaultCellStyle.Padding = new Padding(Px(8), Px(6), Px(8), Px(6));
+        grid.Columns[0].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders;
         grid.CellFormatting += (_, e) =>
         {
             if (e.Value is null)
@@ -920,7 +926,7 @@ internal sealed partial class MainWindow
         _ => ("Unknown", Theme.Dim)
     };
 
-    private static string Age(TimeSpan age) => age.TotalDays >= 1 ? $"{(int)age.TotalDays}d"
+    private static string TimeLeft(TimeSpan age) => age.TotalDays >= 1 ? $"{(int)age.TotalDays}d"
         : age.TotalHours >= 1 ? $"{(int)age.TotalHours}h {age.Minutes}m" : $"{Math.Max(0, (int)age.TotalMinutes)}m";
 
     private static string Price(decimal? value) => value?.ToString("N2") ?? "—";
@@ -946,7 +952,7 @@ internal sealed partial class MainWindow
         _tradingPilotId = state == "alt" ? 2 : null;
         _tradingView = state switch
         {
-            "performance" or "partial" or "journal" => TradingView.Trades,
+            "performance" or "partial" or "journal" or "scroll" => TradingView.Trades,
             "closed" => TradingView.Closed,
             _ => TradingView.Orders
         };
@@ -1001,7 +1007,7 @@ internal sealed partial class MainWindow
             [1] = "Large Skill Injector", [2] = "Mexallon", [3] = "Warp Disruptor II",
             [4] = "Oxygen Isotopes", [5] = "Nanite Repair Paste", [6] = "Vexor"
         };
-        var isPartial = state == "partial";
+        var isPartial = state is "partial" or "scroll";
         TradingItemPerformance[] items =
         [
             new(1, 17, 14, 100, 520_600_000, 82_500_000, isPartial ? null : 438_100_000, 520_600_000),
@@ -1011,6 +1017,20 @@ internal sealed partial class MainWindow
             new(5, 5_210, 4_864, 100, -11_200_000, 2_000_000, isPartial ? null : -13_200_000, -11_200_000),
             new(6, 8, 0, null, 0, 250_000, isPartial ? null : -250_000, null)
         ];
+        if (state == "scroll")
+        {
+            string[] longNames = ["1MN Y-S8 Compact Afterburner", "200mm Crystalline Carbonide Restrained Plates",
+                "5MN Quad LiF Restrained Microwarpdrive", "Agency 'Overclocker' SB5 Dose II", "Capsuleer Starburst Firework"];
+            var extra = new List<TradingItemPerformance>();
+            for (var i = 0; i < 4; i++)
+                foreach (var name in longNames)
+                {
+                    var id = 100 + extra.Count;
+                    names[id] = i == 0 ? name : $"Scoped {name} {i}";
+                    extra.Add(new(id, 0, 2_000, 0, null, null, null, 2_000_000));
+                }
+            items = [.. items, .. extra];
+        }
         var journalMissing = state == "journal";
         var performance = new TradingPerformance(day.AddDays(-7), day, true, !journalMissing, isPartial ? 19_320 : 0,
             isPartial || journalMissing ? null : items.Sum(i => i.Net), isPartial ? 1_820_000 : null,

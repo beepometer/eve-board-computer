@@ -52,6 +52,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visibl
 .brand { font-size: .94rem; font-weight: 660; }
 .brand img { width: 29px; height: 29px; }
 .connection { font-size: .78rem; color: var(--muted); }
+.clock-zone { display: none; color: var(--muted); }
+body:has(main time[data-clock]) .clock-zone { display: inline; }
 .dot { width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
 
 main {
@@ -186,6 +188,9 @@ summary::after { content: ""; border: solid var(--muted); border-width: 0 1.5px 
 details[open] > summary::after { rotate: 225deg; }
 summary > .row, .gate-report { flex: 1; min-width: 0; }
 summary small { display: block; font-weight: 400; }
+.route-state { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.gate-report .row { align-items: center; margin-bottom: 2px; }
+.gate-report .gate-driver { color: var(--text); margin-top: 2px; }
 .expanded, .evidence { color: var(--muted); font-size: .85rem; }
 .expanded { padding-bottom: 5px; }
 .evidence p + p, .evidence p + time { margin-top: 3px; }

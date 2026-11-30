@@ -265,8 +265,12 @@ internal sealed partial class MainWindow : Form
         return row;
     }
 
-    private static Label Heading(string text) => Theme.Label(text, Theme.Display)
-        .Also(l => l.Margin = new Padding(0, 0, 0, 12));
+    private static Control Heading(string text, bool utc = false)
+    {
+        var title = Theme.Label(text, Theme.Display).Also(l => l.Margin = new Padding(0, 0, 0, 12));
+        return utc ? Row(title, Theme.Label("UTC", Theme.Small, Theme.Dim)
+            .Also(l => l.Margin = new Padding(10, 13, 0, 0))).Also(r => r.Margin = Padding.Empty) : title;
+    }
 
     private static Label Section(string text) => Theme.Label(text, Theme.Heading)
         .Also(l => l.Margin = new Padding(0, 4, 0, 6));
@@ -314,7 +318,7 @@ internal sealed partial class MainWindow : Form
     private static TextBox Input(string label, string? value = null, int width = 280) => new()
     {
         AccessibleName = label, PlaceholderText = label, Text = value ?? "", Width = width,
-        Margin = new Padding(0, 9, 8, 4), Font = Theme.Body
+        Margin = new Padding(0, 9, 8, 4), Font = Theme.Body, ForeColor = Theme.Text, BackColor = Theme.Panel
     };
 
     private CheckBox Toggle(string text, bool value, Func<bool, bool> change)

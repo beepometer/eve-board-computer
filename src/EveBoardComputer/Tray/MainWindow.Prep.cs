@@ -27,7 +27,7 @@ internal sealed partial class MainWindow
         var cards = Column();
         var listener = Toggle("Watch EVE clipboard", _computer.Config.ClipboardIntel, value => Set(c => c.ClipboardIntel = value));
         listener.Margin = new Padding(12, 12, 0, 0);
-        page.Controls.AddRange([Heading("Scans"), context, Row(analyze, listener), cards]);
+        page.Controls.AddRange([Heading("Scans", utc: true), context, Row(analyze, listener), cards]);
 
         string? snapshot = null;
         _refreshPage = () =>
@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
                 var title = Section(scan.Kind);
                 if (scan.Warning) title.ForeColor = Theme.Warn;
                 card.Controls.Add(title);
-                var details = new[] { $"{scan.At:MMM d, HH:mm} UTC", scan.Summary }.OfType<string>();
+                var details = new[] { EveTime.Stamp(scan.At), scan.Summary }.OfType<string>();
                 card.Controls.Add(Caption(string.Join(" · ", details)));
                 foreach (var finding in scan.Findings)
                     card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));

@@ -203,7 +203,7 @@ public sealed class FightEvidenceTests
         Assert.Null(review.DamageDealt);
         Assert.Null(review.Estimate);
         var summary = ShareReport.Fight(review).Text();
-        Assert.Contains("20:00:12 UTC–20:00:18 UTC · Log gap", summary);
+        Assert.Contains("20:00 · Log gap", summary);
         Assert.DoesNotContain("Logged damage:", summary);
     }
 

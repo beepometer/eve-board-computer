@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
     private Control SettingsPage()
     {
         var page = Page();
-        page.Controls.Add(Heading("Settings"));
+        page.Controls.Add(Heading("Settings", utc: _setting == "Intel channels"));
         var tabs = Row(SettingsSections.Select(name => (Control)Action(name, () => ShowSetting(name), primary: name == _setting)).ToArray());
         tabs.Margin = new Padding(0, 0, 0, 12);
         page.Controls.Add(tabs);
@@ -210,7 +210,7 @@ internal sealed partial class MainWindow
             {
                 var deviceInfo = Column();
                 deviceInfo.Controls.Add(Caption(device.Device, 300, Theme.Text));
-                deviceInfo.Controls.Add(Caption($"Last seen · {Age(device.LastSeen)}", 300));
+                deviceInfo.Controls.Add(Caption($"Last seen · {EveTime.Age(device.LastSeen, _computer.UtcNow)}", 300));
                 paired.Controls.Add(Row(deviceInfo, Action("Revoke", () =>
                 {
                     if (!_computer.IsDemo) WebUiAccess.SignOut(device.Hash);
@@ -306,7 +306,7 @@ internal sealed partial class MainWindow
         {
             var muted = _computer.AlertsMutedUntil;
             muteStatus.Visible = muted is not null;
-            muteStatus.Text = muted is { } until ? $"Muted until {until.ToLocalTime():HH:mm}" : "";
+            muteStatus.Text = muted is { } until ? $"Muted until {EveTime.Clock(until)} UTC" : "";
         };
         body.Controls.Add(windows);
 

@@ -41,6 +41,7 @@ internal static class WebUiDemo
         new("web-now", "now", Scenario: "tackle"),
         new("web-now-mission", "now", Scenario: "mission"),
         new("web-intel", "intel"),
+        new("web-intel-evidence", "intel", Scenario: "gate-evidence"),
         new("web-intel-off-route", "intel", Route: "route-off"),
         new("web-intel-partial", "intel", Route: "route-partial"),
         new("web-scan-share", "intel", Scenario: "scan-share"),
@@ -164,6 +165,20 @@ internal static class WebUiDemo
                       }
                     });
                     demoScan.observe(document.getElementById("main"), { childList: true, subtree: true });
+                    </script>
+                    </body>
+                    """, StringComparison.Ordinal);
+            if (scenario == "gate-evidence")
+                html = html.Replace("</body>", """
+                    <script>
+                    const demoGate = new MutationObserver(() => {
+                      const gate = document.querySelector('details[data-key^="route-"]');
+                      if (gate) {
+                        demoGate.disconnect();
+                        gate.open = true;
+                      }
+                    });
+                    demoGate.observe(document.getElementById("main"), { childList: true, subtree: true });
                     </script>
                     </body>
                     """, StringComparison.Ordinal);

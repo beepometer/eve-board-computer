@@ -13,10 +13,11 @@ public sealed class ShareReportTests
         var review = WebUiDemo.Detail<FightReview>("fight", Now);
         var summary = ShareReport.Fight(review with { Attackers = "Free-form attackers", Change = "Private notes" });
         var redacted = summary.Text();
-        Assert.StartsWith("Fight · 2026-11-29 19:42:43 UTC\nJumped out", redacted);
+        Assert.StartsWith("Fight · 2026-11-29 19:42 UTC\nJumped out", redacted);
         Assert.Contains("Logged damage: 1,840 in / 1,260 out", redacted);
         Assert.Contains("Tackle attempt", redacted);
         Assert.Contains("Killfeed gap", redacted);
+        Assert.Equal(1, redacted.Split("UTC").Length - 1);
         foreach (var text in new[] { review.Pilot!, review.Ship!, review.System!, review.Id, "Free-form attackers", "Private notes", "Win chance" })
             Assert.DoesNotContain(text, redacted);
 
@@ -26,6 +27,17 @@ public sealed class ShareReportTests
         Assert.DoesNotContain("Amamake", summary.Text(ship: true));
         Assert.Contains("Location: Amamake", summary.Text(location: true));
         Assert.DoesNotContain("Demo Pilot", summary.Text(location: true));
+    }
+
+    [Fact]
+    public void EveTimeFormatsLocalAndStoredTimestampsInUtc()
+    {
+        var instant = new DateTime(2026, 11, 29, 23, 58, 49, DateTimeKind.Utc);
+        var now = instant.AddMinutes(4);
+        Assert.Equal("23:58", EveTime.Clock(instant.ToLocalTime()));
+        Assert.Equal("23:58", EveTime.Clock(DateTime.SpecifyKind(instant, DateTimeKind.Unspecified)));
+        Assert.Equal("4 min ago", EveTime.Age(instant.ToLocalTime(), now));
+        Assert.Equal("1 d ago", EveTime.Age(instant, instant.AddDays(1)));
     }
 
     [Theory]

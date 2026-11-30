@@ -124,6 +124,11 @@ public static class TrayApp
             Capture("trading-partial");
             ActivateInboxRow("performance-lot-basis");
             Capture("trading-sale-basis");
+            var normalSize = window.Size;
+            window.Size = window.MinimumSize;
+            window.ShowTradingDemo("scroll");
+            Capture("trading-performance-scroll");
+            window.Size = normalSize;
             window.ShowTradingDemo("journal");
             Capture("trading-missing-journal");
             window.ShowTradingDemo("closed");
@@ -357,7 +362,8 @@ public static class TrayApp
             {
                 if (_disposed || !_computer.Config.Notifications || !_computer.CanInterrupt(alert)) return;
                 var cue = alert.Delivery!;
-                var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source }.OfType<string>());
+                var text = string.Join(" · ", new[] { cue.Pilot, cue.Place, cue.Source,
+                    cue.Deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(cue.Observed, _computer.UtcNow) }.OfType<string>());
                 Balloon(cue.Title, text, ToolTipIcon.Warning, alert);
             }, null);
         }

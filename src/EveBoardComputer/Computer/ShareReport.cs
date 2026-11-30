@@ -4,8 +4,7 @@ namespace EveBoardComputer.Computer;
 
 internal sealed record ShareReport(string Title, string Utc, string? Pilot, string? Ship, string? Location, IReadOnlyList<string> Lines)
 {
-    internal static string Stamp(DateTime at) => UtcTime(at).ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
-    private static DateTime UtcTime(DateTime at) => at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : at;
+    internal static string Stamp(DateTime at) => EveTime.Utc(at).ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
     internal string Text(bool pilot = false, bool ship = false, bool location = false) => string.Join('\n',
         new[] { $"{Title} · {Utc}", pilot && Pilot is not null ? $"Pilot: {Pilot}" : null,
@@ -29,14 +28,16 @@ internal sealed record ShareReport(string Title, string Utc, string? Pilot, stri
             foreach (var group in evidence.Markers.OrderBy(m => m.At).GroupBy(m => m.Kind))
             {
                 var first = group.First();
-                var stamp = first.Until is { } end && end > first.At ? $"{Moment(first.At)}–{Moment(end)}" : Moment(first.At);
+                var start = Moment(first.At);
+                var end = first.Until is { } until && until > first.At ? Moment(until) : start;
+                var stamp = start == end ? start : $"{start}–{end}";
                 lines.Add($"{stamp} · {first.Label}{(group.Count() > 1 ? $" (+{group.Count() - 1} more)" : "")}");
             }
         }
         return new("Fight", Stamp(review.At), Clean(review.Pilot), Clean(review.Ship), Clean(review.System), lines);
 
-        string Moment(DateTime at) => UtcTime(at).Date != UtcTime(review.At).Date ? Stamp(at)
-            : UtcTime(at).ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+        string Moment(DateTime at) => EveTime.Utc(at).Date != EveTime.Utc(review.At).Date
+            ? EveTime.Utc(at).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : EveTime.Clock(at);
     }
 
     internal static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null

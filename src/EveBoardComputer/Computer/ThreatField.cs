@@ -76,7 +76,7 @@ public sealed class ThreatField
             var ships = list.Where(k => !k.Pod).ToList();
             var pods = list.Count(k => k.Pod);
             var span = (int)Math.Ceiling((list[^1].Time - list[0].Time).TotalMinutes);
-            var reasons = new List<string> { $"{list.Count} observed {(list.Count == 1 ? "kill" : "kills")}" };
+            var reasons = new List<string> { $"{list.Count:N0} observed {(list.Count == 1 ? "kill" : "kills")}" };
             if (list.Count > 1) reasons.Add(span > 0 ? $"{span} min span" : "<1 min span");
             double score = -1.5;
             var recent = list.Where(k => now - k.Time < TimeSpan.FromMinutes(30)).ToList();

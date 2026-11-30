@@ -131,7 +131,7 @@ internal sealed partial class MainWindow
                 var delivery = alert?.Delivery;
                 cue.Text = delivery?.Title ?? "No active warning";
                 cue.ForeColor = alert is null ? Theme.Dim : Theme.Warn;
-                evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, Age(delivery.Observed) }.OfType<string>());
+                evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow) }.OfType<string>());
                 evidence.Visible = warningAction.Visible = alert is not null;
             };
         }
@@ -162,7 +162,7 @@ internal sealed partial class MainWindow
             var (state, lastWrite) = _logState;
             logStatus.Text = state switch
             {
-                EveLogService.GameLogState.Detected => $"Detected · {Age(lastWrite!.Value)}",
+                EveLogService.GameLogState.Detected => $"Detected · {EveTime.Age(lastWrite!.Value, DateTime.UtcNow)}",
                 EveLogService.GameLogState.Unreadable => "Unreadable",
                 _ => "Waiting for EVE"
             };
@@ -234,14 +234,6 @@ internal sealed partial class MainWindow
                 at, at.AddMinutes(3), at.AddMinutes(5)));
     }
 
-    internal static string Age(DateTime time)
-    {
-        var age = DateTime.UtcNow - time;
-        return age.TotalMinutes < 1 ? "just now"
-            : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min ago"
-            : time.ToLocalTime().ToString(age.TotalDays < 1 ? "HH:mm" : "MMM d, HH:mm");
-    }
-
     private RouteFeature.WatchedRoute? WatchedRoute(long characterId)
     {
         if (_computer.IsDemo) return _demoRoute;
@@ -276,7 +268,15 @@ internal sealed partial class MainWindow
         var launch = Column(card: true);
         var origin = Input("Origin", _routeOrigin ?? from, 340);
         var destination = Input("Destination", _routeDestination, 340);
-        var check = ActionButton("Check", primary: true);
+        var check = ActionButton("Check", width: 96, primary: true);
+        var checkingRoute = _computer.IsDemo && _routeResult?.Checking == true;
+        if (!checkingRoute && _routeResult?.Checking == true) _routeResult = null;
+        foreach (var input in new[] { origin, destination })
+        {
+            input.PlaceholderText = "";
+            input.BackColor = Theme.Back;
+            input.ForeColor = Theme.Text;
+        }
         if (haul is null)
         {
             launch.Controls.Add(Row(Field("Origin"), origin));
@@ -310,6 +310,7 @@ internal sealed partial class MainWindow
         Button? set = null;
         var routeHint = Caption("", color: Theme.Warn);
         var previewReports = new List<GateEvidenceRow>();
+        var previewCoverage = new List<(Label Label, RouteService.Option Option)>();
         var liveReports = new List<GateEvidenceRow>();
         RouteService.Option? selected = null;
         Control? results = null;
@@ -369,7 +370,9 @@ internal sealed partial class MainWindow
             var current = CurrentFix();
             if (haul is null && _routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
                 origin.Text = known;
-            check.Enabled = origin.Enabled && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
+            origin.ReadOnly = destination.ReadOnly = checkingRoute || _routeSaving;
+            check.Text = checkingRoute ? "Checking…" : "Check";
+            check.Enabled = !checkingRoute && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
                 && (origin.Text.Trim().Length > 0 || current?.SystemId > 0));
             if (selected is { } option && _routeResult is not null)
             {
@@ -379,7 +382,8 @@ internal sealed partial class MainWindow
                 routeHint.Text = why ?? "";
                 routeHint.Visible = why is not null;
             }
-            foreach (var row in previewReports) row.RefreshAge();
+            foreach (var (label, coveredOption) in previewCoverage) label.Text = CoverageLabel(coveredOption);
+            foreach (var row in previewReports) row.RefreshAge(_computer.UtcNow);
 
             armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);
             if (armed?.State == "off_route") _haulWatchedPreview = null;
@@ -409,14 +413,14 @@ internal sealed partial class MainWindow
                 liveReports.Clear();
                 foreach (var report in reports)
                 {
-                    var row = new GateEvidenceRow(report);
+                    var row = new GateEvidenceRow(report, _computer.UtcNow, showCoverage: true);
                     row.Control.Scale(new SizeF(S, S));
                     Theme.Apply(row.Control);
                     liveEvidence.Controls.Add(row.Control);
                     liveReports.Add(row);
                 }
             }
-            foreach (var row in liveReports) row.RefreshAge();
+            foreach (var row in liveReports) row.RefreshAge(_computer.UtcNow);
         }
 
         async Task CheckAsync()
@@ -430,7 +434,8 @@ internal sealed partial class MainWindow
                 _routeOrigin = from;
                 _routeDestination = to;
             }
-            origin.Enabled = destination.Enabled = check.Enabled = false;
+            checkingRoute = true;
+            Update();
             if (results is not null) results.Visible = false;
             Feedback(null);
             using var checkLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -457,17 +462,18 @@ internal sealed partial class MainWindow
             catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
             {
                 if (!page.IsDisposed)
+                {
+                    _routeResult = null;
+                    if (results is not null) results.Visible = false;
                     Feedback(ex is ToolUserException or NotFoundException ? ex.Message : "Route check unavailable", Theme.Bad);
+                }
             }
             finally
             {
                 checking = false;
                 page.Disposed -= CancelCheck;
-                if (!page.IsDisposed)
-                {
-                    origin.Enabled = destination.Enabled = true;
-                    Update();
-                }
+                checkingRoute = false;
+                if (!page.IsDisposed) Update();
             }
         }
 
@@ -486,6 +492,7 @@ internal sealed partial class MainWindow
             {
                 results?.Dispose();
                 previewReports.Clear();
+                previewCoverage.Clear();
                 arm = set = null;
                 // The hint belongs to the previous card and is recreated with each update.
                 routeHint = Caption("", color: Theme.Warn);
@@ -511,16 +518,22 @@ internal sealed partial class MainWindow
             Update();
         }
 
-        static string CoverageLabel(RouteService.Option option, bool checking, bool includeZone = true)
+        string CoverageLabel(RouteService.Option option)
         {
-            var state = checking ? "Checking gates…"
-                : option.Complete ? null : "Partial coverage";
-            var cutoff = option.ObservedThrough is { } through
-                ? $"{(option.Complete ? "Hour to" : "Through")} {through:HH:mm:ss}{(includeZone ? " UTC" : "")}" : null;
-            return string.Join(" · ", new[] { state, cutoff }.OfType<string>());
+            if (option.ObservedThrough is not { } through) return "Kills unavailable";
+            var coverage = option.Complete ? GateReport.KillWindow : "Kills · partial";
+            return _computer.UtcNow - through < TimeSpan.FromMinutes(1) ? coverage
+                : $"{coverage} · {EveTime.Age(through, _computer.UtcNow)}";
         }
 
-        static string Jumps(RouteService.Option option) => $"{option.Path.Count - 1} {(option.Path.Count == 2 ? "jump" : "jumps")}";
+        Label Coverage(RouteService.Option option, Label label)
+        {
+            label.Text = CoverageLabel(option);
+            previewCoverage.Add((label, option));
+            return label;
+        }
+
+        static string Jumps(RouteService.Option option) => $"{option.Path.Count - 1:N0} {(option.Path.Count == 2 ? "jump" : "jumps")}";
 
         Control PreviewCard(RouteService.Preview route)
         {
@@ -529,26 +542,28 @@ internal sealed partial class MainWindow
             if (haul is null) results.Controls.Add(RouteTitle($"{option.Stops[0].Name} → {route.Target.Name}"));
             if (route.Detour is { } alternative)
             {
-                results.Controls.Add(Row(Field("Route", 110), Field("Distance", 112), Field("Worst observed gate", 200), Field("Coverage (UTC)", 128)));
+                results.Controls.Add(Row(Field("Route", 110), Field("Distance", 104), Field("Worst observed gate", 185), Field("Coverage", 166)));
                 results.Controls.Add(Compare("Shortest", route.Shortest, false, Jumps(route.Shortest)));
                 results.Controls.Add(Compare("Detour", alternative, true,
-                    $"{Jumps(alternative)} (+{alternative.Path.Count - route.Shortest.Path.Count})"));
+                    $"{Jumps(alternative)} (+{alternative.Path.Count - route.Shortest.Path.Count:N0})"));
             }
             else
             {
                 results.Controls.Add(Caption($"Shortest · {Jumps(option)}"));
                 if (option.Path.Count > 1)
-                    results.Controls.Add(Caption(CoverageLabel(option, route.Checking)));
+                    results.Controls.Add(route.Checking
+                        ? Caption($"Kills · {option.Stops.Count(s => s.Checked):N0}/{option.Stops.Count:N0} systems checked")
+                        : Coverage(option, Caption("")));
             }
             foreach (var report in option.Reports)
             {
                 if (haul is not null && report == option.Worst) continue;
-                var row = new GateEvidenceRow(report);
+                var row = new GateEvidenceRow(report, _computer.UtcNow);
                 previewReports.Add(row);
                 results.Controls.Add(row.Control);
             }
             if (option.Path.Count > 1 && option.Reports.Count == 0 && option.Complete && !route.Checking && route.Detour is null)
-                results.Controls.Add(Caption("No observed gate kills"));
+                results.Controls.Add(Caption("0 observed gate kills"));
 
             if (pilot is not null && option.Path.Count > 1)
             {
@@ -575,7 +590,7 @@ internal sealed partial class MainWindow
                 results.Controls.Add(Row(
                     Field(stop.Name, 210).Also(l => l.ForeColor = Theme.Text),
                     Field(stop.Security.ToString("0.0"), 70),
-                    Field(stop.Pending ? "Checking…" : stop.Checked ? "" : "Partial coverage", 170)));
+                    Field(stop.Pending ? "Checking…" : stop.Checked ? "" : stop.Observed is null ? "Unavailable" : "Partial", 170)));
             return results;
 
             Control Compare(string label, RouteService.Option path, bool detour, string distance)
@@ -588,11 +603,11 @@ internal sealed partial class MainWindow
                 }, 110, primary: _routeUseDetour == detour);
                 choice.AccessibleName = _routeUseDetour == detour ? $"{label}, selected" : label;
                 var worstGate = path.Worst is { } gate ? $"{gate.System} / {GateName(gate)} · {GateKind(gate.Kind)}"
-                    : path.Complete ? "No observed gate kills" : "—";
-                var gateLabel = Caption(worstGate, 200, path.Worst is null ? Theme.Dim : Theme.Warn);
-                gateLabel.MinimumSize = new Size(200, 0);
+                    : path.Complete ? "0 observed gate kills" : "—";
+                var gateLabel = Caption(worstGate, 185, path.Worst is null ? Theme.Dim : Theme.Warn);
+                gateLabel.MinimumSize = new Size(185, 0);
                 gateLabel.Margin = new Padding(0, 8, 8, 4);
-                return Row(choice, Field(distance, 112), gateLabel, Field(CoverageLabel(path, checking: false, includeZone: false), 128));
+                return Row(choice, Field(distance, 104), gateLabel, Coverage(path, Field("", 166)));
             }
         }
 
@@ -607,7 +622,6 @@ internal sealed partial class MainWindow
             }
             _routeSaving = true;
             _routeWarning = null;
-            origin.Enabled = destination.Enabled = false;
             Update();
             var accepted = false;
             try
@@ -647,11 +661,7 @@ internal sealed partial class MainWindow
             {
                 _routeSaving = false;
                 if (accepted && !IsDisposed && _page == "Route") ShowPage("Route");
-                else if (!page.IsDisposed)
-                {
-                    origin.Enabled = destination.Enabled = true;
-                    Update();
-                }
+                else if (!page.IsDisposed) Update();
             }
         }
 
@@ -693,42 +703,52 @@ internal sealed partial class MainWindow
     {
         internal GateReport Report { get; }
         internal Control Control { get; }
-        private readonly Label _ages = Caption("");
-        private readonly Label _dispersal = Caption("", color: Theme.Cyan);
+        private readonly Label _meta = Caption("");
+        private readonly Label _driver = Caption("", color: Theme.Text);
 
-        internal GateEvidenceRow(GateReport report, bool worst = false)
+        internal GateEvidenceRow(GateReport report, DateTime now, bool showCoverage = false)
         {
             Report = report;
-            var quiet = report.Kind is "crossing" or "intel_clear";
-            var text = $"{report.System} / {GateName(report)}";
+            var tone = report.Kind switch
+            {
+                "likely_camp" => Theme.Bad,
+                "crossing" or "intel_clear" => Theme.Dim,
+                _ => Theme.Warn
+            };
             var group = Column();
-            group.Margin = new Padding(0, 6, 0, 5);
-            var title = worst ? $"Worst observed · {text}" : text;
-            group.Controls.Add(Caption($"{title} · {GateKind(report.Kind)}", color: quiet ? Theme.Text : Theme.Warn));
-            group.Controls.Add(_ages);
-            if (report.Evidence.Length > 0) group.Controls.Add(Caption(report.Evidence, color: Theme.Text));
-            group.Controls.Add(_dispersal);
+            group.Margin = new Padding(0, 9, 0, 5);
+            var title = Theme.Label($"{report.System} / {GateName(report)}", Theme.Heading);
+            title.MaximumSize = new Size(380, 0);
+            title.Margin = new Padding(0, 0, 8, 0);
+            var heading = Row(title, Theme.Badge(GateKind(report.Kind), tone));
+            if (showCoverage || report.Coverage == "Partial")
+                heading.Controls.Add(Theme.Badge(report.Coverage, report.Coverage == "Feed gap" ? Theme.Warn : Theme.Dim));
+            group.Controls.AddRange([heading, _meta, _driver]);
+            _meta.Margin = new Padding(0, 2, 0, 2);
+            _driver.Margin = Padding.Empty;
+            _driver.Font = Theme.Small;
+
+            var times = new ToolTip();
+            group.Disposed += (_, _) => times.Dispose();
+            var eventTime = report.At is { } at ? EveTime.Stamp(at) : "—";
+            var observed = report.Observed is { } seen ? EveTime.Stamp(seen) : "—";
+            times.SetToolTip(_meta, $"UTC\nEvent   {eventTime}\nObserved   {observed}");
             Control = group;
-            RefreshAge();
+            RefreshAge(now);
         }
 
-        internal void RefreshAge()
+        internal void RefreshAge(DateTime now)
         {
             var r = Report;
-            _ages.Text = string.Join(" · ", new[]
+            _meta.Text = $"{(r.Side == "arrival" ? "Arrival" : "Departure")} · {r.Source} · "
+                + (r.At is { } at ? EveTime.Age(at, now) : "Undated");
+            _driver.Text = string.Join(" · ", new[]
             {
-                r.Side == "arrival" ? "Arrival" : "Departure",
-                r.Source,
-                r.At is { } at ? $"Event {Age(at)}" : "Event time unknown",
-                r.Observed is { } seen ? $"Seen {Age(seen)}" : "Seen time unknown",
-                r.Coverage
-            });
-            _dispersal.Text = string.Join(" · ", new[]
-            {
-                r.Elsewhere is { } system && r.ElsewhereAt is { } elsewhere ? $"Attacker kill in {system} · {Age(elsewhere)}" : null,
-                r.QuietMinutes is { } minutes ? $"No later zKill reports · {minutes} min" : null
+                r.Evidence.Length == 0 ? null : r.Source == "zKill" ? r.Evidence.Replace(" observed kill", " kill") : r.Evidence,
+                r.Elsewhere is { } system && r.ElsewhereAt is { } elsewhere ? $"Attacker kill in {system} ({EveTime.Age(elsewhere, now)})" : null,
+                r.QuietMinutes is { } minutes ? $"{minutes:N0} min without reports" : null
             }.OfType<string>());
-            _dispersal.Visible = _dispersal.Text.Length > 0;
+            _driver.Visible = _driver.Text.Length > 0;
         }
     }
 
@@ -742,19 +762,19 @@ internal sealed partial class MainWindow
         _routeUseDetour = state == "detour";
         _demoRoute = null;
         var now = DateTime.UtcNow;
-        var coverage = now.AddMinutes(-10);
+        var coverage = now.AddSeconds(-20);
         var camp = new GateReport("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
-            now.AddMinutes(-12), coverage, "zKill", $"Hour to {coverage:HH:mm:ss} UTC",
+            now.AddMinutes(-12), now.AddMinutes(-10), "zKill", GateReport.KillWindow,
             "7 observed kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5), 12);
         if (state is "preview" or "confirm" or "public" or "detour" or "checking")
         {
             var complete = state != "checking";
             var shortest = new RouteService.Option([30002544, 30002537, 30002510],
-                [new("Amamake", 0.4, true, now.AddMinutes(-11)), new("Auga", 0.4, true, coverage),
+                [new("Amamake", 0.4, true, coverage), new("Auga", 0.4, true, coverage),
                     new("Rens", 0.9, complete, complete ? coverage : null, Pending: !complete)], [camp], complete);
             var detour = new RouteService.Option([30002544, 30002546, 30002505, 30002510],
-                [new("Amamake", 0.4, true, now.AddMinutes(-11)), new("Osoggur", 0.5, true, now.AddMinutes(-10)),
-                    new("Lustrevik", 0.9, true, now.AddMinutes(-10)), new("Rens", 0.9, true, now.AddMinutes(-10))],
+                [new("Amamake", 0.4, true, coverage), new("Osoggur", 0.5, true, coverage),
+                    new("Lustrevik", 0.9, true, coverage), new("Rens", 0.9, true, coverage)],
                 [], true);
             _routeResult = new(state == "public" ? null : 1, new(30002510, 30002510, "Rens"), shortest,
                 state is "preview" or "detour" ? detour : null, Checking: !complete);
@@ -792,7 +812,7 @@ internal sealed partial class MainWindow
     {
         var recent = !_history && _inboxEvent is null;
         var page = Page();
-        page.Controls.Add(Heading("Inbox"));
+        page.Controls.Add(Heading("Inbox", utc: true));
         page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: recent),
             Action("History", () => ShowInbox(history: true), primary: _history && _inboxEvent is null)));
         var cover = Column();
@@ -831,11 +851,15 @@ internal sealed partial class MainWindow
                     var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
                     var delivery = _inboxEvent is not null ? alert.Delivery : null;
                     var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
-                    card.Controls.Add(Caption($"{delivery?.Title ?? InboxEventKind(alert)}  ·  {when.ToLocalTime():MMM d, HH:mm}", color: color));
+                    card.Controls.Add(Caption($"{delivery?.Title ?? InboxEventKind(alert)}  ·  {EveTime.Stamp(when)}", color: color));
                     if (delivery is not null)
                         card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
                     if (delivery?.Deadline is null)
-                        card.Controls.Add(Caption(TrustFeature.InboxText(alert), color: Theme.Text));
+                    {
+                        var detail = alert.RuleId == "fight.tackle" && delivery?.Source is { } sourceName
+                            ? sourceName : TrustFeature.InboxText(alert);
+                        card.Controls.Add(Caption(detail, color: Theme.Text));
+                    }
                     if (AlertActionFor(alert) is { } action)
                         card.Controls.Add(Action(action.Label, () => Open(action.Target)));
                     if (TradingTarget(alert) is { } target)

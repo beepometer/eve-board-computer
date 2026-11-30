@@ -124,10 +124,10 @@ internal sealed partial class MainWindow
             foreach (var (line, expired) in rows)
             {
                 var match = Column();
-                var state = expired ? "Expired" : $"Expires {line.Observed.AddMinutes(minutes):HH:mm:ss} UTC";
+                var state = expired ? "Expired" : $"Expires {EveTime.Clock(line.Observed.AddMinutes(minutes))}";
                 match.Controls.Add(Row(Field(line.Channel, 310).Also(l => l.ForeColor = Theme.Text),
                     Field(state, 175).Also(l => l.ForeColor = expired ? Theme.Dim : Theme.Cyan)));
-                match.Controls.Add(Caption($"{line.Observed:HH:mm:ss} UTC · {line.Speaker} · {line.Message}", 560));
+                match.Controls.Add(Caption($"{EveTime.Clock(line.Observed)} · {line.Speaker} · {line.Message}", 560));
                 Add(lines, match);
             }
             lines.ResumeLayout();
@@ -155,8 +155,8 @@ internal sealed partial class MainWindow
                     : fix.Sde!.Systems[trigger.SystemId].Name;
                 var state = trigger.Status switch
                 {
-                    ChatIntelFeature.IntelStatus.Hostile => "Hostile report",
-                    ChatIntelFeature.IntelStatus.Clear => "Reported clear",
+                    ChatIntelFeature.IntelStatus.Hostile => "Hostiles reported",
+                    ChatIntelFeature.IntelStatus.Clear => "Clear report",
                     _ => "Raw intel"
                 };
                 var color = trigger.Status switch
@@ -173,7 +173,7 @@ internal sealed partial class MainWindow
                         ? "Cooldown" : level, 85)));
             }
             if (result.Problem is null && result.Expires is { } until)
-                Add(results, Caption($"Expires {until:HH:mm:ss} UTC"));
+                Add(results, Caption($"Expires {EveTime.Clock(until)}"));
         }
 
         bool TryDraft(out ComputerConfig draft)

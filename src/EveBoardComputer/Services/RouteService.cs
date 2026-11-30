@@ -126,7 +126,7 @@ internal static class RouteService
         {
             try
             {
-                var page = await zkill.RecentKillsAsync(system, 3600, ct);
+                var page = await zkill.RecentKillsAsync(system, GateReport.KillWindowMinutes * 60, ct);
                 var complete = !page.IsPartial;
                 var kills = new List<ThreatField.Kill>();
                 var untimed = new List<long>();
@@ -184,7 +184,7 @@ internal static class RouteService
             .SelectMany(group =>
             {
                 var systems = group.Select(c => c.Key).ToHashSet();
-                return Camps(group.Key.AddHours(-1), group.Key).Where(camp => systems.Contains(camp.SystemId));
+                return Camps(group.Key.AddMinutes(-GateReport.KillWindowMinutes), group.Key).Where(camp => systems.Contains(camp.SystemId));
             }).ToList();
 
         Dictionary<(long, long), int> KnownGates() => ObservedCamps()
@@ -199,7 +199,7 @@ internal static class RouteService
             if (other < through) through = other;
             var latest = baseline.Stops.Concat(candidate.Stops).Max(stop => stop.Observed)!.Value;
             if (latest - through > TimeSpan.FromMinutes(1)) return false;
-            var common = Camps(latest.AddHours(-1), through);
+            var common = Camps(latest.AddMinutes(-GateReport.KillWindowMinutes), through);
             return Risk(Build(candidate.Path, camps: common).Reports) < Risk(Build(baseline.Path, camps: common).Reports);
         }
 
@@ -218,7 +218,7 @@ internal static class RouteService
                 stops.Add(new(system.Name, system.Security, complete, check.Cutoff, checking && !available));
                 var onLeg = camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null).ToList();
                 foreach (var camp in onLeg)
-                    reports.Add(GateReport.FromCamp(camp, leg, sde, complete ? $"Hour to {check.Cutoff:HH:mm:ss} UTC" : "Partial",
+                    reports.Add(GateReport.FromCamp(camp, leg, sde, complete ? GateReport.KillWindow : "Partial",
                         complete ? check.Cutoff : null));
                 foreach (var gate in undated.Where(g => onLeg.All(c => c.GateId != g)))
                     reports.Add(new(system.Name, sde.GateName(gate)!, leg.Jumps,

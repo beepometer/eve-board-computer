@@ -45,7 +45,8 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
         if (loss is not null && evidence is not null) evidence = evidence.Through(loss.At, FightMarker.Loss);
         if (evidence is not null)
             timeline.AddRange(evidence.Markers.Where(m => m.Until is not null)
-                .Select(m => new AutopsyEvent(m.At, m.Until > m.At ? $"{m.Label} until {m.Until:HH:mm:ss} UTC" : m.Label)));
+                .Select(m => new AutopsyEvent(m.At, m.Until is { } until && EveTime.Clock(until) != EveTime.Clock(m.At)
+                    ? $"{m.Label} · until {EveTime.Clock(until)}" : m.Label)));
         return new(fight?.Id ?? LossPrefix + loss!.Id, fight?.Encounter?.CharacterId ?? loss?.PilotId, fight?.Pilot ?? loss?.Pilot,
             fight?.Ship ?? loss?.Ship, fight?.System ?? loss?.System, fight?.Start ?? loss?.RecordedAt,
             loss?.At ?? fight!.LeftAt ?? fight.End, loss is not null || fight?.Lost == true ? "Ship lost" : fight!.Ending,

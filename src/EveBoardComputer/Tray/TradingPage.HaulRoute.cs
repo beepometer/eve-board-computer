@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
             var shortest = new RouteService.Option(path.Select(s => s.Id).ToList(),
                 path.Select(s => new RouteService.Stop(s.Name, s.Security, true, through)).ToList(),
                 [new("Ahbazon", "the Hykkota gate", 4, "arrival", "likely_camp", now.AddMinutes(-4),
-                    through, "zKill", $"Hour to {through:HH:mm:ss} UTC", "5 observed kills · 12 min span · same attackers")], true);
+                    through, "zKill", GateReport.KillWindow, "5 observed kills · 12 min span · same attackers")], true);
             _routeResult = new(1, new(trip.Destination.StationId, 30002187, trip.Destination.Name),
                 shortest, null, DetourExtraJumps: 12);
         }
@@ -99,7 +99,7 @@ internal sealed partial class MainWindow
         var depth = Caption("");
         card.Controls.Add(depth);
         var worst = (useDetour ? route?.Detour : route?.Shortest)?.Worst;
-        var evidence = worst is null ? null : new GateEvidenceRow(worst, worst: true);
+        var evidence = worst is null ? null : new GateEvidenceRow(worst, _computer.UtcNow, showCoverage: true);
         if (evidence is not null) card.Controls.Add(evidence.Control);
         tick = Paint;
         Paint();
@@ -135,7 +135,7 @@ internal sealed partial class MainWindow
             detour.Text = route?.DetourExtraJumps is { } jumps ? $"+{jumps} jumps"
                 : route?.Shortest.Worst?.At is not null ? "No detour" : "—";
             if (evidence is not null) evidence.Control.Visible = show;
-            evidence?.RefreshAge();
+            evidence?.RefreshAge(now.UtcDateTime);
         }
     }
 }

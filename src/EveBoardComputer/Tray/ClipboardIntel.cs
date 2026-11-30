@@ -114,13 +114,13 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             {
                 var names = Lines(text).Select(line => line.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 var diff = _computer.Scans.Local(scope, names, at);
-                var summary = $"{names.Count} copied" + (diff is null ? "" : $" · +{diff.Arrived.Count} / −{diff.Left.Count}");
+                var summary = $"{names.Count:N0} copied" + (diff is null ? "" : $" · +{diff.Arrived.Count:N0} / −{diff.Left.Count:N0}");
                 if (diff?.Arrived is { Count: > 0 } arrivals)
                     findings.Add($"Added · {string.Join(", ", arrivals.Take(3))}{(arrivals.Count > 3 ? "…" : "")}");
                 return (new ScanMemory.ScanResult("Local", at, system, summary, false, findings)
                 {
-                    ShareLines = [$"{names.Count} pilots copied", .. (diff is null ? Array.Empty<string>()
-                        : new[] { $"Since previous copy: +{diff.Arrived.Count} / -{diff.Left.Count}" })]
+                    ShareLines = [$"{names.Count:N0} pilots copied", .. (diff is null ? Array.Empty<string>()
+                        : new[] { $"Local changes · +{diff.Arrived.Count:N0} / -{diff.Left.Count:N0}" })]
                 }, diff?.Arrived ?? names);
             }
             case Kind.DScan:
@@ -132,23 +132,23 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                 if (added.Count > 0) findings.Add($"Added · {string.Join(", ", added.Take(4))}{(added.Count > 4 ? "…" : "")}");
                 return (new ScanMemory.ScanResult("D-scan", at, system, null, probes, findings)
                 {
-                    ShareLines = probes ? [$"{entries.Count} contacts copied", "Combat scanner probes"] : [$"{entries.Count} contacts copied"]
+                    ShareLines = probes ? [$"{entries.Count:N0} contacts copied", "Combat scanner probes"] : [$"{entries.Count:N0} contacts copied"]
                 }, []);
             }
             default:
             {
                 var rows = Lines(text).Select(line => line.Split('\t')).DistinctBy(c => c[0], StringComparer.OrdinalIgnoreCase).ToList();
                 findings.AddRange(rows.GroupBy(c => string.IsNullOrWhiteSpace(c[2]) ? "Unclassified" : c[2].Trim(), StringComparer.OrdinalIgnoreCase)
-                    .Take(8).Select(g => $"{g.Key} · {g.Count()}"));
+                    .Take(8).Select(g => $"{g.Key} · {g.Count():N0}"));
                 var signatures = rows.Count(r => r[1].Trim().Equals("Cosmic Signature", StringComparison.OrdinalIgnoreCase));
                 string[] groups = ["Wormhole", "Combat Site", "Data Site", "Relic Site", "Gas Site", "Ore Site", "Ice Site"];
                 var classified = groups.Select(g => (Name: g, Count: rows.Count(r => r[2].Trim().Equals(g, StringComparison.OrdinalIgnoreCase))))
                     .Where(g => g.Count > 0).ToList();
                 var unknown = rows.Count - classified.Sum(g => g.Count);
-                return (new ScanMemory.ScanResult("Probe", at, system, $"{rows.Count} copied", false, findings)
+                return (new ScanMemory.ScanResult("Probe", at, system, $"{rows.Count:N0} copied", false, findings)
                 {
-                    ShareLines = [$"{signatures} signatures / {rows.Count - signatures} anomalies copied",
-                        .. classified.Select(g => $"{g.Count} × {g.Name}"), .. (unknown > 0 ? new[] { $"{unknown} unclassified" } : [])]
+                    ShareLines = [$"{signatures:N0} signatures / {rows.Count - signatures:N0} anomalies copied",
+                        .. classified.Select(g => $"{g.Count:N0} × {g.Name}"), .. (unknown > 0 ? new[] { $"{unknown:N0} unclassified" } : [])]
                 }, []);
             }
         }
@@ -181,7 +181,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
                     ? result.Warning ? null : "Scanner probes" : t.Threat).OfType<string>();
                 result = result with
                 {
-                    Summary = report.UnknownTypes is null ? $"{report.Ships} ships copied" : "Unclassified contacts",
+                    Summary = report.UnknownTypes is null ? $"{report.Ships:N0} ships copied" : "Unclassified contacts",
                     Warning = result.Warning || report.Urgent,
                     Findings = [.. result.Findings, .. threats.Take(4)],
                     ShareLines = [.. result.ShareLines, .. DScanShipLines(text, sde),

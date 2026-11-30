@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
     {
         var page = Page();
         page.Controls.Add(Row(Action("‹ Inbox", () => ShowInbox(_history))));
-        page.Controls.Add(Heading(_reviewId is null ? "Last fight" : "Fight review"));
+        page.Controls.Add(Heading(_reviewId is null ? "Last fight" : "Fight review", utc: true));
         var trust = _computer.Feature<TrustFeature>();
         var pilot = Followed(Characters());
         FightReview? LoadReview() => _computer.IsDemo ? Demo<FightReview>(_reviewId switch
@@ -43,7 +43,7 @@ internal sealed partial class MainWindow
         card.Controls.Add(Section(string.Join(" · ", new[] { fight.Ship ?? "Unknown ship", fight.System }.OfType<string>())));
         fight = fight with { Pilot = fight.Pilot ?? Characters().FirstOrDefault(c => c.CharacterId == fight.PilotId)?.Name };
         card.Controls.Add(Caption(string.Join(" · ", new[] { fight.Pilot,
-            Stamp(fight.At), fight.KillmailOnly ? "Killmail only" : "Combat log" }.OfType<string>())));
+            EveTime.Stamp(fight.At), fight.KillmailOnly ? "Killmail only" : "Combat log" }.OfType<string>())));
         card.Controls.Add(Caption(fight.Outcome, color: fight.KillmailId is null ? Theme.Good : Theme.Bad));
         if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
@@ -58,10 +58,10 @@ internal sealed partial class MainWindow
             estimates.Controls.Add(Section("Estimates"));
             if (fight.Estimate is { } e)
             {
-                estimates.Controls.Add(Caption(Stamp(e.At, seconds: true)));
-                var metrics = new[] { e.Tank, e.IncomingDps is { } incoming ? $"{incoming:0} incoming DPS" : null,
-                    e.OutgoingDps is { } outgoing ? $"{outgoing:0} outgoing DPS" : null,
-                    e.TimeToHull is { } hull ? $"{hull:0} s to hull" : null }.OfType<string>();
+                estimates.Controls.Add(Caption(EveTime.Clock(e.At)));
+                var metrics = new[] { e.Tank, e.IncomingDps is { } incoming ? $"{incoming:N0} incoming DPS" : null,
+                    e.OutgoingDps is { } outgoing ? $"{outgoing:N0} outgoing DPS" : null,
+                    e.TimeToHull is { } hull ? $"{hull:N0} s to hull" : null }.OfType<string>();
                 estimates.Controls.Add(Caption(string.Join(" · ", metrics), color: Theme.Text));
             }
             if (fight.Counterfactual is { } estimate)
@@ -75,14 +75,14 @@ internal sealed partial class MainWindow
         if (!fight.KillmailOnly && fight.Timeline.Count > 0)
         {
             var timeline = Column(card: true);
-            timeline.Controls.Add(Section("Timeline · UTC"));
+            timeline.Controls.Add(Section("Timeline"));
             foreach (var moment in fight.Timeline)
             {
                 var evidence = Column();
                 evidence.Controls.Add(Caption(moment.Text, 470, Theme.Text));
                 if (moment.Outcome is not null and not "fact")
                     evidence.Controls.Add(Caption(string.Join(" · ", new[] { moment.Outcome, moment.Evidence }.OfType<string>()), 470));
-                timeline.Controls.Add(Row(Caption(moment.At.ToString("HH:mm:ss"), 82)
+                timeline.Controls.Add(Row(Caption(EveTime.Clock(moment.At), 82)
                     .Also(l => l.MinimumSize = new Size(82, 0)), evidence));
             }
             page.Controls.Add(timeline);

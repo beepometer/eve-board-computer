@@ -158,7 +158,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         try
         {
             if (AlertsMutedUntil is not null || !delivery.Fresh(Now)) return;
-            var when = deadline is { } due ? $"{due:MMM d, HH:mm} UTC" : $"{delivery.Observed:HH:mm:ss} UTC";
+            var when = deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(delivery.Observed, Now);
             var text = string.Join(" · ", new[] { delivery.Pilot, delivery.Place, when }.OfType<string>());
             if (delivery.Source is { } source) text += $"\n{source}";
             var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", origin + alert.EventPath);

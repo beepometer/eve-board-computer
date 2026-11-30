@@ -17,26 +17,33 @@ const row = (title, meta, detail) => h("div", { class: "item" },
 const muted = text => h("p", { class: "dim" }, text);
 const badge = (text, tone) => h("span", { class: `badge ${tone || ""}` }, text);
 const section = (title, ...children) => h("section", { class: "card" }, h("h2", {}, title), children);
-const plural = (n, unit) => `${n} ${unit}${n === 1 ? "" : "s"}`;
-const clock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const secondsClock = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const plural = (n, unit) => `${integer.format(n)} ${unit}${n === 1 ? "" : "s"}`;
+const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
 const isk = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const orderIsk = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const titleCase = text => text ? text[0].toUpperCase() + text.slice(1) : "";
+const utcStamp = at => /^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(at) ? at + "Z" : at;
+const timestamp = at => Date.parse(utcStamp(at));
 
-function time(at, includeDate = false, includeSeconds = false) {
+function time(at, includeDate = false) {
   if (!at) return null;
-  const value = new Date(at);
-  return h("time", { datetime: at, class: "time" }, (includeDate ? date.format(value) + " · " : "")
-    + (includeSeconds ? secondsClock : clock).format(value) + " UTC");
+  const value = new Date(timestamp(at));
+  return h("time", { datetime: utcStamp(at), class: "time", "data-clock": true },
+    (includeDate ? date.format(value) + " · " : "") + clock.format(value));
 }
 
 function age(at, now = Date.now()) {
-  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  return `${Math.floor(seconds / 3600)}h ago`;
+  const minutes = Math.floor((now - timestamp(at)) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${integer.format(minutes)} min ago`;
+  if (minutes < 1440) return `${integer.format(Math.floor(minutes / 60))} h ago`;
+  return `${integer.format(Math.floor(minutes / 1440))} d ago`;
+}
+
+function ageTime(at) {
+  return at ? h("time", { datetime: utcStamp(at), "data-age": true }, age(at)) : "Undated";
 }
 
 function details(key, label, ...children) {
@@ -171,16 +178,16 @@ function cueSlot(sticky = false) {
 }
 
 function updateCue() {
-  const now = status ? Date.parse(status.At) + performance.now() - statusReceived : 0;
+  const now = status ? timestamp(status.At) + performance.now() - statusReceived : 0;
   const mutedUntil = status?.MutedUntil;
-  $("#delivery-mute").hidden = !mutedUntil || now >= Date.parse(mutedUntil);
+  $("#delivery-mute").hidden = !mutedUntil || now >= timestamp(mutedUntil);
   const slot = $("#cue");
   if (!slot) return;
   const event = status?.Cue;
   const cue = event?.Delivery;
   const link = eventLink(event);
   const fresh = !document.hidden && $("#delivery-mute").hidden && cue && link && link !== "#event=" + activeEvent
-    && now < Date.parse(cue.Expires);
+    && now < timestamp(cue.Expires);
   slot.hidden = !fresh;
   if (!fresh) {
     slot.replaceChildren();
@@ -212,50 +219,54 @@ function evidence(at, ...parts) {
   return h("div", { class: "evidence" }, parts.filter(Boolean).map(part => h("p", {}, part)), time(at, true));
 }
 
-function evidenceAge(label, at) {
-  return h("span", {}, label ? label + " " : "", at ? h("time", { datetime: at, "data-age": true }, age(at)) : "unknown");
+function gateDrivers(why, system, at, quiet) {
+  const parts = [why?.replace(/ observed (kills?)/, " $1"),
+    system && at ? h("span", {}, `Attacker kill in ${system} (`, ageTime(at), ")") : null,
+    quiet == null ? null : `${integer.format(quiet)} min without reports`].filter(Boolean);
+  return parts.length ? h("small", { class: "gate-driver" },
+    parts.flatMap((part, index) => index ? [" · ", part] : [part])) : null;
 }
 
-function dispersal(system, at, quiet) {
-  return [system && at ? h("span", {}, `Attacker kill in ${system} · `, evidenceAge("", at)) : null,
-    quiet != null ? `No later zKill reports · ${quiet} min` : null].filter(Boolean);
+function gateLabel(gate, verdict, tone, side, source, at, driver) {
+  return h("span", { class: "gate-report" },
+    h("span", { class: "row" }, h("strong", {}, gate), badge(verdict, tone)),
+    h("small", {}, [side, source].filter(Boolean).join(" · "), " · ", ageTime(at)), driver);
 }
 
 function routeSection(route, feedGap, pilot) {
   if (!route) return section("Watched route", muted("No watched route"));
-  const gapInReport = route.Reports.some(report => report.Coverage === "Feed gap");
   const reports = route.Reports.map(r => {
-    const label = h("span", { class: "gate-report" },
-      h("span", { class: "row" }, h("strong", {}, r.Gate.replace(/^the /, "")),
-        badge(threatLabels[r.Kind], r.Kind === "likely_camp" ? "bad"
-          : r.Kind === "crossing" || r.Kind === "intel_clear" ? "" : "warn")),
-      h("small", {}, r.System, " · ", titleCase(r.Side), " · ", r.Source),
-      h("small", {}, evidenceAge("Event", r.At), " · ", evidenceAge("Seen", r.Observed), " · ", r.Coverage),
-      r.Evidence ? h("small", {}, r.Evidence) : null,
-      dispersal(r.Elsewhere, r.ElsewhereAt, r.QuietMinutes).map(part => h("small", {}, part)));
+    const driver = r.Source === "zKill" ? gateDrivers(r.Evidence, r.Elsewhere, r.ElsewhereAt, r.QuietMinutes)
+      : r.Evidence ? h("small", { class: "gate-driver" }, r.Evidence) : null;
+    const label = gateLabel(`${r.System} / ${r.Gate.replace(/^the /, "")}`, threatLabels[r.Kind],
+      r.Kind === "likely_camp" ? "bad" : r.Kind === "crossing" || r.Kind === "intel_clear" ? "" : "warn",
+      titleCase(r.Side), r.Source, r.At, driver);
     return details(`route-${r.System}-${r.Gate}-${r.Side}-${r.Source}`, label,
-      evidence(r.At, r.Jumps === 0 ? "Here" : plural(r.Jumps, "jump")));
+      h("div", { class: "evidence" },
+        h("div", { class: "row" }, r.Jumps === 0 ? "Here" : plural(r.Jumps, "jump"), badge(r.Coverage, r.Coverage === "Feed gap" ? "warn" : "")),
+        h("div", { class: "row" }, "Event", time(r.At, true) ?? "—"),
+        h("div", { class: "row" }, "Observed", time(r.Observed, true) ?? "—")));
   });
   return section("Watched route",
-    row(route.Destination, badge(feedGap && !gapInReport ? "Feed gap" : routeLabels[route.State],
-      route.State === "watching" && !feedGap || route.State === "arrived" ? "good" : "warn"),
-      muted([pilot, route.WatchOnly ? "Watch only" : "Destination set", route.Issue,
-        route.JumpsLeft != null ? plural(route.JumpsLeft, "jump") + " left" : null].filter(Boolean).join(" · "))),
+    row(route.Destination, h("span", { class: "route-state" },
+      badge(routeLabels[route.State], route.State === "watching" || route.State === "arrived" ? "good" : "warn"),
+      feedGap ? badge("Feed gap", "warn") : null),
+    muted([pilot, route.WatchOnly ? "Watch only" : "Destination set", route.Issue,
+      route.JumpsLeft != null ? plural(route.JumpsLeft, "jump") + " left" : null].filter(Boolean).join(" · "))),
     reports,
     route.State === "watching" && route.Ahead.length ? h("ol", { class: "route" }, route.Ahead.map(system => h("li", {}, system))) : null);
 }
 
 function threatsSection(nearby, coverage, feedGapOnRoute) {
   const camps = (nearby?.camps || []).slice(0, 5).map(c => details(`camp-${c.system}-${c.gate}`,
-    h("span", { class: "row" }, h("span", {}, c.system, h("small", {}, c.gate, " · zKill", h("br"),
-      evidenceAge("Event", c.last_seen), " · ", evidenceAge("Seen", c.observed), " · ", coverage?.State === "gap" ? "Feed gap" : "Partial")),
-      badge(c.probability >= 0.7 ? "Likely camp" : "Possible camp", c.probability >= 0.7 ? "bad" : "warn")),
-    evidence(c.last_seen, plural(c.jumps, "jump"), c.why, c.ships.join(", "),
-      ...dispersal(c.elsewhere, c.elsewhere_at))));
+    gateLabel(`${c.system} / ${c.gate.replace(/^the /, "")}`,
+      c.probability >= 0.7 ? "Likely camp" : "Possible camp", c.probability >= 0.7 ? "bad" : "warn",
+      null, "zKill", c.last_seen, gateDrivers(c.why, c.elsewhere, c.elsewhere_at)),
+    evidence(c.last_seen, plural(c.jumps, "jump"), c.ships.join(", "))));
   const gangs = (nearby?.gangs || []).slice(0, 5).map((g, i) => details(`gang-${g.last_system}-${i}`,
     h("span", { class: "row" }, h("span", {}, g.last_system, h("small", {}, `${plural(g.jumps, "jump")} · ${age(g.last_seen)}`)),
       badge(g.closing ? "Closing gang" : "Roaming gang", g.closing ? "warn" : "")),
-    evidence(g.last_seen, g.closing && coverage?.State === "live" ? `Earliest arrival · ${g.earliest_arrival_min} min` : null,
+    evidence(g.last_seen, g.closing && coverage?.State === "live" ? `Earliest arrival · ${orderIsk.format(g.earliest_arrival_min)} min` : null,
       g.ships.join(", "), g.trail.join(" → "))));
   const labels = { live: "Live", off: "Off", unavailable: "Unavailable", gap: "Feed gap" };
   return section("Nearby threats",
@@ -338,7 +349,7 @@ function drawInbox(data) {
   const priority = { ready: 0, partial: 1, stale: 2 };
   const observed = order => order.BookAt || order.EvidenceAt || order.At;
   exceptions.sort((a, b) => (priority[a.order.Coverage] ?? 3) - (priority[b.order.Coverage] ?? 3)
-    || Date.parse(observed(b.order)) - Date.parse(observed(a.order)));
+    || timestamp(observed(b.order)) - timestamp(observed(a.order)));
   const orders = section("Order exceptions",
     exceptions.length ? exceptions.map(({ group, order }) => orderException(group, order, observed(order)))
       : muted(data.Orders.every(group => group.State === "ready") ? "No exceptions" : "No verified exceptions"),
@@ -413,7 +424,7 @@ function orderException(group, order, at) {
   return h("div", { class: "item order-item" },
     action, h("div", { class: "row" }, h("strong", { class: "meta" }, group.Pilot), state),
     h("div", { class: "row meta" }, order.Station,
-      at ? h("time", { datetime: at, "data-age": at, title: clock.format(new Date(at)) + " UTC" }, age(at)) : null),
+      at ? ageTime(at) : null),
     order.Coverage === "ready" && order.RivalPrice != null
       ? h("div", { class: "meta", "aria-label": "Own / rival price" }, orderIsk.format(order.Price),
         " / ", orderIsk.format(order.RivalPrice), " ISK") : null,
@@ -537,7 +548,8 @@ async function drawEvent(id, panel) {
     const meta = [cue?.Pilot, cue?.Place].filter(Boolean).join(" · ");
     panel.replaceChildren(section(cue?.Title || titleCase(event.Kind),
       h("div", { class: "row" }, meta ? h("strong", {}, meta) : null, time(cue?.Deadline || cue?.Observed || event.Time, true)),
-      cue?.Deadline ? null : h("p", { class: "event-detail" }, event.Text)));
+      cue?.Deadline ? null : h("p", { class: "event-detail" },
+        event.RuleId === "fight.tackle" && cue?.Source ? cue.Source : event.Text)));
   } catch (error) {
     if (!panel.isConnected) return;
     if (error instanceof Unauthorized) showPair();
@@ -567,7 +579,7 @@ async function drawInboxDetail(detail, panel, eventId) {
 }
 
 function drawContract(match, eventId) {
-  const expired = Date.parse(match.Expires) <= Date.now();
+  const expired = timestamp(match.Expires) <= Date.now();
   const difference = match.DiscountPct;
   const comparison = difference > 0 ? `${difference}% below` : difference < 0 ?
     `${Math.abs(difference)}% above` : "At estimate";
@@ -586,7 +598,7 @@ function drawContract(match, eventId) {
         row("Jita parts est.", price(match.PartsValue), muted(comparison)),
       h("div", { class: "row meta" }, "Scanned", time(match.Checked, true)),
       h("div", { class: expired ? "row warn" : "row meta" }, expired ? "Expired" : "Expires", time(match.Expires, true)), open.length ? h("div", { class: "contract-open" }, ...open) : null),
-    section("Included", match.Included.map(item => row(`${item.Quantity} × ${item.Name}`,
+    section("Included", match.Included.map(item => row(`${integer.format(item.Quantity)} × ${item.Name}`,
       item.UnitValue == null ? badge("Unpriced", "warn") : null)))
   ];
 }
@@ -596,9 +608,9 @@ function drawFight({ Review: fight, Prompt: prompt, Share: share }) {
   const mail = /^\d+$/.test(fight.KillmailId ?? "") ?
     h("a", { href: `https://zkillboard.com/kill/${fight.KillmailId}/`, rel: "noopener", target: "_blank" }, "zKillboard") : null;
   const metrics = estimate ? [
-    estimate.Tank, estimate.IncomingDps == null ? null : `${estimate.IncomingDps} incoming DPS`,
-    estimate.OutgoingDps == null ? null : `${estimate.OutgoingDps} outgoing DPS`,
-    estimate.TimeToHull == null ? null : `${estimate.TimeToHull} s to hull`
+    estimate.Tank, estimate.IncomingDps == null ? null : `${integer.format(estimate.IncomingDps)} incoming DPS`,
+    estimate.OutgoingDps == null ? null : `${integer.format(estimate.OutgoingDps)} outgoing DPS`,
+    estimate.TimeToHull == null ? null : `${integer.format(estimate.TimeToHull)} s to hull`
   ].filter(Boolean).join(" · ") : null;
   return [
     h("section", { class: "card detail-card" },
@@ -610,12 +622,12 @@ function drawFight({ Review: fight, Prompt: prompt, Share: share }) {
       shareActions(share, prompt)),
     fight.Evidence ? fightGraph(fight) : null,
     estimate || fight.Counterfactual || fight.Duels.length || fight.Change ? section("Estimates",
-      estimate ? h("div", { class: "item" }, time(estimate.At, false, true), h("p", {}, metrics)) : null,
+      estimate ? h("div", { class: "item" }, time(estimate.At), h("p", {}, metrics)) : null,
       fight.Counterfactual ? h("p", {}, fight.Counterfactual.replace(/^Estimate: /, "")) : null,
       fight.Duels.map(duel => h("p", {}, duel.Said)),
       fight.Change ? h("p", {}, fight.Change) : null) : null,
-    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline · UTC", h("div", { class: "fight-timeline" }, fight.Timeline.map(moment =>
-      h("div", { class: "review-moment" }, h("time", { class: "time", datetime: moment.At }, secondsClock.format(new Date(moment.At))),
+    !fight.KillmailOnly && fight.Timeline.length ? section("Timeline", h("div", { class: "fight-timeline" }, fight.Timeline.map(moment =>
+      h("div", { class: "review-moment" }, time(moment.At),
         h("div", {}, moment.Text, moment.Outcome && moment.Outcome !== "fact"
           ? muted([moment.Outcome, moment.Evidence].filter(Boolean).join(" · ")) : null))))) : null
   ].filter(Boolean);
@@ -628,12 +640,12 @@ const fightMarkers = {
 
 function fightGraph(fight) {
   const { Start, End, Damage, Markers } = fight.Evidence;
-  const start = Date.parse(Start);
-  const span = Math.max(1000, Date.parse(End) - start);
+  const start = timestamp(Start);
+  const span = Math.max(1000, timestamp(End) - start);
   const peak = Damage.reduce((max, point) => Math.max(max, point.In, point.Out), 0);
   const number = n => orderIsk.format(n);
-  const x = at => (Date.parse(at) - start) / span * 100;
-  const stamp = at => secondsClock.format(new Date(at)) + " UTC";
+  const x = at => (timestamp(at) - start) / span * 100;
+  const stamp = at => clock.format(new Date(timestamp(at)));
   const key = (kind, label) => h("span", {}, h("i", { class: `graph-swatch ${kind}`, "aria-hidden": true }), label);
   const kinds = new Set(Markers.map(marker => marker.Kind));
   const plot = h("div", { class: `graph-plot ${peak ? "has-damage" : ""}` },
@@ -654,7 +666,7 @@ function fightGraph(fight) {
       key("damage-out", fight.DamageDealt == null ? "Out" : `Out · ${number(fight.DamageDealt)}`)) :
       muted(kinds.has("log-gap") ? "Partial log" : "No damage logged"),
     h("figure", { class: "fight-graph", "aria-label": "Logged damage in and out by second, UTC" },
-      plot, h("figcaption", { class: "graph-times" }, time(Start, false, true), Start === End ? null : time(End, false, true))),
+      plot, h("figcaption", { class: "graph-times" }, time(Start), stamp(Start) === stamp(End) ? null : time(End))),
     h("div", { class: "graph-key" }, Object.entries(fightMarkers).filter(([kind]) => kinds.has(kind))
       .map(([kind, label]) => key(kind, label))));
 }
@@ -756,8 +768,10 @@ window.addEventListener("hashchange", route);
 setInterval(() => {
   updateCue();
   if (activeView === "now") updateNow();
-  if (activeView === "intel")
-    for (const stamp of document.querySelectorAll("time[data-age]")) stamp.textContent = age(stamp.dateTime);
+  for (const stamp of document.querySelectorAll("time[data-age]")) {
+    const displayAge = age(stamp.dateTime);
+    if (stamp.textContent !== displayAge) stamp.textContent = displayAge;
+  }
 }, 1000);
 setInterval(() => { if (!document.hidden) refreshPanel(); }, 15000);
 document.addEventListener("visibilitychange", () => {

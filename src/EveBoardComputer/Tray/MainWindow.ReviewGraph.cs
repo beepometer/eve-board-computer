@@ -106,9 +106,11 @@ internal sealed partial class MainWindow
             Draw(symbol, (int)(X(marker.At) - 6 * scale), y, color);
         }
         var timeY = bottom + (int)(30 * scale);
-        Draw($"{evidence.Start:HH:mm:ss} UTC", left, timeY, Theme.Dim);
-        if (evidence.End > evidence.Start)
-            Draw($"{evidence.End:HH:mm:ss} UTC", left + width, timeY, Theme.Dim, right: true);
+        var startTime = EveTime.Clock(evidence.Start);
+        var endTime = EveTime.Clock(evidence.End);
+        Draw(startTime, left, timeY, Theme.Dim);
+        if (startTime != endTime)
+            Draw(endTime, left + width, timeY, Theme.Dim, right: true);
 
         void Bar(Brush brush, float x, long amount)
         {

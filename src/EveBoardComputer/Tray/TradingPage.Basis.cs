@@ -1,3 +1,4 @@
+using EveBoardComputer.Computer;
 using System.Globalization;
 using System.Windows.Forms;
 using EveBoardComputer.Services;
@@ -9,7 +10,7 @@ internal sealed partial class MainWindow
 {
     private sealed record LotChoice(TradingBasisGap Gap, string Item)
     {
-        public override string ToString() => $"{Item} · {Gap.Pilot} · {Gap.At:MMM d, HH:mm} UTC";
+        public override string ToString() => $"{Item} · {Gap.Pilot} · {EveTime.Stamp(Gap.At.UtcDateTime)}";
     }
 
     private LotChoice[]? _basisDraft;
@@ -24,7 +25,7 @@ internal sealed partial class MainWindow
     private Control BasisEditor(LotChoice[] lots)
     {
         var page = Page();
-        page.Controls.Add(Heading("Lot basis"));
+        page.Controls.Add(Heading("Lot basis", utc: lots.Length > 1 || lots[0].Gap.SaleId.HasValue));
         var card = Column(card: true);
         var chooser = TradingPicker("Lot", 435);
         chooser.Items.AddRange(lots);
@@ -69,7 +70,7 @@ internal sealed partial class MainWindow
             item.Text = lot.Item;
             location.Text = $"{lot.Gap.Pilot} · {lot.Gap.Station}";
             sold.Visible = lot.Gap.SaleId.HasValue;
-            sold.Text = $"Sold · {lot.Gap.At:MMM d, HH:mm} UTC";
+            sold.Text = $"Sold · {EveTime.Stamp(lot.Gap.At.UtcDateTime)}";
             quantity.Text = lot.Gap.Units.ToString("N0");
             cost.Clear();
             source.SelectedIndex = -1;

@@ -6,6 +6,9 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
     DateTime? At, DateTime? Observed, string Source, string Coverage, string Evidence,
     string? Elsewhere = null, DateTime? ElsewhereAt = null, int? QuietMinutes = null)
 {
+    internal const int KillWindowMinutes = 60;
+    internal static readonly string KillWindow = $"Kills · {KillWindowMinutes} min";
+
     internal static GateReport FromCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde,
         string coverage, DateTime? checkedThrough)
     {
