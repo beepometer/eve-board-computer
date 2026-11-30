@@ -84,10 +84,19 @@ public sealed partial class RouteFeature
                 return;
             }
 
+            if (!route.Pinned && (!QueueMatches(route, saved.Waypoints)
+                || !RouteService.WaypointsForcePath(sde, route.Systems.Skip(route.Index).ToList(), route.Destinations,
+                    route.Here == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null)))
+            {
+                _ended = "off_route";
+                File.Delete(path);
+                return;
+            }
+
             // Keep the same route and resume at the pilot's observed position. Retire only
             // system waypoints whose visit the new position establishes.
             var reached = index > route.Index ? stops.TakeWhile(stop => stop <= index).Count() : 0;
-            var remaining = route with { Index = index, Destinations = route.Destinations.Skip(reached).ToArray(), LastMove = now };
+            var remaining = route with { Index = index, Destinations = route.Destinations.Skip(reached).ToArray(), LastMove = now, Pinned = true };
             Watch.Restore(remaining);
             _managedRouteId = saved.Id;
             _autoStopped = saved.Stopped;

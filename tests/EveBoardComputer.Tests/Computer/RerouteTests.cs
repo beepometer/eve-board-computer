@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -107,7 +109,8 @@ public sealed class RerouteTests
         map.Systems[Rejoin] = map.Systems[Rejoin] with { Security = rejoinSecurity };
         using var test = new Flight(map: map);
         await test.Cover();
-        await test.Set(Station, End);
+        await test.Set(Station, End, responses: campSecurity == 0 && bypassSecurity > 0 ? 2 : 1);
+        var previous = test.Writes();
         await test.CampAt(Camp, ArrivalGate);
         await test.Check();
         await test.Check();
@@ -117,7 +120,7 @@ public sealed class RerouteTests
         Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
         Assert.Equal([Start, Next, Camp, End], test.Route.Watch.Current!.Systems);
-        Assert.Equal([Station], test.Writes());
+        Assert.Equal(previous, test.Writes());
         var alert = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.RerouteWarning);
         Assert.Contains($"Detour +1 · {securityLabel}", alert.Text);
     }
@@ -135,12 +138,13 @@ public sealed class RerouteTests
         map.Systems[Bypass] = map.Systems[Bypass] with { Security = bypassSecurity };
         using var test = new Flight(map: map);
         await test.Cover();
-        await test.Set(Station, End);
+        await test.Set(Station, End, responses: campSecurity != bypassSecurity ? 2 : 1);
+        var previous = test.Writes().Length;
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(2);
         await test.Check();
 
-        Assert.Equal([Station, Bypass, Station], test.Writes());
+        Assert.Equal([Bypass, Station], test.Writes().Skip(previous));
         Assert.Equal(detail, test.View()?.Change?.Detail);
     }
 
@@ -152,7 +156,7 @@ public sealed class RerouteTests
         await test.Dock();
         Assert.Equal(PilotSession.Where.Docked, test.Engine.GameLog.Session!.State);
         await test.Set(Next, Next);
-        await test.Set(Station, End, append: true);
+        await test.Set(Station, End, append: true, responses: 2);
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(3);
         await test.Check();
@@ -163,8 +167,8 @@ public sealed class RerouteTests
         Assert.Equal("+1 jump", change.Detail);
         Assert.Equal(test.RouteId(), change.StopRouteId);
         Assert.Equal([Start, Next, Bypass, Rejoin, End], test.Route.Watch.Current!.Systems);
-        Assert.Equal([Next, Station, Next, Bypass, Station], test.Writes());
-        Assert.Equal([true, false, true, false, false], test.Clears());
+        Assert.Equal([Next, Next, Station, Next, Bypass, Station], test.Writes());
+        Assert.Equal([true, true, false, true, false, false], test.Clears());
         Assert.All(test.Handler.Requests, request => Assert.Equal("test", request.Headers.Authorization?.Parameter));
     }
 
@@ -321,6 +325,44 @@ public sealed class RerouteTests
     }
 
     [Fact]
+    public async Task AFailedPinnedDestinationRestoresThePreviousRouteAndWaypoints()
+    {
+        var map = Map();
+        map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
+        using var test = new Flight(map: map);
+        await test.Set(Next, Next);
+        var before = test.Route.Watch.Current;
+        test.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
+            .QueueResponse(HttpStatusCode.NoContent);
+
+        await Assert.ThrowsAsync<EsiApiException>(() =>
+            test.Route.ApplyAsync(new RouteRequest(End, WaypointId: Station), PilotId, default));
+
+        Assert.Same(before, test.Route.Watch.Current);
+        Assert.Equal([Next, Camp, Station, Next], test.Writes());
+        Assert.Equal([true, true, false, true], test.Clears());
+    }
+
+    [Fact]
+    public async Task AJumpOffThePinnedPathEndsTheWatch()
+    {
+        var map = Map();
+        map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
+        using var test = new Flight(map: map);
+        await test.Set(Station, End, responses: 2);
+        test.Engine.Pilot.MoveTo(Next, 5);
+        test.Route.Step();
+        var first = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
+        Assert.True(first.Pinned);
+        Assert.Equal(Next, first.Here);
+
+        test.Engine.Pilot.MoveTo(Bypass, 5);
+        test.Route.Step();
+        Assert.Null(test.Route.Watch.Current);
+        Assert.Equal([Camp, Station], test.Writes());
+    }
+
+    [Fact]
     public async Task StopKeepsTheOriginalCampVisibleThroughItsExpiry()
     {
         using var test = new Flight();
@@ -416,31 +458,100 @@ public sealed class RerouteTests
         finally { folder.Delete(recursive: true); }
     }
 
-    [SdeFact]
-    public async Task AmarrToDodixieUsesAMinimalQueueForTheAlkabsiDetour()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartKeepsAnOlderWatchOnlyIfItsQueueForcesThePath(bool saferDiffers)
     {
-        var map = await new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
-            NullLogger<SdeService>.Instance).GetAsync();
+        var map = Map();
+        if (saferDiffers) map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
+        var folder = Directory.CreateTempSubdirectory("evebc-route-");
+        try
+        {
+            using (var before = new Flight(folder: folder.FullName, map: map))
+                await before.Set(Station, End, responses: saferDiffers ? 2 : 1);
+            var file = Assert.Single(folder.GetFiles("route-watch-*.json"));
+            var saved = JsonNode.Parse(await File.ReadAllTextAsync(file.FullName))!;
+            saved["Watch"]!.AsObject().Remove("Pinned");
+            saved["Watch"]!["Destinations"] = new JsonArray(JsonValue.Create(End));
+            saved["Waypoints"] = new JsonArray(saved["Waypoints"]!.AsArray()[^1]!.DeepClone());
+            await File.WriteAllTextAsync(file.FullName, saved.ToJsonString());
+
+            using var after = new Flight(folder: folder.FullName, map: map);
+            after.Route.Step();
+            Assert.Equal(!saferDiffers, after.Route.Watch.Current?.Pinned ?? false);
+            Assert.Empty(after.Writes());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [SdeTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AmarrToDodixieAndItsDetourArePinnedInEveryPreference(bool fromRouteCheck)
+    {
+        var sdeService = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var map = await sdeService.GetAsync();
         var origin = map.SystemByName["Amarr"];
         var sarum = map.SystemByName["Sarum Prime"];
         var alkabsi = map.SystemByName["Alkabsi"];
         var destination = map.SystemByName["Dodixie"];
-        List<long> path = [origin, sarum, .. Galaxy.Route(map, alkabsi, destination)!];
-        var divert = Assert.IsType<RouteService.Diversion>(RouteService.Divert(map, path,
-            [new(destination, destination, "Dodixie")], new Dictionary<(long, long), int> { [(alkabsi, sarum)] = 3 }, 2));
+        var path = Assert.IsType<List<long>>(Galaxy.Route(map, origin, destination));
+        Assert.Equal([origin, sarum, alkabsi], path.Take(3));
+        Assert.Equal(14, path.Count - 1);
 
-        Assert.Equal(sarum, divert.Path[1]);
-        Assert.Equal(divert.Path, ShortestThrough(map, origin, divert.Waypoints));
-        Assert.InRange(divert.Waypoints.Count, 2, 3);
-        foreach (var via in divert.Waypoints.Where(point => point.Via))
-            Assert.False(divert.Path.SequenceEqual(ShortestThrough(map, origin, divert.Waypoints.Where(point => point != via))));
+        using var test = new Flight(position: origin, map: map);
+        test.Accept(path.Count);
+        var view = test.Engine.Get<IBoardComputerView>();
+        var characters = test.Engine.Get<CharacterDataService>();
+        if (fromRouteCheck)
+            await RouteService.SetAndWatchAsync(characters, view, PilotId, new(destination, destination, "Dodixie"),
+                default, path: path);
+        else
+        {
+            var result = await ActionTools.SetDestination(characters, characters.Search, sdeService, "Dodixie",
+                character: PilotId.ToString(), computer: view);
+            Assert.Contains("\"watching\":true", result);
+        }
+
+        var initial = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
+        Assert.Equal(path, initial.Systems);
+        Assert.True(initial.Pinned);
+        var initialPins = test.Writes();
+        AssertPinned(map, path, initialPins);
+
+        await test.Cover();
+        var arrivalGate = map.GateDestinations.First(gate => gate.Value == sarum).Key;
+        await test.CampAt(alkabsi, arrivalGate);
+        test.Accept(path.Count * 2);
+        await test.Check();
+
+        var detour = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
+        Assert.Equal("Rerouted", test.View()?.Change?.Title);
+        Assert.Equal(sarum, detour.Systems[1]);
+        Assert.Equal(19, detour.JumpsLeft);
+        Assert.DoesNotContain((sarum, alkabsi), detour.Systems.Zip(detour.Systems.Skip(1)));
+        var originalSecurity = Galaxy.CountSecurity(map, path.Skip(1));
+        Assert.True(Galaxy.CountSecurity(map, detour.Systems.Skip(1)).FitsWithin(originalSecurity));
+        AssertPinned(map, detour.Systems, test.Writes().Skip(initialPins.Length));
+    }
+
+    private static void AssertPinned(SdeLite map, IReadOnlyList<long> expected, IEnumerable<long> waypoints)
+    {
+        foreach (var preference in Enum.GetValues<Galaxy.RoutePreference>())
+            foreach (var penalty in new[] { 0, 50, 100 })
+                Assert.Equal(expected, RouteThrough(map, expected[0], waypoints, preference, penalty));
     }
 
     private static List<long> ShortestThrough(SdeLite map, long origin, IEnumerable<RouteService.Destination> waypoints)
+        => RouteThrough(map, origin, waypoints.Select(waypoint => waypoint.SystemId!.Value), Galaxy.RoutePreference.Shortest, 50);
+
+    private static List<long> RouteThrough(SdeLite map, long origin, IEnumerable<long> waypoints, Galaxy.RoutePreference preference, int penalty)
     {
         var path = new List<long> { origin };
         foreach (var waypoint in waypoints)
-            path.AddRange(Galaxy.Route(map, path[^1], waypoint.SystemId!.Value)!.Skip(1));
+            path.AddRange(Galaxy.Route(map, path[^1], waypoint, preference, penalty)!.Skip(1));
         return path;
     }
 
@@ -458,7 +569,7 @@ public sealed class RerouteTests
             if (auto is { } enabled) config.AutoReroute = enabled;
             Engine = new ReplayEngine(start ?? Now, config, client, b =>
             {
-                b.Configuration["EveSso:ClientId"] = "test";
+                b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
@@ -504,9 +615,9 @@ public sealed class RerouteTests
             for (var i = 0; i < count; i++) Handler.QueueResponse(HttpStatusCode.NoContent);
         }
 
-        internal Task Set(long id, long system, bool append = false)
+        internal Task Set(long id, long system, bool append = false, int responses = 1)
         {
-            Accept(1);
+            Accept(responses);
             return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id), PilotId, default);
         }
         internal Task Check() => Route.CheckRerouteAsync(default);

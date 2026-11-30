@@ -4,7 +4,6 @@ namespace EveBoardComputer.Sde;
 public static class Galaxy
 {
     public const long Zarzakh = 30_100_000;
-    private static readonly double SaferPenalty = Math.Exp(0.15 * 50); // CCP's default security penalty
     /// <summary>EVE's high-sec test uses the true value: ≥ 0.45 displays as 0.5.</summary>
     public static bool IsHighSec(SdeLite sde, long systemId)
         => sde.Systems.TryGetValue(systemId, out var s) && s.Security >= 0.45;
@@ -67,18 +66,6 @@ public static class Galaxy
     /// <summary>Jumps from origin to every reachable system within maxJumps. highSecOnly never routes through low/null.</summary>
     /// <param name="zarzakhExitSystem">The only allowed gate destination when starting under an active lock.</param>
     public static Dictionary<long, int> Distances(SdeLite sde, long origin, int maxJumps, bool highSecOnly, long? zarzakhExitSystem = null)
-        => Distances(sde, origin, maxJumps, highSecOnly, zarzakhExitSystem, ties: null);
-
-    internal static Dictionary<long, int> UniqueShortestDistances(SdeLite sde, long origin, int maxJumps, long? zarzakhExitSystem)
-    {
-        var ties = new HashSet<long>();
-        var distances = Distances(sde, origin, maxJumps, false, zarzakhExitSystem, ties);
-        foreach (var system in ties) distances.Remove(system);
-        return distances;
-    }
-
-    private static Dictionary<long, int> Distances(SdeLite sde, long origin, int maxJumps, bool highSecOnly,
-        long? zarzakhExitSystem, HashSet<long>? ties)
     {
         var dist = new Dictionary<long, int> { [origin] = 0 };
         var queue = new Queue<long>();
@@ -91,32 +78,103 @@ public static class Galaxy
                 continue;
             foreach (var next in Exits(sde, origin, cur, zarzakhExitSystem))
             {
-                if (highSecOnly && !IsHighSec(sde, next)) continue;
-                if (dist.TryGetValue(next, out var known))
-                {
-                    if (known == d + 1) ties?.Add(next);
-                    continue;
-                }
+                if (dist.ContainsKey(next) || (highSecOnly && !IsHighSec(sde, next))) continue;
                 dist[next] = d + 1;
-                if (ties?.Contains(cur) == true) ties.Add(next);
                 queue.Enqueue(next);
             }
         }
         return dist;
     }
 
+    internal enum RoutePreference { Shortest, Safer, LessSecure }
+
     /// <summary>
-    /// The systems from origin to destination, both included (null: no stargate path). Shortest:
-    /// fewest jumps. Secure uses CCP's safer costs for high-, low-, and null-sec.
-    /// https://developers.eveonline.com/docs/guides/route-calculation/#safer
-    /// Zarzakh can be an endpoint.
-    /// Equal-cost routes may differ from the client's choice.
+    /// The systems from origin to destination, both included (null: no stargate path).
+    /// Secure uses CCP's default Safer cost. Zarzakh can be an endpoint.
     /// </summary>
     public static List<long>? Route(SdeLite sde, long origin, long destination, bool secure = false, long? zarzakhExitSystem = null,
         IReadOnlySet<(long, long)>? avoidJumps = null)
+        => Route(sde, origin, destination, secure ? RoutePreference.Safer : RoutePreference.Shortest,
+            zarzakhExitSystem: zarzakhExitSystem, avoidJumps: avoidJumps);
+
+    internal static List<long>? Route(SdeLite sde, long origin, long destination, RoutePreference preference,
+        int securityPenalty = 50, long? zarzakhExitSystem = null, IReadOnlySet<(long, long)>? avoidJumps = null)
     {
         if (origin == destination) return [origin];
         if (!sde.Systems.ContainsKey(origin) || !sde.Systems.ContainsKey(destination)) return null;
+        var from = Search(sde, origin, Costs(preference, securityPenalty), zarzakhExitSystem, destination, avoidJumps);
+        if (!from.ContainsKey(destination)) return null;
+        var path = new List<long> { destination };
+        while (path[^1] != origin) path.Add(from[path[^1]]);
+        path.Reverse();
+        return path;
+    }
+
+    private readonly record struct RouteCosts(double High, double Low, double Null)
+    {
+        internal double Enter(double security) => security switch
+        {
+            <= 0 => Null,
+            < 0.45 => Low,
+            _ => High
+        };
+    }
+
+    // https://developers.eveonline.com/docs/guides/route-calculation/#cost-function
+    private static RouteCosts Costs(RoutePreference preference, int securityPenalty)
+    {
+        var penalty = Math.Exp(0.15 * securityPenalty);
+        return preference switch
+        {
+            RoutePreference.Safer => new(0.9, penalty, 2 * penalty),
+            RoutePreference.LessSecure => new(penalty, 0.9, 2 * penalty),
+            _ => new(1, 1, 1)
+        };
+    }
+
+    private static readonly RouteCosts[] PinCosts =
+    [
+        Costs(RoutePreference.Shortest, 0),
+        Costs(RoutePreference.Safer, 0), Costs(RoutePreference.Safer, 100),
+        Costs(RoutePreference.LessSecure, 0), Costs(RoutePreference.LessSecure, 100)
+    ];
+
+    /// <summary>Which ends have the given path as their unique cheapest route in every preference.</summary>
+    internal static bool[] ForcedSegments(SdeLite sde, IReadOnlyList<long> path, int start, int end, long? exit)
+    {
+        var forced = new bool[end - start + 1];
+        Array.Fill(forced, true);
+        var costs = new double[forced.Length];
+        var last = end - start;
+        foreach (var weights in PinCosts)
+        {
+            // Each weighted path cost is affine in exp(0.15 * penalty). A strict lead at
+            // both ends of the 0–100 setting range remains strict between them.
+            if (last <= 1) break;
+            for (var hop = 1; hop <= last; hop++)
+                costs[hop] = costs[hop - 1] + weights.Enter(sde.Systems[path[start + hop]].Security);
+            var ties = new HashSet<long>();
+            var from = Search(sde, path[start], weights, exit, maxCost: costs[last] + Tolerance(costs[last]), ties: ties);
+            var matches = true;
+            for (var hop = 1; hop <= last; hop++)
+            {
+                var target = path[start + hop];
+                matches &= from.GetValueOrDefault(target) == path[start + hop - 1] && !ties.Contains(target);
+                if (hop > 1) forced[hop] &= matches;
+            }
+            while (last > 1 && !forced[last]) last--;
+        }
+        // A direct gate is uniquely cheapest: every alternative still pays the arrival cost
+        // and incurs at least one additional positive cost.
+        return forced;
+    }
+
+    private static double Tolerance(double cost) => Math.Max(1e-9, cost * 1e-12);
+
+    private static Dictionary<long, long> Search(
+        SdeLite sde, long origin, RouteCosts weights, long? zarzakhExitSystem, long? destination = null,
+        IReadOnlySet<(long, long)>? avoidJumps = null, double maxCost = double.PositiveInfinity, HashSet<long>? ties = null)
+    {
         var cost = new Dictionary<long, double> { [origin] = 0 };
         var from = new Dictionary<long, long>();
         var queue = new PriorityQueue<long, double>();
@@ -128,26 +186,29 @@ public static class Galaxy
             foreach (var next in Exits(sde, origin, cur, zarzakhExitSystem))
             {
                 if (avoidJumps?.Contains((cur, next)) == true) continue;
-                var security = sde.Systems.GetValueOrDefault(next)?.Security ?? 0;
-                var step = secure ? SaferCost(security) : 1;
-                if (cost.TryGetValue(next, out var known) && known <= c + step) continue;
-                cost[next] = c + step;
+                var arrival = c + weights.Enter(sde.Systems.GetValueOrDefault(next)?.Security ?? 0);
+                if (arrival > maxCost) continue;
+                if (cost.TryGetValue(next, out var known))
+                {
+                    if (ties is not null && Math.Abs(known - arrival) <= Tolerance(arrival))
+                    {
+                        ties.Add(next);
+                        continue;
+                    }
+                    if (known <= arrival) continue;
+                }
+                cost[next] = arrival;
                 from[next] = cur;
-                queue.Enqueue(next, c + step);
+                if (ties is not null)
+                {
+                    if (ties.Contains(cur)) ties.Add(next);
+                    else ties.Remove(next);
+                }
+                queue.Enqueue(next, arrival);
             }
         }
-        if (!from.ContainsKey(destination)) return null;
-        var path = new List<long> { destination };
-        while (path[^1] != origin) path.Add(from[path[^1]]);
-        path.Reverse();
-        return path;
+        return from;
     }
-    private static double SaferCost(double security) => security switch
-    {
-        <= 0 => 2 * SaferPenalty,
-        < 0.45 => SaferPenalty,
-        _ => 0.90
-    };
 
     /// <summary>Zarzakh may be a destination. An active emanation lock permits only the gate back to the entry system.</summary>
     private static IEnumerable<long> Exits(SdeLite sde, long origin, long system, long? zarzakhExitSystem)

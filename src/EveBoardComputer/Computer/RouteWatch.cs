@@ -26,7 +26,7 @@ public sealed class RouteWatch
     /// <param name="Source">"set" (the system list from setting the destination), "planned" (planned here), "inferred" (re-planned to match the pilot's jumps).</param>
     /// <param name="Following">The pilot's last jump was on the plan (warnings only then).</param>
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
-        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false)
+        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false, bool Pinned = false)
     {
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
@@ -79,14 +79,6 @@ public sealed class RouteWatch
     public void Clear()
     {
         lock (_lock) ClearPlan();
-    }
-
-    internal void Replace(long origin, IReadOnlyList<long> destinations, IReadOnlyList<long>? path,
-        bool secure, Func<long, long, bool, List<long>?> plan, DateTime now)
-    {
-        var systems = path ?? Build(origin, destinations, secure, plan);
-        Restore(new(destinations, systems ?? [], 0, secure, path is null ? "planned" : "set",
-            systems is not null, now, now));
     }
 
     internal void Restore(State route)
@@ -216,7 +208,7 @@ public sealed class RouteWatch
             return reached ? Change.Waypoint : Change.OnRoute;
         }
 
-        if (s.WatchOnly)
+        if (s.WatchOnly || s.Pinned)
         {
             ClearPlan();
             return Change.Left;
@@ -248,7 +240,7 @@ public sealed class RouteWatch
         {
             if (_state is not { Here: Galaxy.Zarzakh, JumpsLeft: > 0 } s || s.Systems[s.Index + 1] == exitSystem)
                 return false;
-            if (s.WatchOnly)
+            if (s.WatchOnly || s.Pinned)
             {
                 ClearPlan();
                 return true;
@@ -322,7 +314,7 @@ public sealed class RouteWatch
     }
 
     /// <summary>The systems from origin through every destination in turn (null when one is unreachable).</summary>
-    private static List<long>? Build(long origin, IReadOnlyList<long> destinations, bool secure, Func<long, long, bool, List<long>?> plan)
+    internal static List<long>? Build(long origin, IReadOnlyList<long> destinations, bool secure, Func<long, long, bool, List<long>?> plan)
     {
         var path = new List<long> { origin };
         foreach (var d in destinations)

@@ -311,6 +311,7 @@ internal static class RouteService
     {
         if (crossing < 2 || crossing >= path.Count || path[1] == Galaxy.Zarzakh) return null;
 
+        waypoints = waypoints.Where(point => !point.Via).ToList();
         if (RouteWatch.WaypointIndices(path, waypoints.Select(w => w.SystemId ?? 0).ToArray()) is not { } stops)
             return null;
         var segmentEnd = Array.FindIndex(stops, stop => stop >= crossing);
@@ -343,9 +344,8 @@ internal static class RouteService
                     edge == dangerous || edge == (dangerous.Item2, dangerous.Item1))) continue;
 
                 var offset = candidate.Count - path.Count;
-                var required = waypoints.Select((point, i) => (Point: point, Hop: stops[i] <= start ? stops[i] : stops[i] + offset))
-                    .Where(stop => !stop.Point.Via);
-                if (DetourWaypoints(sde, candidate, required, zarzakhExit) is { } points)
+                var required = waypoints.Select((point, i) => (Point: point, Hop: stops[i] <= start ? stops[i] : stops[i] + offset));
+                if (PinWaypoints(sde, candidate, required, zarzakhExit) is { } points)
                     return new(candidate, points, offset, previousSecurity, Galaxy.CountSecurity(sde, candidate.Skip(1)));
             }
             return null;
@@ -356,26 +356,45 @@ internal static class RouteService
             .DefaultIfEmpty().Max();
     }
 
-    private static List<Destination>? DetourWaypoints(SdeLite sde, List<long> path,
+    internal static List<Destination>? PinWaypoints(SdeLite sde, List<long> path, IReadOnlyList<Destination> waypoints, long? zarzakhExit)
+    {
+        var required = waypoints.Where(point => !point.Via).ToList();
+        return RouteWatch.WaypointIndices(path, required.Select(point => point.SystemId ?? 0).ToList()) is { } stops
+            ? PinWaypoints(sde, path, required.Select((point, i) => (point, stops[i])), zarzakhExit) : null;
+    }
+
+    internal static bool WaypointsForcePath(SdeLite sde, IReadOnlyList<long> path, IReadOnlyList<long> destinations, long? zarzakhExit)
+    {
+        if (!ValidPinPath(sde, path, zarzakhExit) || RouteWatch.WaypointIndices(path, destinations) is not { } stops)
+            return false;
+        var start = 0;
+        foreach (var end in stops)
+        {
+            if (!Galaxy.ForcedSegments(sde, path, start, end, start == 0 ? zarzakhExit : null)[end - start])
+                return false;
+            start = end;
+        }
+        return true;
+    }
+
+    private static List<Destination>? PinWaypoints(SdeLite sde, List<long> path,
         IEnumerable<(Destination Point, int Hop)> required, long? zarzakhExit)
     {
+        if (!ValidPinPath(sde, path, zarzakhExit)) return null;
         var points = new List<Destination>();
         var start = 0;
         foreach (var (point, end) in required)
         {
-            // Try each split and minimize the number of legs. A leg must have a single shortest
-            // path so the client's choice at equal costs cannot take it off the detour.
+            // Minimize the number of legs, keeping every user-set destination.
             var next = new int[end - start];
             var legs = new int[end - start + 1];
             for (var from = end - 1; from >= start; from--)
             {
-                var distances = Galaxy.UniqueShortestDistances(sde, path[from], end - from, from == 0 ? zarzakhExit : null);
-                var best = -1;
-                for (var to = from + 1; to <= end; to++)
-                    if ((best < 0 || legs[to - start] < legs[best - start])
-                        && distances.GetValueOrDefault(path[to], -1) == to - from)
+                var forced = Galaxy.ForcedSegments(sde, path, from, end, from == 0 ? zarzakhExit : null);
+                var best = from + 1;
+                for (var to = from + 2; to <= end; to++)
+                    if (legs[to - start] < legs[best - start] && forced[to - from])
                         best = to;
-                if (best < 0) return null;
                 next[from - start] = best;
                 legs[from - start] = legs[best - start] + 1;
             }
@@ -390,6 +409,11 @@ internal static class RouteService
         }
         return start == path.Count - 1 ? points : null;
     }
+
+    private static bool ValidPinPath(SdeLite sde, IReadOnlyList<long> path, long? exit)
+        => path.Count > 0 && path.All(sde.Systems.ContainsKey) && !path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
+            && (path.Count == 1 || path[0] != Galaxy.Zarzakh || exit is null || path[1] == exit)
+            && path.Zip(path.Skip(1)).All(edge => sde.Gates.GetValueOrDefault(edge.First)?.Contains(edge.Second) == true);
 
     internal static async Task<object> WatchAsync(IBoardComputerView computer, long characterId, Destination target,
         List<long> path, CancellationToken ct)
