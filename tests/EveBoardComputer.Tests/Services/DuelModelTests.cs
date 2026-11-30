@@ -252,6 +252,18 @@ public sealed class DuelModelTests
         Assert.Equal("coin flip", fit.GetProperty("verdict").GetString());
     }
 
+    [Fact]
+    public void DuelAnswer_ReportsMissingFitItems()
+    {
+        var c = Candidate(0.6) with { Unknown = ["type 123456789"] };
+        var r = new DuelService.Result("Pilot", "Comet", [c], "Depends.", "Coin flip.");
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(DuelTools.Shape(r)));
+        var root = doc.RootElement;
+        Assert.Equal("1 not recognised; stats exclude them", root.GetProperty("warning").GetString());
+        Assert.Equal("type 123456789", root.GetProperty("unknown")[0].GetString());
+        Assert.Equal("type 123456789", root.GetProperty("fits")[0].GetProperty("unknown")[0].GetString());
+    }
+
     // ---- the fit engine's weapon data ----
 
     private static readonly Lazy<(SdeLite Sde, DogmaData Dogma)?> Data = new(() =>

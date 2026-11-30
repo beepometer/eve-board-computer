@@ -6,11 +6,21 @@ using EveBoardComputer.Tools;
 namespace EveBoardComputer.Services;
 
 /// <summary>Fit input for the fitting engine: EFT text, the ship being flown, system effects.</summary>
-public static partial class FitParser
+public static class FitParser
 {
     public sealed record ParsedModule(long TypeId, string Flag, ModuleState State, long? ChargeTypeId);
     public sealed record ParsedDrone(long TypeId, int Quantity);
-    public sealed record ParsedFit(long ShipTypeId, string Name, List<ParsedModule> Modules, List<ParsedDrone> Drones, List<string> Unknown);
+    public sealed record ParsedFit(long ShipTypeId, string Name, List<ParsedModule> Modules, List<ParsedDrone> Drones, List<string> Unknown)
+    {
+        public List<FitItemResolution> Resolutions { get; init; } = [];
+        public List<long> Implants { get; } = [];
+        public List<long> Boosters { get; } = [];
+    }
+
+    internal sealed class UnknownHull(FitInput input) : ArgumentException($"Unknown ship '{input.HullName}'.")
+    {
+        internal FitInput Input { get; } = input;
+    }
 
     /// <summary>
     /// "Wolf-Rayet C4", "C4 Wolf-Rayet", "Class 4 Wolf Rayet Effects", a J-system name, or any
@@ -47,60 +57,47 @@ public static partial class FitParser
     /// </summary>
     public static ParsedFit Parse(string eft, SdeLite sde, DogmaData? dogma = null)
     {
+        var input = FitEft.Parse(eft, sde);
+        if (input.Hull is not { } hull) throw new UnknownHull(input);
+        var fit = new ParsedFit(hull.Id, input.Name ?? hull.Name, [], [], input.Unknown) { Resolutions = input.Resolutions };
+        var resolver = FitItemResolver.For(sde);
         var slotCounters = new Dictionary<string, int>();
-        long? Find(string n) => sde.TryResolveType(n, fuzzy: true)?.Id;
-        bool IsDrone(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId is 18 or 87;
-
-        var lines = eft.Replace("\r", "").Split('\n').Select(l => l.Trim()).ToList();
-        var header = lines.FirstOrDefault(l => l.StartsWith('[') && l.EndsWith(']') && !l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase))
-                     ?? throw new ArgumentException("EFT text needs a header like [Ship, Fit name].");
-        var parts = header.Trim('[', ']').Split(',', 2, StringSplitOptions.TrimEntries);
-        var shipId = sde.ResolveType(parts[0], fuzzy: true, kind: "ship").Id;
         string[] sections = ["LoSlot", "MedSlot", "HiSlot", "RigSlot", "SubSystemSlot"];
-
-        var modules = new List<ParsedModule>();
-        var drones = new List<ParsedDrone>();
-        var unknown = new List<string>();
-        int section = 0, slot = 0;
-        var sawItem = false;
-        foreach (var l in lines.SkipWhile(l => l != header).Skip(1))
+        foreach (var line in input.Lines)
         {
-            if (l.Length == 0)
+            if (line.EmptySlot is { } empty)
             {
-                if (sawItem) { section++; slot = 0; sawItem = false; }
+                slotCounters[empty] = slotCounters.GetValueOrDefault(empty) + 1;
                 continue;
             }
-            sawItem = true;
-            if (l.StartsWith("[Empty", StringComparison.OrdinalIgnoreCase)) { slot++; continue; }
-            var qty = Qty().Match(l);
-            if (qty.Success)
+            if (line.Item is not { } item) continue;
+
+            var category = resolver.Category(item.Id);
+            if (category is 18 or 87)
             {
-                if (Find(qty.Groups[1].Value) is { } id && IsDrone(id))
-                    drones.Add(new ParsedDrone(id, int.Parse(qty.Groups[2].Value)));
-                else if (Find(qty.Groups[1].Value) is null)
-                    unknown.Add(qty.Groups[1].Value);
-                continue; // cargo does not affect stats
+                fit.Drones.Add(new(item.Id, checked((int)Math.Min(line.Quantity, int.MaxValue))));
+                continue;
             }
-            var offline = l.EndsWith("/offline", StringComparison.OrdinalIgnoreCase);
-            var text = offline ? l[..^"/offline".Length].Trim() : l;
-            var comma = text.IndexOf(", ", StringComparison.Ordinal);
-            var moduleName = comma > 0 && !sde.TypeByName.ContainsKey(text) ? text[..comma] : text;
-            var chargeName = comma > 0 && !sde.TypeByName.ContainsKey(text) ? text[(comma + 2)..] : null;
-            if (Find(moduleName) is not { } modId) { unknown.Add(moduleName); continue; }
-            long? chargeId = null;
-            if (chargeName is not null)
+            if (line.Stack) continue; // EFT cargo, not part of the simulation
+            if (category == 20 && dogma?.TypeAttributes.GetValueOrDefault(item.Id) is { } attributes)
             {
-                chargeId = Find(chargeName);
-                if (chargeId is null) unknown.Add(chargeName);
+                if (attributes.ContainsKey(331)) fit.Implants.Add(item.Id); // implantness
+                if (attributes.ContainsKey(1087)) fit.Boosters.Add(item.Id); // boosterness
+                continue;
             }
-            var flag = SlotOf(dogma, modId) is { } kind
-                ? $"{kind}{(slotCounters[kind] = slotCounters.GetValueOrDefault(kind, -1) + 1)}"
-                : section < sections.Length ? $"{sections[section]}{slot}" : "Cargo";
-            if (flag != "Cargo")
-                modules.Add(new ParsedModule(modId, flag, offline ? ModuleState.Offline : ModuleState.Active, chargeId));
-            slot++;
+
+            var family = SlotOf(dogma, item.Id) ?? (category == 32 ? "SubSystemSlot" : null);
+            if (family is null && (category is null or 7 or 66) && line.Section < sections.Length)
+                family = sections[line.Section];
+            if (family is null) continue;
+            for (var i = 0; i < line.Quantity; i++)
+            {
+                var slot = slotCounters.GetValueOrDefault(family);
+                slotCounters[family] = slot + 1;
+                fit.Modules.Add(new(item.Id, $"{family}{slot}", line.Offline ? ModuleState.Offline : ModuleState.Active, line.Charge?.Id));
+            }
         }
-        return new ParsedFit(shipId, parts.Length > 1 ? parts[1] : sde.Types[shipId].Name, modules, drones, unknown);
+        return fit;
     }
 
     internal static string? SlotOf(DogmaData? dogma, long typeId)
@@ -117,9 +114,6 @@ public static partial class FitParser
             }
         return null;
     }
-
-    [GeneratedRegex(@"^(.+?)\s+x(\d+)$")]
-    private static partial Regex Qty();
 
     /// <summary>The ship the character is flying, from assets (modules, loaded charges, drones).</summary>
     public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct)
