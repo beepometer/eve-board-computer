@@ -170,8 +170,17 @@ public sealed partial class RouteFeature
 
         private async Task<object> SetWaypointAsync(RouteRequest request, long characterId, long waypoint, CancellationToken ct)
         {
-            if (_owner._characters is null) throw new InvalidOperationException("Waypoints unavailable.");
-            var destination = request.DestinationName ?? waypoint.ToString();
+            var characters = _owner._characters ?? throw new InvalidOperationException("Waypoints unavailable.");
+            var fixBeforeLookup = Fix;
+            if (waypoint >= SearchService.FirstPlayerItemId && RouteService.DisplayName(request.DestinationName) is null)
+            {
+                var target = await RouteService.ResolveStructureAsync(waypoint,
+                    request.DestinationSystemId > 0 ? request.DestinationSystemId : null,
+                    fixBeforeLookup.Sde, characters.Search, ct, characters, fixBeforeLookup.Who);
+                request = request with { DestinationName = target.Name, DestinationSystemId = target.SystemId ?? 0 };
+            }
+            var destination = RouteService.DestinationLabel(waypoint, request.DestinationSystemId,
+                request.DestinationName, fixBeforeLookup.Sde, characters.Universe);
             void Record(string outcome) => _owner._receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome, request.AttributionSource);
 
             PilotFix position;
@@ -182,7 +191,7 @@ public sealed partial class RouteFeature
                 if (request.RequireFollowed && _owner._pilot.Now.Who?.CharacterId != characterId)
                     throw new EngineCharacterMismatchException("Followed pilot changed.");
                 FollowMoves(Now, position);
-                pinned = PlanPinnedRoute(request, waypoint, position);
+                pinned = PlanPinnedRoute(request, waypoint, destination, position);
             }
 
             if (pinned is null)
@@ -242,7 +251,7 @@ public sealed partial class RouteFeature
             }
         }
 
-        private PinnedPlan? PlanPinnedRoute(RouteRequest request, long waypoint, PilotFix fix)
+        private PinnedPlan? PlanPinnedRoute(RouteRequest request, long waypoint, string destination, PilotFix fix)
         {
             if (fix.Sde is not { } sde || fix.SystemId == 0 || request.DestinationSystemId == 0)
             {
@@ -253,8 +262,7 @@ public sealed partial class RouteFeature
             var watch = Watch.Current;
             var previous = watch is { Pinned: true } && !Watch.WaypointVisitPending() ? _waypoints : null;
             if (request.AddWaypoint && previous is null) return null;
-            var point = new RouteService.Destination(waypoint, request.DestinationSystemId,
-                request.DestinationName ?? SystemName(fix, request.DestinationSystemId));
+            var point = new RouteService.Destination(waypoint, request.DestinationSystemId, destination);
             List<RouteService.Destination> destinations = request.AddWaypoint ? [.. previous!] : [];
             destinations.Insert(request.AddWaypoint && request.First ? 0 : destinations.Count, point);
 

@@ -6,6 +6,8 @@ using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
+using Station = EveBoardComputer.Models.Station;
+using UniverseName = EveBoardComputer.Models.UniverseName;
 
 namespace EveBoardComputer.Services;
 
@@ -46,7 +48,7 @@ internal static class RouteService
         [property: JsonPropertyName("note")] string Note);
 
     internal static async Task<Destination> ResolveAsync(string input, SdeLite? sde, SearchService search,
-        bool nameRequired, CancellationToken ct, CharacterDataService? me = null, StoredCharacter? who = null)
+        bool requireSystem, CancellationToken ct, CharacterDataService? me = null, StoredCharacter? who = null)
     {
         var text = input.Trim();
         if (sde is not null && sde.SystemByName.TryGetValue(text, out var system))
@@ -62,17 +64,79 @@ internal static class RouteService
         }
         if (sde is not null && sde.Systems.TryGetValue(hit.Id, out var row))
             return new Destination(hit.Id, hit.Id, row.Name);
-        if (sde is not null && sde.StationSystem.TryGetValue(hit.Id, out var stationSystem))
+        if (hit.Id >= SearchService.FirstPlayerItemId)
         {
-            var name = text;
-            if (nameRequired && hit.Category == "id")
-                name = (await search.TryGetNamesAsync([hit.Id], ct)).GetValueOrDefault(hit.Id, text);
-            if (nameRequired && long.TryParse(name, out _))
-                throw new ToolUserException("Station name unavailable.");
-            return new Destination(hit.Id, stationSystem, name);
+            var structure = await ResolveStructureAsync(hit.Id, null, sde, search, ct, me, who);
+            if (requireSystem && structure.SystemId is null)
+                throw new ToolUserException("Destination system unknown.");
+            return structure;
         }
-        if (nameRequired) throw new ToolUserException("Enter a system or NPC station.");
-        return new Destination(hit.Id, null, text);
+
+        var station = FindStation(me?.Universe, hit.Id);
+        var stationSystem = station?.SystemId is > 0 ? station.SystemId : sde?.StationSystem.GetValueOrDefault(hit.Id);
+        if (stationSystem == 0) stationSystem = null;
+        var name = station?.Name ?? (hit.Category == "id" ? null : text);
+        var publicName = DisplayName(name) is null && (!requireSystem || sde is null || stationSystem is not null)
+            ? await PublicPlaceAsync(search, hit.Id, ct) : null;
+        if (hit.Category == "solar_system" || publicName?.Category == "solar_system")
+            return new(hit.Id, hit.Id, DestinationLabel(hit.Id, hit.Id, publicName?.Name ?? name, sde));
+        if (requireSystem && stationSystem is null) throw new ToolUserException("Enter a system or NPC station.");
+        return new(hit.Id, stationSystem, DestinationLabel(hit.Id, stationSystem, publicName?.Name ?? name, sde));
+    }
+
+    internal static async Task<Destination> ResolveStructureAsync(long id, long? systemId, SdeLite? sde, SearchService search,
+        CancellationToken ct, CharacterDataService? me, StoredCharacter? who)
+    {
+        string? name = null;
+        if (me is not null && who is not null)
+        {
+            var structure = await CharacterDataService.TryReadAsync(() => me.GetStructureAsync(who, id, ct), ct);
+            name = DisplayName(structure?.Name);
+            if (structure?.SystemId is > 0)
+                systemId = structure.SystemId;
+            // A denied structure lookup supplies no system. The pilot's location only helps when docked there.
+            if (systemId is null && who.Scopes.Contains(CharacterDataService.LocationScope))
+            {
+                var location = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharLocation>(who, "location", ct), ct);
+                if (location?.StructureId == id && location.SolarSystemId > 0)
+                    systemId = location.SolarSystemId;
+            }
+        }
+        if (name is null && systemId is { } system && sde?.Systems.ContainsKey(system) != true
+            && await PublicPlaceAsync(search, system, ct) is { Category: "solar_system" } place
+            && DisplayName(place.Name) is { } systemName)
+            name = $"{systemName} structure";
+        return new(id, systemId, DestinationLabel(id, systemId, name, sde));
+    }
+
+    private static async Task<UniverseName?> PublicPlaceAsync(SearchService search, long id, CancellationToken ct)
+    {
+        var names = await CharacterDataService.TryReadAsync(() => search.LookupPublicNamesAsync([id], ct), ct);
+        return names?.Entries.GetValueOrDefault(id) is { Category: "station" or "solar_system" } place ? place : null;
+    }
+
+    private static Station? FindStation(UniverseService? universe, long id)
+    {
+        try { return universe?.GetStation(id); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException
+                                   || SdeService.IsInvalidArchive(ex)) { return null; }
+    }
+
+    internal static string? DisplayName(string? name)
+        => string.IsNullOrWhiteSpace(name) || long.TryParse(name, out _) ? null : name;
+
+    internal static string DestinationLabel(long id, long? systemId, string? name, SdeLite? sde, UniverseService? universe = null)
+    {
+        if (DisplayName(name) is { } label) return label;
+        if (sde?.Systems.ContainsKey(id) == true) systemId = id;
+        var system = systemId is { } solarSystem ? DisplayName(sde?.Systems.GetValueOrDefault(solarSystem)?.Name) : null;
+        if (id >= SearchService.FirstPlayerItemId)
+            return system is null ? "Structure" : $"{system} structure";
+        if (systemId == id)
+            return system ?? "System";
+        if (DisplayName(FindStation(universe, id)?.Name) is { } station)
+            return station;
+        return system is null ? "Destination" : $"{system} station";
     }
 
     private static async Task<((long Id, string Category) Hit, string Name)> SearchDestinationAsync(
@@ -109,7 +173,7 @@ internal static class RouteService
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
         SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
         (TradeHub Origin, TradeHub Destination)? haul = null, IProgress<Preview>? progress = null,
-        Galaxy.RoutePreference preference = Galaxy.RoutePreference.Safer)
+        Galaxy.RoutePreference preference = Galaxy.RoutePreference.Safer, CharacterDataService? me = null)
     {
         var from = haul is { } pickup ? sde.StationSystem.GetValueOrDefault(pickup.Origin.StationId)
             : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
@@ -118,9 +182,9 @@ internal static class RouteService
         var target = haul is { } dropoff
             ? new Destination(dropoff.Destination.StationId, sde.StationSystem.GetValueOrDefault(dropoff.Destination.StationId),
                 dropoff.Destination.Name)
-            : await ResolveAsync(destination, sde, search, nameRequired: true, ct);
+            : await ResolveAsync(destination, sde, search, requireSystem: true, ct, me, fix.Who);
         if (target.SystemId is not { } targetSystem || !sde.Systems.ContainsKey(targetSystem))
-            throw new ToolUserException("Destination station unavailable.");
+            throw new ToolUserException("Destination system unavailable.");
         var exit = from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null;
         var shortestPath = Plan(sde, from, targetSystem, exit, Galaxy.RoutePreference.Shortest)
             ?? throw new ToolUserException("No stargate route.");
