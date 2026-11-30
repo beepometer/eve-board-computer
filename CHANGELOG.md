@@ -3,15 +3,16 @@
 ## Unreleased
 
 ### Settings and assistants
-- Settings → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
+- Settings → Alerts → Intel channels supports channel name matches, system aliases, report expiry, last matching lines, and a paste test.
 - Away push lists deadlines first and previews the exact test message before sending.
-- Notifications offers optional Windows speech for urgent alerts, with volume and a sample.
+- Settings → Alerts offers optional Windows speech for urgent alerts, with volume and a sample.
 - `eve_computer` reads status, alerts, Route Watch, and reviews. `eve_computer_write` handles settings changes, speech, route changes, and accepting proposals.
 - Assistant writes for mail, contacts, fleet, and calendar require opt-in and EVE sign-in. Fleet and calendar each have a separate read tool.
 
 ### Visual workflows
-- Now leads with urgent alerts and actionable briefing items. Inbox contains alert history, contract matches, and fight reviews.
-- On the PC, Mission links prefill the planner. Use Track and Clear to manage the active mission. The phone shows its next trigger in Now. Open Review from Inbox to see logged fight damage, tackle attempts, and exits.
+- The desktop rail opens Ship, Route, Scans, Fights, Trading, Timers, and Settings. Ship shows the pilot, ship, location, and live cue. Readiness moved to Settings → Diagnostics.
+- Route → Mission tracks the mission and Ship shows the next trigger. Fights lists encounters with logged damage graphs and timelines.
+- Timers holds deadlines, order exceptions, and contract matches across linked characters. Use History for past events.
 - Opening a contract shows ESI errors inline and confirms when EVE acknowledges the request.
 - Removed the web Trust and Tools pages and remote audio controls. Audio is optional on the PC.
 

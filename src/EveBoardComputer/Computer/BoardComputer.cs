@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using EveBoardComputer.Modules;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -50,7 +52,7 @@ public sealed class BoardComputer : BackgroundService
 
     public BoardComputer(SettingsStore settings, AlertBus bus, SpeechService voice, PilotTracker pilot, IEnumerable<IBoardFeature> features,
         PositionFeature position, KillfeedFeature killfeed, GameLogFeature gamelog, BriefingFeature briefing, ModuleHostFeature modules,
-        CharacterDataService me, ScanMemory scans, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null)
+        CharacterDataService me, ScanMemory scans, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null, WriteReceipts? receipts = null)
     {
         _time = time ?? TimeProvider.System;
         _started = Now;
@@ -76,6 +78,8 @@ public sealed class BoardComputer : BackgroundService
         _logger = logger;
         _lifetime = lifetime;
         Settings.Changed += OnSettingsChanged;
+        Receipts = receipts;
+        if (receipts is not null) Settings.Written += RecordSettings;
         _pilot.Resize(() => Settings.Current.Radius);
         _pilot.CharacterChanged += _bus.ClearLive;
         _bus.OfferPush += alert =>
@@ -92,6 +96,19 @@ public sealed class BoardComputer : BackgroundService
 
     /// <summary>The settings (only the engine host writes computer.json; the MCP process asks it over the engine channel).</summary>
     public SettingsStore Settings { get; }
+
+    internal WriteReceipts? Receipts { get; }
+
+    private void RecordSettings(string actor, WriteSource source, ComputerConfig previous, ComputerConfig current, string outcome)
+    {
+        var before = JsonSerializer.SerializeToNode(previous)!.AsObject();
+        var after = JsonSerializer.SerializeToNode(current)!.AsObject();
+        var pilotId = _pilot.Now.Who?.CharacterId;
+        foreach (var (key, value) in after)
+            if (!JsonNode.DeepEquals(value, before[key]))
+                Receipts?.Record(actor, pilotId, "setting", key, key, outcome, source,
+                    settingValue: key == nameof(ComputerConfig.ContractWatch) ? current.ContractWatch : null);
+    }
 
     private void OnSettingsChanged()
     {
@@ -265,6 +282,8 @@ public sealed class BoardComputer : BackgroundService
 
     internal T ForCharacter<T>(long? characterId, Func<PilotFix, T> action) => _pilot.ForCharacter(characterId, action);
     internal PilotFix FollowedPilot => _pilot.Now;
+    internal bool KnowsPilot(long characterId) => FollowedPilot.Who?.CharacterId == characterId
+        || _me.Characters.Any(p => p.CharacterId == characterId);
     internal DateTime UtcNow => Now;
 
     internal FightState.MissionProgress? FlightMission(PilotFix fix)

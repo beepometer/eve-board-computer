@@ -112,6 +112,7 @@ internal sealed partial class MainWindow
         page.Controls.Add(TradingBar(tabs, orderFilters, performanceFilters).Also(p => p.Padding = new Padding(0, 8, 0, 4)), 0, 2);
 
         var grid = OrdersGrid();
+        var shown = Array.Empty<TradingOrderReview>();
         var tradesGrid = PerformanceGrid(("Item", 220), ("Bought / sold", 137), ("Basis %", 80),
             ("Gross", 91), ("Fees", 89), ("Net", 91));
         var closedGrid = PerformanceGrid(("Item", 176), ("Side", 66), ("Closed", 71), ("Volume filled %", 126),
@@ -145,7 +146,11 @@ internal sealed partial class MainWindow
         exit.PlaceholderText = "—";
         var exitLabel = Theme.Label("Exit price · ISK", Theme.Small, Theme.Dim);
         exitLabel.Margin = new Padding(8, 12, 0, 0);
-        var buttons = Row(open, copy, orderBasis, exitLabel, exit);
+        var askRelist = AskActions(() => Selected() is { } row
+            ? AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction : null, "Ask about relisting");
+        askRelist.Margin = Padding.Empty;
+        var receipt = Caption("");
+        var buttons = Row(open, copy, orderBasis, exitLabel, exit, askRelist);
         var metrics = new TableLayoutPanel { ColumnCount = 4, Dock = DockStyle.Fill, BackColor = Theme.Panel, Margin = new Padding(0, 4, 0, 0) };
         var ahead = Metric("Units ahead", "Better-priced rival orders");
         var pace = Metric("Your fills · 7 d", "Personal fills for this item, station and side");
@@ -154,8 +159,11 @@ internal sealed partial class MainWindow
         var actions = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Margin = Padding.Empty };
         actions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        actions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         actions.Controls.Add(metrics, 0, 0);
         actions.Controls.Add(buttons, 0, 1);
+        receipt.Visible = false;
+        actions.Controls.Add(receipt, 0, 2);
         tooltips.SetToolTip(exit, "Gross immediate resale price per unit");
         tooltips.SetToolTip(copy, "Copy suggested ISK per unit");
 
@@ -177,7 +185,6 @@ internal sealed partial class MainWindow
 
         TradingReview? review = _tradingDemo;
         ClosedTradingOrders? closed = _closedTradingDemo;
-        var shown = Array.Empty<TradingOrderReview>();
         var loading = false;
         var updatingRows = false;
         var resizingRows = false;
@@ -246,6 +253,7 @@ internal sealed partial class MainWindow
         BindAction(allFilter, () => SetOrderFilter(true));
         grid.SelectionChanged += (_, _) => { if (!updatingRows) UpdateActions(); };
         grid.CellPainting += PaintOrderCell;
+        grid.HandleCreated += (_, _) => SizeOrderRows();
         grid.ColumnWidthChanged += (_, _) => { if (!updatingRows) SizeOrderRows(); };
         Task SetOrderFilter(bool all)
         {
@@ -287,6 +295,7 @@ internal sealed partial class MainWindow
         _refreshPage = () =>
         {
             if (_tradingView == TradingView.Opportunities) tickOpportunities();
+            if (_tradingView == TradingView.Orders) UpdateOrderAssistant(Selected());
             if (firstLoad || !loading && !_computer.IsDemo && (followedId != TradingPilot()?.CharacterId
                 || review?.Summary?.Performance.Until < DateTime.UtcNow.Date))
             {
@@ -517,6 +526,7 @@ internal sealed partial class MainWindow
             {
                 empty.Visible = false;
                 opportunities.BringToFront();
+                tickOpportunities();
                 return;
             }
             RenderPerformance(trades);
@@ -541,7 +551,7 @@ internal sealed partial class MainWindow
                              .ThenBy(i => ItemName(review!.Summary!.ItemNames, i.TypeId), StringComparer.CurrentCultureIgnoreCase))
                 {
                     var volume = item.Bought is { } bought && item.Sold is { } sold ? $"{bought:N0} / {sold:N0}" : null;
-                    var row = AddPerformanceRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
+                    var row = AddGridRow(table, ItemName(review!.Summary!.ItemNames, item.TypeId),
                         volume, item.SalesWithBasisPercent, item.Gross, item.Fees, item.Net);
                     row.Tag = item;
                     row.Cells[3].ToolTipText = item.Gross is null && report.BasisGaps.Any(g => g.TypeId == item.TypeId)
@@ -554,7 +564,7 @@ internal sealed partial class MainWindow
             else if (!trades && closed is not null)
             {
                 foreach (var item in closed.Items)
-                    AddPerformanceRow(table, ItemName(closed.ItemNames, item.TypeId), item.Buy ? "Buy" : "Sell",
+                    AddGridRow(table, ItemName(closed.ItemNames, item.TypeId), item.Buy ? "Buy" : "Sell",
                         item.Closed, item.FillPercent, item.Expired, item.Cancelled);
             }
             if (column is not null && table.Rows.Count > 0)
@@ -616,7 +626,8 @@ internal sealed partial class MainWindow
 
         void SizeOrderRows()
         {
-            if (resizingRows || grid.Rows.Count == 0) return;
+            // Measure against the live grid's DPI without forcing a native handle during layout.
+            if (!grid.IsHandleCreated || resizingRows || grid.Rows.Count == 0) return;
             resizingRows = true;
             try
             {
@@ -667,6 +678,19 @@ internal sealed partial class MainWindow
                 updatingRows = false;
             }
             UpdateOrderMetrics(row);
+            UpdateOrderAssistant(row);
+        }
+
+        void UpdateOrderAssistant(TradingOrderReview? row)
+        {
+            var connected = row is not null && HasAssistant();
+            askRelist.Visible = connected;
+            var last = connected && row is not null
+                ? LatestAssistantReceipt(row.PilotId, "order", row.OrderId.ToString(CultureInfo.InvariantCulture)) : null;
+            receipt.Text = last?.Text ?? "";
+            receipt.Visible = last is not null;
+            var height = last is null ? 96 : 118;
+            page.RowStyles[4].Height = _updating ? height : Px(height);
         }
 
         void UpdateOrderMetrics(TradingOrderReview? row)
@@ -778,17 +802,17 @@ internal sealed partial class MainWindow
 
     private DataGridView OrdersGrid()
     {
-        var grid = TradingGrid(42);
-        AddTradingColumn(grid, "Item / side", 128);
-        AddTradingColumn(grid, "Station / pilot", 135);
-        AddTradingColumn(grid, "Status", 108);
-        AddTradingColumn(grid, "Price / rival", 110, right: true);
-        AddTradingColumn(grid, "Qty / expiry", 91, right: true);
-        AddTradingColumn(grid, "Decision / price", 111, right: true);
+        var grid = ReadOnlyGrid(42);
+        AddGridColumn(grid, "Item / side", 128);
+        AddGridColumn(grid, "Station / pilot", 135);
+        AddGridColumn(grid, "Status", 108);
+        AddGridColumn(grid, "Price / rival", 110, right: true);
+        AddGridColumn(grid, "Qty / expiry", 91, right: true);
+        AddGridColumn(grid, "Decision / price", 111, right: true);
         return grid;
     }
 
-    private static DataGridViewRow AddPerformanceRow(DataGridView grid, params object?[] values)
+    private static DataGridViewRow AddGridRow(DataGridView grid, params object?[] values)
     {
         var row = grid.Rows[grid.Rows.Add()];
         for (var i = 0; i < values.Length; i++) row.Cells[i].Value = values[i];
@@ -797,13 +821,13 @@ internal sealed partial class MainWindow
 
     private DataGridView PerformanceGrid(params (string Header, int Weight)[] headings)
     {
-        var grid = TradingGrid(38);
+        var grid = ReadOnlyGrid(38);
         var trades = headings[1].Header == "Bought / sold";
         grid.AccessibleName = trades ? "Trade performance" : "Closed orders";
         for (var i = 0; i < headings.Length; i++)
         {
             var (header, weight) = headings[i];
-            var column = AddTradingColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
+            var column = AddGridColumn(grid, header, weight, right: i > 1 || i == 1 && trades);
             column.SortMode = DataGridViewColumnSortMode.Automatic;
             column.ValueType = i < 2 ? typeof(string) : trades || i == 3 ? typeof(decimal) : typeof(long);
             if (trades && i == 2) column.ToolTipText = "Sales with a known cost basis";
@@ -842,7 +866,7 @@ internal sealed partial class MainWindow
         return grid;
     }
 
-    private DataGridView TradingGrid(int rowHeight)
+    private DataGridView ReadOnlyGrid(int rowHeight)
     {
         var grid = new DataGridView
         {
@@ -866,7 +890,7 @@ internal sealed partial class MainWindow
         return grid;
     }
 
-    private static DataGridViewTextBoxColumn AddTradingColumn(DataGridView grid, string header, int weight, bool right = false)
+    private static DataGridViewTextBoxColumn AddGridColumn(DataGridView grid, string header, int weight, bool right = false)
     {
         var column = new DataGridViewTextBoxColumn
         {
@@ -933,6 +957,13 @@ internal sealed partial class MainWindow
     private static string GridPrice(decimal? value) => value >= 100_000_000 ? Isk(value) : Price(value);
 
     internal void ShowTradingDemo(string state)
+    {
+        LoadTradingDemo(state);
+        if (state == "alt") OpenTradingOrder(2, 6);
+        else ShowPage("Trading");
+    }
+
+    private void LoadTradingDemo(string state)
     {
         _basisDraft = null;
         var now = DateTimeOffset.UtcNow;
@@ -1049,8 +1080,6 @@ internal sealed partial class MainWindow
             new(6, true, 4, 24, 4, 1, 0),
             new(1, false, 6, 18, 0, 0, 0)
         ], names);
-        if (state == "alt") OpenTradingOrder(2, 6);
-        else ShowPage("Trading");
     }
 
     private static string Isk(decimal? value) => value switch

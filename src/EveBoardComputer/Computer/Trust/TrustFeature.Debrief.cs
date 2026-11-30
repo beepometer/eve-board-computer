@@ -12,6 +12,29 @@ public sealed partial class TrustFeature
     /// <summary>The last fights' debriefs (debriefs.jsonl).</summary>
     public JsonLineStore<Debrief> Debriefs => _debriefs;
 
+    private const int RetainedFightShares = 256;
+    private readonly AssistantFile _fightShares;
+    internal sealed record FightShare(Guid Id, string Encounter, long PilotId, DateTime At, string Evidence, FightShareFields Fields);
+
+    internal Guid CreateFightShare(FightReview fight, FightShareFields fields)
+    {
+        if (fight.PilotId is not { } pilot) throw new ArgumentException("Encounter unavailable.");
+        var evidence = ShareReport.Fight(fight).Text(fields);
+        return _fightShares.Locked(path =>
+        {
+            var shares = AssistantFile.Read<List<FightShare>>(path) ?? [];
+            if (shares.Find(s => s.Encounter == fight.Id && s.PilotId == pilot && s.Fields == fields && s.Evidence == evidence) is { } known)
+                return known.Id;
+            var id = Guid.NewGuid();
+            shares.Add(new(id, fight.Id, pilot, fight.At, evidence, fields));
+            AssistantFile.Write(path, shares.TakeLast(RetainedFightShares).ToArray());
+            return id;
+        });
+    }
+
+    internal FightShare? SharedFight(Guid shareId) => _fightShares.Locked(path =>
+        AssistantFile.Read<List<FightShare>>(path)?.Find(share => share.Id == shareId));
+
     internal FightReview? Review(string id)
     {
         lock (_reviewLock)
@@ -37,6 +60,31 @@ public sealed partial class TrustFeature
             if (loss is not null && (fight is null || loss.At >= (fight.LeftAt ?? fight.End)))
                 return FightReview.Build(loss.DebriefId is { } key ? Debriefs.Find(key) : null, loss);
             return fight is null ? null : FightReview.Build(fight, fight.AutopsyId is { } mail ? Autopsies.Find(mail) : null);
+        }
+    }
+
+    internal sealed record EncounterSummary(string Id, long? PilotId, string? Pilot, string? Ship, string? System, DateTime At, string Outcome);
+
+    internal EncounterSummary[] Encounters()
+    {
+        lock (_reviewLock)
+        {
+            var losses = Autopsies.All();
+            var byMail = losses.ToDictionary(a => a.Id);
+            var byDebrief = losses.Where(a => a.DebriefId is not null).ToLookup(a => a.DebriefId!);
+            var linked = new HashSet<string>();
+            var rows = new List<EncounterSummary>();
+            foreach (var fight in Debriefs.All())
+            {
+                var loss = fight.AutopsyId is { } mail ? byMail.GetValueOrDefault(mail) : byDebrief[fight.Id].LastOrDefault();
+                if (loss is not null) linked.Add(loss.Id);
+                rows.Add(new(fight.Id, fight.Encounter?.CharacterId ?? loss?.PilotId, fight.Pilot ?? loss?.Pilot,
+                    fight.Ship ?? loss?.Ship, fight.System ?? loss?.System, loss?.At ?? fight.LeftAt ?? fight.End,
+                    loss is not null || fight.Lost ? "Ship lost" : fight.Ending));
+            }
+            foreach (var loss in losses.Where(a => !linked.Contains(a.Id)))
+                rows.Add(new(FightReview.LossPrefix + loss.Id, loss.PilotId, loss.Pilot, loss.Ship, loss.System, loss.At, "Ship lost"));
+            return rows.OrderByDescending(row => row.At).ThenBy(row => row.Id, StringComparer.Ordinal).ToArray();
         }
     }
 

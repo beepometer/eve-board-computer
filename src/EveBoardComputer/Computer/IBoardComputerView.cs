@@ -23,7 +23,7 @@ public interface IBoardComputerView
     /// <summary>The settings with secrets hidden (<see cref="SettingsStore.Redacted"/>).</summary>
     Task<ComputerConfig> ConfigAsync(CancellationToken ct);
     /// <summary>Apply an MCP settings patch (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
-    Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct);
+    Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant");
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
     Task FightRepairerAsync(bool running, CancellationToken ct);
     Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null);
@@ -31,6 +31,7 @@ public interface IBoardComputerView
     Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null);
     /// <summary>Intel reporter observations (<see cref="ReporterReliability"/>).</summary>
     Task<object> IntelAsync(CancellationToken ct);
+    Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct);
     /// <summary>The Trust page (flight assistant phase E): <paramref name="part"/> is trust (calibration, proposals), debriefs, autopsies or all.</summary>
     Task<object> TrustAsync(string part, int count, CancellationToken ct)
         => throw new InvalidOperationException("This board computer keeps no trust ledger (an older engine host?).");
@@ -92,8 +93,8 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
 
     public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(computer.Config));
 
-    public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
-        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true)));
+    public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
+        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true, actor: actor, source: WriteSource.Assistant)));
 
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
     {
@@ -118,7 +119,42 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
         return Task.CompletedTask;
     }
 
+    public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var board = computer.Feature<AssistantBoard>() ?? throw new InvalidOperationException("The assistant board is unavailable.");
+        var trust = computer.Feature<TrustFeature>();
+        if (draft.Kind == AssistantBoard.FightDebrief && Guid.TryParse(draft.ObjectRef, out var shareId))
+        {
+            var share = trust?.SharedFight(shareId) ?? throw new ArgumentException("Fight share unavailable.");
+            if (draft.PilotId != 0 && draft.PilotId != share.PilotId)
+                throw new ArgumentException("The encounter is unavailable for this pilot.");
+            draft = draft with { ObjectRef = share.Encounter, PilotId = share.PilotId };
+        }
+        return Task.FromResult(board.Save(draft, actor, result =>
+        {
+            if (result.Kind == AssistantBoard.FightDebrief)
+            {
+                if (trust?.Review(result.ObjectRef) is not { } fight || fight.PilotId != result.PilotId)
+                    throw new ArgumentException("The encounter is unavailable for this pilot.");
+            }
+            else if (!computer.KnowsPilot(result.PilotId))
+                throw new ArgumentException("The pilot is not linked.");
+        }));
+    }
+
     public Task<object> TrustAsync(string part, int count, CancellationToken ct)
-        => Task.FromResult(computer.Feature<TrustFeature>()?.Snapshot(part, count)
-                           ?? throw new InvalidOperationException("The trust feature is not running in this engine host."));
+    {
+        var trust = computer.Feature<TrustFeature>()
+            ?? throw new InvalidOperationException("The trust feature is not running in this engine host.");
+        if (part.StartsWith("fight_share:", StringComparison.Ordinal))
+        {
+            if (!Guid.TryParse(part[12..], out var id) || trust.SharedFight(id) is not { } share)
+                throw new ArgumentException("Fight share unavailable.");
+            return Task.FromResult<object>(new { evidence = share.Evidence, evidence_at = share.At });
+        }
+        if (part.StartsWith("fight:", StringComparison.Ordinal))
+            return Task.FromResult<object>(trust.Review(part[6..]) ?? throw new ArgumentException("Encounter unavailable."));
+        return Task.FromResult(trust.Snapshot(part, count));
+    }
 }

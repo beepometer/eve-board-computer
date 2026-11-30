@@ -18,7 +18,7 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public static class EngineChannel
 {
-    public const int Protocol = 3;
+    public const int Protocol = 4;
 
     /// <summary>Requests, responses and results on the wire (nulls left out, names as in the C# types).</summary>
     internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
@@ -161,7 +161,7 @@ public static class EngineChannel
             case "threats": return ToNode(await view.ThreatsAsync(ct));
             case "config": return ToNode(await view.ConfigAsync(ct));
             case "configure":
-                return ToNode(await view.ConfigureAsync(p["patch"] as JsonObject ?? throw new ArgumentException("configure needs a patch"), ct));
+                return ToNode(await view.ConfigureAsync(p["patch"] as JsonObject ?? throw new ArgumentException("configure needs a patch"), ct, Get<string>("actor") ?? "Assistant"));
             case "say":
                 var text = Get<string>("text");
                 if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("say needs text.");
@@ -181,6 +181,9 @@ public static class EngineChannel
             case "route_watch":
                 return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct, Get<long?>("characterId")));
             case "intel": return ToNode(await view.IntelAsync(ct));
+            case "board_save":
+                return ToNode(await view.BoardSaveAsync(Get<BoardResultDraft>("draft") ?? throw new ArgumentException("A board result is required."),
+                    Get<string>("actor") ?? "Assistant", ct));
             default:
                 throw new ArgumentException($"unknown method '{method}' (the engine host may be an older version)");
         }
@@ -222,7 +225,7 @@ public static class EngineChannel
         call.CancelAfter(callTimeout);
         var request = new JsonObject { ["v"] = Protocol, ["m"] = method, ["p"] = p?.DeepClone() ?? new JsonObject() };
         var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
-        var mutates = method is "configure" or "say" or "fight_anchor" or "fight_repairer" or "flight_mission" or "yield"
+        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "fight_repairer" or "flight_mission" or "yield"
             || method == "route_watch" && p?["request"] is not null;
         JsonObject response;
         bool ok;
@@ -379,8 +382,8 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         => CallAsync("say", new JsonObject { ["text"] = text, ["priority"] = priority, ["at"] = raisedAt.ToUniversalTime() }, ct);
 
     public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => GetAsync<ComputerConfig>("config", null, ct);
-    public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
-        => GetAsync<ComputerConfig>("configure", new JsonObject { ["patch"] = patch.DeepClone() }, ct);
+    public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
+        => GetAsync<ComputerConfig>("configure", new JsonObject { ["patch"] = patch.DeepClone(), ["actor"] = actor }, ct);
 
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
         => CallAsync("fight_anchor", new JsonObject { ["shield"] = shield, ["armor"] = armor, ["hull"] = hull, ["source"] = source }, ct);
@@ -401,6 +404,12 @@ public sealed class RemoteBoardComputer : IBoardComputerView
            ?? (object)new { };
 
     public Task<object> IntelAsync(CancellationToken ct) => RawAsync("intel", ct);
+
+    public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
+        => GetAsync<Guid>("board_save", new JsonObject
+        {
+            ["draft"] = JsonSerializer.SerializeToNode(draft, EngineChannel.Wire), ["actor"] = actor
+        }, ct);
 }
 
 /// <summary>

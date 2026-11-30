@@ -1,4 +1,6 @@
+using EveBoardComputer.Auth;
 using EveBoardComputer.Models;
+using Microsoft.Extensions.Logging.Abstractions;
 using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Tests.Services;
@@ -13,6 +15,28 @@ public class CharacterServiceTests
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         _svc = new CharacterService(client);
+    }
+
+    [Fact]
+    public async Task CurrentShipResolvesHullWithoutANameInTheTrackingMapOrFreshCacheWindow()
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
+        var pilot = new StoredCharacter(96812838, "Gorak", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow);
+        var tokens = new TokenStore(options);
+        tokens.Upsert(pilot);
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi, data.Tables, data.Service),
+            new SearchService(esi), new MarketService(esi));
+
+        handler.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "" }, expiresIn: TimeSpan.FromMinutes(-1));
+        handler.QueueJsonResponse(new[] { new { id = 34317, name = "Confessor", category = "inventory_type" } });
+        Assert.Equal("Confessor", await me.CurrentShipAsync(pilot, null, default));
+        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath.Contains("/characters/96812838/ship"));
+        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath.Contains("/universe/names"));
     }
 
     [Fact]

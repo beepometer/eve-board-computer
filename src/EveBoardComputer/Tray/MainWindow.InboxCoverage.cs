@@ -8,9 +8,6 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private static bool IsWatchedInboxEvent(Alert alert) => alert.Kind is "skills" or "industry" or "planets"
-        || alert.RuleId is "market.outbid" or "market.undercut" or "contract.first" or "contract.find";
-
     private WatchersFeature.TradingInboxPilot[] InboxTradingChecks()
     {
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.TradingChecks() ?? [];
@@ -123,6 +120,12 @@ internal sealed partial class MainWindow
                     card.Controls.Add(InboxRow("No matches", color: Theme.Dim));
             }
             into.Controls.Add(card);
+        }
+        if (into.Controls.Count == 0)
+        {
+            var state = Characters().Count == 0 ? "No pilots" : _computer.Config is { Enabled: true, Watchers: true }
+                ? "Awaiting checks" : "Checks off";
+            into.Controls.Add(InboxSection("Deadlines").Also(c => c.Controls.Add(Caption(state))));
         }
         if (!_updating)
         {

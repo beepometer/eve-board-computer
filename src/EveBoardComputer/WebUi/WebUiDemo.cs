@@ -27,41 +27,32 @@ internal static class WebUiDemo
     /// larger window (/demo-frame) and the picture is cut to it.
     /// </summary>
     internal const int Width = 400, Height = 860;
+    internal static readonly Guid DemoEventId = new("36aacdca-8a36-4867-a0a1-b76d8d5cae97");
 
     private const int WindowWidth = 640, WindowHeight = 1000;
 
     /// <summary>How long the page's load event is held so its data is drawn before the picture.</summary>
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
 
-    /// <param name="Hash">The phone tab.</param>
-    internal sealed record Shot(string Name, string Hash, bool Pairing = false, string? Route = null, string? Scenario = null);
+    internal sealed record Shot(string Name, string? Scenario = null);
 
     internal static readonly Shot[] Shots =
     [
-        new("web-now", "now", Scenario: "tackle"),
-        new("web-now-mission", "now", Scenario: "mission"),
-        new("web-reroute-auto", "now", Scenario: "reroute-auto"),
-        new("web-reroute-stopped", "now", Scenario: "reroute-stopped"),
-        new("web-reroute-security", "now", Scenario: "reroute-security"),
-        new("web-intel", "intel"),
-        new("web-intel-evidence", "intel", Scenario: "gate-evidence"),
-        new("web-intel-off-route", "intel", Route: "route-off"),
-        new("web-intel-partial", "intel", Route: "route-partial"),
-        new("web-scan-share", "intel", Scenario: "scan-share"),
-        new("web-inbox", "inbox"),
-        new("web-inbox-orders", "inbox", Scenario: "inbox-orders"),
-        new("web-inbox-matches", "inbox", Scenario: "inbox-matches"),
-        new("web-contract", "contract=1/710001"),
-        new("web-contract-partial", "contract=2/710002"),
-        new("web-contract-expired", "contract=1/710003"),
-        new("web-fight", "fight=1-30002544-20261129190000"),
-        new("web-fight-timeline", "fight=1-30002544-20261129190000", Scenario: "review-timeline"),
-        new("web-fight-partial", "fight=fight-partial"),
-        new("web-fight-killmail", "event=16700000000000000000000000000004"),
-        new("web-gate-alert", "intel", Scenario: "gate"),
-        new("web-muted", "now", Scenario: "muted"),
-        new("web-notification-event", "event=16700000000000000000000000000003"),
-        new("web-pair", "now", Pairing: true),
+        new("web-docked", "docked"),
+        new("web-flight"),
+        new("web-route-unattributed", "route-unattributed"),
+        new("web-tackle", "tackle"),
+        new("web-contact", "contact"),
+        new("web-camp", "camp"),
+        new("web-gate-evidence", "gate-evidence"),
+        new("web-gate-gap", "gate-gap"),
+        new("web-reroute", "reroute"),
+        new("web-reroute-stopped", "reroute-stopped"),
+        new("web-gate-after-reroute", "gate-after-reroute"),
+        new("web-event", "event"),
+        new("web-off-route", "off-route"),
+        new("web-offline", "offline"),
+        new("web-pair", "pair"),
     ];
 
     internal static JsonNode LoadDemo()
@@ -76,147 +67,85 @@ internal static class WebUiDemo
     internal static List<ScanMemory.ScanResult> ScanDetails(DateTime now) => ScanDetails(LoadDemo(), now);
 
     private static List<ScanMemory.ScanResult> ScanDetails(JsonNode demo, DateTime now)
-        => ResolveTimes(demo["intel"]!["Scans"]!.DeepClone(), now)!.Deserialize<List<ScanMemory.ScanResult>>(WebUiEndpoints.Json)!;
+        => ResolveTimes(demo["scans"]!.DeepClone(), now)!.Deserialize<List<ScanMemory.ScanResult>>(WebUiEndpoints.Json)!;
 
     private static T Detail<T>(JsonNode demo, string key, DateTime now)
         => ResolveTimes(demo[key]!.DeepClone(), now)!.Deserialize<T>(WebUiEndpoints.Json)!;
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
-    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo, bool pairing = false, string? route = null)
+    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo)
     {
-        IResult Demo(string key, Action<JsonNode>? customize = null)
+        IResult Demo(string? scenario, bool stopped = false)
         {
-            var sample = demo[key]!.DeepClone();
-            if (route is not null && key == "intel") sample["Route"] = demo[route]!.DeepClone();
-            if (route is not null && key == "status") sample["Gate"] = null;
-            customize?.Invoke(sample);
+            var sample = demo["phone"]!.DeepClone();
+            var states = demo["phone-states"]!.AsObject();
+            scenario = scenario switch { "gate-evidence" => "camp", "reroute-stopped" => "reroute", _ => scenario };
+            if (scenario is not null && states[scenario] is JsonObject changes)
+                Overlay(changes);
+            if (scenario == "route-unattributed" && sample["Route"] is JsonObject route)
+                route.Remove("SetBy");
+            if (stopped) Overlay(states["stopped"]!.AsObject());
             ResolveTimes(sample, computer.UtcNow);
+            var rows = sample["Soon"]!.Deserialize<WebUiEndpoints.Timer[]>(WebUiEndpoints.Json);
+            sample["Soon"] = JsonSerializer.SerializeToNode(rows, WebUiEndpoints.Json);
             return Results.Json(sample, WebUiEndpoints.Json);
+
+            void Overlay(JsonObject fields)
+            {
+                foreach (var (key, value) in fields)
+                    sample[key] = value?.DeepClone();
+            }
         }
 
-        app.MapGet("/api/status", (string? scenario) => pairing ? Results.Unauthorized() : Demo("status", snapshot =>
+        app.MapGet("/api/status", (string? scenario) => scenario switch
         {
-            if (scenario is "tackle" or "gate") snapshot["Cue"] = demo[scenario]!.DeepClone();
-            if (scenario == "mission") snapshot["Mission"] = demo["mission"]!.DeepClone();
-            if (scenario == "muted") snapshot["MutedUntil"] = "@1500";
-            if (scenario is "reroute-auto" or "reroute-stopped" or "reroute-security")
-            {
-                snapshot["Reroute"] = demo[scenario]!.DeepClone();
-                snapshot["System"] = "Vard";
-                snapshot["Gate"] = "Amamake";
-            }
-        }));
-        app.MapGet("/api/intel", () => Demo("intel", snapshot => snapshot["Scans"] =
-            JsonSerializer.SerializeToNode(WebUiEndpoints.ScansForPage(ScanDetails(demo, computer.UtcNow)), WebUiEndpoints.Json)));
-        app.MapGet("/api/inbox", () => Demo("inbox"));
-        app.MapGet("/api/inbox/contracts/{pilotId:long}/{contractId:long}", IResult (long pilotId, long contractId) => (pilotId, contractId) switch
-        {
-            (1, 710001) => Demo("contract"),
-            (2, 710002) => Demo("contract-partial"),
-            (1, 710003) => Demo("contract", snapshot =>
-            {
-                snapshot["ContractId"] = 710003;
-                snapshot["Expires"] = "@-180";
-            }),
-            _ => Results.NotFound()
+            "pair" => Results.Unauthorized(),
+            "offline" => Results.StatusCode(503),
+            _ => Demo(scenario)
         });
-        app.MapGet("/api/inbox/fights/{id}", IResult (string id) =>
-        {
-            var key = id switch
-            {
-                "1-30002544-20261129190000" => "fight",
-                "fight-partial" => "fight-partial",
-                "loss-131000999" => "loss",
-                _ => null
-            };
-            if (key is null) return Results.NotFound();
-            var review = Detail<FightReview>(demo, key, computer.UtcNow);
-            return Results.Json(WebUiEndpoints.ReviewForPage(review), WebUiEndpoints.Json);
-        });
-        app.MapGet("/api/history", () => Demo("history"));
-        app.MapGet("/api/event/{id:guid}", (Guid id) =>
-            new[] { "tackle", "gate", "deadline", "loss-event", "contract-event" }.FirstOrDefault(key => id.ToString("D") == (string?)demo[key]!["Id"]) is { } match
-                ? Demo(match) : Results.NotFound());
-        app.MapGet("/api/events", () => Results.StatusCode(204)); // the demo uses snapshots
+        app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
+            id == DemoEventId ? Results.Json(Detail<WebUiEndpoints.PhoneEvent>(demo, "phone-event", computer.UtcNow),
+                WebUiEndpoints.Json) : Results.NotFound());
+        app.MapPost("/api/route/stop", () => Demo("reroute", stopped: true));
 
-        // Headless Chrome takes its picture at the load event, before the page's own fetches have drawn
-        // anything: a hidden image that answers a moment late holds the load event until they have
+        // Hold the load event until the fetch and optional disclosure have drawn.
         app.MapGet("/", async (string? scenario) =>
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
-            if (scenario is "inbox-orders" or "inbox-matches")
+            if (scenario is "gate-evidence" or "gate-gap" or "reroute-stopped")
+            {
+                var selector = scenario switch
+                {
+                    "gate-evidence" => ".gate:nth-child(1) summary",
+                    "gate-gap" => ".gate:nth-child(2) summary",
+                    _ => ".stop"
+                };
                 html = html.Replace("</body>", $$"""
                     <script>
-                    const demoScroll = new MutationObserver(() => {
-                      const section = document.getElementById("{{scenario}}");
-                      if (section) {
-                        demoScroll.disconnect();
-                        requestAnimationFrame(() => window.scrollTo(0, section.getBoundingClientRect().top + window.scrollY - 66));
+                    const reveal = new MutationObserver(() => {
+                      const control = document.querySelector('{{selector}}');
+                      if (control) {
+                        reveal.disconnect();
+                        control.click();
                       }
                     });
-                    demoScroll.observe(document.getElementById("main"), { childList: true, subtree: true });
+                    reveal.observe(document.getElementById("board"), { childList: true, subtree: true });
                     </script>
                     </body>
                     """, StringComparison.Ordinal);
-            if (scenario == "scan-share")
-                html = html.Replace("</body>", """
-                    <script>
-                    const demoScan = new MutationObserver(() => {
-                      const share = document.querySelector('[data-key="scan-D-scan"]');
-                      if (share) {
-                        demoScan.disconnect();
-                        share.open = true;
-                        const card = share.closest('.card');
-                        const panel = document.getElementById('main');
-                        panel.style.paddingBottom = Math.max(86, window.innerHeight - card.offsetHeight - 66) + 'px';
-                        requestAnimationFrame(() => window.scrollTo(0, card.offsetTop - 66));
-                      }
-                    });
-                    demoScan.observe(document.getElementById("main"), { childList: true, subtree: true });
-                    </script>
-                    </body>
-                    """, StringComparison.Ordinal);
-            if (scenario == "gate-evidence")
-                html = html.Replace("</body>", """
-                    <script>
-                    const demoGate = new MutationObserver(() => {
-                      const gate = document.querySelector('details[data-key^="route-"]');
-                      if (gate) {
-                        demoGate.disconnect();
-                        gate.open = true;
-                      }
-                    });
-                    demoGate.observe(document.getElementById("main"), { childList: true, subtree: true });
-                    </script>
-                    </body>
-                    """, StringComparison.Ordinal);
-            if (scenario == "review-timeline")
-                html = html.Replace("</body>", """
-                    <script>
-                    const demoTimeline = new MutationObserver(() => {
-                      const timeline = document.querySelector('.fight-timeline');
-                      if (timeline) {
-                        demoTimeline.disconnect();
-                        requestAnimationFrame(() => window.scrollTo(0, document.documentElement.scrollHeight));
-                      }
-                    });
-                    demoTimeline.observe(document.getElementById('main'), { childList: true, subtree: true });
-                    </script>
-                    </body>
-                    """, StringComparison.Ordinal);
-            html = html.Replace("</body>", "<img src=\"/demo-settle.png\" alt=\"\" hidden>\n</body>", StringComparison.Ordinal);
-            return Results.Content(html, "text/html; charset=utf-8");
+            }
+            return Results.Content(html.Replace("</body>", "<img src=\"/demo-settle.png\" alt=\"\" hidden>\n</body>",
+                StringComparison.Ordinal), "text/html; charset=utf-8");
         });
         app.MapGet("/demo-settle.png", async () =>
         {
             await Task.Delay(SettleDelay);
             return Results.StatusCode(204);
         });
-        // The page at exactly phone size, for the pictures (see Width)
-        app.MapGet("/demo-frame", (string? page, string? scenario) => Results.Content(
+        app.MapGet("/demo-frame", (string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}#{WebUtility.HtmlEncode(page ?? "now")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario == "event" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }
@@ -244,7 +173,7 @@ internal static class WebUiDemo
         return node;
     }
 
-    private static WebApplication Start(IServiceProvider services, bool pairing = false, string? route = null)
+    private static WebApplication Start(IServiceProvider services)
     {
         var computer = services.GetRequiredService<BoardComputer>();
         computer.UseDemoData();
@@ -252,7 +181,7 @@ internal static class WebUiDemo
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
         var app = builder.Build();
-        Map(app, computer, LoadDemo(), pairing, route);
+        Map(app, computer, LoadDemo());
         app.StartAsync().GetAwaiter().GetResult();
         return app;
     }
@@ -261,7 +190,7 @@ internal static class WebUiDemo
     internal static int Serve(IServiceProvider services, int minutes)
     {
         var app = Start(services);
-        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackle#now");
+        Console.WriteLine($"{app.Urls.First().TrimEnd('/')}/?nolive&scenario=tackle");
         Console.Out.Flush();
         Thread.Sleep(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 240)));
         app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
@@ -278,27 +207,24 @@ internal static class WebUiDemo
         }
         Directory.CreateDirectory(dir);
         var failed = 0;
-        foreach (var group in Shots.GroupBy(shot => (shot.Pairing, shot.Route)))
+        var app = Start(services);
+        try
         {
-            var app = Start(services, group.Key.Pairing, group.Key.Route);
-            try
+            var origin = app.Urls.First().TrimEnd('/');
+            foreach (var shot in Shots)
             {
-                var origin = app.Urls.First().TrimEnd('/');
-                foreach (var shot in group)
-                {
-                    var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
-                    File.Delete(file);
-                    Capture(browser, $"{origin}/demo-frame?page={Uri.EscapeDataString(shot.Hash)}&scenario={Uri.EscapeDataString(shot.Scenario ?? "")}", file);
-                    var ok = File.Exists(file) && CropToPhone(file);
-                    if (!ok) failed++;
-                    Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
-                }
+                var file = Path.GetFullPath(Path.Combine(dir, shot.Name + ".png"));
+                File.Delete(file);
+                Capture(browser, $"{origin}/demo-frame?scenario={Uri.EscapeDataString(shot.Scenario ?? "")}", file);
+                var ok = File.Exists(file) && CropToPhone(file);
+                if (!ok) failed++;
+                Console.WriteLine(ok ? file : $"FAILED {shot.Name}");
             }
-            finally
-            {
-                app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            }
+        }
+        finally
+        {
+            app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         return failed == 0 ? 0 : 1;
     }

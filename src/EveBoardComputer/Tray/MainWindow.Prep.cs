@@ -11,9 +11,10 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private static readonly ScanMemory.Scope DemoScanScope = new(1, 30002537);
+    private static readonly ScanMemory.Scope DemoScanScope = new(1, 30002544);
     private string _missionName = "";
     private int _missionLevel;
+    private bool _missionFilters;
     private string _missionFaction = "";
     private List<string> _missionTitles = [];
     private MissionTools.Plan? _missionPreview;
@@ -29,38 +30,43 @@ internal sealed partial class MainWindow
         listener.Margin = new Padding(12, 12, 0, 0);
         page.Controls.AddRange([Heading("Scans", utc: true), context, Row(analyze, listener), cards]);
 
-        string? snapshot = null;
+        (ScanMemory.Scope? Scope, long Revision, bool Assistant)? snapshot = null;
         _refreshPage = () =>
         {
             var fix = _computer.FollowedPilot;
             var scope = _computer.IsDemo ? DemoScanScope : ScanMemory.Scope.For(fix);
-            var scans = _computer.Scans.Results(scope);
             context.Text = _computer.IsDemo ? "Demo Pilot · Amamake"
                 : fix.Who is null ? "No pilot"
                 : $"{fix.Who.Name} · {fix.SystemName ?? "Unknown system"}";
             analyze.Enabled = _computer.IsDemo || _clipboard is not null;
-            var key = JsonSerializer.Serialize(scans);
+            var key = (scope, _computer.Scans.Revision(scope), HasAssistant());
             if (snapshot == key) return;
             snapshot = key;
             cards.SuspendLayout();
             foreach (Control old in cards.Controls.Cast<Control>().ToArray()) old.Dispose();
-            if (scans.Count == 0)
-                cards.Controls.Add(Column(card: true).Also(c => c.Controls.Add(Caption("No scans"))));
-            foreach (var scan in scans)
+            var scans = _computer.Scans.Results(scope);
+            foreach (var kind in new[] { "Local", "D-scan", "Probe" })
             {
                 var card = Column(card: true);
-                var title = Section(scan.Kind);
-                if (scan.Warning) title.ForeColor = Theme.Warn;
+                card.Name = $"scan-{kind}";
+                var title = Section(kind);
                 card.Controls.Add(title);
-                var details = new[] { EveTime.Stamp(scan.At), scan.Summary }.OfType<string>();
-                card.Controls.Add(Caption(string.Join(" · ", details)));
-                foreach (var finding in scan.Findings)
-                    card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
-                var share = scan.Share();
-                card.Controls.Add(ShareActions(share, share.ScanPrompt));
+                if (scans.FirstOrDefault(s => s.Kind == kind) is { } scan)
+                {
+                    if (scan.Warning) title.ForeColor = Theme.Warn;
+                    var details = new[] { EveTime.Stamp(scan.At), scan.Summary }.OfType<string>();
+                    card.Controls.Add(Caption(string.Join(" · ", details)));
+                    foreach (var finding in scan.Findings)
+                        card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
+                    var share = scan.Share();
+                    var ask = key.Item3 && scan.Previous is not null
+                        ? AskActions(() => AssistantQuestions.Scan(scan).Text(share), "Ask about these scans") : null;
+                    card.Controls.Add(ShareActions(share, ask));
+                }
+                else card.Controls.Add(Caption("No capture"));
+                card.Scale(new SizeF(S, S));
                 cards.Controls.Add(card);
             }
-            cards.Scale(new SizeF(S, S));
             Theme.Apply(cards);
             cards.ResumeLayout();
         };
@@ -79,19 +85,20 @@ internal sealed partial class MainWindow
     {
         var page = Page();
         var pilot = Followed(Characters());
-        page.Controls.Add(Heading("Mission"));
+        page.Controls.Add(Row(Heading("Mission"), Action("‹ Route", ShowRoute)
+            .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
         if (pilot is null)
         {
             page.Controls.Add(Action("Connect EVE", LoginAsync, primary: true));
             return page;
         }
-        page.Controls.Add(Caption(pilot.Name));
 
         if (_missionPilot != pilot.CharacterId)
         {
             _missionPilot = pilot.CharacterId;
             _missionName = _missionFaction = "";
             _missionLevel = 0;
+            _missionFilters = false;
             _missionTitles = [];
             _missionPreview = null;
         }
@@ -119,11 +126,20 @@ internal sealed partial class MainWindow
         };
         level.Items.AddRange(["Any level", "Level 1", "Level 2", "Level 3", "Level 4", "Level 5"]);
         level.SelectedIndex = _missionLevel;
-        var search = Action("Find variants", SearchAsync, primary: true);
+        var search = Action("Find", SearchAsync, primary: true);
         search.Enabled = !string.IsNullOrWhiteSpace(name.Text);
         name.TextChanged += (_, _) => search.Enabled = !string.IsNullOrWhiteSpace(name.Text);
-        lookup.Controls.AddRange([Row(name, search), Row(level, faction)]);
-        page.Controls.Add(lookup);
+        var filters = Row(level, faction);
+        filters.Visible = _missionFilters;
+        var filterToggle = Toggle("Filters", _missionFilters, show =>
+        {
+            filters.Visible = _missionFilters = show;
+            return true;
+        });
+        filterToggle.Margin = new Padding(12, 11, 0, 0);
+        lookup.Controls.AddRange([Row(name, search, filterToggle), filters]);
+        if (_missionPreview is null) page.Controls.Add(lookup);
+        else lookup.Dispose();
 
         if (_missionTitles.Count > 0 && _missionPreview is null)
         {
@@ -143,7 +159,7 @@ internal sealed partial class MainWindow
                     var plan = await service.PreviewAsync(title, _missionLevel, _missionFaction, ct);
                     if (!page.IsDisposed) _missionPreview = plan;
                 }))
-                    ShowPage("Mission");
+                    ShowMission();
             });
             preview.Enabled = false;
             picker.SelectedIndexChanged += (_, _) => preview.Enabled = picker.SelectedItem is string;
@@ -157,7 +173,7 @@ internal sealed partial class MainWindow
             var waves = MissionService.Waves(plan);
             var next = FightState.NextTrigger(waves);
             var preview = MissionCard(plan.Title, next, "No documented trigger");
-            var choose = Action("Variants", () => { _missionPreview = null; ShowPage("Mission"); });
+            var choose = Action("Variants", () => { _missionPreview = null; ShowMission(); });
             var source = Action("EVE University ↗", () => Open(plan.Url));
             var track = Action("Track mission", async () =>
             {
@@ -175,7 +191,7 @@ internal sealed partial class MainWindow
                 {
                     _missionPreview = null;
                     _missionTitles = [];
-                    ShowPage("Mission");
+                    ShowMission();
                 }
                 else Feedback(result.Armed is null ? "Check tracking status" : "Tracking unavailable", Theme.Warn);
             }, primary: true);
@@ -198,7 +214,7 @@ internal sealed partial class MainWindow
                 _missionPreview = null;
             }))
             {
-                ShowPage("Mission");
+                ShowMission();
                 if (_missionTitles.Count == 0) Feedback("No variants found", Theme.Warn);
             }
         }
@@ -236,12 +252,12 @@ internal sealed partial class MainWindow
             {
                 var changed = _computer.ForCharacter(pilot.CharacterId, _ => _computer.Summary.Active &&
                     (advance ? _computer.Fight.AdvanceMission(tracked.Revision) : _computer.Fight.StopMission(tracked.Revision)));
-                ShowPage("Mission");
+                ShowMission();
                 if (!changed) Feedback("Tracking changed", Theme.Warn);
             }
             catch (EngineCharacterMismatchException)
             {
-                ShowPage("Mission");
+                ShowMission();
                 Feedback("Followed pilot changed", Theme.Warn);
             }
         }
@@ -272,7 +288,7 @@ internal sealed partial class MainWindow
             l.ForeColor = Theme.Warn;
         });
         var detail = Caption("");
-        card.Controls.AddRange([title, trigger, detail]);
+        card.Controls.AddRange([title, trigger, detail, Action("Mission", ShowMission)]);
         _refreshPage += () =>
         {
             var tracking = _computer.ForCharacter(null, fix => _computer.IsDemo
@@ -287,9 +303,17 @@ internal sealed partial class MainWindow
         return card;
     }
 
+    internal Form CreateScanPreviewDemo()
+    {
+        var scan = _computer.Scans.Results(DemoScanScope).Single(row => row.Kind == "D-scan");
+        return CreateAskPreview(AssistantQuestions.Scan(scan).Text(scan.Share()));
+    }
+
     internal void ShowPrepDemo(string state)
     {
-        foreach (var scan in WebUiDemo.ScanDetails(_computer.UtcNow)) _computer.Scans.RecordResult(DemoScanScope, scan);
+        var now = _computer.UtcNow;
+        if (_computer.Scans.Revision(DemoScanScope) == 0)
+            foreach (var scan in WebUiDemo.ScanDetails(now)) _computer.Scans.RecordResult(DemoScanScope, scan);
         const string title = "The Blockade (Guristas Pirates) (Level 3)";
         var plan = MissionTools.Parse(title, """
             === Single Pocket ===
@@ -305,6 +329,8 @@ internal sealed partial class MainWindow
         _missionTitles = [title];
         _missionPreview = state == "preview" ? plan : null;
         _computer.Fight.SetMission(title, state is "tracked" or "flight" ? MissionService.Waves(plan) : null);
-        ShowPage(state switch { "scans" => "Scans", "flight" => "Home", _ => "Mission" });
+        if (state == "scans") ShowPage("Scans");
+        else if (state == "flight") ShowConnectedDemo(quiet: true);
+        else ShowMission();
     }
 }

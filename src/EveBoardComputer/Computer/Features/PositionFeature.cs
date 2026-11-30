@@ -91,7 +91,7 @@ public sealed class PositionFeature : IBoardFeature
     {
         var old = _pilot.Now.SystemId;
         _systemFromLogAt = Now;
-        _pilot.MoveTo(systemId, () => _settings.Current.Radius, undocked ? null : at, undocked ? null : from);
+        _pilot.MoveTo(systemId, () => _settings.Current.Radius, undocked ? null : at, undocked ? null : from, docked: false);
         if (systemId != old && (old != 0 || undocked) && _settings.Current.SystemReports)
         {
             // The position loop reports the latest system independently of combat and travel log processing.
@@ -168,11 +168,10 @@ public sealed class PositionFeature : IBoardFeature
                         // ESI caches the location for a few seconds: right after the game log saw a jump,
                         // a different (older) answer is ignored
                         var fix = _pilot.Now;
-                        if (loc is not null && loc.SolarSystemId != fix.SystemId && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
+                        if (loc is { SolarSystemId: > 0 } && Now - _systemFromLogAt > TimeSpan.FromSeconds(30))
                         {
-                            var first = fix.SystemId == 0;
-                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius);
-                            if (!first)
+                            _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius, docked: loc.StationId is > 0 || loc.StructureId is > 0);
+                            if (fix.SystemId != 0 && fix.SystemId != loc.SolarSystemId)
                                 await ReportSystem(stop);
                         }
                     }

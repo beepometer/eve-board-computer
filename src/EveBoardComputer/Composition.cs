@@ -108,6 +108,9 @@ public static class Composition
             : Path.GetFullPath(computerOptions.DataPath, builder.Environment.ContentRootPath);
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
+        services.AddSingleton<AssistantActivity>();
+        services.AddSingleton<WriteReceipts>();
+        services.AddSingleton<HaulQuoteIds>();
 
         // Hour-of-week hazard prior (zKillboard heatmaps, cached weekly in the data folder): the engine's threat field and route danger
         services.AddSingleton(sp => new HazardPriorStore(sp.GetRequiredService<ComputerOptions>().Folder));
@@ -181,6 +184,7 @@ public static class Composition
         // Trust and learning: scores the calls above, debriefs fights (reads the other features, changes none)
         services.TryAddSingleton<IPilotKillmails, EsiPilotKillmails>();
         services.AddBoardFeature<TrustFeature>();
+        services.AddBoardFeature<AssistantBoard>();
         services.AddSingleton<BoardComputer>();
         services.AddHostedService(sp => sp.GetRequiredService<BoardComputer>());
         services.AddSingleton<IBoardComputerView>(sp => new LocalBoardComputerView(sp.GetRequiredService<BoardComputer>(), sp.GetRequiredService<RouteFeature>(),
@@ -221,6 +225,7 @@ public static class Composition
         builder.Services
             .AddMcpServer()
             .WithStdioServerTransport()
+            .WithMessageFilters(f => f.AddIncomingFilter(McpAssistant.TrackUse))
             .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
             .WithToolsFromAssembly()
             .WithPromptsFromAssembly()

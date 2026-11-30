@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
-using System.Threading.Channels;
 using EveBoardComputer.Computer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -175,9 +174,6 @@ public sealed class WebUiServer : BackgroundService
     // ---- HTTP ----
 
     private static readonly JsonSerializerOptions Json = WebUiEndpoints.Json;
-    internal event Action<long, long>? TradingOrderRequested;
-    internal event Action<ContractWatchFeature.ContractMatch>? TradingContractRequested;
-
     /// <summary>Every endpoint: the areas live in WebUiEndpoints.*.cs; the live stream and the page itself here.</summary>
     private void Map(WebApplication app, int port)
     {
@@ -185,25 +181,12 @@ public sealed class WebUiServer : BackgroundService
         app.UseWebUiGuard(() => new[] { "localhost", "127.0.0.1" }.Concat(Addresses(port).Select(a => new Uri(a.Url).Host)));
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
-        app.MapTradingInbox(_computer, (pilotId, orderId) =>
-        {
-            if (TradingOrderRequested is not { } request) return false;
-            request(pilotId, orderId);
-            return true;
-        });
-
-        app.MapTradingContracts(_computer, match =>
-        {
-            if (TradingContractRequested is not { } request) return false;
-            request(match);
-            return true;
-        });
-
+        app.MapAssistantEndpoints(_computer);
         MapEvents(app);
         MapPage(app);
     }
 
-    // Live alerts and status (Server-Sent Events).
+    // Live phone snapshot (Server-Sent Events).
     internal void MapEvents(WebApplication app)
     {
         app.MapGet("/api/events", async (HttpContext http) =>
@@ -223,48 +206,29 @@ public sealed class WebUiServer : BackgroundService
             }
             http.Response.Headers.ContentType = "text/event-stream";
             http.Response.Headers.CacheControl = "no-cache";
-            var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(100) { FullMode = BoundedChannelFullMode.DropOldest });
-            void OnAlert(Alert a)
-            {
-                if (a.CharacterId == _computer.FollowedPilot.Who?.CharacterId)
-                    queue.Writer.TryWrite("event: alert\ndata: " + JsonSerializer.Serialize(a, Json) + "\n\n");
-                else if (a.RuleId is "market.undercut" or "market.outbid")
-                    queue.Writer.TryWrite("event: order-exceptions\ndata: {}\n\n");
-            }
-            _computer.AlertRaised += OnAlert;
-            var ticking = TickAsync();
+            var board = _computer.Feature<AssistantBoard>();
+            var boardChanged = board is null ? 0 : 1;
+            void OnBoardChanged() => Interlocked.Exchange(ref boardChanged, 1);
+            if (board is not null) board.Changed += OnBoardChanged;
             try
             {
                 await http.Response.WriteAsync("retry: 3000\n\n", ct);
-                await http.Response.Body.FlushAsync(ct);
-                await foreach (var msg in queue.Reader.ReadAllAsync(ct))
+                using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                do
                 {
                     ct.ThrowIfCancellationRequested();
-                    await http.Response.WriteAsync(msg, ct);
+                    if (Interlocked.Exchange(ref boardChanged, 0) != 0)
+                        await http.Response.WriteAsync("event: assistant-board\ndata: {}\n\n", ct);
+                    var snapshot = JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json);
+                    await http.Response.WriteAsync("event: status\ndata: " + snapshot + "\n\n", ct);
                     await http.Response.Body.FlushAsync(ct);
-                }
+                } while (await tick.WaitForNextTickAsync(ct));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             finally
             {
-                _computer.AlertRaised -= OnAlert;
+                if (board is not null) board.Changed -= OnBoardChanged;
                 Interlocked.Decrement(ref _streams);
-                await lifetime.CancelAsync();
-                await ticking;
-            }
-
-            async Task TickAsync()
-            {
-                try
-                {
-                    using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
-                    do
-                    {
-                        queue.Writer.TryWrite("event: status\ndata: " + JsonSerializer.Serialize(WebUiEndpoints.StatusForPage(_computer), Json) + "\n\n");
-                    } while (await tick.WaitForNextTickAsync(ct));
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-                finally { queue.Writer.TryComplete(); }
             }
         });
     }

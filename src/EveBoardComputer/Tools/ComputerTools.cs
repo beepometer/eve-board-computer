@@ -10,12 +10,13 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, and fight review (debriefs and loss autopsies).")]
+    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, and fight review (by encounter ID, debriefs and loss autopsies).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | route | debrief | autopsy | intel | trust")] string action = "status",
+        [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust")] string action = "status",
         [Description("Number of alerts or review entries (default 20)")] int count = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("fight: encounter ID; fight_share: share ID")] string? id = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             return action.Trim().ToLowerInvariant() switch
@@ -24,11 +25,15 @@ public static class ComputerTools
                 "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
                     .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
                 "route" => await computer.RouteAsync(null, ct),
+                "fight" when !string.IsNullOrWhiteSpace(id) => await computer.TrustAsync("fight:" + id.Trim(), 1, ct),
+                "fight" => throw new ArgumentException("An encounter ID is required."),
+                "fight_share" when Guid.TryParse(id, out var shareId) => await computer.TrustAsync($"fight_share:{shareId:D}", 1, ct),
+                "fight_share" => throw new ArgumentException("A fight share ID is required."),
                 "debrief" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
                 "autopsy" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
                 "intel" => await computer.IntelAsync(ct),
                 "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
-                _ => throw new ArgumentException("Use status, alerts, route, debrief, autopsy, intel or trust.", nameof(action))
+                _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel or trust.", nameof(action))
             };
         });
 
@@ -51,31 +56,32 @@ public static class ComputerTools
         [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
         [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null,
         [Description("reroute_stop: followed pilot's character ID (required)")] long? characterId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, McpServer? server = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            var actor = McpAssistant.Actor(server);
             return action.Trim().ToLowerInvariant() switch
             {
                 "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, killfeed, chatIntel,
-                    combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct),
+                    combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
                 "say" => await Say(computer, text, ct),
-                "route_set" => await SetRoute(computer, sdeService, text, ct),
-                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
+                "route_set" => await SetRoute(computer, sdeService, text, ct, actor),
+                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct),
                 "reroute_stop" when characterId is > 0 && Guid.TryParse(text, out var id) =>
-                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id), ct, characterId),
+                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
                 "reroute_stop" => throw new ArgumentException("A character ID and route ID are required."),
-                "accept" => await Accept(computer, text, ct),
+                "accept" => await Accept(computer, text, ct, actor),
                 _ => throw new ArgumentException("Use configure, say, route_set, route_clear, reroute_stop or accept.", nameof(action))
             };
         });
 
-    private static async Task<object> SetRoute(IBoardComputerView computer, Sde.SdeService sdeService, string? destination, CancellationToken ct)
+    private static async Task<object> SetRoute(IBoardComputerView computer, Sde.SdeService sdeService, string? destination, CancellationToken ct, string actor)
     {
         if (string.IsNullOrWhiteSpace(destination))
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true), ct);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct);
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
@@ -112,7 +118,7 @@ public static class ComputerTools
     }
 
     /// <summary>Apply one of the trust feature's proposals (the pilot asked for it).</summary>
-    private static async Task<object> Accept(IBoardComputerView computer, string? id, CancellationToken ct)
+    private static async Task<object> Accept(IBoardComputerView computer, string? id, CancellationToken ct, string actor)
     {
         if (string.IsNullOrWhiteSpace(id))
             throw new ArgumentException("accept needs text: the proposal's id (see action 'trust').");
@@ -121,7 +127,7 @@ public static class ComputerTools
             foreach (var p in proposals.EnumerateArray())
                 if (p.TryGetProperty("id", out var pid) && pid.GetString() == id.Trim() && p.TryGetProperty("setting", out var setting) && p.TryGetProperty("to", out var to))
                 {
-                    await computer.ConfigureAsync(new JsonObject { [setting.GetString()!] = JsonNode.Parse(to.GetRawText()) }, ct);
+                    await computer.ConfigureAsync(new JsonObject { [setting.GetString()!] = JsonNode.Parse(to.GetRawText()) }, ct, actor);
                     return new { accepted = id.Trim(), setting = setting.GetString(), to = JsonNode.Parse(to.GetRawText()) };
                 }
         throw new ArgumentException($"No proposal '{id}' right now (see action 'trust').");

@@ -10,7 +10,7 @@ namespace EveBoardComputer.Computer;
 /// <param name="Clear">Forget the route.</param>
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
-    Guid? StopRerouteId = null, bool RequireFollowed = false);
+    Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You", WriteSource AttributionSource = WriteSource.Manual);
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
@@ -18,6 +18,7 @@ public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = f
 public sealed partial class RouteFeature : IBoardFeature
 {
     private readonly SettingsStore _settings;
+    private readonly WriteReceipts? _receipts;
     private readonly AlertBus _alerts;
     private readonly PilotTracker _pilot;
     private readonly KillfeedFeature _killfeed;
@@ -31,6 +32,7 @@ public sealed partial class RouteFeature : IBoardFeature
     private readonly ChannelReader<PilotTracker.Movement> _moves;
     private readonly object _routeGate = new();
     private string? _destination;
+    private (long Id, string Actor, WriteSource Source)? _unwatchedDestination;
     private string? _failure;
     private string? _ended;
 
@@ -39,9 +41,10 @@ public sealed partial class RouteFeature : IBoardFeature
     public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
         ChatIntelFeature? chat = null, ComputerOptions? options = null, CharacterDataService? characters = null,
-        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null, WriteReceipts? receipts = null)
     {
         _settings = settings;
+        _receipts = receipts;
         _alerts = alerts;
         _pilot = pilot;
         _moves = pilot.ObserveMoves().Reader;
@@ -77,7 +80,11 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
-        List<GateReport> Reports, string? Issue, bool WatchOnly);
+        List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null)
+    {
+        internal bool AutoRerouteStopped { get; init; }
+        internal string? SetBy { get; init; }
+    }
 
     private void Reset()
     {
@@ -88,6 +95,7 @@ public sealed partial class RouteFeature : IBoardFeature
             _lastCrossing = null;
             _watchOnly = false;
             _destination = _failure = _ended = null;
+            _unwatchedDestination = null;
             ForgetWaypoints();
         }
     }
@@ -99,9 +107,20 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var fix = _pilot.Now;
             FollowMoves(Now, fix);
-            ApplyWatch(request, fix);
+            var destination = request.Clear ? _destination : request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
+            var destinationId = request.Clear ? DestinationId(Watch.Current) : request.DestinationSystemId;
+            try { ApplyWatch(request, fix); }
+            catch (ArgumentException)
+            {
+                RecordWatch(request.Actor, request.AttributionSource, fix.Who?.CharacterId, destinationId, destination, "Failed");
+                throw;
+            }
             if (request.Clear || request.DestinationSystemId != 0 || request.DestinationName is not null)
+            {
                 SaveRoute(fix.Who?.CharacterId);
+                RecordWatch(request.Actor, request.AttributionSource, fix.Who?.CharacterId, destinationId, destination,
+                    request.Clear ? "Watch cleared" : _failure is null ? "Watch set" : "Watch unavailable");
+            }
             return Status();
         }
     }
@@ -127,9 +146,10 @@ public sealed partial class RouteFeature : IBoardFeature
                 throw new ArgumentException("Pilot location or route changed.");
             _leadTime?.Reset();
             ForgetWaypoints();
+            _unwatchedDestination = null;
             _watchOnly = request.WatchOnly;
             if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
-                request.First, path, Plan, now, request.WatchOnly) is null)
+                request.First, path, Plan, now, request.WatchOnly, request.Actor, request.AttributionSource) is null)
                 issue = "No stargate route";
 
             if (issue is not null)
@@ -144,6 +164,9 @@ public sealed partial class RouteFeature : IBoardFeature
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
     }
+
+    private long? DestinationId(RouteWatch.State? route)
+        => _waypoints?.LastOrDefault()?.Id ?? route?.Destinations.LastOrDefault() ?? _unwatchedDestination?.Id;
 
     private static string SystemName(PilotFix fix, long id) => fix.Sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
 
@@ -175,6 +198,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 watching = state == "watching",
                 state,
                 destination = _destination,
+                destination_id = DestinationId(s),
                 issue = _failure,
                 auto_reroute = _managedRouteId is { } id ? new
                 {
@@ -197,13 +221,12 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal string? PhoneNextGate(PilotFix fix)
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, KillfeedFeature.CoverageStatus Feed);
+
+    internal PhoneWatch PhoneRoute(PilotFix fix)
     {
         lock (_routeGate)
-        {
-            var route = Watch.Current;
-            return State(fix, route) == "watching" ? SystemName(fix, route!.Systems[route.Index + 1]) : null;
-        }
+            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage());
     }
 
     internal WatchedRoute? View(PilotFix fix)
@@ -213,13 +236,21 @@ public sealed partial class RouteFeature : IBoardFeature
             var route = Watch.Current;
             var state = State(fix, route);
             if (route is null)
-                return state == "idle" || _destination is null ? null : new(_destination, state, null, [], [], _failure, _watchOnly);
+                return state == "idle" || _destination is null ? null
+                    : new(_destination, state, null, [], [], _failure, _watchOnly, DestinationId(null))
+                    {
+                        SetBy = WriteReceipt.AssistantActor(_unwatchedDestination?.Source ?? WriteSource.Unknown, _unwatchedDestination?.Actor)
+                    };
             var sde = fix.Sde;
             var watching = state == "watching" && sde is not null;
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly);
+                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route))
+            {
+                AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
+                SetBy = WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy)
+            };
         }
     }
 

@@ -179,12 +179,9 @@ public static class EvePrompts
 
     [McpServerPrompt(Name = "post_fight"), Description("Review one recorded encounter and recommend one evidence-backed change.")]
     public static string PostFight([Description("Evidence for the selected encounter")] string evidence) =>
-        "Review this EVE Online encounter. Use the pilot, UTC timestamps, encounter ID and killmail ID in the evidence to stay on this fight. " +
+        "Review this EVE Online encounter. Use only the evidence shared for this fight. " +
         "Distinguish logged events, killmail facts and estimates. For a killmail-only record, avoid inferring timing, tackle or escape opportunities. " +
         "Use a fit only if it belongs to this encounter. Give one concrete change supported by the evidence, or ask for the missing evidence needed to make a recommendation.\n\n" + evidence;
-
-    internal static string ReviewPrompt(FightReview review)
-        => PostFight(JsonSerializer.Serialize(review, AlertJournal.LineJson));
 
     [McpServerPrompt(Name = "where_to_earn"), Description("Where ISK and LP are being paid this week for what my ship can do.")]
     public static string WhereToEarn() =>

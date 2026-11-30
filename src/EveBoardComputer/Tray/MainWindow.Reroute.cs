@@ -22,16 +22,17 @@ internal sealed partial class MainWindow
             foreach (Control previous in cards.Controls.Cast<Control>().ToArray()) previous.Dispose();
             if (state?.Warning is { } warning) cards.Controls.Add(Card(warning, Theme.Warn));
             if (state?.AvoidedCamp is { } camp) cards.Controls.Add(Card(camp, Theme.Warn));
-            if (state?.Change is { } change) cards.Controls.Add(Card(change, change.StopRouteId is null ? Theme.Text : Theme.Cyan));
+            if (state?.Change is { } change) cards.Controls.Add(Card(change, change.StopRouteId is null ? Theme.Text : Theme.Cyan, "Board Computer"));
             cards.Visible = state is not null;
             cards.ResumeLayout();
         };
         return cards;
 
-        Control Card(RouteFeature.RouteNotice cue, Color color)
+        Control Card(RouteFeature.RouteNotice cue, Color color, string? actor = null)
         {
             var card = Column(card: true);
-            card.Controls.Add(Section(cue.Title).Also(title => title.ForeColor = color));
+            var title = Section(cue.Title).Also(l => l.ForeColor = color);
+            card.Controls.Add(actor is null ? title : Row(title, Caption(actor).Also(l => l.Margin = new Padding(8, 7, 0, 0))));
             if (cue.Place is { } place) card.Controls.Add(Caption(place, color: Theme.Text));
             if (cue.Detail is { } detail) card.Controls.Add(Caption(detail));
             if (cue.StopRouteId is not null)
@@ -41,7 +42,7 @@ internal sealed partial class MainWindow
                     try { StopReroute(_computer, cue); }
                     catch (InvalidOperationException) { Feedback("Stop unavailable", Theme.Warn); }
                     _refreshPage?.Invoke();
-                }));
+                }).Also(b => b.AccessibleName = "Stop auto reroute"));
             card.Scale(new SizeF(S, S));
             Theme.Apply(card);
             return card;
@@ -65,7 +66,7 @@ internal sealed partial class MainWindow
         "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
             StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
         "security" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead · Detour +3 · 2 low-sec"),
-        _ => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead")
+        _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate")
     };
 
     internal void ShowRerouteDemo(string? state)
@@ -76,6 +77,11 @@ internal sealed partial class MainWindow
             "auto" => new(null, DemoReroute(state)),
             _ => new(DemoReroute(state), null)
         };
-        ShowPage("Home");
+        _routeOrigin = "Vard";
+        _routeDestination = "Rens";
+        _demoRoute = state is null ? null : new RouteFeature.WatchedRoute("Rens", "watching", 3,
+            state is "security" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
+            [], null, WatchOnly: false) { AutoRerouteStopped = state == "stopped", SetBy = "Codex" };
+        ShowPage("Ship");
     }
 }

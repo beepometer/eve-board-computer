@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Windows.Forms;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -10,6 +14,238 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public Task ShipShowsTheNamedHullFromEsiWhenThePilotStartsOffline() => RunOnSta(async stop =>
+    {
+        var now = DateTime.UtcNow;
+        var (esi, http) = TestEsiClientFactory.Create();
+        http.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "Deas Mumhain" },
+            expiresIn: TimeSpan.FromMinutes(-1));
+        http.Queue404();
+        using var replay = new ReplayEngine(now, new ComputerConfig(), esi, configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.AddSingleton(new SsoOptions { ClientId = "ship-test", TokenFile = b.Configuration["EveSso:TokenFile"] });
+        });
+        var pilot = new StoredCharacter(42, "Pilot", "refresh", ["esi-location.read_ship_type.v1"], now);
+        replay.Get<TokenStore>().Upsert(pilot);
+        replay.Get<EveSsoService>().SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var map = ReplayEngine.Sde();
+        map.Types[34317] = new("Confessor", 0, true, null);
+        replay.Pilot.SetSde(map);
+        replay.Pilot.SetWho(pilot);
+        Assert.False(replay.Pilot.Now.Online);
+
+        var engineReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopEngine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = replay.Get<SettingsStore>().Ownership.RunAsync($"ship-test-{Guid.NewGuid():N}",
+            TimeSpan.Zero, () => { }, _ =>
+            {
+                engineReady.SetResult();
+                return stopEngine.Task;
+            }, CancellationToken.None);
+        try
+        {
+            Assert.Same(engineReady.Task, await Task.WhenAny(engineReady.Task, engine).WaitAsync(stop));
+            await WithViewAsync(replay.Services, async (window, view) =>
+            {
+                var label = Descendants(view).OfType<Label>().Single(l => l.AccessibleName == "Ship");
+                const string ship = "Confessor · Deas Mumhain";
+                var lastKnown = $"{ship} · Last known";
+                await AssertShipLabelAsync(lastKnown);
+                Assert.EndsWith("/characters/42/ship", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
+
+                replay.Pilot.SetOnline(true);
+                window.RefreshView();
+                Assert.Equal(ship, label.Text);
+
+                replay.Time.Advance(TimeSpan.FromSeconds(31));
+                await AssertShipLabelAsync(lastKnown);
+                Assert.Equal(2, http.Requests.Count);
+
+                async Task AssertShipLabelAsync(string expected)
+                {
+                    if (label.Text != expected)
+                    {
+                        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        void OnTextChanged(object? sender, EventArgs args)
+                        {
+                            if (label.Text is not ("—" or "Checking…")) changed.TrySetResult();
+                        }
+
+                        label.TextChanged += OnTextChanged;
+                        try
+                        {
+                            window.RefreshView();
+                            await changed.Task.WaitAsync(stop);
+                        }
+                        finally { label.TextChanged -= OnTextChanged; }
+                    }
+                    Assert.Equal(expected, label.Text);
+                }
+            });
+        }
+        finally
+        {
+            stopEngine.TrySetResult();
+            await engine;
+        }
+    });
+
+    [Fact]
+    public Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            var rail = view.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
+            Assert.Equal(["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"], rail.Select(b => b.Text));
+            AssertSelected("Ship");
+            Assert.DoesNotContain(Labels(), l => l.Text is "Static data" or "Combat logs");
+
+            window.ShowPrepDemo("flight");
+            Descendants(view).OfType<Button>().Single(b => b.Text == "Mission").PerformClick();
+            AssertSelected("Route");
+            Assert.Contains(Labels(), l => l.Text == "Mission");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Text == "Mark triggered");
+
+            rail.Single(b => b.Name == "Timers").PerformClick();
+            AssertSelected("Timers");
+            Assert.Contains(Labels(), l => l.Text == "Deadlines");
+            Descendants(view).OfType<CheckBox>().Single(b => b.Text == "History").Checked = true;
+            Assert.DoesNotContain(Labels(), l => l.Text == "Deadlines");
+            window.OpenEvent(computer.Recent(1).Single());
+            AssertSelected("Timers");
+            Assert.Contains(Labels(), l => l.Text == "Scram attempt");
+
+            window.ShowLossDemo();
+            AssertSelected("Fights");
+            var encounters = Descendants(view).OfType<DataGridView>().Single();
+            Assert.Equal("Vexor", encounters.SelectedRows[0].Cells[2].Value);
+            Assert.Contains(Labels(), l => l.Text == "Ship lost");
+            encounters.Rows[0].Selected = true;
+            Assert.Contains(Labels(), l => l.Text == "Logged damage");
+            Assert.DoesNotContain(Labels(), l => l.Text == "Debrief");
+            window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+            window.OpenFights();
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+            window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+            window.OpenFights();
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Claude · ", StringComparison.Ordinal));
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+
+            window.ShowConnectedDemo(quiet: true);
+            Assert.Contains(Labels(), l => l.Text == "Vexor · Saved to fittings by Claude");
+            window.DemoAssistant = MainWindow.AssistantDemo.None;
+
+            window.OpenEvent(new(DateTime.UtcNow, 1, "market", "Outbid", RuleId: "market.outbid",
+                Payload: JsonSerializer.SerializeToElement(new { pilot_id = 2, order_id = 6 })));
+            AssertSelected("Trading");
+
+            window.ShowOpportunityDemo("haul");
+            Descendants(view).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
+            AssertSelected("Route");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible && b.Enabled);
+            rail.Single(b => b.Name == "Route").PerformClick();
+            Assert.Contains(Descendants(view).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
+
+            window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+            window.ShowOpportunityDemo("haul", withoutQuotes: true);
+            Assert.Contains(Labels(), l => l.Text == "Plans");
+            Assert.Contains(Labels(), l => l.Text == "No quotes");
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Quote ", StringComparison.Ordinal));
+            Assert.Contains(Labels(), l => l.Text == "Stale");
+            var plans = Assert.Single(Descendants(view).OfType<ComboBox>(), c => c.AccessibleName == "Saved haul plans");
+            Assert.Contains("Amarr → Jita · 294", plans.Text);
+            Assert.Contains(Descendants(view).OfType<ComboBox>(), c => c.AccessibleName == "Origin" && c.Text == "Amarr");
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+            AssertSelected("Route");
+
+            window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
+            window.ShowOpportunityDemo("haul");
+            Assert.Contains(Labels(), l => l.Text == "Below your floor");
+            var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
+            Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+            AssertSelected("Route");
+
+            IEnumerable<Label> Labels() => Descendants(view).OfType<Label>().Where(l => l.Visible);
+            void AssertSelected(string destination) =>
+                Assert.Equal($"{destination}, selected", Assert.Single(rail, b => b.AccessibleName!.EndsWith(", selected")).AccessibleName);
+
+            return Task.CompletedTask;
+        });
+        Assert.Empty(http.Requests);
+    });
+
+    [Fact]
+    public Task OrdersDemoLaysOutPopulatedGridWithoutCreatingAWindowHandle() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowTradingDemo("review");
+            var grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => Equals(row.Cells[0].Value, "Large Skill Injector"));
+            Assert.False(grid.IsHandleCreated);
+            return Task.CompletedTask;
+        });
+        Assert.Empty(http.Requests);
+    });
+
+    [Fact]
+    public void HaulPlanPrefersTheExactQuoteAndKeepsSavedLoadsScopedToPilotRouteItemAndQuantity()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        var load = new HaulBoardRoute("jita", "amarr", 34, 200);
+        var original = load.QuoteId(now.AddMinutes(-3), now.AddMinutes(-4));
+        var refreshed = load.QuoteId(now, now);
+        var saved = Plan(2, load, original);
+        var plans = new[]
+        {
+            Plan(1, load, refreshed), Plan(2, load with { To = "rens" }, refreshed),
+            Plan(2, load with { TypeId = 99 }, refreshed), Plan(2, load, refreshed), saved
+        };
+
+        Assert.Equal(now.AddMinutes(-4), load.QuotedAt(original));
+        Assert.Same(saved, MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 200, original));
+        Assert.Same(plans[3], MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 200, "new-quote"));
+        Assert.Null(MainWindow.FindHaulPlan(plans, 3, "jita", "amarr", 34, 200, original));
+        Assert.Null(MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 20, "new-quote"));
+
+        BoardResultView Plan(long pilot, HaulBoardRoute route, string quote) =>
+            new(new(Guid.NewGuid(), "Codex", now, new(AssistantBoard.HaulPlan, pilot, quote, "Plan",
+                ["quote"], now, quote, HaulRoute: route)), "current");
+    }
+
+    [Fact]
+    public void SavedHaulPlansAreNewestFirstWithoutAQuoteAndDefaultToThePilotsHub()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 16, 0, 0, TimeSpan.Zero);
+        var load = new HaulBoardRoute("amarr", "jita", 97545, 294);
+        var old = Plan(now.AddMinutes(-1), 96812838);
+        var recent = Plan(now, 96812838);
+        Assert.Equal([recent, old], MainWindow.SavedHaulPlans([old, Plan(now, 5), recent], 96812838));
+        Assert.Empty(MainWindow.SavedHaulPlans([old, recent], 5));
+
+        var map = new EveBoardComputer.Sde.SdeLite();
+        map.Systems[30002187] = new("Amarr", 1, 10000043, 0);
+        var pilot = new EveBoardComputer.Auth.StoredCharacter(96812838, "Gorak", "refresh", [], now);
+        var docked = PilotFix.Unknown with { Who = pilot, SystemId = 30002187, Sde = map, Docked = true };
+        Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, pilot.CharacterId));
+        Assert.Equal((0, 1), MainWindow.DefaultHaulHubs(docked, 5));
+        Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, 5, new() { StationId = 60008494 }));
+
+        BoardResultView Plan(DateTimeOffset savedAt, long pilotId) =>
+            new(new(Guid.NewGuid(), "Codex", savedAt, new(AssistantBoard.HaulPlan, pilotId, "quote", "Plan",
+                ["quote"], savedAt, savedAt.ToString(), HaulRoute: load)), "stale");
+    }
+
     [Fact]
     public void RouteCoverageLabelsTheOldestCheckAcrossDifferentSystemWindows()
     {
@@ -30,103 +266,162 @@ public sealed class MainWindowTests
     public Task FailedRouteRecheckClearsTheCompletedPreviewAndConfirmation()
         => CheckRouteReentry(fails: true);
 
-    private static async Task CheckRouteReentry(bool fails)
+    private static Task CheckRouteReentry(bool fails) => RunOnSta(async stop =>
     {
+        var now = DateTime.UtcNow;
+        var clock = new RouteClock(now);
+        var handler = new RouteKills();
+        using var http = new HttpClient(handler);
+        using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
+        });
+        if (fails) replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, async (window, view) =>
+        {
+            window.ShowPage("Route");
+            Input("Origin").Text = "Tama";
+            Input("Destination").Text = ReplayEngine.Kedama.ToString();
+            await StartCheck().WaitAsync(stop);
+            Assert.True(TextIs("0 observed gate kills"));
+
+            if (fails)
+            {
+                FindButton("Set destination & watch").PerformClick();
+                Assert.True(TextIs("Replace waypoints"));
+
+                // The same destination ID no longer exists in the current map.
+                var map = ReplayEngine.Sde();
+                map.Systems.Remove(ReplayEngine.Kedama);
+                map.Index();
+                replay.Pilot.SetSde(map);
+                await StartCheck().WaitAsync(stop);
+                Assert.True(TextIs("Enter a system or NPC station."));
+            }
+            else
+            {
+                handler.Block = true;
+                clock.UtcNow = now.AddMinutes(6);
+                var check = StartCheck();
+                Assert.Same(handler.Started.Task, await Task.WhenAny(handler.Started.Task, check).WaitAsync(stop));
+                // Let the UI process the preview posted before the HTTP request started.
+                await Task.Yield();
+                Assert.True(TextIs("Kills · 0/2 systems checked"));
+            }
+
+            window.ShowPage("Ship");
+            window.ShowPage("Route");
+            Assert.Equal(!fails, TextIs("0 observed gate kills"));
+            Assert.False(TextIs("Replace waypoints"));
+            Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
+            Assert.True(FindButton("Check").Enabled);
+            if (fails)
+                Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
+            else
+                await handler.Cancelled.Task.WaitAsync(stop);
+
+            Task StartCheck()
+            {
+                var check = FindButton("Check");
+                Assert.True(check.Enabled);
+                var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                check.EnabledChanged += OnEnabledChanged;
+                check.PerformClick();
+                Assert.False(check.Enabled);
+                return completed.Task;
+
+                void OnEnabledChanged(object? sender, EventArgs args)
+                {
+                    if (!check.Enabled) return;
+                    check.EnabledChanged -= OnEnabledChanged;
+                    completed.TrySetResult();
+                }
+            }
+
+            TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
+            Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
+            bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
+            IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(view).OfType<T>();
+        });
+    });
+
+    private static ReplayEngine OfflineDesktopReplay(MockHttpMessageHandler http) =>
+        new(DateTime.UtcNow, new ComputerConfig(), configure: b =>
+        {
+            b.AddWebUi();
+            b.Services.AddSingleton(new DataPathOptions(b.Configuration["Computer:DataPath"]));
+            b.Services.Replace(ServiceDescriptor.Singleton<IHttpClientFactory>(new OfflineHttpFactory(http)));
+            b.Services.RemoveAll<MissionService>(); // Tracked missions come from the in-memory fixture.
+            b.Services.AddSingleton(new NpcCatalogStore(() => throw new InvalidOperationException("Unexpected NPC catalog access")));
+        });
+
+    private sealed class OfflineHttpFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private static async Task WithViewAsync(IServiceProvider services, Func<MainWindow, Control, Task> run)
+    {
+        using var view = new Panel();
+        using var window = new MainWindow(services) { StartPosition = FormStartPosition.Manual };
+        window.InitializeView();
+        view.ClientSize = window.ClientSize;
+
+        // Keep ordinary control visibility and layout without showing or activating a top-level form.
+        view.Controls.AddRange(window.Controls.Cast<Control>().ToArray());
+        await run(window, view);
+    }
+
+    private static async Task RunOnSta(Func<CancellationToken, Task> run)
+    {
+        var timeout = TimeSpan.FromSeconds(60);
+        using var deadline = new CancellationTokenSource(timeout);
+        var stop = deadline.Token;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ui = new Thread(() =>
         {
             try
             {
-                var now = DateTime.UtcNow;
-                var clock = new RouteClock(now);
-                var handler = new RouteKills();
-                using var http = new HttpClient(handler);
-                using var replay = new ReplayEngine(now, new ComputerConfig(), configure: b =>
-                {
-                    b.AddWebUi();
-                    b.Services.Replace(ServiceDescriptor.Singleton(new ZkillClient(http, clock)));
-                });
-                if (fails) replay.Get<BoardComputer>().UseDemoData();
-                using var window = new MainWindow(replay.Services)
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new System.Drawing.Point(-20_000, -20_000)
-                };
-                window.Shown += async (_, _) =>
-                {
-                    try
-                    {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                        window.ShowPage("Route");
-                        Input("Origin").Text = "Tama";
-                        Input("Destination").Text = ReplayEngine.Kedama.ToString();
-                        FindButton("Check").PerformClick();
-                        await Until(() => TextIs("0 observed gate kills"), timeout.Token);
-
-                        if (fails)
-                        {
-                            FindButton("Set destination & watch").PerformClick();
-                            Assert.True(TextIs("Replace waypoints"));
-
-                            // The same destination ID no longer exists in the current map.
-                            var map = ReplayEngine.Sde();
-                            map.Systems.Remove(ReplayEngine.Kedama);
-                            map.Index();
-                            replay.Pilot.SetSde(map);
-                            FindButton("Check").PerformClick();
-                            await Until(() => TextIs("Enter a system or NPC station."), timeout.Token);
-                        }
-                        else
-                        {
-                            handler.Block = true;
-                            clock.UtcNow = now.AddMinutes(6);
-                            FindButton("Check").PerformClick();
-                            await Until(() => TextIs("Kills · 0/2 systems checked"), timeout.Token);
-                            await handler.Started.Task.WaitAsync(timeout.Token);
-                        }
-
-                        window.ShowPage("Home");
-                        window.ShowPage("Route");
-                        Assert.Equal(!fails, TextIs("0 observed gate kills"));
-                        Assert.False(TextIs("Replace waypoints"));
-                        Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
-                        Assert.True(FindButton("Check").Enabled);
-                        if (fails)
-                            Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");
-                        else
-                            await handler.Cancelled.Task.WaitAsync(timeout.Token);
-                        finished.TrySetResult();
-                    }
-                    catch (Exception ex) { finished.TrySetException(ex); }
-                    finally { window.Close(); }
-                };
-                Application.Run(window);
-
-                TextBox Input(string name) => ControlsOf<TextBox>().Single(input => input.AccessibleName == name);
-                Button FindButton(string text) => ControlsOf<Button>().Single(button => button.Text == text);
-                bool TextIs(string text) => ControlsOf<Label>().Any(label => label.Visible && label.Text == text);
-                IEnumerable<T> ControlsOf<T>() where T : Control => Descendants(window).OfType<T>();
+                var context = new StaContext();
+                SynchronizationContext.SetSynchronizationContext(context);
+                context.Run(run(stop), stop);
+                finished.SetResult();
             }
-            catch (Exception ex) { finished.TrySetException(ex); }
+            catch (Exception ex) { finished.SetException(ex); }
         }) { IsBackground = true };
         ui.SetApartmentState(ApartmentState.STA);
         ui.Start();
-        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await finished.Task.WaitAsync(timeout);
+    }
 
-        static IEnumerable<Control> Descendants(Control parent)
+    // Dispatch managed continuations on the STA without a WinForms message loop.
+    private sealed class StaContext : SynchronizationContext
+    {
+        private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _posted = new();
+
+        public override void Post(SendOrPostCallback callback, object? state) => _posted.Add((callback, state));
+
+        internal void Run(Task task, CancellationToken stop)
         {
-            foreach (Control child in parent.Controls)
+            _ = task.ContinueWith(_ => Post(static _ => { }, null), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            while (!task.IsCompleted)
             {
-                yield return child;
-                foreach (var nested in Descendants(child))
-                    yield return nested;
+                var (callback, state) = _posted.Take(stop);
+                callback(state);
             }
+            task.GetAwaiter().GetResult();
         }
+    }
 
-        static async Task Until(Func<bool> ready, CancellationToken ct)
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
         {
-            while (!ready()) await Task.Delay(20, ct);
+            yield return child;
+            foreach (var nested in Descendants(child))
+                yield return nested;
         }
     }
 
@@ -193,9 +488,9 @@ public sealed class MainWindowTests
     {
         var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
         var unreleased = changelog.Split("## Unreleased", 2)[1].Split("\n## ", 2)[0];
-        Assert.Contains("Inbox contains alert history, contract matches, and fight reviews", unreleased);
-        Assert.Contains("Track and Clear", unreleased);
-        Assert.Contains("Open Review from Inbox", unreleased);
+        Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", unreleased);
+        Assert.Contains("Route → Mission", unreleased);
+        Assert.Contains("Fights lists encounters", unreleased);
         Assert.DoesNotContain("Alerts holds", unreleased);
         Assert.DoesNotContain("Contracts holds", unreleased);
         Assert.DoesNotContain("tank estimate", unreleased);

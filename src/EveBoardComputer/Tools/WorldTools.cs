@@ -1,3 +1,4 @@
+using EveBoardComputer.Computer;
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
@@ -124,9 +125,9 @@ public static class WorldTools
 
     // ---- hauling ----
 
-    [McpServerTool(Name = "eve_haul_planner"), Description("Hauling/trade planner between two trade hubs: scans thousands of market items (Fuzzwork bulk prices) for goods to buy at the origin hub and sell instantly into buy orders at the destination, after sales tax (from the character's Accounting skill). Fits results to cargo m³ and budget; reports profit, ISK/m³, units and depth. Check route risk separately with eve_route_danger.")]
+    [McpServerTool(Name = "eve_haul_planner"), Description("Hauling/trade planner between two trade hubs: scans thousands of market items (Fuzzwork bulk prices) for goods to buy at the origin hub and sell instantly into buy orders at the destination, after sales tax (from the character's Accounting skill). Fits results to cargo m³ and budget; reports profit, ISK/m³, units and depth. Pass quoteId to refresh the exact item, quantity and stations of a previous quote. Check route risk separately with eve_route_danger.")]
     public static Task<string> HaulPlanner(
-        SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory,
+        SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory, HaulQuoteIds quoteIds,
         [Description("Origin hub: jita, amarr, dodixie, rens, hek")] string from = "jita",
         [Description("Destination hub")] string to = "amarr",
         [Description("Cargo capacity in m³ (default 5000)")] double cargo = 5000,
@@ -135,9 +136,12 @@ public static class WorldTools
         [Description("Minimum profit per deal in ISK (default 1,000,000)")] double minProfit = 1_000_000,
         [Description("Results (default 15)")] int top = 15,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("Refresh the identical load from this returned quote_id")] string? quoteId = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!string.IsNullOrWhiteSpace(quoteId)) return await RefreshHaulQuoteAsync(market, quoteIds, quoteId.Trim(), ct);
+
             var sde = await sdeService.GetAsync(ct);
             var a = MarketAdvisorTools.ResolveHub(from);
             var b = MarketAdvisorTools.ResolveHub(to);
@@ -152,16 +156,20 @@ public static class WorldTools
             var shortlist = await ShortlistHaulsAsync(sde, market, httpFactory, a, b, cargo, budget, tax,
                 Math.Min(50, limit * 2), ct);
             var ids = shortlist.Ids;
-            var asks = await MarketAdvisorTools.QuoteAsync(market, a, ids, ct);
-            var bids = await MarketAdvisorTools.QuoteAsync(market, b, ids, ct);
+            var asks = await MarketQuotes.QuoteAsync(market, a, ids, ct);
+            var bids = await MarketQuotes.QuoteAsync(market, b, ids, ct);
             var deals = ids.Select(id =>
             {
                 var volume = CargoVolume(sde, id)!.Value;
                 if (!asks[id].Fresh() || !bids[id].Fresh()) return null;
                 var fill = VerifyHaul(asks[id], bids[id], UnitCapacity(cargo, volume), budget, tax, minMargin, minProfit);
                 if (fill is null) return null;
+                var route = new HaulBoardRoute(a.Key, b.Key, id, fill.Units);
                 return new
                 {
+                    quote_id = quoteIds.Issue(route, asks[id].ObservedAt!.Value, bids[id].ObservedAt!.Value),
+                    haul_route = route,
+                    evidence_at = new[] { asks[id].ObservedAt!.Value, bids[id].ObservedAt!.Value }.Min(),
                     item = sde.TypeName(id),
                     units = fill.Units,
                     executable_buy_units = fill.BuyDepth,
@@ -190,6 +198,29 @@ public static class WorldTools
             };
         });
 
+    internal static async Task<object> RefreshHaulQuoteAsync(MarketService market, HaulQuoteIds quoteIds, string quoteId, CancellationToken ct)
+    {
+        var route = HaulBoardRoute.Parse(quoteId);
+        var (origin, destination) = await MarketQuotes.PairAsync(market, TradeHubs.Resolve(route.From),
+            TradeHubs.Resolve(route.To), route.TypeId, ct);
+        var now = DateTimeOffset.UtcNow;
+        var buy = origin.Fresh(now) ? origin.BuyNow(route.Units) : default;
+        var sell = destination.Fresh(now) ? destination.InstantSell(route.Units) : default;
+        var executable = buy.Quantity == route.Units && sell.Quantity == route.Units;
+        return new
+        {
+            previous_quote_id = quoteId,
+            quote_id = executable ? quoteIds.Issue(route, origin.ObservedAt!.Value, destination.ObservedAt!.Value) : null,
+            evidence_at = executable ? (origin.ObservedAt < destination.ObservedAt ? origin.ObservedAt : destination.ObservedAt) : null,
+            haul_route = route,
+            origin_at = origin.ObservedAt,
+            destination_at = destination.ObservedAt,
+            origin_coverage = origin.Fresh(now) ? buy.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
+            destination_coverage = destination.Fresh(now) ? sell.Quantity == route.Units ? "executable" : "insufficient_depth" : "unavailable",
+            cost = buy.Quantity == route.Units ? buy.Total : (double?)null,
+            gross_proceeds = sell.Quantity == route.Units ? sell.Total : (double?)null
+        };
+    }
 
     internal static double? CargoVolume(SdeLite sde, long typeId)
     {
@@ -227,7 +258,7 @@ public static class WorldTools
     internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin,
         long BuyDepth, long SellDepth);
 
-    internal static HaulFill? VerifyHaul(MarketAdvisorTools.Quote origin, MarketAdvisorTools.Quote destination,
+    internal static HaulFill? VerifyHaul(MarketQuotes.Quote origin, MarketQuotes.Quote destination,
         long capacity, double budget, double tax, double minMargin, double minProfit)
     {
         if (origin.Coverage != "complete" || destination.Coverage != "complete" || capacity <= 0) return null;

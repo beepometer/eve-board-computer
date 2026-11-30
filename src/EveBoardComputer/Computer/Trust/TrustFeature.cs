@@ -41,6 +41,7 @@ public sealed partial class TrustFeature : IBoardFeature
         _time = time ?? TimeProvider.System;
         _folder = options.Folder;
         _debriefs = new JsonLineStore<Debrief>(_folder, DebriefsFile, d => d.Id);
+        _fightShares = new AssistantFile(_folder, "fight-shares.json");
         Autopsies = new JsonLineStore<Autopsy>(_folder, AutopsiesFile, a => a.Id, keep: 50);
         Ledger = new PredictionLedger(options.Folder);
         Ledger.Settled += OnSettled;

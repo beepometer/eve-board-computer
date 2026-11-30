@@ -422,15 +422,22 @@ internal static class RouteService
 
     /// <summary>Write the bound pilot's waypoint, then arm the same route in the live engine.</summary>
     internal static async Task<object> SetAndWatchAsync(CharacterDataService me, IBoardComputerView? computer, long characterId,
-        Destination target, CancellationToken ct, bool addWaypoint = false, bool first = false, List<long>? path = null)
+        Destination target, CancellationToken ct, bool addWaypoint = false, bool first = false, List<long>? path = null,
+        string actor = "You", WriteReceipts? receipts = null, WriteSource source = WriteSource.Manual)
     {
         me.RequireCharacter(characterId);
         if (computer is null)
         {
-            await me.SetWaypointAsync(characterId, target.Id, addWaypoint, first, ct);
+            try { await me.SetWaypointAsync(characterId, target.Id, addWaypoint, first, ct); }
+            catch (Exception ex) when (RouteFeature.WriteFailed(ex))
+            {
+                receipts?.Record(actor, characterId, "destination", target.Id.ToString(), target.Name, WriteReceipts.Failed(ex), source);
+                throw;
+            }
+            receipts?.Record(actor, characterId, "destination", target.Id.ToString(), target.Name, addWaypoint ? "Added" : "Set", source);
             return new WatchFailure(false, "unavailable", "Watch unavailable");
         }
         return await computer.RouteAsync(new RouteRequest(target.SystemId ?? 0, addWaypoint, first, path,
-            DestinationName: target.Name, WaypointId: target.Id, RequireFollowed: path is not null), ct, characterId);
+            DestinationName: target.Name, WaypointId: target.Id, RequireFollowed: path is not null, Actor: actor, AttributionSource: source), ct, characterId);
     }
 }

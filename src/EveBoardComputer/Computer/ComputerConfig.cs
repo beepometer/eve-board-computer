@@ -135,7 +135,6 @@ public sealed record Alert(DateTime Time, int Priority, string Kind, string Text
     Guid? Id = null, AlertDelivery? Delivery = null)
 {
     public long? CharacterId { get; init; }
-    internal string EventPath => $"/#event={Id:N}";
 }
 
 /// <summary>The structured side of an alert, given by the rule that raises it (see <see cref="Alert"/>).</summary>

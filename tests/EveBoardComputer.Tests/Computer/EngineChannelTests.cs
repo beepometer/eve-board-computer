@@ -45,7 +45,10 @@ public class EngineChannelTests
             return Task.CompletedTask;
         }
         public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(Settings.Current));
-        public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct)
+        public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
+            => throw new NotSupportedException();
+
+        public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
             => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
         public Task FightRepairerAsync(bool running, CancellationToken ct) => Task.CompletedTask;
@@ -355,6 +358,39 @@ public class EngineChannelTests
             }, default));
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task BoardSaveReturnsTheSameIdOverThePipeAndPersistsTheClient()
+    {
+        const long pilot = 42;
+        var now = new DateTime(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
+        using var replay = new ReplayEngine(now, new());
+        var fight = DebriefBuilder.Build("encounter", now.AddMinutes(-1), now, "Vexor", "Rens", null, null,
+            [], [], true, "Jumped out", now) with { Encounter = new(pilot, 30002543, now.AddMinutes(-1)) };
+        replay.Trust.Debriefs.Put(fight);
+        var view = replay.Get<IBoardComputerView>();
+        var pipe = NewPipe();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var server = EngineChannel.ServeAsync(pipe, view, m => m == "hello" ? new JsonObject() : null, null, stop.Token);
+        var client = new RemoteBoardComputer(pipe, startEngine: null);
+        var draft = new BoardResultDraft("fight_debrief", pilot, fight.Id, "Align after first contact.", ["contact"], now, "fight:1");
+        try
+        {
+            await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5), stop.Token);
+            await Assert.ThrowsAsync<ArgumentException>(() => client.BoardSaveAsync(draft with { PilotId = 99 }, "Codex", stop.Token));
+            var id = await client.BoardSaveAsync(draft, "Codex", stop.Token);
+            Assert.Equal(id, await client.BoardSaveAsync(draft, "Codex", stop.Token));
+            var answer = Assert.Single(replay.Get<AssistantBoard>().Results(pilot, objectRef: fight.Id));
+            Assert.Equal(id, answer.Result.Id);
+            Assert.Equal("Codex", answer.Result.Actor);
+            Assert.Equal("current", answer.State);
+        }
+        finally
+        {
+            stop.Cancel();
+            await server;
+        }
     }
 
     private static async Task<(FakeEngine Engine, RemoteBoardComputer Client, CancellationTokenSource Stop, Task Server)> Start()
