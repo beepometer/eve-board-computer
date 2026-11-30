@@ -24,27 +24,39 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
     FightEstimate? Estimate, string? Counterfactual, string? Change)
 {
     public bool KillmailOnly => Start is null && KillmailId is not null;
+    public FightEvidence? Evidence { get; init; }
+    public IReadOnlyList<DebriefCall> Duels { get; init; } = [];
 
     internal const string LossPrefix = "loss-";
 
     internal static FightReview Build(Debrief? fight, Autopsy? loss)
     {
-        var timeline = fight?.Timeline.ToList() ?? loss?.Timeline.Where(e => !e.Context).ToList() ?? [];
+        var timeline = fight?.Timeline.ToList() ?? loss?.Timeline.Where(e => !e.Context && !e.Estimated).ToList() ?? [];
         if (fight is not null)
         {
-            timeline.AddRange(fight.Calls.Select(c => new AutopsyEvent(c.At, c.Said, c.Outcome, c.Why)));
+            timeline.AddRange(fight.Calls.Where(c => c.Rule != "fight.duel").Select(c => new AutopsyEvent(c.At, c.Said, c.Outcome, c.Why)));
             if (fight.LeftAt is { } exit) timeline.Add(new(exit, fight.Ending));
             else if (loss is null) timeline.Add(new(fight.End, fight.Ending));
             if (loss is not null) timeline.Add(new(loss.At, "Ship destroyed"));
         }
         else if (loss is { RecordedAt: null })
             timeline = [new(loss.At, "Ship destroyed")];
+        var evidence = fight?.Evidence ?? loss?.Evidence;
+        if (loss is not null && evidence is not null) evidence = evidence.Through(loss.At, FightMarker.Loss);
+        if (evidence is not null)
+            timeline.AddRange(evidence.Markers.Where(m => m.Until is not null)
+                .Select(m => new AutopsyEvent(m.At, m.Until > m.At ? $"{m.Label} until {m.Until:HH:mm:ss} UTC" : m.Label)));
         return new(fight?.Id ?? LossPrefix + loss!.Id, fight?.Encounter?.CharacterId ?? loss?.PilotId, fight?.Pilot ?? loss?.Pilot,
             fight?.Ship ?? loss?.Ship, fight?.System ?? loss?.System, fight?.Start ?? loss?.RecordedAt,
             loss?.At ?? fight!.LeftAt ?? fight.End, loss is not null || fight?.Lost == true ? "Ship lost" : fight!.Ending,
-            loss?.Id ?? fight?.AutopsyId, loss?.Attackers, fight?.DamageObserved == true ? fight.DamageIn : null,
-            fight?.DamageObserved == true ? fight.DamageOut : null,
-            timeline.OrderBy(e => e.At).TakeLast(30).ToList(), fight?.Estimate ?? loss?.Estimate, loss?.Counterfactual, fight?.Change.FirstOrDefault());
+            loss?.Id ?? fight?.AutopsyId, loss?.Attackers, evidence?.DamageIn, evidence?.DamageOut,
+            timeline.Where(e => loss is null || e.At <= loss.At).OrderBy(e => e.At).TakeLast(30).ToList(),
+            evidence?.HasLogGap == true ? null : loss is null ? fight?.Estimate : loss.Estimate ?? (fight?.Estimate is { } e && e.At <= loss.At ? e : null),
+            evidence?.HasLogGap == true ? null : loss?.Counterfactual, loss is null ? fight?.Change.FirstOrDefault() : null)
+        {
+            Evidence = evidence,
+            Duels = fight?.Calls.Where(c => c.Rule == "fight.duel" && (loss is null || c.At <= loss.At)).ToList() ?? loss?.Duels ?? []
+        };
     }
 
     internal static List<AutopsyEvent> TurningPoints(IReadOnlyList<FightSample> samples, IReadOnlyList<DebriefCall> calls)
@@ -61,7 +73,7 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
             if (sample.Tackler is null)
                 timeline.Add(new(sample.At, "Tackle signal expired"));
             else if (!calls.Any(c => c.At == sample.At && c.Rule == "fight.tackle"))
-                timeline.Add(new(sample.At, $"Tackle signal · {sample.Tackler}"));
+                timeline.Add(new(sample.At, $"Tackle attempt · {sample.Tackler}"));
             lastTackler = sample.Tackler;
         }
         return timeline.OrderBy(e => e.At).TakeLast(24).ToList();

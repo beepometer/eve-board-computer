@@ -144,6 +144,8 @@ public static class TrayApp
             Capture("inbox-event");
             window.ReviewLastFight();
             Capture("review");
+            window.ShowPartialReviewDemo();
+            Capture("review-partial");
             window.ShowLossDemo();
             Capture("review-killmail");
             window.ShowInbox();

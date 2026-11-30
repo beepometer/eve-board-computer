@@ -149,6 +149,13 @@ public sealed partial class FightState
     public DateTime? Started { get; private set; }
     public DateTime LastEvent { get; private set; }
     public string? LastWhy { get; private set; }
+    internal FightRecording Recording { get; private set; } = new();
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal void ObserveLogCoverage(DateTime at, bool gap)
+    {
+        if (Active(at) || Recording.LogGaps.Open is not null) Recording.LogGaps.Observe(at, gap);
+    }
 
     /// <summary>Pilot's reaction time before they actually warp (learned later; default 3 s).</summary>
     public double ReactionSeconds { get; set; } = 3;
@@ -174,7 +181,8 @@ public sealed partial class FightState
     {
         var calls = new List<Call>();
         if (Started is null || time - LastEvent > FightGap) StartFight(time);
-        LastEvent = time;
+        Recording.ObserveCombat(time);
+        LastEvent = Recording.LastCombat;
 
         if (Hit().Match(text) is { Success: true } h)
         {
@@ -183,6 +191,7 @@ public sealed partial class FightState
             var parts = h.Groups[4].Success ? h.Groups[4].Value.Split(" - ") : [];
             var quality = parts.Length > 0 ? parts[^1].Trim() : "";
             var weapon = parts.Length > 1 ? string.Join(" - ", parts[..^1]).Trim() : "";
+            Recording.Hit(time, amount, incoming: h.Groups[2].Value == "from");
             if (h.Groups[2].Value == "from")
             {
                 if (RecordIncoming(time, who, player, weapon, quality, amount, miss: false) is { } shieldGone) calls.Add(shieldGone);
@@ -225,6 +234,7 @@ public sealed partial class FightState
             var (who, ship, player) = Who(t.Groups[2].Value);
             var fresh = !_tackle.TryGetValue((kind, who), out var seen) || time - seen > TackleHold;
             _tackle[(kind, who)] = time;
+            if (kind is "scram" or "point") Recording.Mark(time, FightMarker.Tackle);
             calls.AddRange(Saw(who, ship, player, 0, time, miss: false, counts: false));
             if (fresh && kind is "scram" or "point")
                 calls.Add(new Call(2, $"{(kind == "scram" ? "Scram" : "Warp disruption")} attempt from {who}{(ship is null ? "" : $" ({ship})")}.",
@@ -339,6 +349,7 @@ public sealed partial class FightState
 
     private void StartFight(DateTime time)
     {
+        Recording = new();
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
         Started = time;
         _verdict = _pending = Verdict.Idle;
@@ -397,7 +408,10 @@ public sealed partial class FightState
             Hits = a.Hits + (counts && !miss ? 1 : 0), Misses = a.Misses + (miss ? 1 : 0)
         };
         if (isNew && player)
+        {
+            Recording.Mark(time, FightMarker.Contact);
             PlayerSeen?.Invoke(who, ship);
+        }
         if (isNew && player)
             yield return new Call(2, $"Player engaging: {who}{(ship is null ? "" : $" in a {ship}")}.",
                 $"Player. {(ship ?? Short(who))}.", "A name with a corporation ticker and a ship appeared in the combat log: that is a player, not an NPC.")
@@ -765,8 +779,8 @@ public sealed partial class FightState
             && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
         {
             _tackledLosingSaid = true;
-            return new Call(2, $"Tank fading while tackled: about {ttl:0} seconds. Kill {tackler.Source} or overheat.",
-                $"Tank fading. {ttl:0} seconds. Kill {Short(tackler.Source)}, or overheat.", why) { Rule = "fight.tackled_fading" };
+            return new Call(2, $"Tank fading after a tackle attempt from {tackler.Source}. Focus {tackler.Source} or overheat.",
+                $"Tank fading. Focus {Short(tackler.Source)} or overheat.", why) { Rule = "fight.tackled_fading" };
         }
         var warpAvailable = previous == Verdict.Tackled && _verdict == Verdict.Leave;
         if (!warpAvailable && Rank(_verdict) <= Rank(previous)) return null;
@@ -786,14 +800,11 @@ public sealed partial class FightState
         var ttl = TimeToHull(now);
         var exit = ExitSeconds;
         var dps = IncomingDps(now);
-        var reps = Ship is { } s ? s.ArmorRepPerSecond + s.ShieldRepPerSecond : 0;
         var tankKnown = Ship is not null && _anchorTime is not null;
-        why = !tankKnown ? "Tank unknown." : ttl is { } t
-            ? $"Incoming about {dps:0} per second against repairs of {reps:0}: shield and armor gone in about {t:0} seconds at worst. Getting out takes about {exit:0} (align plus reaction)."
-            : $"Incoming about {dps:0} per second, repairs {reps:0}: holding.";
+        why = !tankKnown ? "Tank unknown." : ttl is not null ? "Tank pressure rising." : "Tank holding.";
         if (tackled)
         {
-            why = "You are scrambled or pointed: warping out is not possible until the tackler dies or loses you. " + why;
+            why = "Tackle attempt logged. " + why;
             return Verdict.Tackled;
         }
         if (!tankKnown) return Verdict.Unknown;
@@ -811,16 +822,15 @@ public sealed partial class FightState
     public string Spoken(DateTime now)
     {
         if (!Active(now)) return "No fight.";
-        var e = Estimate(now);
-        var s = Ship;
-        string Pct(double v, double max) => max <= 0 ? "unknown" : $"near {Math.Round(v / max * 10) * 10:0}";
-        var hedge = e.Source.StartsWith("assumed") ? "probably" : "likely";
-        var armor = s is null || _anchorTime is null ? "Tank unknown" : e.ShieldMid > 1 ? $"shield {Pct(e.ShieldMid, s.Shield)}" : $"armor {Pct(e.ArmorMid, s.Armor)}, {hedge}";
-        var verdict = _verdict switch { Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackled", Verdict.Unknown => null, _ => "Holding" };
+        var verdict = _verdict switch
+        {
+            Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackle attempt",
+            Verdict.Unknown => "Tank unknown", _ => "Holding"
+        };
         // Names on you, each counted as its confident cadence count (one when unsure)
         var counts = Attackers(now).Select(a => a.Player ? 1 : CountOrOne(a.Name, now)).ToList();
         var on = counts.Sum();
-        return $"{(verdict is null ? "" : verdict + ". ")}{armor}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
+        return $"{verdict}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
     }
 
     /// <summary>Fight evidence and model estimates for tools and review.</summary>
@@ -840,7 +850,6 @@ public sealed partial class FightState
             incoming_dps = Math.Round(IncomingDps(now)),
             outgoing_dps = Math.Round(OutgoingDps(now)),
             repairs_per_s = s is null ? (double?)null : Math.Round(s.ArmorRepPerSecond + s.ShieldRepPerSecond),
-            time_to_hull_s = TimeToHull(now) is { } t ? Math.Round(t) : (double?)null,
             exit_s = Math.Round(ExitSeconds),
             hp = s is null ? null : new
             {

@@ -40,7 +40,7 @@ public sealed class DuelCallTests
     }
 
     [Fact]
-    public void Message_SaysTheWinChanceAndRange_NotPaperNumbers()
+    public void ReviewEstimate_ShowsTheWinChanceAndBand()
     {
         var me = new DuelService.Side(180, 6000, 0, 2400, [0.25, 0.25, 0.25, 0.25]);
         var them = new DuelService.Side(220, 5200, 0, 2900, [0, 0.4, 0.6, 0]);
@@ -50,10 +50,8 @@ public sealed class DuelCallTests
             "You lose against every fit seen. Win chance 31% (22-40%). Likely fit: he holds you at about 9 km, where his autocannons apply 90%; you cannot apply at 9 km.",
             "You likely lose. He out-ranges you. He can hold you.", 0.31, 0.22, 0.40, 0.31);
 
-        var (text, spoken) = GameLogFeature.DuelMessage("Hostile Pilot", "Sabre", result);
+        var text = GameLogFeature.DuelEstimateText(result);
 
-        Assert.Equal("Duel vs Hostile Pilot (Sabre): You lose against every fit seen. Win chance 31% (22-40%). Likely fit: he holds you at about 9 km, where his autocannons apply 90%; you cannot apply at 9 km.", text);
-        Assert.Equal("Sabre: about 31 percent. You likely lose. He out-ranges you. He can hold you.", spoken);
-        Assert.DoesNotContain("paper numbers", text);
+        Assert.Equal($"Win chance vs Hostile Pilot (Sabre) · {0.31:P0} ({0.22:P0}–{0.4:P0})", text);
     }
 }

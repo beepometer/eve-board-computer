@@ -60,11 +60,14 @@
     "Coverage": { "State": "gap", "From": null, "Through": "@-160" },
     "Scans": [
       { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships copied", "Warning": true,
-        "Findings": ["Combat scanner probes", "Added · Stiletto"] },
+        "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Combat scanner probes", "Added · Stiletto"],
+        "ShareLines": ["11 contacts copied", "Combat scanner probes", "5 × Svipul", "2 × Cynabal", "1 × Stiletto"] },
       { "Kind": "Local", "At": "@-200", "System": "Amamake", "Summary": "21 copied · +2 / −1", "Warning": true,
-        "Findings": ["Hostile Pilot · Red list · Svipul"] },
+        "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Hostile Pilot · Red list · Svipul"],
+        "ShareLines": ["21 pilots copied", "Since previous copy: +2 / -1"] },
       { "Kind": "Probe", "At": "@-300", "System": "Amamake", "Summary": "4 copied", "Warning": false,
-        "Findings": ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"] }
+        "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Wormhole · 1", "Combat Site · 2", "Unclassified · 1"],
+        "ShareLines": ["2 signatures / 2 anomalies copied", "1 × Wormhole", "2 × Combat Site", "1 unclassified"] }
     ]
   },
   "route-off": { "Destination": "Hek", "State": "off_route", "JumpsLeft": null, "Ahead": [], "Reports": [], "Issue": null },
@@ -136,9 +139,45 @@
     "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
     "Change": "Align when the first player joins.",
     "Estimate": { "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16 },
+    "Duels": [{ "At": "@-1063", "Rule": "fight.duel", "Said": "Win chance vs Hostile Pilot (Svipul) · 31% (22–40%)", "Outcome": "unresolved" }],
+    "Evidence": {
+      "Start": "@-1080", "End": "@-1037",
+      "Damage": [
+        { "At": "@-1080", "In": 120, "Out": 0 }, { "At": "@-1075", "In": 170, "Out": 130 },
+        { "At": "@-1072", "In": 0, "Out": 180 }, { "At": "@-1067", "In": 260, "Out": 250 },
+        { "At": "@-1063", "In": 430, "Out": 210 }, { "At": "@-1055", "In": 340, "Out": 190 },
+        { "At": "@-1050", "In": 210, "Out": 0 }, { "At": "@-1045", "In": 310, "Out": 300 }
+      ],
+      "Markers": [
+        { "At": "@-1075", "Kind": "contact" }, { "At": "@-1067", "Kind": "tackle" },
+        { "At": "@-1059", "Until": "@-1048", "Kind": "feed-gap" }, { "At": "@-1037", "Kind": "exit" }
+      ]
+    },
     "Timeline": [
       { "At": "@-1075", "Text": "Player contact · Svipul" },
       { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
+      { "At": "@-1059", "Text": "Killfeed gap" },
+      { "At": "@-1037", "Text": "Jumped out" }
+    ]
+  },
+  "fight-partial": {
+    "Id": "fight-partial", "PilotId": 1, "Pilot": "Demo Pilot",
+    "Ship": "Confessor", "System": "Amamake", "Start": "@-1080", "At": "@-1037", "Outcome": "Jumped out",
+    "Evidence": {
+      "Start": "@-1080", "End": "@-1037",
+      "Damage": [
+        { "At": "@-1080", "In": 120, "Out": 0 }, { "At": "@-1075", "In": 170, "Out": 130 },
+        { "At": "@-1067", "In": 260, "Out": 250 }, { "At": "@-1045", "In": 310, "Out": 300 }
+      ],
+      "Markers": [
+        { "At": "@-1075", "Kind": "contact" }, { "At": "@-1067", "Kind": "tackle" },
+        { "At": "@-1062", "Until": "@-1048", "Kind": "log-gap" }, { "At": "@-1037", "Kind": "exit" }
+      ]
+    },
+    "Timeline": [
+      { "At": "@-1075", "Text": "Player contact · Svipul" },
+      { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
+      { "At": "@-1062", "Text": "Log gap" },
       { "At": "@-1037", "Text": "Jumped out" }
     ]
   },

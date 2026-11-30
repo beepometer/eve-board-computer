@@ -168,11 +168,11 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
             (At(21, 6, 32), 2, "fight.leave", "Leave now"),
             (At(21, 6, 32), 2, "fight.tackle", "Scram attempt from Hostile Pilot (Sabre)."),
-            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading while tackled"),
+            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading after a tackle attempt"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)
-            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, took 1,166, dealt 275"),
+            (At(21, 7, 31), 1, "debrief.fight", "Debrief: 9 s in the Rifter in Nourvukaiken, logged 1,166 in, 275 out"),
             // Twenty quiet minutes end the session
             (At(21, 27, 1), 1, "session.report", "Session 21:06-21:06 UTC: 0 thousand ISK bounties, damage taken 1,166, dealt 275, 1 jumps."),
         ];
