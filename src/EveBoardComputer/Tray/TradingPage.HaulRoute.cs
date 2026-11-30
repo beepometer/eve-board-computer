@@ -6,8 +6,11 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private sealed record HaulTrip(TradeHub Origin, TradeHub Destination, TradingOpportunities.Haul Quote)
+    internal sealed record HaulTrip(TradeHub Origin, TradeHub Destination, TradingOpportunities.Haul Quote,
+        long PilotId, string PilotName)
     {
+        public bool MatchesPilot(long? pilotId) => PilotId == pilotId;
+
         public bool Fresh(DateTimeOffset now) => Quote is { Units: > 0, CubicMetres: > 0, Cost: > 0, Profit: not null,
             BuyDepth: not null, SellDepth: not null, Books.ObservedAt: not null } && Quote.Books.FreshUntil > now
             && Quote.Books.Problem is null;
@@ -73,7 +76,15 @@ internal sealed partial class MainWindow
         ShowPage("Route");
     }
 
-    private Control HaulRouteCard(HaulTrip trip, RouteService.Preview? route, bool useDetour, out Action tick)
+    internal void DeviateHaulWatchDemo()
+    {
+        if (_demoRoute is not { } route) return;
+        _demoRoute = route with { State = "off_route", JumpsLeft = null, Ahead = [], Reports = [] };
+        ShowPage("Route");
+    }
+
+    private Control HaulRouteCard(HaulTrip trip, RouteService.Preview? route, bool useDetour,
+        Func<bool> showRouteEvidence, out Action tick)
     {
         var card = Column(card: true);
         card.Controls.Add(Section(trip.Quote.Item));
@@ -84,8 +95,6 @@ internal sealed partial class MainWindow
         var risk = Metric("ISK at risk", 138);
         var profit = Metric("Trip profit", 138);
         var detour = Metric(route is { Detour: null, DetourExtraJumps: not null } ? "Detour · Unverified" : "Detour", 135);
-        detour.Text = route?.DetourExtraJumps is { } jumps ? $"+{jumps} jumps"
-            : route?.Shortest.Worst?.At is not null ? "No detour" : "—";
         card.Controls.Add(numbers);
         var depth = Caption("");
         card.Controls.Add(depth);
@@ -118,8 +127,14 @@ internal sealed partial class MainWindow
             risk.Text = fresh ? $"{Amount(quote.Cost)} ISK" : "—";
             profit.Text = fresh ? $"{Amount(quote.Profit)} ISK" : "—";
             profit.ForeColor = fresh ? Sign(quote.Profit) ?? Theme.Text : Theme.Dim;
-            depth.Text = fresh ? $"Executable depth · {quote.BuyDepth:N0} buy / {quote.SellDepth:N0} sell" : "Quote stale";
+            depth.Text = fresh ? $"Executable depth · {quote.BuyDepth:N0} buy / {quote.SellDepth:N0} sell    ·    Sales tax · {trip.PilotName}"
+                : "Quote stale";
             depth.ForeColor = fresh ? Theme.Dim : Theme.Warn;
+            var show = route is not null && showRouteEvidence();
+            detour.Parent!.Visible = show;
+            detour.Text = route?.DetourExtraJumps is { } jumps ? $"+{jumps} jumps"
+                : route?.Shortest.Worst?.At is not null ? "No detour" : "—";
+            if (evidence is not null) evidence.Control.Visible = show;
             evidence?.RefreshAge();
         }
     }

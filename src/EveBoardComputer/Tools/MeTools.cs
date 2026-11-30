@@ -402,7 +402,7 @@ public static class MeTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, seven-day personal fill pace and a Reprice, Wait or Hold verdict. Excludes linked pilots' orders as rivals.")]
+    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, observed resting-order fill pace and a Reprice, Wait or Hold verdict. Excludes linked pilots' orders as rivals.")]
     public static Task<string> Orders(
         CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
@@ -439,6 +439,7 @@ public static class MeTools
                         station = o.Station,
                         status = o.Status == TradingOrderStatus.OnlyOrder ? "only_order" : o.Status.ToString().ToLowerInvariant(),
                         coverage = o.Coverage.ToString().ToLowerInvariant(),
+                        ownership_complete = o.OwnershipComplete,
                         book_at = o.BookAt,
                         price = o.Price,
                         rival_price = o.RivalPrice,

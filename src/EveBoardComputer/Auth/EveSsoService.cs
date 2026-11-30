@@ -148,6 +148,7 @@ public sealed class EveSsoService
     internal bool AssistantWritesAllowed => _allowAssistantWrites?.Invoke() == true;
 
     internal IReadOnlyList<string> RequestedScopes => _options.ScopesFor(AssistantWritesAllowed);
+    internal string[] RequestedAssistantScopes => AllowedScopes(RequestedScopes.Intersect(SsoOptions.AssistantWriteScopes));
 
     internal string[] AllowedScopes(IEnumerable<string> scopes)
     {

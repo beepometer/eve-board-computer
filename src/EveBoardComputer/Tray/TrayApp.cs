@@ -106,6 +106,8 @@ public static class TrayApp
             Capture("trading-buy");
             window.ShowTradingDemo("unchecked");
             Capture("trading-unchecked");
+            window.ShowTradingDemo("ownership");
+            Capture("trading-ownership");
             window.ShowTradingDemo("basis");
             Capture("trading-missing-basis");
             ActivateInboxRow("order-lot-basis");
@@ -136,6 +138,8 @@ public static class TrayApp
                     Capture("trading-haul-route");
                     ActivateInboxRow("haul-watch");
                     Capture("trading-haul-watch");
+                    window.DeviateHaulWatchDemo();
+                    Capture("trading-haul-off-route");
                 }
             }
             window.ShowOpportunityMatchDemo();

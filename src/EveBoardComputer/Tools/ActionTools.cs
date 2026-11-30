@@ -27,11 +27,16 @@ public static class ActionTools
     private static async Task Write(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, HttpMethod method,
         string path, object? body, string scope, CancellationToken ct)
     {
-        if (!who.Scopes.Contains(scope))
-            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Use eve_auth_login with character '{who.Name}' and scope '{scope}'.");
+        RequireScope(who, scope);
         var auth = await sso.GetAuthAsync(who.CharacterId, ct);
         if (Auth.SsoOptions.AssistantWriteScopes.Contains(scope)) sso.RequireAssistantWrites();
         await me.Client.WriteAsync(method, path, body, auth, ct);
+    }
+
+    private static void RequireScope(Auth.StoredCharacter who, string scope)
+    {
+        if (!who.Scopes.Contains(scope))
+            throw new NotLoggedInException($"{who.Name}'s login lacks {scope}. Use eve_auth_login with character '{who.Name}' and scope '{scope}'.");
     }
 
     internal static Task OpenMarketAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long typeId, CancellationToken ct)
@@ -96,7 +101,7 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -378,6 +383,8 @@ public static class ActionTools
                 throw new ArgumentException("Give MOTD text or use clear_motd.", nameof(value));
 
             var who = me.ResolveCharacter(character);
+            RequireScope(who, Auth.SsoOptions.FleetReadScope);
+            RequireScope(who, Auth.SsoOptions.FleetWriteScope);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
             switch (op)
@@ -389,16 +396,16 @@ public static class ActionTools
                     foreach (var n in targets.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
                     {
                         if (op == "invite")
-                            await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, "esi-fleets.write_fleet.v1", ct);
+                            await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, Auth.SsoOptions.FleetWriteScope, ct);
                         else
-                            await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, "esi-fleets.write_fleet.v1", ct);
+                            await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, Auth.SsoOptions.FleetWriteScope, ct);
                         done.Add(n);
                     }
                     return new { action = op, done, not_found = targets.Except(done).ToList() };
                 }
                 default:
                     var motd = op == "clear_motd" ? "" : value!;
-                    await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd }, "esi-fleets.write_fleet.v1", ct);
+                    await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd }, Auth.SsoOptions.FleetWriteScope, ct);
                     return new { motd };
             }
         });

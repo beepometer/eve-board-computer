@@ -339,7 +339,11 @@ public sealed class RouteFeature : IBoardFeature
         if (!_settings.Current.WarningLeadTime) _leadTime?.Reset();
         else _leadTime?.Prune(now, Watch.Current);
         if (fix.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
+        {
+            if (Watch.Current is null) _ended = "off_route";
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
+            _leadTime?.Prune(now, Watch.Current);
+        }
     }
 
     private bool WarnCampOnRoute(ThreatField.Camp camp, long? characterId) => _pilot.ForCharacter(null, fix =>

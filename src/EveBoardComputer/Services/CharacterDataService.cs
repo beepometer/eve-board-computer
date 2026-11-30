@@ -135,9 +135,12 @@ public sealed class CharacterDataService
     }
 
     internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)
+        => (await GetOpenOrdersPageAsync(who, ct))?.Data;
+
+    internal async Task<EsiPage<List<CharOrder>>?> GetOpenOrdersPageAsync(StoredCharacter who, CancellationToken ct)
     {
         var page = await GetPageAsync<List<CharOrder>>(who, "orders", ct);
-        return IsFresh(page) && page.Data is { } orders && HasUniqueIds(orders, order => order.OrderId) ? orders : null;
+        return IsFresh(page) && page.Data is { } orders && HasUniqueIds(orders, order => order.OrderId) ? page : null;
     }
 
     private static bool HasUniqueIds<T>(List<T> rows, Func<T, long> id)

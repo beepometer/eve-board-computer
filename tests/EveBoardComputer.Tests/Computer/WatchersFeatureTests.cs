@@ -93,6 +93,7 @@ public sealed class WatchersFeatureTests
             {
                 var token = request.Headers.Authorization!.Parameter!;
                 ownRequests.Add(token);
+                if (token == "token-3") return Json(new[] { Order(103, 92) });
                 if (token == "token-2" && forbidden) return new(HttpStatusCode.Forbidden);
                 return token == "token-2" && !open ? Json(Array.Empty<object>())
                     : Json(new[] { Order(token == "token-1" ? 101 : 102, token == "token-1" ? 100 : 95) });
@@ -107,7 +108,7 @@ public sealed class WatchersFeatureTests
                     response = new(HttpStatusCode.NotModified);
                 else
                 {
-                    var orders = new List<object> { Order(101, 100) };
+                    var orders = new List<object> { Order(101, 100), Order(103, 92) };
                     if (open) orders.Add(Order(102, 95));
                     if (rival) orders.Add(Order(999, 90));
                     response = Json(orders);
@@ -131,6 +132,7 @@ public sealed class WatchersFeatureTests
         Assert.Empty(bookRequests);
         Assert.Equal(["token-1"], ownRequests);
         await Poll(alt);
+        Assert.Contains("token-3", ownRequests);
         Assert.Single(bookRequests);
         Assert.Equal(new long[] { 1, 2 }, watch.OrderExceptions().Select(o => o.PilotId).Order());
         Assert.All(watch.OrderExceptions(), o => Assert.Equal(90m, o.RivalPrice));

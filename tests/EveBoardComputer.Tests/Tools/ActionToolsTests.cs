@@ -361,6 +361,20 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Empty(_handler.Requests);
     }
 
+    [Theory]
+    [InlineData(SsoOptions.FleetReadScope)]
+    [InlineData(SsoOptions.FleetWriteScope)]
+    public async Task FleetWrite_NamesMissingPermissionBeforeReadingFleet(string missing)
+    {
+        using var pilot = new ActionToolsTests(new[] { SsoOptions.FleetReadScope, SsoOptions.FleetWriteScope }
+            .Where(scope => scope != missing).ToList());
+
+        var reply = await ActionTools.FleetWrite(pilot._me, pilot._sso, pilot._search, "clear_motd");
+
+        Assert.Contains($"lacks {missing}", reply);
+        Assert.Empty(pilot._handler.Requests);
+    }
+
     [Fact]
     public async Task Fleet_ExplicitClearWritesAndReportsEmptyMotd()
     {
@@ -372,6 +386,25 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
         Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
         Assert.Equal("{\"motd\":\"\"}", result);
+    }
+
+    [Fact]
+    public async Task LocalRouteTool_ArmsEnginePlannedWatchOnly()
+    {
+        using var sde = new FakeSde();
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig());
+        replay.Pilot.SetSde(await sde.Service.GetAsync());
+        replay.Pilot.MoveTo(30000142, 5);
+
+        var reply = await ComputerTools.ComputerWrite(replay.Get<IBoardComputerView>(), sde.Service, "route_set", "Tama");
+
+        using var result = JsonDocument.Parse(reply);
+        var route = result.RootElement.GetProperty("route");
+        Assert.True(route.GetProperty("watch_only").GetBoolean());
+        Assert.Equal("planned", route.GetProperty("planned").GetString());
+        Assert.Equal(1, route.GetProperty("jumps_left").GetInt32());
+        Assert.True(replay.Get<RouteFeature>().View(replay.Pilot.Now)!.WatchOnly);
+        Assert.Empty(_handler.Requests);
     }
 
     [Fact]

@@ -5,8 +5,9 @@ namespace EveBoardComputer.Computer;
 /// <summary>Local observations matched to logged jumps on their arrival side. Departure-side gate approach has no log timestamp.</summary>
 internal sealed class WarningLeadTime(string folder)
 {
-    private readonly List<Warning> _pending = [];
     private static readonly TimeSpan LogArrivalWindow = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WarningLifetime = TimeSpan.FromMinutes(30);
+    private readonly List<Warning> _pending = [];
     private PilotTracker.Movement? _completed;
     internal string Path { get; } = System.IO.Path.Combine(folder, "warning-lead-time.jsonl");
 
@@ -34,10 +35,10 @@ internal sealed class WarningLeadTime(string folder)
     internal void Move(PilotTracker.Movement move)
     {
         if (!move.GateCrossing || move.At is not { } at) return;
-        foreach (var row in _pending.Where(w => Matches(w, move)
-                     && (_completed is not { } completed || !Matches(w, completed)
-                         || move.Observed <= completed.Observed + LogArrivalWindow
-                             && at >= completed.Observed - LogArrivalWindow && at <= completed.Observed)).ToList())
+        if (_completed is { } completed && (move.Observed > completed.Observed + LogArrivalWindow
+            || at < completed.Observed - LogArrivalWindow || at > completed.Observed)) return;
+
+        foreach (var row in _pending.Where(w => Matches(w, move) && move.Observed - w.Cue <= WarningLifetime).ToList())
         {
             Resolve(row, at);
             _pending.Remove(row);
@@ -56,7 +57,9 @@ internal sealed class WarningLeadTime(string folder)
 
     internal void RouteCompleted(PilotTracker.Movement position)
     {
-        if (position.At is null) _completed = position;
+        if (position.At is not null) return;
+        _completed = position;
+        _pending.RemoveAll(w => !Matches(w, position));
     }
 
     internal void Prune(DateTime now, RouteWatch.State? route)
@@ -64,7 +67,7 @@ internal sealed class WarningLeadTime(string folder)
         var remaining = route is { Following: true } ? route.Systems.Skip(Math.Max(0, route.Index - 1)).ToList() : [];
         var edges = remaining.Zip(remaining.Skip(1)).ToHashSet();
         if (_completed is { } position && now - position.Observed > LogArrivalWindow) _completed = null;
-        _pending.RemoveAll(w => now - w.Cue > TimeSpan.FromMinutes(30) ||
+        _pending.RemoveAll(w => now - w.Cue > WarningLifetime ||
             !edges.Contains((w.From, w.To)) && (_completed is not { } completed || !Matches(w, completed)));
     }
 

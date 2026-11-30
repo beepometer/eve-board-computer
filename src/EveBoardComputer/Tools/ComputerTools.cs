@@ -32,7 +32,7 @@ public static class ComputerTools
             };
         });
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,

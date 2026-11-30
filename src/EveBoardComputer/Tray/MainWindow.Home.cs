@@ -266,6 +266,7 @@ internal sealed partial class MainWindow
         var page = Page();
         var haul = _haulTrip;
         Action? updateHaul = null;
+        RouteFeature.WatchedRoute? armed = null;
         var checkOnOpen = _checkRouteOnOpen;
         _checkRouteOnOpen = false;
         page.Controls.Add(Heading("Check route"));
@@ -293,7 +294,7 @@ internal sealed partial class MainWindow
         {
             var preview = _routeResult ?? _haulWatchedPreview;
             if (preview?.CharacterId is { } owner && owner != pilot?.CharacterId) preview = null;
-            page.Controls.Add(haulCard = HaulRouteCard(haul, preview, _routeUseDetour, out updateHaul));
+            page.Controls.Add(haulCard = BuildHaulCard(haul, preview, _routeUseDetour));
         }
 
         var watch = Column(card: true);
@@ -365,7 +366,6 @@ internal sealed partial class MainWindow
 
         void Update()
         {
-            updateHaul?.Invoke();
             var current = CurrentFix();
             if (haul is null && _routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
                 origin.Text = known;
@@ -381,7 +381,9 @@ internal sealed partial class MainWindow
             }
             foreach (var row in previewReports) row.RefreshAge();
 
-            var armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);
+            armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);
+            if (armed?.State == "off_route") _haulWatchedPreview = null;
+            updateHaul?.Invoke();
             var warning = _routeWarning is { } issue && issue.CharacterId == pilot?.CharacterId ? issue : ((long, string, string)?)null;
             watch.Visible = armed is not null || warning is not null;
             watchTitle.Text = warning?.Item2 ?? armed?.Destination ?? "";
@@ -469,6 +471,11 @@ internal sealed partial class MainWindow
             }
         }
 
+        Control BuildHaulCard(HaulTrip trip, RouteService.Preview? preview, bool useDetour)
+            => HaulRouteCard(trip, preview, useDetour,
+                () => preview is not null && (_routeResult == preview || _haulWatchedPreview == preview
+                    && armed is { State: "watching" } && armed.Destination == preview.Target.Name), out updateHaul);
+
         void PaintPreview(RouteService.Preview preview)
         {
             _routeUseDetour = false;
@@ -490,7 +497,7 @@ internal sealed partial class MainWindow
                 {
                     var index = page.Controls.GetChildIndex(haulCard);
                     haulCard.Dispose();
-                    haulCard = HaulRouteCard(haul, preview, false, out updateHaul);
+                    haulCard = BuildHaulCard(haul, preview, false);
                     haulCard.Scale(new SizeF(S, S));
                     Theme.Apply(haulCard);
                     page.Controls.Add(haulCard);

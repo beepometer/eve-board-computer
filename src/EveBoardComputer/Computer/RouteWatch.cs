@@ -105,6 +105,12 @@ public sealed class RouteWatch
                 return reached ? Change.Waypoint : Change.OnRoute;
             }
 
+            if (s.WatchOnly)
+            {
+                _state = null;
+                return Change.Left;
+            }
+
             // Off the plan. The other route preference from the last system would have come here: that is what the client flies
             var last = s.Here;
             if (plan(last, dests[0], !s.Secure) is { Count: > 1 } other && other[1] == system
@@ -131,6 +137,11 @@ public sealed class RouteWatch
         {
             if (_state is not { Here: Galaxy.Zarzakh, JumpsLeft: > 0 } s || s.Systems[s.Index + 1] == exitSystem)
                 return false;
+            if (s.WatchOnly)
+            {
+                _state = null;
+                return true;
+            }
             var path = Build(Galaxy.Zarzakh, s.Destinations, s.Secure, plan);
             _state = s with { Systems = path ?? [], Index = 0, Following = path is not null, Source = "planned" };
             return true;

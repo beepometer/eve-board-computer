@@ -10,7 +10,7 @@ public sealed partial class WatchersFeature
     private readonly ConcurrentDictionary<Guid, TradingPoll> _tradingPolls = new();
 
     private sealed record TradingPoll(DateTime Attempted, DateTime? LastSuccess, TradingOrderService.PilotOrders Own,
-        bool Compared, bool Complete, DateTimeOffset? BookUntil, TradingInboxOrder[] Items);
+        bool Compared, bool Complete, DateTimeOffset? BookUntil, TradingInboxOrder[] Items, HashSet<Guid>? OwnershipGrants = null);
 
     internal sealed record TradingInboxOrder(long PilotId, string Pilot, long OrderId, string Item, string Station,
         string Status, decimal Price, decimal? RivalPrice, DateTimeOffset At, DateTimeOffset ExpiresAt,
@@ -30,15 +30,18 @@ public sealed partial class WatchersFeature
         var polls = _position.TradingPilots().Select(pilot => (pilot, poll: _tradingPolls.GetValueOrDefault(pilot.GrantId))).ToArray();
         var ready = polls.All(p => p.poll?.Own.Orders is not null &&
             now.UtcDateTime - p.poll.LastSuccess <= Cadence.OrdersEvery + Cadence.WatchRound(false));
+        var linked = _trading.OwnershipRoster;
         return polls.Select(p =>
         {
             var (pilot, poll) = p;
             if (poll is null) return new TradingInboxPilot(pilot.CharacterId, pilot.Name, null, "pending", []);
+            var owned = linked.All(c => poll.OwnershipGrants?.Contains(c.GrantId) == true);
             var privateStale = poll.Own.Orders is null || now.UtcDateTime - poll.LastSuccess > Cadence.OrdersEvery + Cadence.WatchRound(false);
             var state = poll.LastSuccess is null ? "unavailable"
                 : privateStale || poll.BookUntil <= now ? "stale"
-                : ready && poll.Complete ? "ready" : "partial";
+                : ready && owned && poll.Complete ? "ready" : "partial";
             var items = poll.Items.Where(o => o.ExpiresAt > now && o.EvidenceAt > now.AddHours(-1))
+                .Where(_ => owned)
                 .Select(o => privateStale || !ready || !poll.Compared ? o with { Coverage = "stale", RivalPrice = null } : o.AtTime(now)).ToArray();
             return new TradingInboxPilot(pilot.CharacterId, pilot.Name, poll.LastSuccess, state, items);
         }).ToArray();
@@ -76,13 +79,18 @@ public sealed partial class WatchersFeature
         var own = await _trading.ReadOrdersAsync(who, stop);
         var active = own.Orders?.Select(o => o.OrderId).ToHashSet();
         var pending = previous?.Items.Where(o => active is null || active.Contains(o.OrderId)).ToArray() ?? [];
-        _tradingPolls[who.GrantId] = new(started, own.Orders is not null ? Now : previous?.LastSuccess, own, false, false, null, pending);
+        _tradingPolls[who.GrantId] = new(started, own.Orders is not null ? Now : previous?.LastSuccess,
+            own, false, false, null, pending, previous?.OwnershipGrants);
         var polls = roster.Select(c => _tradingPolls.GetValueOrDefault(c.GrantId)).ToArray();
         if (polls.Any(p => p?.Own.Orders is null || Now - p.LastSuccess > Cadence.OrdersEvery + Cadence.WatchRound(false))) return;
 
         // The private lists are staggered. A recovered or newly initialized roster also gives any
         // pilots that were waiting for the other lists a comparison without another private read.
-        var all = polls.Select(p => p!.Own).ToArray();
+        var watched = roster.Select(c => c.CharacterId).ToHashSet();
+        var other = await Task.WhenAll(_trading.OwnershipRoster.Where(c => !watched.Contains(c.CharacterId))
+            .Select(c => _trading.ReadOrdersAsync(c, stop)));
+        var all = polls.Select(p => p!.Own).Concat(other).ToArray();
+        var grants = all.Where(p => p.Orders is not null).Select(p => p.Pilot.GrantId).ToHashSet();
         var compare = polls.OfType<TradingPoll>().Where(p => !p.Compared)
             .Select(p => p.Own.Pilot).ToArray();
         var report = await _trading.ReviewOrdersAsync(compare, all, stop, includePricing: false);
@@ -95,8 +103,8 @@ public sealed partial class WatchersFeature
             var (items, fresh) = ReconcileOrders(poll.Items, rows, now);
             _tradingPolls[pilot.GrantId] = poll with
             {
-                Compared = true, Complete = rows.All(row => row.Coverage == TradingBookCoverage.Complete),
-                BookUntil = rows.Min(row => row.BookUntil), Items = items
+                Compared = true, Complete = rows.All(row => row is { Coverage: TradingBookCoverage.Complete, OwnershipComplete: true }),
+                BookUntil = rows.Min(row => row.BookUntil), Items = items, OwnershipGrants = grants
             };
             foreach (var order in fresh)
                 _alerts.Raise(1, "market", $"{order.Pilot} · {order.Item} · {order.Status}",
@@ -112,7 +120,7 @@ public sealed partial class WatchersFeature
         var before = previous.Where(o => o.ExpiresAt > now && o.EvidenceAt > now.AddHours(-1)).ToDictionary(o => o.OrderId);
         var items = new List<TradingInboxOrder>();
         var fresh = new List<TradingInboxOrder>();
-        foreach (var row in reviewed.Where(o => o.ExpiresAt > now))
+        foreach (var row in reviewed.Where(o => o.ExpiresAt > now && o.OwnershipComplete))
         {
             before.TryGetValue(row.OrderId, out var existing);
             if (row.Beaten)
