@@ -8,7 +8,7 @@ public sealed class PhoneSnapshotTests
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void CampsOnEitherSideBelongToTheCrossingAndSilenceIsAGap()
+    public void CampsOnEitherSideBelongToTheCrossingAndSilenceHasNoReport()
     {
         var departure = Report(0, "departure", "likely_camp");
         var arrival = Report(1, "arrival", "gate_kill");
@@ -26,7 +26,7 @@ public sealed class PhoneSnapshotTests
             second =>
             {
                 Assert.Equal("Kamela", second.System);
-                Assert.Equal("gap", second.State);
+                Assert.Equal("unreported", second.State);
                 Assert.Empty(second.Reports);
             });
     }
@@ -36,9 +36,9 @@ public sealed class PhoneSnapshotTests
     {
         var departure = Report(0, "departure", "intel_clear");
         var arrival = Report(1, "arrival", "intel_clear");
-        Assert.Equal("gap", WebUiEndpoints.NextGates(Route(departure))[0].State);
+        Assert.Equal("unreported", WebUiEndpoints.NextGates(Route(departure))[0].State);
         Assert.Equal("clear", WebUiEndpoints.NextGates(Route(departure, arrival))[0].State);
-        Assert.Equal("gap", WebUiEndpoints.NextGates(Route(departure, arrival, Report(1, "arrival", "gate_kill")))[0].State);
+        Assert.Equal("kill", WebUiEndpoints.NextGates(Route(departure, arrival, Report(1, "arrival", "gate_kill")))[0].State);
     }
 
     [Fact]
@@ -70,8 +70,8 @@ public sealed class PhoneSnapshotTests
         var warning = new AlertDelivery("new-gate", 1, "Smartbomb camp ahead", 1, "Pilot", "Kari",
             Now.AddSeconds(-20), Now.AddMinutes(1), Now.AddMinutes(3), AwayAlerts.Gate, NextSystem: 2, Source: "zKill");
         var downstream = new WebUiEndpoints.Route("Hek", "watching", 3, [
-            new("Kari", "gap", []), new("Kamela", "camp", [Report(2, "arrival", "likely_camp")])
-        ], null, null);
+            new("Kari", "unreported", []), new("Kamela", "camp", [Report(2, "arrival", "likely_camp")])
+        ], null);
         Assert.Equal("Smartbomb camp ahead", WebUiEndpoints.FlightCue(warning, reroute, downstream, Now)?.Title);
         Assert.Equal("Rerouted", WebUiEndpoints.FlightCue(warning with { Expires = Now }, reroute, downstream, Now)?.Title);
         Assert.Equal("Camp ahead", WebUiEndpoints.FlightCue(null, null, downstream, Now)?.Title);
@@ -101,9 +101,24 @@ public sealed class PhoneSnapshotTests
             third => Assert.Equal("Training ends", third.Label));
     }
 
+    [Fact]
+    public void PhoneWarningShowsTheOutcomeAndRouteOmitsFeedStates()
+    {
+        var warning = new RouteFeature.RouteNotice(1, "Pilot", "Likely camp", Place: "Kari", NotRerouted: true);
+        var cue = WebUiEndpoints.FlightCue(null, new(warning, null), null, Now);
+        Assert.Equal("Not rerouted", cue?.Detail);
+
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3,
+            WebUiEndpoints.NextGates(Route(Report(1, "arrival", "likely_camp"))), null);
+        var json = System.Text.Json.JsonSerializer.Serialize(route);
+        Assert.DoesNotContain("Feed", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Coverage", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Partial", json, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static RouteFeature.WatchedRoute Route(params GateReport[] reports)
         => new("Hek", "watching", 3, ["Kari", "Kamela", "Hek"], [.. reports], null, true);
 
     private static GateReport Report(int jump, string side, string kind)
-        => new("System", "Gate", jump, side, kind, Now, Now, "Intel", "Partial", "Evidence");
+        => new("System", "Gate", jump, side, kind, Now, Now, "Intel", "Evidence");
 }

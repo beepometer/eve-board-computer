@@ -26,7 +26,7 @@ public sealed partial class TrustFeature
             if (jumps is null or > 10 && !victim && !attacker) return;
             var character = victim || attacker ? me : null;
             if (!_seenKills.Add((kill.KillmailId, character))) return;
-            var gate = kill.Zkb?.LocationId is >= 50_000_000 and < 60_000_000 ? kill.Zkb.LocationId : null;
+            var gate = fix.Sde is { } sde ? GateReport.GateId(sde, kill) : null;
             var (ship, pod) = Hull(fix, esi.Victim?.ShipTypeId);
             AddKill(new Evidence.Kill(esi.KillmailTime.ToUniversalTime(), esi.SolarSystemId, gate, kill.Zkb?.Npc == true, victim, attacker, pod,
                 ship, ids, jumps, kill.KillmailId, AttackersText(fix, esi.Attackers.Count, esi.Attackers.Select(a => a.ShipTypeId)),
@@ -159,12 +159,11 @@ public sealed partial class TrustFeature
             }
             else
             {
-                var feed = _killfeed.PhoneCoverage();
-                var reliable = !track.FeedInterrupted && track.Encounter.CharacterId is { } id && _pilot.Now.Who?.CharacterId == id
-                    && (feed.State is "live" or "late") && feed.From <= track.Start;
-                covered = reliable && feed.Through >= track.Checks[^1];
-                if (reliable && !covered && now < track.Checks[^1].AddSeconds(45)) continue;
-                _lossSource = covered ? "Killfeed" : "Loss coverage incomplete";
+                var through = !track.FeedInterrupted && track.Encounter.CharacterId is { } id && _pilot.Now.Who?.CharacterId == id
+                    ? _killfeed.CoveredThrough(track.SystemId, track.Start) : null;
+                covered = through >= track.Checks[^1];
+                if (!covered && through >= now - KillfeedFeature.Freshness && now < track.Checks[^1] + KillfeedFeature.Freshness) continue;
+                _lossSource = covered ? "Killmails" : "Loss unconfirmed";
             }
             covered &= track.SystemId != 0;
             track.Finalized = true;

@@ -35,17 +35,18 @@ public sealed partial class RouteFeature
         internal DateTime Until;
         internal bool Announced;
         internal bool DetourAnnounced;
+        internal bool CoverageAnnounced;
         internal bool Attempted;
     }
 
     private sealed record DemoCamp(long Pilot, long System, long Other, DateTime At);
     private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed, bool Demo = false);
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
-        int Crossing, long? LockedExit, RouteService.Diversion? Detour);
+        int Crossing, long? LockedExit, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
     private sealed record DiversionWrite(Guid RouteId, RouteWatch.State Route, SdeLite Map, Signal Signal, RouteNotice Warning, Incident Incident,
         List<RouteService.Destination> Previous, RouteService.Diversion Detour);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
-        string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null);
+        string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null, bool NotRerouted = false);
     internal sealed record RerouteState(RouteNotice? Warning, RouteNotice? Change, RouteNotice? AvoidedCamp = null);
 
     private void ForgetWaypoints()
@@ -317,8 +318,13 @@ public sealed partial class RouteFeature
                 lock (_routeGate)
                 {
                     if (fix.Who?.CharacterId != write.Warning.PilotId || fix.SystemId != write.Route.Here
-                        || _managedRouteId != write.RouteId || Watch.Current != write.Route || fix.Sde != write.Map || !AutoEnabled(fix)
-                        || !HasCoverage(write.Signal, Now)) return false;
+                        || _managedRouteId != write.RouteId || Watch.Current != write.Route || fix.Sde != write.Map || !AutoEnabled(fix))
+                        return false;
+                    if (!HasCoverage(write.Signal, write.Route, write.Detour, Now))
+                    {
+                        MarkNotRerouted(write.Warning, write.Incident);
+                        return false;
+                    }
                     ct.ThrowIfCancellationRequested();
                     write.Incident.Attempted = true;
                     return true;
@@ -381,12 +387,17 @@ public sealed partial class RouteFeature
             var blocked = false;
             if (!incident.Attempted && !route.WatchOnly && _managedRouteId is { } routeId && AutoEnabled(fix)
                 && route.Pinned && QueueMatches(route, _waypoints) && !Watch.WaypointVisitPending()
-                && HasCoverage(signal, now)
                 && PlanDiversion(route, sde, path, signals.Where(s => !s.Demo || s == signal).ToList(), crossing,
                     fix.ZarzakhLock?.ExitSystem) is { } detour)
             {
                 if (detour.WithinSecurityLimit)
-                    return new(routeId, route, sde, signal, warning, incident, _waypoints!, detour);
+                {
+                    if (HasCoverage(signal, route, detour, now))
+                        return new(routeId, route, sde, signal, warning, incident, _waypoints!, detour);
+
+                    MarkNotRerouted(warning, incident);
+                    return null;
+                }
 
                 blocked = true;
                 var detail = WithSecurity($"Detour {detour.ExtraJumps:+0;-0;+0}", detour.Security);
@@ -405,16 +416,36 @@ public sealed partial class RouteFeature
 
     }
 
-    private bool HasCoverage(Signal signal, DateTime now)
-        => signal.Demo || _killfeed.PhoneCoverage() is { State: "live", From: { } from, Through: { } through }
-            && from <= now.AddMinutes(-45) && through >= now.AddSeconds(-45) && through <= now
-            && signal.At >= from && signal.At <= through
-            && signal.Observed >= signal.At && signal.Observed <= through;
+    internal const string NotRerouted = "Not rerouted";
+
+    private void MarkNotRerouted(RouteNotice warning, Incident incident)
+    {
+        _routeWarning = warning with { Detail = $"{warning.Detail} · {NotRerouted}", NotRerouted = true };
+        if (incident.CoverageAnnounced) return;
+        incident.Announced = incident.CoverageAnnounced = true;
+        Announce(_routeWarning, RerouteWarning);
+    }
+
+    private bool HasCoverage(Signal signal, RouteWatch.State route, RouteService.Diversion detour, DateTime now)
+        => signal.Demo || signal.Observed is { } observed && observed >= signal.At
+            && _killfeed.CoveredThrough(signal.System, signal.At) >= observed
+            && _killfeed.Covers(route.Systems.Skip(route.Index).Concat(detour.Path).Distinct(),
+                now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+
+    private IEnumerable<long> BackfillRouteSystems()
+    {
+        lock (_routeGate)
+        {
+            if (Watch.Current is not { } route || State(_pilot.Now, route) != "watching") return [];
+            return _evaluation is { } plan && plan.Route == route
+                ? [.. route.Systems.Skip(route.Index), .. plan.CandidateSystems]
+                : route.Systems.Skip(route.Index).ToArray();
+        }
+    }
 
     private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
         List<Signal> signals, int crossing, long? lockedExit)
     {
-        // The R2Z2 cursor covers both paths over the same continuous window.
         var chat = _settings.Current.ChatIntel ? _chat?.Gates(_pilot.Now.Who?.CharacterId, Now) : null;
         if (chat is not null)
             signals.AddRange(chat.Where(report => report.Hostile).Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
@@ -422,8 +453,9 @@ public sealed partial class RouteFeature
             && previous.Crossing == crossing && previous.LockedExit == lockedExit
             && previous.Evidence.SequenceEqual(signals)) return previous.Detour;
         var gates = signals.GroupBy(s => (s.System, s.Other)).ToDictionary(g => g.Key, g => g.Max(s => s.Rank));
-        var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit);
-        _evaluation = new(route, sde, signals, crossing, lockedExit, detour);
+        var candidateSystems = new HashSet<long>();
+        var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems);
+        _evaluation = new(route, sde, signals, crossing, lockedExit, detour, candidateSystems);
         return detour;
     }
 

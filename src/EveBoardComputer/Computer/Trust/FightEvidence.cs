@@ -5,12 +5,12 @@ public sealed record FightDamage(DateTime At, long In, long Out);
 public sealed record FightMarker(DateTime At, string Kind, DateTime? Until = null)
 {
     internal const string Contact = "contact", Tackle = "tackle", Exit = "exit", Loss = "loss",
-        LogGap = "log-gap", FeedGap = "feed-gap";
+        LogGap = "log-gap";
 
     internal string Label => Kind switch
     {
         Contact => "Contact", Tackle => "Tackle attempt", Exit => "Exit", Loss => "Ship destroyed",
-        LogGap => "Log gap", FeedGap => "Killfeed gap", _ => Kind
+        LogGap => "Log gap", _ => Kind
     };
 }
 
@@ -72,7 +72,7 @@ internal sealed class FightRecording
         _frames.Remove(_discardedThrough.Value);
     }
 
-    internal FightEvidence At(DateTime start, DateTime end, FightGaps feedGaps, string? ending = null, DateTime? loggedThrough = null)
+    internal FightEvidence At(DateTime start, DateTime end, string? ending = null, DateTime? loggedThrough = null)
     {
         var damage = new List<FightDamage>();
         var marks = new List<FightMarker>();
@@ -85,7 +85,6 @@ internal sealed class FightRecording
         }
         if (_discardedThrough is null && !marks.Any(m => m.Kind == FightMarker.Contact)) marks.Add(new(start, FightMarker.Contact));
         marks.AddRange(LogGaps.Between(start, end, FightMarker.LogGap));
-        marks.AddRange(feedGaps.Between(start, end, FightMarker.FeedGap));
         if (_discardedThrough is { } cut && cut >= start) marks.Add(new(start, FightMarker.LogGap, cut < end ? cut : end));
         if (ending is not null) marks.Add(new(end, ending));
         return new(start, end, damage, marks.OrderBy(m => m.At).ToList());

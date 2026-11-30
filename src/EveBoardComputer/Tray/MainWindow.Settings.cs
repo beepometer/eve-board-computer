@@ -486,6 +486,7 @@ internal sealed partial class MainWindow
         }), Action("Data folder", () => Open(Path.GetDirectoryName(_computer.AlertLogPath)!))));
 
         body.Controls.Add(readiness);
+        body.Controls.Add(KillfeedDiagnostics());
         var logs = Column(card: true);
         logs.Controls.Add(Section("Logs"));
         logs.Controls.Add(Row(Action("EVE logs", () => Open(_logs.Root)),

@@ -79,6 +79,47 @@ internal sealed partial class MainWindow
         return readiness;
     }
 
+    private Control KillfeedDiagnostics()
+    {
+        var card = Column(card: true);
+        card.Controls.Add(Section("Killfeed"));
+        var r2z2 = Add("zKillboard R2Z2");
+        var eveKill = Add("EVE-KILL");
+        var history = Add("Backfill");
+        _refreshPage += () =>
+        {
+            var now = _computer.UtcNow;
+            var feed = _computer.IsDemo
+                ? new KillfeedFeature.FeedHealth(new("Retrying", now.AddMinutes(-2)), new("Live", now.AddSeconds(-8)), "Ready")
+                : _computer.Feature<KillfeedFeature>()?.Diagnostics();
+            Update(r2z2, feed?.R2z2);
+            Update(eveKill, feed?.EveKill);
+            Update(history, new(feed?.Backfill ?? "Waiting", null));
+
+            void Update(Label label, KillfeedFeature.SourceHealth? health)
+            {
+                label.Text = health?.Through is { } through
+                    ? $"{health.State} · {EveTime.Age(through, now)}"
+                    : health?.State ?? "Waiting";
+                label.ForeColor = health?.State switch
+                {
+                    "Live" or "Ready" => Theme.Good,
+                    "Retrying" or "Pending" => Theme.Warn,
+                    _ => Theme.Dim
+                };
+            }
+        };
+        return card;
+
+        Label Add(string name)
+        {
+            var status = Caption("");
+            status.Margin = new Padding(0, 12, 0, 0);
+            card.Controls.Add(Row(Field(name, 148), status));
+            return status;
+        }
+    }
+
     private bool? RefreshDataState()
     {
         if (_dataProbe is { IsCompleted: true } completed)

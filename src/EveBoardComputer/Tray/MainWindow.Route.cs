@@ -202,22 +202,13 @@ internal sealed partial class MainWindow
             watchTitle.Text = warning?.Item2 ?? armed?.Destination ?? "";
             var state = warning is not null ? "unavailable" : armed?.State;
             var reports = armed?.Reports ?? [];
-            var feed = _computer.Feature<KillfeedFeature>()?.PhoneCoverage();
-            var feedNotice = state == "watching" ? feed?.State switch
-            {
-                "late" => "Feed late",
-                "gap" => "Feed gap",
-                _ => null
-            } : null;
-            if (reports.Any(r => r.Coverage == feedNotice)) feedNotice = null;
             watchState.Text = state is null ? "" : string.Join(" · ", new[]
             {
                 armed?.SetBy is not null ? null : armed?.WatchOnly == true ? "Watch only" : "Destination set",
                 state == "watching" && armed?.WatchOnly == true ? null : WatchLabel(state), warning?.Item3 ?? armed?.Issue,
-                armed?.AutoRerouteStopped == true ? "Auto reroute stopped" : null,
-                feedNotice
+                armed?.AutoRerouteStopped == true ? "Auto reroute stopped" : null
             }.OfType<string>().Distinct());
-            watchState.ForeColor = feedNotice is null && (state is "watching" or "arrived") ? Theme.Good : Theme.Warn;
+            watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
             attribution.Visible = warning is null && armed?.SetBy is not null;
             attribution.Text = armed?.SetBy is { } actor ? $"Set by {actor}" : "";
             watchPath.Text = armed is { State: "watching", Ahead.Count: > 0 }
@@ -232,7 +223,7 @@ internal sealed partial class MainWindow
                 liveReports.Clear();
                 foreach (var report in reports)
                 {
-                    var row = new GateEvidenceRow(report, _computer.UtcNow, showCoverage: true);
+                    var row = new GateEvidenceRow(report, _computer.UtcNow);
                     row.Control.Scale(new SizeF(S, S));
                     Theme.Apply(row.Control);
                     liveEvidence.Controls.Add(row.Control);
@@ -412,7 +403,7 @@ internal sealed partial class MainWindow
                 foreach (var stop in option.Stops.Skip(1))
                 {
                     var (mark, status) = stop.Pending ? ("…", "Checking") : stop.Checked ? ("✓", "Checked")
-                        : stop.Observed is null ? ("—", "Unavailable") : ("◐", "Partial");
+                        : stop.Observed is null ? ("—", "Unavailable") : ("◐", "Killmail evidence");
                     var killStatus = StopField(mark, 70).Also(l => l.AccessibleName = $"{stop.Name} kills: {status}");
                     hints.SetToolTip(killStatus, status);
                     results.Controls.Add(Row(StopField(stop.Name, 210).Also(l => l.ForeColor = Theme.Text),
@@ -582,7 +573,7 @@ internal sealed partial class MainWindow
         private readonly Label _meta = Caption("");
         private readonly Label _driver = Caption("", color: Theme.Text);
 
-        internal GateEvidenceRow(GateReport report, DateTime now, bool showCoverage = false)
+        internal GateEvidenceRow(GateReport report, DateTime now)
         {
             Report = report;
             var tone = report.Kind switch
@@ -597,8 +588,6 @@ internal sealed partial class MainWindow
             title.MaximumSize = new Size(380, 0);
             title.Margin = new Padding(0, 0, 8, 0);
             var heading = Row(title, Theme.Badge(GateKind(report.Kind), tone));
-            if (showCoverage || report.Coverage == "Partial")
-                heading.Controls.Add(Theme.Badge(report.Coverage, report.Coverage is "Feed gap" or "Feed late" ? Theme.Warn : Theme.Dim));
             group.Controls.AddRange([heading, _meta, _driver]);
             _meta.Margin = new Padding(0, 2, 0, 2);
             _driver.Margin = Padding.Empty;
@@ -621,8 +610,7 @@ internal sealed partial class MainWindow
             _driver.Text = string.Join(" · ", new[]
             {
                 r.Evidence.Length == 0 ? null : r.Evidence,
-                r.Elsewhere is { } system && r.ElsewhereAt is { } elsewhere ? $"Attacker kill in {system} ({EveTime.Age(elsewhere, now)})" : null,
-                r.QuietMinutes is { } minutes ? $"{minutes:N0} min without reports" : null
+                r.Elsewhere is { } system && r.ElsewhereAt is { } elsewhere ? $"Attacker kill in {system} ({EveTime.Age(elsewhere, now)})" : null
             }.OfType<string>());
             _driver.Visible = _driver.Text.Length > 0;
         }
@@ -632,10 +620,10 @@ internal sealed partial class MainWindow
     {
         if (option.OldestCheck is not { } oldest) return "Kills unavailable";
         var age = EveTime.Age(oldest, now);
-        return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
+        return $"Oldest check · {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null, bool late = false)
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -652,8 +640,8 @@ internal sealed partial class MainWindow
         var now = DateTime.UtcNow;
         var coverage = now.AddSeconds(-20);
         var camp = new GateReport("Auga", "the Amamake gate", 1, "arrival", "likely_camp",
-            now.AddMinutes(-12), now.AddMinutes(-10), "zKill", GateReport.KillWindow,
-            "7 observed kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5), 12);
+            now.AddMinutes(-12), now.AddMinutes(-10), "Killmails",
+            "7 observed kills · 22 min span · same attackers · interdictor", "Vard", now.AddMinutes(-5));
         if (state is "preview" or "shortest" or "confirm" or "confirm-low-sec" or "public" or "detour" or "checking")
         {
             var complete = state != "checking";
@@ -697,11 +685,11 @@ internal sealed partial class MainWindow
         {
             _demoRoute = new("Rens", state, state == "watching" ? 2 : null,
                 state == "watching" ? ["Auga", "Rens"] : [],
-                state == "watching" ? [camp with { Coverage = late ? "Feed late" : "Feed gap", QuietMinutes = null },
+                state == "watching" ? [camp,
                     new("Auga", "Rens gate", 1, "departure", "intel_report", now.AddMinutes(-3), now.AddMinutes(-2),
-                        "Ink Intel", "Partial", "Rens gate in Auga +3 hostiles"),
+                        "Ink Intel", "Rens gate in Auga +3 hostiles"),
                     new("Amamake", "Vard gate", 0, "arrival", "crossing", now.AddMinutes(-1), now.AddSeconds(-58),
-                        "Own log", "Position only", "")] : [],
+                        "Own log", "")] : [],
                 state == "unavailable" ? "No stargate route" : null, state != "unavailable" && setBy is null)
             {
                 SetBy = setBy

@@ -84,7 +84,7 @@ public sealed class ChatIntelTests
         replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 18:59:00 ] Scout > NOUV gate in Tama +3 reds");
         replay.Chat.HandleIntel("Tama Intel", "[ 2026.11.29 18:59:30 ] Scout > Tama +7 on gate");
         var row = Assert.Single(route.View(replay.Pilot.Now)!.Reports);
-        Assert.Equal(("arrival", "Tama Intel", "Partial"), (row.Side, row.Source, row.Coverage));
+        Assert.Equal(("arrival", "Tama Intel"), (row.Side, row.Source));
         Assert.Equal(Now.AddMinutes(-1), row.At);
         Assert.Equal(Now, row.Observed);
         replay.Time.Advance(TimeSpan.FromMinutes(1));

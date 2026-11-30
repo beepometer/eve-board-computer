@@ -161,7 +161,7 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
             foreach (var camp in killfeed.Threats.Camps(now))
                 if (RouteService.CampRank(camp) == 3 && Fresh(camp.LastKill, now)
                     && fix.Sde!.GateDestinations.TryGetValue(camp.GateId, out var other))
-                    yield return new(camp.SystemId, other, "Likely camp", "zKill", camp.LastKill, camp.Probability);
+                    yield return new(camp.SystemId, other, "Likely camp", "Killmails", camp.LastKill, camp.Probability);
         foreach (var report in chat.Gates(fix.Who!.CharacterId, now))
             if (report.Hostile && Fresh(report.At, now))
                 yield return new(report.System, report.Other, "Hostiles reported", report.Channel, report.At);

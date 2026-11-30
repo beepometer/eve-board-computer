@@ -208,7 +208,6 @@ public sealed partial class TrustFeature : IBoardFeature
         public readonly Dictionary<string, DateTime> Players = new(StringComparer.Ordinal);
         public readonly List<FightSample> Samples = [];
         public required FightRecording Recording;
-        public readonly FightGaps FeedGaps = new();
         public string? Ship;
     }
 
@@ -248,12 +247,10 @@ public sealed partial class TrustFeature : IBoardFeature
                     Encounter = encounter, LastEvent = frame.LastCombat, Who = frame.Site?.Who,
                     Recording = frame, Ship = live?.Ship?.Ship ?? frame.Ship
                 };
-                ObserveFightFeed(_track, encounter.Start);
             }
 
             var track = _track;
             var sameCharacter = encounter.CharacterId == fix.Who?.CharacterId;
-            if (sameCharacter) ObserveFightFeed(track, now);
             var lastEvent = frame.LastCombat;
             var jump = _loggedExits.Where(move => move.CharacterId == encounter.CharacterId && move.From == encounter.SystemId
                     && move.At >= lastEvent && move.At >= encounter.Start)

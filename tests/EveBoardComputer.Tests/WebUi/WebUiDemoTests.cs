@@ -23,6 +23,9 @@ public sealed class WebUiDemoTests
         Assert.NotNull(states["reroute"]!["StopRouteId"]);
         Assert.Null(states["stopped"]!["StopRouteId"]);
         Assert.Equal("camp", (string?)states["camp"]!["Route"]!["Gates"]![0]!["State"]);
+        var blocked = states["reroute-evidence"]!;
+        Assert.Equal("Not rerouted", (string?)blocked["Cue"]!["Detail"]);
+        Assert.Equal("camp", (string?)blocked["Route"]!["Gates"]![1]!["State"]);
     }
 
     [Fact]
@@ -30,7 +33,7 @@ public sealed class WebUiDemoTests
     {
         Assert.Equal(["web-docked", "web-flight", "web-assistant-watch-armed", "web-assistant-watch-match",
             "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
-            "web-gate-gap", "web-gate-late", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
+            "web-gate-unreported", "web-reroute-evidence", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
             "web-off-route", "web-offline", "web-pair"],
             WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);

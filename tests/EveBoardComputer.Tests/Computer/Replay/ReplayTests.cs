@@ -154,7 +154,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         [
             // Killfeed: the first gate kill; the pod 15 s later is held back by the 3-minute kill cooldown, but makes it a camp
             (At(20, 58, 31), 2, "killfeed.kill", "Kill in your system in Tama: Venture (1.2M ISK) by 4 pilots in Catalyst, on a stargate."),
-            (At(20, 58, 46), 2, "threat.camp", "Likely camp on the Nourvukaiken gate in Tama · zKill · 2 observed kills · 1 min span · same attackers · pod losses · interdictor"),
+            (At(20, 58, 46), 2, "threat.camp", "Likely camp on the Nourvukaiken gate in Tama · 2 observed kills · 1 min span · same attackers · pod losses · interdictor"),
             (At(21, 2, 1), 2, "killfeed.kill", "Kill in your system in Tama: Rifter (3.5M ISK) by 4 pilots in Catalyst, on a stargate."),
             // Intel: the repeat 15 s later is held back, the MOTD and the corp channel are not intel
             (At(21, 2, 6), 2, "intel.report", "Tama Intel: Tama (in your system) — Scout Alpha: Nourvukaiken gate in tama +4 red"),

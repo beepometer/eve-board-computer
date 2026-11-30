@@ -313,8 +313,7 @@ public sealed class RouteWatchTests
         Assert.False(preview.Shortest.Complete);
         Assert.Null(preview.Shortest.Detour);
         var gate = Assert.Single(preview.Shortest.Reports);
-        Assert.Equal("Partial", gate.Coverage);
-        Assert.Equal("zKill", gate.Source);
+        Assert.Equal("zKillboard", gate.Source);
         Assert.True(gate.Observed > at);
         Assert.Equal(("the Bravo gate", "arrival", "gate_kill", (DateTime?)at), (gate.Gate, gate.Side, gate.Kind, gate.At));
         Assert.Single(handler.Requests);

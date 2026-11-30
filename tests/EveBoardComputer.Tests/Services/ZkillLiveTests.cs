@@ -223,25 +223,25 @@ public sealed class ZkillLiveTests
         var seen = new List<long>();
         feature.KillSeen += kill => seen.Add(kill.KillmailId);
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
-        var before = feature.PhoneCoverage();
-        Assert.Equal("live", before.State);
+        var before = feature.Diagnostics().R2z2;
+        Assert.Equal("Live", before.State);
 
         pause = true;
         time.Advance(TimeSpan.FromSeconds(6));
         Assert.Equal(TimeSpan.FromMinutes(1), await feature.StepAsync(default));
-        Assert.Equal(before with { State = "late" }, feature.PhoneCoverage());
+        Assert.Equal(before with { State = "Retrying" }, feature.Diagnostics().R2z2);
         time.Advance(TimeSpan.FromMinutes(1));
         pause = false;
         published = 102;
 
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
         Assert.Equal(TimeSpan.Zero, await feature.StepAsync(default));
-        Assert.Equal(before with { State = "late" }, feature.PhoneCoverage());
+        Assert.Equal(before with { State = "Catching up" }, feature.Diagnostics().R2z2);
         Assert.Equal(TimeSpan.FromSeconds(6), await feature.StepAsync(default));
         Assert.Equal([101L, 102L], seen);
         Assert.Equal(["sequence", "101", "101", "101", "102", "103", "sequence"], handler.Requests.Select(r => r.Path));
-        Assert.Equal("live", feature.PhoneCoverage().State);
-        Assert.Equal(before.From, feature.PhoneCoverage().From);
-        Assert.True(feature.PhoneCoverage().Through > before.Through);
+        Assert.Equal("Live", feature.Diagnostics().R2z2.State);
+        Assert.Equal(feature.Diagnostics().R2z2.Through, feature.CoveredThrough(ReplayEngine.Tama, before.Through!.Value));
+        Assert.True(feature.Diagnostics().R2z2.Through > before.Through);
     }
 }

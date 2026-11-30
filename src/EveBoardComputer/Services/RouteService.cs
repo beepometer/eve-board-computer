@@ -251,11 +251,10 @@ internal static class RouteService
                 stops.Add(new(system.Name, system.Security, complete, check.Cutoff, checking && !available));
                 var onLeg = camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null).ToList();
                 foreach (var camp in onLeg)
-                    reports.Add(GateReport.FromCamp(camp, leg, sde, complete ? GateReport.KillWindow : "Partial",
-                        complete ? check.Cutoff : null));
+                    reports.Add(GateReport.FromCamp(camp, leg, sde) with { Source = "zKillboard" });
                 foreach (var gate in undated.Where(g => onLeg.All(c => c.GateId != g)))
                     reports.Add(new(system.Name, sde.GateName(gate)!, leg.Jumps,
-                        leg.Side(sde, gate)!, "gate_kill", null, check.Cutoff, "zKill", "Partial", "Killmail"));
+                        leg.Side(sde, gate)!, "gate_kill", null, check.Cutoff, "zKillboard", "Killmail"));
             }
             return new(systems, stops, reports.OrderByDescending(r => Rank(r.Kind)).ThenBy(r => r.Jumps)
                 .ThenByDescending(r => r.At).ToList(), stops.All(stop => stop.Checked));
@@ -332,7 +331,8 @@ internal static class RouteService
 
     /// <summary>Divert after the next hop, while keeping the ordered destinations the pilot set.</summary>
     internal static Diversion? Divert(SdeLite sde, IReadOnlyList<long> path, IReadOnlyList<Destination> waypoints,
-        IReadOnlyDictionary<(long System, long Other), int> gates, int crossing, long? zarzakhExit = null)
+        IReadOnlyDictionary<(long System, long Other), int> gates, int crossing, long? zarzakhExit = null,
+        HashSet<long>? candidateSystems = null)
     {
         if (crossing < 2 || crossing >= path.Count || path[1] == Galaxy.Zarzakh) return null;
 
@@ -365,6 +365,7 @@ internal static class RouteService
             {
                 attempted.Add(detour);
                 List<long> candidate = [.. path.Take(start), .. detour, .. path.Skip(end + 1)];
+                candidateSystems?.UnionWith(detour);
                 if (Risk(candidate) >= baselineRisk || candidate.Zip(candidate.Skip(1)).Any(edge =>
                     edge == dangerous || edge == (dangerous.Item2, dangerous.Item1))) continue;
 

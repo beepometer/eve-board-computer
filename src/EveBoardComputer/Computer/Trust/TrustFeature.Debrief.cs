@@ -119,12 +119,6 @@ public sealed partial class TrustFeature
     private List<Alert> CallsFor(FightEncounter encounter)
         => _fightCalls.Where(c => c.Encounter == encounter).Select(c => c.Alert).ToList();
 
-    private void ObserveFightFeed(Track track, DateTime at)
-    {
-        var state = _killfeed.PhoneCoverage().State;
-        track.FeedGaps.Observe(at, state is "gap" or "off" or "unavailable");
-    }
-
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now)
     {
         track.Ship ??= view.Ship?.Ship;
@@ -151,7 +145,7 @@ public sealed partial class TrustFeature
         lock (_gamelog.Fight)
         {
             var graphEnd = leftAt ?? track.Recording.LogGaps.Extend(track.LastEvent, now);
-            evidence = track.Recording.At(track.Start, graphEnd, track.FeedGaps, leftAt is null ? null : FightMarker.Exit, track.LastEvent);
+            evidence = track.Recording.At(track.Start, graphEnd, leftAt is null ? null : FightMarker.Exit, track.LastEvent);
         }
         var calls = CallsFor(track.Encounter);
         // A brush (a stray hit, a rat on the way past) is not worth a debrief

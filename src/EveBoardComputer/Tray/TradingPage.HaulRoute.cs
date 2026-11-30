@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
                 path.Select(s => new RouteService.Stop(s.Name, s.Security, true, through)).ToList(),
                 [new("Ahbazon", fromAmarr ? "the Shera gate" : "the Hykkota gate",
                     Array.FindIndex(path, stop => stop.Name == "Ahbazon"), "arrival", "likely_camp", now.AddMinutes(-4),
-                    through, "zKill", GateReport.KillWindow, "5 observed kills · 12 min span · same attackers")], true)
+                    through, "Killmails", "5 observed kills · 12 min span · same attackers")], true)
                 { DetourExtraJumps = 12 };
             var safer = new RouteService.Option(highSec.Select(s => s.Id).ToList(), highSec.Select((s, i) =>
                 new RouteService.Stop(s.Name, s.Security, i < 10, i < 10 ? through : null)).ToList(), [], false);
@@ -126,7 +126,7 @@ internal sealed partial class MainWindow
         var depth = Caption("");
         card.Controls.Add(depth);
         var worst = selected?.Worst;
-        var evidence = worst is null ? null : new GateEvidenceRow(worst, _computer.UtcNow, showCoverage: true);
+        var evidence = worst is null ? null : new GateEvidenceRow(worst, _computer.UtcNow);
         if (evidence is not null) card.Controls.Add(evidence.Control);
         tick = Paint;
         Paint();

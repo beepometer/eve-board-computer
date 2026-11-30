@@ -25,7 +25,6 @@
               "Kind": "intel_clear",
               "At": "@-40",
               "Source": "Providence Intel",
-              "Coverage": "Partial",
               "Evidence": "Sarum Prime gate clear in Kari"
             },
             {
@@ -36,21 +35,16 @@
               "Kind": "intel_clear",
               "At": "@-61",
               "Source": "Providence Intel",
-              "Coverage": "Partial",
               "Evidence": "Kari gate clear in Sarum Prime"
             }
           ]
         },
         {
           "System": "Kamela",
-          "State": "gap",
+          "State": "unreported",
           "Reports": []
         }
-      ],
-      "Feed": {
-        "State": "gap",
-        "Through": "@-165"
-      }
+      ]
     },
     "WatchRules": [],
     "TripWatches": [],
@@ -108,11 +102,12 @@
     }
   },
   "phone-states": {
-    "gate-late": {
+    "reroute-evidence": {
       "Cue": {
         "Tone": "caution",
         "Title": "Camp ahead",
-        "Place": "Kari · Sarum Prime gate",
+        "Place": "Kamela · Kari gate",
+        "Detail": "Not rerouted",
         "At": "@-90"
       },
       "Route": {
@@ -122,24 +117,22 @@
         "JumpsLeft": 9,
         "Gates": [{
           "System": "Kari",
+          "State": "unreported",
+          "Reports": []
+        }, {
+          "System": "Kamela",
           "State": "camp",
           "Reports": [{
-            "System": "Kari",
-            "Gate": "Sarum Prime gate",
-            "Jumps": 1,
+            "System": "Kamela",
+            "Gate": "Kari gate",
+            "Jumps": 2,
             "Side": "arrival",
             "Kind": "likely_camp",
             "At": "@-90",
-            "Source": "zKill",
-            "Coverage": "Feed late",
-            "Evidence": "4 observed kills · same attackers"
+            "Source": "Killmails",
+            "Evidence": "4 observed kills · 6 min span · same attackers"
           }]
-        }, {
-          "System": "Kamela",
-          "State": "gap",
-          "Reports": []
-        }],
-        "Feed": { "State": "late", "From": "@-3000", "Through": "@-125" }
+        }]
       }
     },
     "assistant-watch-armed": {
@@ -156,7 +149,7 @@
         "Tone": "caution",
         "Title": "Likely camp",
         "Place": "Kari / Kamela gate",
-        "Source": "zKill · Codex watch",
+        "Source": "Killmails · Codex watch",
         "At": "@-43"
       },
       "Route": {
@@ -166,7 +159,7 @@
         "JumpsLeft": 9,
         "Gates": [{
           "System": "Kari",
-          "State": "gap",
+          "State": "unreported",
           "Reports": []
         }, {
           "System": "Kamela",
@@ -178,12 +171,10 @@
             "Side": "departure",
             "Kind": "likely_camp",
             "At": "@-43",
-            "Source": "zKill",
-            "Coverage": "Feed gap",
-            "Evidence": "3 observed kills · same attackers"
+            "Source": "Killmails",
+            "Evidence": "3 observed kills · 4 min span · same attackers"
           }]
-        }],
-        "Feed": { "State": "gap", "Through": "@-165" }
+        }]
       },
       "TripWatches": [{
         "MaxJumps": 2,
@@ -194,7 +185,7 @@
         "LastMatch": {
           "Title": "Likely camp",
           "Place": "Kari / Kamela gate",
-          "Source": "zKill",
+          "Source": "Killmails",
           "Jumps": 2,
           "EvidenceAt": "@-43",
           "FiredAt": "@-41"
@@ -255,22 +246,17 @@
                 "Side": "arrival",
                 "Kind": "likely_camp",
                 "At": "@-90",
-                "Source": "zKill",
-                "Coverage": "Feed gap",
-                "Evidence": "4 observed kills \u00b7 same attackers \u00b7 interdictor"
+                "Source": "Killmails",
+                "Evidence": "4 observed kills \u00b7 6 min span \u00b7 same attackers \u00b7 interdictor"
               }
             ]
           },
           {
             "System": "Kamela",
-            "State": "gap",
+            "State": "unreported",
             "Reports": []
           }
-        ],
-        "Feed": {
-          "State": "gap",
-          "Through": "@-165"
-        }
+        ]
       }
     },
     "reroute": {
@@ -282,19 +268,15 @@
         "Gates": [
           {
             "System": "Mai",
-            "State": "gap",
+            "State": "unreported",
             "Reports": []
           },
           {
             "System": "Anka",
-            "State": "gap",
+            "State": "unreported",
             "Reports": []
           }
-        ],
-        "Feed": {
-          "State": "gap",
-          "Through": "@-165"
-        }
+        ]
       },
       "Cue": {
         "Tone": "reroute",
@@ -310,12 +292,12 @@
         "Destination": "Hek", "State": "watching", "SetBy": "Codex", "JumpsLeft": 14,
         "Gates": [
           { "System": "Mai", "State": "camp", "Reports": [] },
-          { "System": "Anka", "State": "gap", "Reports": [] }
+          { "System": "Anka", "State": "unreported", "Reports": [] }
         ]
       },
       "Cue": {
         "Tone": "caution", "Title": "Smartbomb camp ahead", "Place": "Mai · Sarum Prime gate",
-        "Source": "zKill", "At": "@-20"
+        "Source": "Killmails", "At": "@-20"
       },
       "StopRouteId": "16700000-0000-0000-0000-000000000011",
       "Soon": [
@@ -344,7 +326,7 @@
   },
   "phone-event": {
     "Title": "Smartbomb camp ahead", "Text": "Smartbomb kills at the Sarum Prime gate.",
-    "Pilot": "Demo Pilot", "Place": "Kari", "Source": "zKill", "At": "@-900"
+    "Pilot": "Demo Pilot", "Place": "Kari", "Source": "Killmails", "At": "@-900"
   },
   "assistant-fitting": {
     "Actor": "Claude", "PilotId": 1, "Kind": "fitting", "ObjectId": "77", "ObjectName": "Vexor",
@@ -428,13 +410,12 @@
       ],
       "Markers": [
         { "At": "@-1075", "Kind": "contact" }, { "At": "@-1067", "Kind": "tackle" },
-        { "At": "@-1059", "Until": "@-1048", "Kind": "feed-gap" }, { "At": "@-1037", "Kind": "exit" }
+        { "At": "@-1037", "Kind": "exit" }
       ]
     },
     "Timeline": [
       { "At": "@-1075", "Text": "Player contact · Svipul" },
       { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
-      { "At": "@-1059", "Text": "Killfeed gap" },
       { "At": "@-1037", "Text": "Jumped out" }
     ]
   },

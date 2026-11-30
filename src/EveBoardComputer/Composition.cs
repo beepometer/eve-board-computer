@@ -88,13 +88,17 @@ public static class Composition
         services.AddThirdPartyHttpClient<Setup.DataSetup>(esiOptions.UserAgent, TimeSpan.FromMinutes(15));
         services.AddSingleton<Setup.DataSetup>();
 
-        // zKillboard (recent kills for route danger)
-        services.AddThirdPartyHttpClient<ZkillClient>(esiOptions.UserAgent, TimeSpan.FromSeconds(20))
+        const string killboardAgent = "EVEBoardComputer/1.0 (+https://github.com/beepometer/eve-board-computer)";
+        // Keep killboard requests independent of the configurable ESI contact information.
+        services.AddThirdPartyHttpClient<ZkillClient>(killboardAgent, TimeSpan.FromSeconds(20))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Brotli
             });
         services.AddSingleton(sp => new ZkillClient(sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(ZkillClient))));
+
+        services.AddThirdPartyHttpClient<EveKillFeed>(killboardAgent, TimeSpan.FromSeconds(40))
+            .ConfigurePrimaryHttpMessageHandler(ThirdPartyHttp.PrimaryHandler);
 
         // Other community/third-party services (Fuzzwork, wiki, EVE-Scout, ...): own timeout, per-host pacing
         services.AddHttpClient(ThirdPartyHttp.Name, http => ThirdPartyHttp.Configure(http, esiOptions.UserAgent))
@@ -167,8 +171,11 @@ public static class Composition
         services.AddSingleton<ScanMemory>();
         // Intel report observations (intel-reporters.json in the data folder, local only)
         services.AddSingleton(sp => new ReporterReliability(sp.GetRequiredService<ComputerOptions>().Folder));
-        // The outside world: zKillboard's live feed and the EVE client's log folders (replaced in replay tests)
+        // The outside world: killboards and the EVE client's log folders (replaced in replay tests)
         services.TryAddSingleton<IKillFeed>(sp => new ZkillKillFeed(sp.GetRequiredService<ZkillClient>()));
+        services.TryAddSingleton<IEveKillFeed>(sp => new EveKillFeed(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EveKillFeed)), sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IKillHistory>(sp => sp.GetRequiredService<ZkillClient>());
         services.TryAddSingleton<ILogSources>(sp => new FolderLogSources(sp.GetRequiredService<EveLogService>()));
         services.AddBoardFeature<SpeechService>();
         services.AddBoardFeature<PositionFeature>();

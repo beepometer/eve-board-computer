@@ -60,6 +60,15 @@ public sealed class ThreatField
         }
     }
 
+    internal void AddGate(long killmailId, long gateId)
+    {
+        lock (_kills)
+        {
+            var index = _kills.FindIndex(kill => kill.KillmailId == killmailId && kill.GateId is null);
+            if (index >= 0) _kills[index] = _kills[index] with { GateId = gateId };
+        }
+    }
+
     // ---- gate camps ----
 
     /// <summary>Gates with recent kills, scored as a camp (logistic over the classic camp signs).</summary>

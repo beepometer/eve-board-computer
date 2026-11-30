@@ -1,10 +1,11 @@
 using System.Text.Json;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 
 namespace EveBoardComputer.Services;
 
 /// <summary>zKillboard API client: identifying User-Agent, gzip, a short pause between calls, small in-memory cache.</summary>
-public sealed class ZkillClient
+public sealed class ZkillClient : IKillHistory
 {
     private const int RestPageSize = 200;
     private readonly HttpClient _http;
@@ -284,6 +285,58 @@ public sealed class ZkillClient
         {
             _recentGate.Release();
         }
+    }
+
+    // The public killmail query withholds the newest five minutes. Its time filter is
+    // hour-granular, so request a wider interval and filter the returned kill times.
+    internal static readonly TimeSpan HistoryDelay = TimeSpan.FromMinutes(5);
+
+    public async Task<IReadOnlyList<LiveKill>?> FetchAsync(long system, DateTime from, DateTime through, CancellationToken ct)
+    {
+        var hours = Math.Max(1, (int)Math.Ceiling((_time.GetUtcNow().UtcDateTime - from).TotalHours) + 1);
+        var kills = new List<LiveKill>();
+        var ids = new HashSet<long>();
+        for (var page = 1; page <= 100; page++)
+        {
+            var url = FormattableString.Invariant(
+                $"https://zkillboard.com/api/solarSystemID/{system}/pastSeconds/{hours * 3600}/page/{page}/");
+            using var response = await GetRestAsync(url, 1000, ct);
+            response.EnsureSuccessStatusCode();
+
+            var now = _time.GetUtcNow();
+            var observed = now - (response.Headers.Age ?? TimeSpan.Zero);
+            if (response.Headers.Date is { } date && date < observed) observed = date;
+            if (response.Content.Headers.LastModified is { } modified && modified < observed) observed = modified;
+            if (response.Content.Headers.Expires is { } expires && response.Headers.CacheControl?.MaxAge is { } ttl
+                && expires - ttl < observed)
+                observed = expires - ttl;
+            if (observed.UtcDateTime - HistoryDelay < through) return null;
+
+            var rows = await JsonSerializer.DeserializeAsync<List<ZkillKill>>(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct)
+                ?? throw new JsonException("Missing zKillboard kill list.");
+            foreach (var kill in rows)
+            {
+                if (kill is not { KillmailId: > 0, Attackers: not null } || kill.SolarSystemId != system
+                    || kill.KillmailTime == default || kill.KillmailTime > now.UtcDateTime
+                    || kill.Attackers.Any(attacker => attacker is null) || !ids.Add(kill.KillmailId))
+                    return null;
+
+                if (kill.KillmailTime < from || kill.KillmailTime > through) continue;
+                kills.Add(new LiveKill
+                {
+                    KillmailId = kill.KillmailId,
+                    Esi = new LiveKillEsi
+                    {
+                        SolarSystemId = system, KillmailTime = kill.KillmailTime,
+                        Victim = kill.Victim, Attackers = kill.Attackers
+                    },
+                    Zkb = kill.Zkb
+                });
+            }
+            if (rows.Count < RestPageSize) return kills;
+        }
+        return null;
     }
 
     // Space request starts while allowing slow responses to overlap.

@@ -31,6 +31,8 @@ internal sealed class ReplayEngine : IDisposable
     public RecordingSink Alerts { get; } = new();
     public RecordingSpeech Speech { get; } = new();
     public ScriptedKillFeed Feed { get; } = new();
+    public ScriptedEveKillFeed EveKill { get; } = new();
+    public ScriptedHistory History { get; } = new();
     public PilotTracker Pilot => _services.GetRequiredService<PilotTracker>();
     public GameLogFeature GameLog => _services.GetRequiredService<GameLogFeature>();
     public ChatIntelFeature Chat => _services.GetRequiredService<ChatIntelFeature>();
@@ -65,6 +67,8 @@ internal sealed class ReplayEngine : IDisposable
             b.Services.Replace(ServiceDescriptor.Singleton(new EveBoardComputer.Services.UniverseService(esi)));
         }
         b.Services.Replace(ServiceDescriptor.Singleton<IKillFeed>(Feed));
+        b.Services.Replace(ServiceDescriptor.Singleton<IEveKillFeed>(EveKill));
+        b.Services.Replace(ServiceDescriptor.Singleton<IKillHistory>(History));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
         b.Services.AddSingleton<IAlertSink>(Alerts);
         b.Services.Replace(ServiceDescriptor.Singleton<IPilotKillmails>(PilotKillmails));
@@ -97,6 +101,7 @@ internal sealed class ReplayEngine : IDisposable
                 [Sujarento] = [Okkamon],
             },
             GateDestinations = { [TamaNourvukaikenGate] = Nourvukaiken },
+            GatePositions = { [Tama] = [new(TamaNourvukaikenGate, 100_000_000, 200_000_000, 300_000_000)] },
             Types =
             {
                 [32880] = new("Venture", 25, true, 29500),
@@ -266,5 +271,35 @@ internal sealed class ScriptedKillFeed : IKillFeed
             var i = sequence - First - 1;
             return Task.FromResult(i >= ExpiredEntries && i < _kills.Count ? _kills[(int)i] : null);
         }
+    }
+}
+
+internal sealed class ScriptedEveKillFeed : IEveKillFeed
+{
+    private readonly List<EveKillEntry> _kills = [];
+    public bool BackingOff { get; set; }
+    public int ExpiredEntries { get; set; }
+    public long LastCursor { get; private set; }
+
+    public void Publish(LiveKill kill) => _kills.Add(new(_kills.Count + 2, kill));
+
+    public Task<EveKillPage> PollAsync(long after, CancellationToken ct)
+    {
+        LastCursor = after;
+        if (BackingOff) throw new HttpRequestException("EVE-KILL unavailable");
+        return Task.FromResult(new EveKillPage(_kills.Count + 1, after == 0 ? [] :
+            _kills.Skip(ExpiredEntries).Where(entry => entry.Sequence > after).ToArray()));
+    }
+}
+
+internal sealed class ScriptedHistory : IKillHistory
+{
+    public readonly List<(long System, DateTime From, DateTime Through)> Requests = [];
+    public Func<long, IReadOnlyList<LiveKill>?> Kills = _ => null;
+
+    public Task<IReadOnlyList<LiveKill>?> FetchAsync(long system, DateTime from, DateTime through, CancellationToken ct)
+    {
+        Requests.Add((system, from, through));
+        return Task.FromResult(Kills(system));
     }
 }
