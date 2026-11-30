@@ -149,10 +149,12 @@ internal sealed partial class MainWindow
         if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
             ? Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")) : null;
-        card.Controls.Add(ShareActions(ShareReport.Fight(fight), link: killmail));
+        var report = ShareReport.Fight(fight);
+        var fields = FightShareFields.None;
+        card.Controls.Add(ShareActions(report, link: killmail, changeFields: value => fields = value));
 
         if (fight.Evidence is { } graph) details.Controls.Add(EvidenceGraph(fight, graph));
-        var refreshDebrief = AddDebriefSlot(details, fight, board);
+        var refreshDebrief = AddDebriefSlot(details, fight, board, () => fields);
 
         if (fight.Timeline.Count > 0)
         {
@@ -191,13 +193,20 @@ internal sealed partial class MainWindow
         return refreshDebrief;
     }
 
-    private Action AddDebriefSlot(FlowLayoutPanel details, FightReview fight, AssistantBoard? board)
+    private Action AddDebriefSlot(FlowLayoutPanel details, FightReview fight, AssistantBoard? board,
+        Func<FightShareFields> fields)
     {
         var slot = Column(card: true);
         var title = Section("Debrief");
         var meta = Caption("");
         var conclusion = Caption("", color: Theme.Text);
-        var ask = AskActions(() => AssistantQuestions.Fight(fight).Text(ShareReport.Fight(fight)), "Ask for a debrief");
+        var demoShare = Guid.NewGuid();
+        var ask = AskActions(() =>
+        {
+            var selected = fields();
+            var id = _computer.Feature<TrustFeature>()?.CreateFightShare(fight, selected) ?? demoShare;
+            return AssistantQuestions.Fight(id).Text(ShareReport.Fight(fight), selected);
+        }, "Ask for a debrief");
         slot.Controls.AddRange([title, meta, conclusion, ask]);
         details.Controls.Add(slot);
         (bool Connected, long Revision)? last = null;
@@ -218,8 +227,8 @@ internal sealed partial class MainWindow
                 if (DemoAssistant == AssistantDemo.Saved && fight.Id == Demo<FightReview>("fight").Id)
                     saved = new(Demo<BoardResult>("assistant-debrief"), "current");
             }
-            else if (fight.PilotId is { } pilot)
-                saved = board?.Results(pilot, AssistantBoard.FightDebrief, fight.Id).FirstOrDefault();
+            else
+                saved = board?.FightResults(fight).FirstOrDefault();
             meta.Text = saved is null ? "" : string.Join(" · ", new[]
             {
                 saved.Result.Actor, EveTime.Stamp(saved.Result.SavedAt.UtcDateTime), saved.Label
@@ -230,7 +239,8 @@ internal sealed partial class MainWindow
         }
     }
 
-    private Control ShareActions(ShareReport share, Control? ask = null, Control? link = null)
+    private Control ShareActions(ShareReport share, Control? ask = null, Control? link = null,
+        Action<FightShareFields>? changeFields = null)
     {
         var block = Column();
         var options = Column();
@@ -249,6 +259,10 @@ internal sealed partial class MainWindow
         var pilot = SummaryField("Pilot", share.Pilot);
         var ship = SummaryField("Ship", share.Ship);
         var location = SummaryField("Location", share.Location);
+        foreach (var field in new[] { pilot, ship, location })
+            field.CheckedChanged += (_, _) => changeFields?.Invoke(
+                (pilot.Checked ? FightShareFields.Pilot : 0) | (ship.Checked ? FightShareFields.Ship : 0)
+                | (location.Checked ? FightShareFields.Location : 0));
         options.Controls.Add(Row(Caption("Include").Also(l => l.Margin = new Padding(0, 7, 10, 0)), pilot, ship, location));
         options.Controls.Add(Action("Copy summary",
             () => CopyAssistantText(share.Text(pilot.Checked, ship.Checked, location.Checked))));

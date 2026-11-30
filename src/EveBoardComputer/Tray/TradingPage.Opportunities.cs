@@ -20,12 +20,15 @@ internal sealed partial class MainWindow
     private bool _quoteOpportunityOnOpen;
     private readonly Dictionary<OpportunityMode, OpportunityInput> _opportunityInputs = [];
     private OpportunityResult? _opportunityDemo;
-    private (OpportunityResult Result, HaulTrip Trip)? _haulReturn;
+    private bool _demoStandalonePlan;
+    private long? _haulInputPilot;
+    private (OpportunityResult? Result, HaulTrip Trip, Guid? PlanId)? _haulReturn;
 
     private sealed class OpportunityInput
     {
         public string Items = "", Budget = 100_000_000m.ToString("N0"), Cargo = 5_000m.ToString("N0"), Freight = "0", MaxPrice = "";
         public int Origin, Destination = 1;
+        public bool HubsEdited;
     }
 
     private sealed record OpportunityCell(string Value, string Sub = "", bool Quoted = true,
@@ -42,13 +45,34 @@ internal sealed partial class MainWindow
         [("Contents", 144), ("Pickup", 124), ("Price", 68), ("Parts / disc.", 86), ("Resale est.", 80), ("Expires", 138)]
     ];
 
-    private OpportunityInput OpportunityInputs(OpportunityMode mode)
+    private OpportunityInput OpportunityInputs(OpportunityMode mode, long? pilotId = null)
     {
+        if (mode == OpportunityMode.Haul && _haulInputPilot != pilotId)
+        {
+            _haulInputPilot = pilotId;
+            _opportunityInputs.Remove(mode);
+        }
         if (!_opportunityInputs.TryGetValue(mode, out var input))
-            _opportunityInputs[mode] = input = mode == OpportunityMode.Contracts
-                ? new OpportunityInput { Freight = "", Destination = 0 }
-                : new OpportunityInput();
+        {
+            _opportunityInputs[mode] = input = new OpportunityInput();
+            if (mode == OpportunityMode.Contracts)
+            {
+                input.Freight = "";
+                input.Destination = 0;
+            }
+            if (mode == OpportunityMode.Haul)
+                (input.Origin, input.Destination) = DefaultHaulHubs(_computer.FollowedPilot, pilotId);
+        }
         return input;
+    }
+
+    internal static (int Origin, int Destination) DefaultHaulHubs(PilotFix fix, long? pilotId, CharLocation? location = null)
+    {
+        var system = location?.SolarSystemId ?? (pilotId is not null && fix.Who?.CharacterId == pilotId ? fix.SystemId : 0);
+        var hub = Array.FindIndex(TradeHubs.All, candidate => location?.StationId == candidate.StationId
+            || system != 0 && (fix.Sde?.StationSystem.GetValueOrDefault(candidate.StationId) == system
+                || fix.Sde?.Systems.GetValueOrDefault(system)?.Name.Equals(candidate.Key, StringComparison.OrdinalIgnoreCase) == true));
+        return hub > 0 ? (hub, 0) : (0, 1);
     }
 
     internal void OpenTradingContract(ContractMatch match)
@@ -71,9 +95,9 @@ internal sealed partial class MainWindow
         pane.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 53));
+        pane.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         pane.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         pane.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
-        pane.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var modes = Enum.GetValues<OpportunityMode>();
         var modeButtons = modes.Select(mode => ActionButton(mode.ToString())).ToArray();
         foreach (var button in modeButtons) { button.Height = 28; button.Margin = new Padding(0, 0, 5, 0); }
@@ -89,7 +113,7 @@ internal sealed partial class MainWindow
         body.Controls.AddRange([grid, emptyState]);
         body.Resize += (_, _) => CenterEmpty();
         emptyState.SizeChanged += (_, _) => CenterEmpty();
-        pane.Controls.Add(body, 0, 2);
+        pane.Controls.Add(body, 0, 3);
         var action = ActionButton("", width: 165);
         action.Name = "opportunity-action";
         action.Height = 30;
@@ -100,20 +124,14 @@ internal sealed partial class MainWindow
             && CanCheckRoute(trip) ? AssistantQuestions.Haul(trip.PilotId, id, route).Instruction : null, "Ask about this haul");
         askHaul.Margin = Padding.Empty;
         var footer = Row(action, askHaul, status);
-        pane.Controls.Add(footer, 0, 3);
+        pane.Controls.Add(footer, 0, 4);
 
         var planCard = Column(card: true);
-        planCard.Margin = new Padding(0, 4, 0, 0);
+        planCard.Margin = new Padding(0, 0, 0, 6);
         planCard.Padding = new Padding(16, 4, 16, 5);
         planCard.Visible = false;
-        var planTitle = Section("").Also(l =>
-        {
-            l.AutoEllipsis = true;
-            l.AutoSize = false;
-            l.Size = new Size(448, 27);
-            l.TextAlign = ContentAlignment.MiddleLeft;
-            l.Margin = new Padding(0, 1, 8, 0);
-        });
+        var planTitle = Theme.Label("Plans", Theme.Body).Also(l => l.Margin = new Padding(0, 5, 10, 0));
+        var planSelect = TradingPicker("Saved haul plans", 350);
         var planMeta = Caption("").Also(l => l.Margin = new Padding(0, 0, 12, 4));
         var planState = Caption("", color: Theme.Warn).Also(l => l.Margin = new Padding(0, 0, 0, 4));
         var planText = Caption("", color: Theme.Text).Also(l => l.Margin = new Padding(0, 0, 0, 3));
@@ -121,19 +139,28 @@ internal sealed partial class MainWindow
         planReview.Name = "haul-plan-route";
         planReview.Height = 28;
         planReview.Margin = Padding.Empty;
-        planCard.Controls.AddRange([Row(planTitle, planReview), Row(planMeta, planState), planText]);
-        pane.Controls.Add(planCard, 0, 4);
+        planCard.Controls.AddRange([Row(planTitle, planSelect, planReview), Row(planMeta, planState), planText]);
+        pane.Controls.Add(planCard, 0, 2);
         var board = _computer.Feature<AssistantBoard>();
         (long Pilot, long Revision, long Minute)? loadedPlans = null;
         IReadOnlyList<BoardResultView> plans = [];
         BoardResultView? selectedPlan = null;
+        Guid? selectedPlanId = null;
+        HaulTrip? previousTrip = null;
+        var planNames = new Dictionary<long, string>();
+        var requestedNames = new HashSet<long>();
+        var planPickerBusy = false;
         var tip = new ToolTip();
         pane.Disposed += (_, _) => tip.Dispose();
         var cache = new Dictionary<OpportunityMode, OpportunityResult>();
         var returnTo = _haulReturn;
         _haulReturn = null;
         if (returnTo is { } previous && !previous.Trip.MatchesPilot(pilot()?.CharacterId)) returnTo = null;
-        if (returnTo is { } saved) cache[OpportunityMode.Haul] = saved.Result;
+        if (returnTo is { } saved)
+        {
+            if (saved.Result is not null) cache[OpportunityMode.Haul] = saved.Result;
+            selectedPlanId = saved.PlanId;
+        }
         var lookup = _services.GetRequiredService<TradingOpportunities>();
         var busy = false;
         var opening = false;
@@ -143,6 +170,12 @@ internal sealed partial class MainWindow
         Button search = null!;
         OpportunityResult? result = null;
         BindAction(planReview, ReviewPlan);
+        planSelect.SelectedIndexChanged += (_, _) =>
+        {
+            if (planPickerBusy || planSelect.SelectedItem is not PlanChoice choice) return;
+            selectedPlanId = choice.Id;
+            UpdatePlan(Selected()?.Trip);
+        };
         for (var i = 0; i < modes.Length; i++)
         {
             var mode = modes[i];
@@ -175,7 +208,8 @@ internal sealed partial class MainWindow
             pilotRevision++;
             foreach (var mode in modes.Where(m => m != OpportunityMode.Hubs)) cache.Remove(mode);
             _opportunityContract = null;
-            if (_opportunityMode != OpportunityMode.Hubs) Render(null);
+            if (_opportunityMode == OpportunityMode.Haul) SelectMode(OpportunityMode.Haul);
+            else if (_opportunityMode != OpportunityMode.Hubs) Render(null);
         };
         return pane;
 
@@ -188,7 +222,8 @@ internal sealed partial class MainWindow
             var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             strip = layout;
-            var input = OpportunityInputs(mode);
+            var who = pilot();
+            var input = OpportunityInputs(mode, who?.CharacterId);
             var names = mode switch
             {
                 OpportunityMode.Hubs => "Items",
@@ -210,8 +245,29 @@ internal sealed partial class MainWindow
             FieldControl(names, item, null);
             if (mode is OpportunityMode.Hubs or OpportunityMode.Haul)
             {
-                Hub("Origin", input.Origin, i => input.Origin = i);
-                Hub("Destination", input.Destination, i => input.Destination = i);
+                var origin = Hub("Origin", input.Origin, i => input.Origin = i);
+                var destination = Hub("Destination", input.Destination, i => input.Destination = i);
+                if (mode == OpportunityMode.Haul && !_computer.IsDemo && !input.HubsEdited && who is not null)
+                    _ = DefaultFromPilot(who);
+
+                async Task DefaultFromPilot(StoredCharacter owner)
+                {
+                    var fix = _computer.FollowedPilot;
+                    var revision = pilotRevision;
+                    if (fix.Who?.CharacterId == owner.CharacterId && fix.SystemId != 0) return;
+                    try
+                    {
+                        var me = _services.GetRequiredService<CharacterDataService>();
+                        var location = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharLocation>(owner, "location", ct), ct);
+                        if (origin.IsDisposed || destination.IsDisposed || revision != pilotRevision || busy || input.HubsEdited
+                            || location is null) return;
+                        var defaults = DefaultHaulHubs(_computer.FollowedPilot, owner.CharacterId, location);
+                        origin.SelectedIndex = defaults.Origin;
+                        destination.SelectedIndex = defaults.Destination;
+                        input.HubsEdited = false;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                }
             }
             else
             {
@@ -277,7 +333,7 @@ internal sealed partial class MainWindow
                 layout.Controls.Add(cell);
             }
 
-            void Hub(string label, int index, Action<int> save)
+            ComboBox Hub(string label, int index, Action<int> save)
             {
                 var picker = TradingPicker(label, 85);
                 var regions = label == "Pickup region";
@@ -289,9 +345,11 @@ internal sealed partial class MainWindow
                 {
                     if (picker.SelectedIndex < 0) return;
                     save(picker.SelectedIndex);
+                    input.HubsEdited = true;
                     Edited();
                 };
                 FieldControl(label, picker, regions ? 109 : 84);
+                return picker;
             }
 
             void Number(string label, string value, Action<string> save, int width, string? hint = null, bool grouped = false)
@@ -319,8 +377,8 @@ internal sealed partial class MainWindow
         {
             if (busy || _computer.IsDemo || pane.IsDisposed) return;
             var mode = _opportunityMode;
-            var source = OpportunityInputs(mode);
             var who = pilot();
+            var source = OpportunityInputs(mode, who?.CharacterId);
             var focus = _opportunityContract;
             var from = TradeHubs.All[source.Origin];
             var to = TradeHubs.All[source.Destination];
@@ -466,38 +524,54 @@ internal sealed partial class MainWindow
         void UpdatePlan(HaulTrip? trip)
         {
             var owner = pilot();
-            var visible = _opportunityMode == OpportunityMode.Haul && owner is not null && HasAssistant();
-            askHaul.Visible = visible && trip?.Quote.QuoteId is not null && CanCheckRoute(trip);
+            var visible = _opportunityMode == OpportunityMode.Haul && owner is not null;
+            askHaul.Visible = visible && HasAssistant() && trip?.Quote.QuoteId is not null && CanCheckRoute(trip);
             if (!visible || owner is null)
             {
                 selectedPlan = null;
+                previousTrip = null;
                 planCard.Visible = false;
                 return;
             }
 
-            var input = OpportunityInputs(OpportunityMode.Haul);
-            var from = TradeHubs.All[input.Origin];
-            var to = TradeHubs.All[input.Destination];
             var now = _computer.UtcNow;
             var key = (owner.CharacterId, board?.Revision ?? 0, now.Ticks / TimeSpan.TicksPerMinute);
-            if (_computer.IsDemo) plans = DemoHaulPlans(trip);
+            if (_computer.IsDemo) plans = DemoHaulPlans();
             else if (loadedPlans != key)
             {
                 loadedPlans = key;
-                plans = board?.Results(owner.CharacterId, AssistantBoard.HaulPlan) ?? [];
+                plans = SavedHaulPlans(board?.Results(owner.CharacterId, AssistantBoard.HaulPlan) ?? [], owner.CharacterId);
+                _ = ReadPlanNames(owner);
             }
 
-            selectedPlan = FindHaulPlan(plans, owner.CharacterId, from.Key, to.Key, trip?.Quote.TypeId, trip?.Quote.QuoteId);
-            planCard.Visible = selectedPlan is not null;
-            if (selectedPlan is not { Result: var saved } plan || saved.Draft.HaulRoute is not { } load) return;
-            planTitle.Text = $"Haul plan · {PlanItem(load.TypeId, trip)}";
-            var quoted = load.QuotedAt(saved.Draft.ObjectRef);
-            planMeta.Text = string.Join(" · ", new[]
+            if (trip != previousTrip)
             {
-                $"{load.Units:N0} units", quoted is { } at ? $"Quote {EveTime.Age(at.UtcDateTime, now)}" : null, saved.Actor
-            }.OfType<string>());
-            planState.Visible = plan.Label is not null;
-            planState.Text = plan.Label ?? "";
+                previousTrip = trip;
+                if (trip?.Quote.Units is { } units && FindHaulPlan(plans, owner.CharacterId, trip.Origin.Key,
+                    trip.Destination.Key, trip.Quote.TypeId, units, trip.Quote.QuoteId) is { } match)
+                    selectedPlanId = match.Result.Id;
+            }
+            selectedPlan = plans.FirstOrDefault(plan => plan.Result.Id == selectedPlanId) ?? plans.FirstOrDefault();
+            planCard.Visible = selectedPlan is not null;
+            if (selectedPlan is not { Result: var saved } plan) return;
+            selectedPlanId = saved.Id;
+            var choices = plans.Select(row =>
+            {
+                var load = row.Result.Draft.HaulRoute!;
+                return new PlanChoice(row.Result.Id,
+                    $"{HubName(TradeHubs.Resolve(load.From))} → {HubName(TradeHubs.Resolve(load.To))} · {load.Units:N0} × {PlanItem(load.TypeId, trip)}");
+            }).ToArray();
+            planPickerBusy = true;
+            if (!planSelect.Items.Cast<PlanChoice>().SequenceEqual(choices))
+            {
+                planSelect.Items.Clear();
+                planSelect.Items.AddRange(choices);
+            }
+            planSelect.SelectedIndex = Array.FindIndex(choices, choice => choice.Id == saved.Id);
+            planPickerBusy = false;
+            planMeta.Text = $"Quote {EveTime.Age(saved.Draft.EvidenceAt.UtcDateTime, now)} · {saved.Actor}";
+            planState.Text = plan.Label ?? "Current";
+            planState.ForeColor = plan.Label is null ? Theme.Good : Theme.Warn;
             var conclusion = saved.Draft.Conclusion;
             planText.Text = conclusion.Length <= 160 ? conclusion : conclusion[..159].TrimEnd() + "…";
             tip.SetToolTip(planText, conclusion);
@@ -515,30 +589,48 @@ internal sealed partial class MainWindow
                         new TradingOpportunities.Haul(PlanItem(load.TypeId, live), load.TypeId, null, load.Units,
                             null, null, null, new Books(load.QuotedAt(draft.ObjectRef), null, "Quote stale"),
                             QuoteId: draft.ObjectRef, HaulRoute: load), owner.CharacterId, owner.Name, PlanStatus: plan.Label);
-                if (result is not null)
-                    _haulReturn = (result, live ?? trip);
+                _haulReturn = (result, live ?? trip, plan.Result.Id);
                 OpenHaulRoute(trip);
             }
             return Task.CompletedTask;
         }
 
         string PlanItem(long typeId, HaulTrip? trip) => trip?.Quote.TypeId == typeId ? trip.Quote.Item
-            : _computer.FollowedPilot.Sde?.Types.GetValueOrDefault(typeId)?.Name ?? $"Type {typeId}";
+            : _computer.FollowedPilot.Sde?.Types.GetValueOrDefault(typeId)?.Name ?? planNames.GetValueOrDefault(typeId)
+            ?? (_computer.IsDemo ? typeId == 1 ? "Nanite Repair Paste" : "Shield Failover Report" : $"Type {typeId}");
 
-        IReadOnlyList<BoardResultView> DemoHaulPlans(HaulTrip? trip)
+        async Task ReadPlanNames(StoredCharacter owner)
         {
-            if (DemoAssistant is not (AssistantDemo.Saved or AssistantDemo.BelowFloor)
-                || trip?.Quote is not { QuoteId: { } id, HaulRoute: { } route, Books.ObservedAt: { } at }) return [];
-            var saved = Demo<BoardResult>("assistant-haul");
-            saved = saved with { Draft = saved.Draft with { ObjectRef = id, HaulRoute = route, EvidenceAt = at } };
-            return [new(saved, DemoAssistant == AssistantDemo.BelowFloor ? "below_floor" : "current")];
+            var ids = plans.Select(row => row.Result.Draft.HaulRoute!.TypeId)
+                .Where(id => _computer.FollowedPilot.Sde?.Types.ContainsKey(id) != true && requestedNames.Add(id)).ToArray();
+            if (ids.Length == 0) return;
+            try
+            {
+                var me = _services.GetRequiredService<CharacterDataService>();
+                var names = await CharacterDataService.TryReadAsync(() => me.LookupNamesAsync(owner, ids, ct), ct);
+                if (pane.IsDisposed || ct.IsCancellationRequested || names is null) return;
+                foreach (var (id, entry) in names.Entries) planNames[id] = entry.Name;
+                UpdatePlan(Selected()?.Trip);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }
+
+        IReadOnlyList<BoardResultView> DemoHaulPlans()
+        {
+            if (DemoAssistant is not (AssistantDemo.Saved or AssistantDemo.BelowFloor)) return [];
+            var saved = Demo<BoardResult>(_demoStandalonePlan ? "assistant-haul-standalone" : "assistant-haul");
+            var route = saved.Draft.HaulRoute!;
+            var at = saved.Draft.EvidenceAt;
+            saved = saved with { Draft = saved.Draft with { ObjectRef = route.QuoteId(at, at) } };
+            return [new(saved, _demoStandalonePlan ? "stale" : DemoAssistant == AssistantDemo.BelowFloor ? "below_floor" : "current")];
         }
 
         async Task Activate()
         {
             if (_opportunityMode == OpportunityMode.Hubs && Selected() is { Origin: { } from, Destination: { } to, Item: { } item })
             {
-                var haul = OpportunityInputs(OpportunityMode.Haul);
+                var haul = OpportunityInputs(OpportunityMode.Haul, pilot()?.CharacterId);
+                haul.HubsEdited = true;
                 haul.Items = item;
                 haul.Origin = Array.IndexOf(TradeHubs.All, from);
                 haul.Destination = Array.IndexOf(TradeHubs.All, to);
@@ -548,7 +640,7 @@ internal sealed partial class MainWindow
             }
             else if (_opportunityMode == OpportunityMode.Haul && Selected()?.Trip is { } trip && CanCheckRoute(trip))
             {
-                if (result is not null) _haulReturn = (result, trip);
+                if (result is not null) _haulReturn = (result, trip, null);
                 OpenHaulRoute(trip);
             }
             else if (_opportunityMode == OpportunityMode.Contracts && !_computer.IsDemo && pilot() is { } who
@@ -576,11 +668,20 @@ internal sealed partial class MainWindow
             && trip.Fresh(DateTimeOffset.UtcNow);
     }
 
-    internal static BoardResultView? FindHaulPlan(IEnumerable<BoardResultView> plans, long pilotId,
-        string from, string to, long? typeId, string? quoteId)
+    private sealed record PlanChoice(Guid Id, string Label)
     {
-        var matching = plans.Where(plan => plan.Result.Draft is { HaulRoute: { } route } draft
-            && draft.PilotId == pilotId && route.From == from && route.To == to && (typeId is null || route.TypeId == typeId));
+        public override string ToString() => Label;
+    }
+
+    internal static BoardResultView[] SavedHaulPlans(IEnumerable<BoardResultView> plans, long pilotId) =>
+        plans.Where(plan => plan.Result.Draft.PilotId == pilotId && plan.Result.Draft.HaulRoute is not null)
+            .OrderByDescending(plan => plan.Result.SavedAt).ToArray();
+
+    internal static BoardResultView? FindHaulPlan(IEnumerable<BoardResultView> plans, long pilotId,
+        string from, string to, long typeId, long units, string? quoteId)
+    {
+        var matching = SavedHaulPlans(plans, pilotId).Where(plan =>
+            plan.Result.Draft.HaulRoute == new HaulBoardRoute(from, to, typeId, units)).ToArray();
         return matching.FirstOrDefault(plan => plan.Result.Draft.ObjectRef == quoteId) ?? matching.FirstOrDefault();
     }
 
@@ -685,9 +786,10 @@ internal sealed partial class MainWindow
 
     internal void ShowOpportunityMatchDemo() => OpenTradingContract(Demo<ContractMatch>("contract-partial"));
 
-    internal void ShowOpportunityDemo(string state)
+    internal void ShowOpportunityDemo(string state, bool withoutQuotes = false)
     {
         ShowTradingDemo("review");
+        _demoStandalonePlan = withoutQuotes;
         _tradingView = TradingView.Opportunities;
         _opportunityMode = Enum.Parse<OpportunityMode>(state, ignoreCase: true);
         var now = _computer.UtcNow;
@@ -698,15 +800,15 @@ internal sealed partial class MainWindow
         var to = TradeHubs.All[1];
         var pilot = _opportunityMode == OpportunityMode.Haul ? TradingDemoRoster().LastOrDefault() : TradingPilot();
         if (_opportunityMode == OpportunityMode.Haul) _tradingPilotId = pilot?.CharacterId;
-        var input = OpportunityInputs(_opportunityMode);
+        var input = OpportunityInputs(_opportunityMode, pilot?.CharacterId);
         input.Items = _opportunityMode == OpportunityMode.Hubs ? "Nanite Repair Paste, Hobgoblin II" : "";
-        input.Origin = 0;
-        input.Destination = _opportunityMode == OpportunityMode.Contracts ? 0 : 1;
+        input.Origin = withoutQuotes ? 1 : 0;
+        input.Destination = withoutQuotes || _opportunityMode == OpportunityMode.Contracts ? 0 : 1;
         input.MaxPrice = "150,000,000";
         input.Freight = _opportunityMode switch { OpportunityMode.Haul => "900,000", OpportunityMode.Contracts => "", _ => "0" };
         OpportunityResult Sample(OpportunityRow[] rows, string? coverage = null) => new(rows, coverage);
         var paste = new HaulBoardRoute(from.Key, to.Key, 1, 2860);
-        _opportunityDemo = _opportunityMode switch
+        _opportunityDemo = withoutQuotes ? null : _opportunityMode switch
         {
             OpportunityMode.Hubs => Sample([
                 GapRow(new(new(2, "Hobgoblin II", 1, false), from, to, 337_600, 352_800, 3716, fresh)),

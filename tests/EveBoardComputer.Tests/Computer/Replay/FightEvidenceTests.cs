@@ -425,6 +425,17 @@ public sealed class FightEvidenceTests
         Assert.Single(killmailOnly.Timeline);
         Assert.Null(replay.Trust.LatestReview(Pilot + 1));
 
+        var unlinked = replay.Trust.Review("loss-4")!;
+        var redacted = replay.Trust.CreateFightShare(unlinked, FightShareFields.None);
+        var view = new LocalBoardComputerView(replay.Get<BoardComputer>());
+        var lookup = System.Text.Json.JsonSerializer.Serialize(await view.TrustAsync($"fight_share:{redacted:D}", 1, default));
+        Assert.DoesNotContain("Demo Pilot", lookup);
+        Assert.DoesNotContain("Slasher", lookup);
+        Assert.DoesNotContain("loss-4", lookup);
+        var draft = new BoardResultDraft(AssistantBoard.FightDebrief, 0, redacted.ToString(), "Review the approach.",
+            [redacted.ToString()], unlinked.At, "loss-review");
+        var saved = await view.BoardSaveAsync(draft, "Codex", default);
+
         await At(replay, 45);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Equal(PredictionOutcome.Right, debrief.Calls.Single(c => c.Rule == "fight.leave").Outcome);
@@ -437,10 +448,15 @@ public sealed class FightEvidenceTests
         Assert.Equal("4", replay.Trust.Review(debrief.Id)?.KillmailId);
         Assert.False(review.KillmailOnly);
         Assert.Contains(review.Timeline, e => e.Outcome == PredictionOutcome.Right);
-        var prompt = AssistantQuestions.Fight(review).Text(ShareReport.Fight(review), pilot: true);
+        var board = replay.Get<AssistantBoard>();
+        Assert.Equal(saved, Assert.Single(board.FightResults(review)).Result.Id);
+        Assert.Equal(saved, await view.BoardSaveAsync(draft, "Codex", default));
+        Assert.Equal("loss-4", Assert.Single(board.FightResults(review)).Result.Draft.ObjectRef);
+        var share = replay.Trust.CreateFightShare(review, FightShareFields.Pilot);
+        var prompt = AssistantQuestions.Fight(share).Text(ShareReport.Fight(review), pilot: true);
         Assert.Contains("Demo Pilot", prompt);
-        Assert.Contains(debrief.Id, prompt);
-        Assert.Contains("Killmail ID: 4", prompt);
+        Assert.DoesNotContain(debrief.Id, prompt);
+        Assert.DoesNotContain("Killmail ID", prompt);
         Assert.DoesNotContain("last 2 hours", prompt);
     }
 }

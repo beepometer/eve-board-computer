@@ -156,7 +156,7 @@ public sealed class RerouteTests
         await test.Dock();
         Assert.Equal(PilotSession.Where.Docked, test.Engine.GameLog.Session!.State);
         await test.Set(Next, Next);
-        await test.Set(Station, End, append: true, responses: 2, actor: "Codex");
+        await test.Set(Station, End, append: true, responses: 2, actor: "Codex", source: WriteSource.Assistant);
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(3);
         await test.Check();
@@ -173,8 +173,9 @@ public sealed class RerouteTests
         Assert.Equal([true, true, false, true, false, false], test.Clears());
         Assert.All(test.Handler.Requests, request => Assert.Equal("test", request.Headers.Authorization?.Parameter));
         var receipts = test.Engine.Get<WriteReceipts>().For(PilotId, "destination", Station.ToString());
-        Assert.Collection(receipts, receipt => Assert.Equal("Board Computer", receipt.Actor),
-            receipt => Assert.Equal("Added", receipt.Outcome));
+        Assert.Collection(receipts,
+            receipt => Assert.Equal(("Board Computer", WriteSource.Computer), (receipt.Actor, receipt.Source)),
+            receipt => Assert.Equal(("Added", WriteSource.Assistant), (receipt.Outcome, receipt.Source)));
     }
 
     [Fact]
@@ -620,10 +621,12 @@ public sealed class RerouteTests
             for (var i = 0; i < count; i++) Handler.QueueResponse(HttpStatusCode.NoContent);
         }
 
-        internal Task Set(long id, long system, bool append = false, int responses = 1, string actor = "You")
+        internal Task Set(long id, long system, bool append = false, int responses = 1, string actor = "You",
+            WriteSource source = WriteSource.Manual)
         {
             Accept(responses);
-            return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id, Actor: actor),
+            return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id, Actor: actor,
+                    AttributionSource: source),
                 PilotId, default);
         }
         internal Task Check() => Route.CheckRerouteAsync(default);

@@ -24,6 +24,7 @@ internal static class MarketQuotes
             if (quantity <= 0) return default;
             long filled = 0;
             double total = 0;
+            decimal? exact = 0;
             foreach (var order in orders)
             {
                 var take = Math.Min(quantity - filled, order.VolumeRemain);
@@ -33,13 +34,15 @@ internal static class MarketQuotes
                     continue;
                 filled += take;
                 total += take * order.Price;
+                try { exact += take * (decimal)order.Price; }
+                catch (OverflowException) { exact = null; }
                 if (filled == quantity) break;
             }
-            return new Fill(filled, total);
+            return new Fill(filled, total, exact);
         }
     }
 
-    internal readonly record struct Fill(long Quantity, double Total)
+    internal readonly record struct Fill(long Quantity, double Total, decimal? ExactTotal)
     {
         public double? QuotedTotal => Quantity == 0 ? null : Math.Round(Total);
     }

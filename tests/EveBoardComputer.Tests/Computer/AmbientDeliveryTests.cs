@@ -64,7 +64,7 @@ public sealed class AmbientDeliveryTests
             Assert.Equal(2, handler.Requests.Count);
             Assert.Contains("Demo Pilot", handler.RequestBodies[1]!);
             Assert.Contains("01:00 UTC", handler.RequestBodies[1]!);
-            Assert.Equal(origin + "/", Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
+            Assert.Equal($"{origin}/#event={deadline.Id:N}", Assert.Single(handler.LastRequest.Headers.GetValues("Click")));
 
             SpeechService NewService() => new(settings, new ComputerOptions { DataPath = folder.FullName },
                 NullLogger<SpeechService>.Instance, clock, ambient: ambient);

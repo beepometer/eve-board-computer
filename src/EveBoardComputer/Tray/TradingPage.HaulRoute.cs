@@ -47,13 +47,17 @@ internal sealed partial class MainWindow
                 (30004083, "Gensela", 0.7), (30004078, "Dresi", 0.6), (30004079, "Aphend", 0.6),
                 (30004080, "Romi", 0.7), (30002282, "Bhizheba", 0.9), (30002187, "Amarr", 0.9)
             ];
+            var fromAmarr = trip.Origin.Key == "amarr";
+            if (fromAmarr) Array.Reverse(path);
             var now = _computer.UtcNow;
             var through = now.AddMinutes(-2);
             var shortest = new RouteService.Option(path.Select(s => s.Id).ToList(),
                 path.Select(s => new RouteService.Stop(s.Name, s.Security, true, through)).ToList(),
-                [new("Ahbazon", "the Hykkota gate", 4, "arrival", "likely_camp", now.AddMinutes(-4),
+                [new("Ahbazon", fromAmarr ? "the Shera gate" : "the Hykkota gate",
+                    Array.FindIndex(path, stop => stop.Name == "Ahbazon"), "arrival", "likely_camp", now.AddMinutes(-4),
                     through, "zKill", GateReport.KillWindow, "5 observed kills · 12 min span · same attackers")], true);
-            _routeResult = new(1, new(trip.Destination.StationId, 30002187, trip.Destination.Name),
+            _routeResult = new(Followed(Characters())?.CharacterId,
+                new(trip.Destination.StationId, path[^1].Id, trip.Destination.Name),
                 shortest, null, DetourExtraJumps: 12);
         }
         ShowRoute();

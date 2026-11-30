@@ -11,6 +11,7 @@ internal sealed partial class MainWindow
 {
     private bool _demoFirstRun;
     private bool _demoQuietShip;
+    private bool _demoDockedShip;
 
     internal void ShowFirstRunDemo(bool failed, bool ready = false)
     {
@@ -21,10 +22,11 @@ internal sealed partial class MainWindow
         else ShowPage("Ship");
     }
 
-    internal void ShowConnectedDemo(bool quiet = false)
+    internal void ShowConnectedDemo(bool quiet = false, bool docked = false)
     {
         _demoFirstRun = false;
         _demoQuietShip = quiet;
+        _demoDockedShip = docked;
         ShowPage("Ship");
     }
 
@@ -101,7 +103,7 @@ internal sealed partial class MainWindow
                 if (await GrantAsync(pilot, shipScope) && !page.IsDisposed) ShowPage("Ship");
             }));
         }
-        EsiPage<CharShip>? observedShip = null;
+        string? observedShip = null;
         var nextCheck = DateTime.MinValue;
         var pending = false;
         _refreshPage += () =>
@@ -124,19 +126,19 @@ internal sealed partial class MainWindow
             var online = active && matches && (demo || fix.Online);
             status.Text = !active ? "Inactive" : !matches ? "Locating…" : online ? "●  Online" : "Offline";
             status.ForeColor = online ? Theme.Good : Theme.Dim;
-            var system = demo ? (_demoReroute is null ? "Amamake" : "Vard") : matches ? fix.SystemName : null;
-            var security = demo ? 0.4 : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security;
+            var system = demo ? (_demoDockedShip ? "Amarr" : _demoReroute is null ? "Amamake" : "Vard") : matches ? fix.SystemName : null;
+            var security = demo ? (_demoDockedShip ? 0.9 : 0.4) : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security;
             location.Text = system is null ? "—" : string.Join(" · ", new[]
             {
                 system, security is { } sec ? sec.ToString("0.0") : null, online ? null : "Last known"
             }.OfType<string>());
 
-            var value = online && observedShip is { } observation && CharacterDataService.IsFresh(observation) ? observation.Data : null;
-            var hull = value is null ? null : fix.Sde?.Types.GetValueOrDefault(value.ShipTypeId)?.Name;
-            var shipName = value?.ShipName;
-            ship.Text = demo ? "Vexor" : value is null ? (pending ? "Checking…" : "—")
-                : string.Join(" · ", new[] { hull, shipName }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct()).Trim();
-            if (ship.Text.Length == 0) ship.Text = "—";
+            if (!online)
+            {
+                observedShip = null;
+                nextCheck = DateTime.MinValue;
+            }
+            ship.Text = demo ? (_demoDockedShip ? "Confessor" : "Vexor") : observedShip ?? (online && pending ? "Checking…" : "—");
 
             var receipt = matches && HasAssistant() ? LatestAssistantReceipt(pilot.CharacterId) : null;
             lastAction.Text = receipt?.Text ?? "";
@@ -158,7 +160,9 @@ internal sealed partial class MainWindow
             try
             {
                 var me = _services.GetRequiredService<CharacterDataService>();
-                observedShip = await CharacterDataService.TryReadAsync(() => me.GetPageAsync<CharShip>(pilot, "ship", stop), stop);
+                var name = await me.CurrentShipAsync(pilot, _computer.FollowedPilot.Sde, stop);
+                var current = _computer.FollowedPilot;
+                if (current.Online && current.Who?.CharacterId == pilot.CharacterId) observedShip = name;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             finally { pending = false; }

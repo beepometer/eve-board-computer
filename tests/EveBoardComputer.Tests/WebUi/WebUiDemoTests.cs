@@ -29,7 +29,8 @@ public sealed class WebUiDemoTests
     public void Shots_CoverFlightEvidenceAndPairing()
     {
         Assert.Equal(["web-docked", "web-flight", "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
-            "web-gate-gap", "web-reroute", "web-reroute-stopped", "web-off-route", "web-offline", "web-pair"],
+            "web-gate-gap", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
+            "web-off-route", "web-offline", "web-pair"],
             WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);
     }
@@ -42,7 +43,7 @@ public sealed class WebUiDemoTests
         WebUiDemo.Map(demo, null!, Demo);
         live.MapPhoneEndpoints(null!);
 
-        string[] paths = ["/api/route/stop", "/api/status"];
+        string[] paths = ["/api/event/{id:guid}", "/api/route/stop", "/api/status"];
         Assert.Equal(paths, ApiRoutes(live));
         Assert.Equal(paths, ApiRoutes(demo));
 

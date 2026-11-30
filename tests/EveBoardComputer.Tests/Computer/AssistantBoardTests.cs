@@ -1,6 +1,10 @@
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
+using EveBoardComputer.WebUi;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,20 +25,104 @@ public sealed class AssistantBoardTests
     {
         using var replay = new ReplayEngine(Now, new());
         var board = replay.Get<AssistantBoard>();
+        var quoteIds = replay.Get<HaulQuoteIds>();
+        var plan = Plan() with { ObjectRef = quoteIds.Issue(Route, Now, Now) };
         var updates = 0;
         board.Changed += () => Interlocked.Increment(ref updates);
-        var ids = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => board.Save(Plan(), "Codex"))));
+        var ids = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => board.Save(plan, "Codex"))));
         Assert.Single(ids.Distinct());
         Assert.Equal(1, updates);
-        var readBack = new AssistantBoard(replay.Get<ComputerOptions>(), replay.Get<MarketService>(), replay.Time);
-        var saved = Assert.Single(readBack.Results(1, "haul_plan", Plan().ObjectRef));
+        var readBack = new AssistantBoard(replay.Get<ComputerOptions>(), replay.Get<MarketService>(), replay.Time,
+            new HaulQuoteIds(replay.Get<ComputerOptions>()));
+        var saved = Assert.Single(readBack.Results(1, "haul_plan", plan.ObjectRef));
         Assert.Equal(ids[0], saved.Result.Id);
         Assert.Equal("Codex", saved.Result.Actor);
         Assert.Equal("checking", saved.State);
         Assert.Empty(readBack.Results(2));
-        Assert.Throws<ArgumentException>(() => board.Save(Plan() with { ObjectRef = Route.QuoteId(Now.AddMinutes(1), Now) }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { FloorPrice = 121 }, "Codex"));
+        Assert.Equal(120m, Assert.Single(readBack.Results(1)).Result.Draft.FloorPrice);
         replay.Time.Advance(TimeSpan.FromMinutes(6));
         Assert.Equal("stale", Assert.Single(readBack.Results(1)).State);
+    }
+
+    [Fact]
+    public void DedupeTreatsNormalizedIdenticalEvidenceAsARetryAndRejectsChangedTerms()
+    {
+        using var replay = new ReplayEngine(Now, new());
+        var board = replay.Get<AssistantBoard>();
+        var plan = Plan() with
+        {
+            ObjectRef = replay.Get<HaulQuoteIds>().Issue(Route, Now, Now),
+            EvidenceRefs = ["quote", "route"]
+        };
+        var id = board.Save(plan, "Codex");
+        Assert.Equal(id, board.Save(plan with { Conclusion = "  " + plan.Conclusion, EvidenceRefs = [" route ", "quote", "quote"] }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { MaxSpend = 990 }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { EvidenceRefs = ["quote", "other"] }, "Codex"));
+        Assert.Single(board.Results(1));
+    }
+
+    [Fact]
+    public void SaveRejectsFabricatedQuoteIdsFutureBooksAndMismatchedEvidence()
+    {
+        using var replay = new ReplayEngine(Now, new());
+        var board = replay.Get<AssistantBoard>();
+        var ids = replay.Get<HaulQuoteIds>();
+        var earlier = Now.AddMinutes(-1);
+        var plan = Plan() with { ObjectRef = ids.Issue(Route, earlier, Now), EvidenceAt = earlier };
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { ObjectRef = Route.QuoteId(earlier, Now) }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { ObjectRef = ids.Issue(Route, earlier, Now.AddSeconds(1)) }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { EvidenceAt = Now }, "Codex"));
+        Assert.Throws<ArgumentException>(() => board.Save(plan with { ObjectRef = plan.ObjectRef[..^1] + "Z" }, "Codex"));
+        Assert.NotEqual(Guid.Empty, board.Save(plan, "Codex"));
+    }
+
+    [Fact]
+    public async Task RefreshIssuesNewQuoteAndBoundEvidenceForExecutableLoad()
+    {
+        using var folder = new FakeSde();
+        var ids = new HaulQuoteIds(new ComputerOptions { DataPath = folder.Folder });
+        var old = ids.Issue(Route, Now, Now);
+        var (esi, http) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        http.QueueJsonResponse(new[] { new { order_id = 1, location_id = 60003760, volume_remain = 10, price = 100, is_buy_order = false } },
+            expiresIn: TimeSpan.FromMinutes(3));
+        http.QueueJsonResponse(new[] { new { order_id = 2, location_id = 60008494, volume_remain = 10, price = 120, is_buy_order = true } },
+            expiresIn: TimeSpan.FromMinutes(3));
+
+        var result = JsonSerializer.SerializeToElement(await WorldTools.RefreshHaulQuoteAsync(market, ids, old, default));
+        var refreshed = result.GetProperty("quote_id").GetString();
+        var evidence = result.GetProperty("evidence_at").GetDateTimeOffset();
+        Assert.Equal(old, result.GetProperty("previous_quote_id").GetString());
+        Assert.NotEqual(old, refreshed);
+        Assert.NotNull(refreshed);
+        Assert.True(ids.Verify(Route, refreshed, evidence, DateTimeOffset.UtcNow));
+    }
+
+    [Theory]
+    [InlineData(null, 1000)]
+    [InlineData(120, null)]
+    [InlineData(0, 1000)]
+    [InlineData(120, -1)]
+    public void HaulRequiresBothThresholds(int? floor, int? spend)
+    {
+        var draft = Plan() with { FloorPrice = floor, MaxSpend = spend };
+        Assert.Throws<ArgumentException>(() => AssistantBoard.Validate(draft, Now));
+        var book = new MarketQuotes.Quote([], [], "complete", Now, Now.AddMinutes(1));
+        Assert.Equal(("stale", (DateTimeOffset?)null), AssistantBoard.Evaluate(draft, book, book, Now));
+    }
+
+    [Fact]
+    public void ExactCapAndFloorUseDecimalIsk()
+    {
+        var draft = Plan() with { HaulRoute = Route with { Units = 3 }, FloorPrice = 10.30m, MaxSpend = 30.90m };
+        var order = new MarketOrder { Price = 10.30, VolumeRemain = 3 };
+        var buy = new MarketQuotes.Quote([order], [], "complete", Now, Now.AddMinutes(1));
+        var sell = new MarketQuotes.Quote([], [order], "complete", Now, Now.AddMinutes(1));
+
+        Assert.Equal((null, (DateTimeOffset?)Now.AddMinutes(1)), AssistantBoard.Evaluate(draft, buy, sell, Now));
+        Assert.Equal("stale", AssistantBoard.Evaluate(draft with { MaxSpend = 30.89m }, buy, sell, Now).Invalidation);
+        Assert.Equal("below_floor", AssistantBoard.Evaluate(draft with { FloorPrice = 10.31m }, buy, sell, Now).Invalidation);
     }
 
     [Fact]
@@ -70,6 +158,38 @@ public sealed class AssistantBoardTests
         Assert.Equal("PushUrl", receipt.ObjectId);
         Assert.Equal("You", receipt.Actor);
         Assert.DoesNotContain("private", receipt.Text);
+    }
+
+    [Theory]
+    [InlineData("You")]
+    [InlineData("Board Computer")]
+    public async Task AssistantNamedAfterAManualOrEngineActorStillArmsARuleAsAnAssistant(string clientName)
+    {
+        using var folder = new FakeSde();
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration["Computer:DataPath"] = folder.Folder;
+        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        builder.Services.AddSingleton(new SettingsStore(null));
+        using var services = builder.Services.BuildServiceProvider();
+        var computer = services.GetRequiredService<BoardComputer>();
+        var receipts = computer.Receipts!;
+        var pilot = new EveBoardComputer.Auth.StoredCharacter(42, "Pilot", "refresh", [], Now);
+        services.GetRequiredService<PilotTracker>().SetWho(pilot);
+        computer.Settings.Update(config => config.Watchers = true);
+        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
+        var actor = AssistantActivity.Actor(clientName);
+
+        await new LocalBoardComputerView(computer).ConfigureAsync(new JsonObject { ["ContractWatch"] = "Vexor" }, default, actor);
+        var receipt = Assert.IsType<WriteReceipt>(receipts.LatestAssistant(42, "setting", "ContractWatch"));
+        Assert.Equal((clientName, WriteSource.Assistant), (receipt.Actor, receipt.Source));
+        Assert.Contains("Assistant", receipt.Text);
+        Assert.Contains("Vexor", Assert.Single(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch())));
+
+        computer.Settings.Update(config => config.ContractWatch = "Confessor");
+        Assert.Equal(WriteSource.Manual, receipts.ContractWatch()?.Source);
+        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
+        await new LocalBoardComputerView(computer).ConfigureAsync(new JsonObject { ["ContractWatch"] = "none" }, default, actor);
+        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
     }
 
     [Fact]

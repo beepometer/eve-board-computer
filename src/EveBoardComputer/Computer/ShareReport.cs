@@ -2,6 +2,9 @@ using System.Globalization;
 
 namespace EveBoardComputer.Computer;
 
+[Flags]
+internal enum FightShareFields { None = 0, Pilot = 1, Ship = 2, Location = 4 }
+
 internal sealed record ShareReport(string Title, string Utc, string? Pilot, string? Ship, string? Location, IReadOnlyList<string> Lines)
 {
     internal static string Stamp(DateTime at) => EveTime.Utc(at).ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
@@ -10,6 +13,9 @@ internal sealed record ShareReport(string Title, string Utc, string? Pilot, stri
         new[] { $"{Title} · {Utc}", pilot && Pilot is not null ? $"Pilot: {Pilot}" : null,
             ship && Ship is not null ? $"Ship: {Ship}" : null, location && Location is not null ? $"Location: {Location}" : null }
             .OfType<string>().Concat(Lines));
+
+    internal string Text(FightShareFields fields) =>
+        Text(fields.HasFlag(FightShareFields.Pilot), fields.HasFlag(FightShareFields.Ship), fields.HasFlag(FightShareFields.Location));
 
     internal static ShareReport Fight(FightReview review)
     {

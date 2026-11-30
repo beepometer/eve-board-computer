@@ -148,6 +148,35 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
+    public async Task PairedPushLinkCanReadTheOriginalEventAfterItsCueExpires()
+    {
+        using var services = CreateServices();
+        var computer = services.GetRequiredService<BoardComputer>();
+        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
+        await using var app = CreateStreamApp(server);
+        app.MapPhoneEndpoints(computer);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var id = Guid.NewGuid();
+        var seen = DateTime.UtcNow.AddHours(-1);
+        computer.Journal.Append(new(seen, 2, "intel", "Smartbombs reported on the Kari gate.", Id: id,
+            Delivery: new("gate", 1, "Smartbomb camp ahead", 7, "Gorak", "Kari", seen,
+                seen.AddMinutes(2), seen.AddMinutes(5), AwayAlerts.Gate, Source: "zKill")));
+        using var unpaired = await client.GetAsync($"/api/event/{id:N}", stop.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
+
+        using var historical = JsonDocument.Parse(await client.GetStringAsync($"/api/event/{id:N}", stop.Token));
+        Assert.Equal("Smartbomb camp ahead", historical.RootElement.GetProperty("Title").GetString());
+        Assert.Equal("Kari", historical.RootElement.GetProperty("Place").GetString());
+        Assert.Equal(seen, historical.RootElement.GetProperty("At").GetDateTime());
+        using var missing = await client.GetAsync($"/api/event/{Guid.NewGuid():D}", stop.Token);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
     public async Task BoardWritesNotifyPairedDevicesAndCanBeReadByObject()
     {
         using var services = CreateServices();

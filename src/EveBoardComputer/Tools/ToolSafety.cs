@@ -34,6 +34,8 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
 {
     public ToolSafety Safety { get; } = safety;
 
+    public bool Idempotent { get; set; }
+
     private bool? _destructive;
 
     /// <summary>The MCP destructive hint; by default true only for <see cref="ToolSafety.Blocked"/>.</summary>
@@ -64,6 +66,7 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
             return tool;
         var hints = tool.ProtocolTool.Annotations ??= new ModelContextProtocol.Protocol.ToolAnnotations();
         hints.ReadOnlyHint = safety.Safety == ToolSafety.ReadOnly;
+        if (safety.Idempotent) hints.IdempotentHint = true;
         hints.DestructiveHint = safety.Safety != ToolSafety.ReadOnly && safety.Destructive;
         return tool;
     }

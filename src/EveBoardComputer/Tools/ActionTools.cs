@@ -117,7 +117,7 @@ public static class ActionTools
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
-                actor: McpAssistant.Actor(server), receipts: receipts);
+                actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
@@ -204,7 +204,7 @@ public static class ActionTools
             }
             catch (Exception ex) when (ex is EsiApiException or HttpRequestException or OperationCanceledException or Auth.SsoException or NotLoggedInException)
             {
-                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, WriteReceipts.Failed(ex));
+                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, WriteReceipts.Failed(ex), WriteSource.Assistant);
                 throw;
             }
 
@@ -218,7 +218,7 @@ public static class ActionTools
             finally
             {
                 // A successful ESI response establishes the save even if the response contains no usable ID.
-                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings");
+                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings", WriteSource.Assistant);
             }
             return new { saved = body.name, ship, items = items.Count, response = result };
         });

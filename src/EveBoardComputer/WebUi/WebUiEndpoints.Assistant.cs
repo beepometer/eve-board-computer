@@ -14,7 +14,11 @@ internal static partial class WebUiEndpoints
             if (characterId <= 0) return Results.BadRequest();
             if (!computer.KnowsPilot(characterId)) return Results.NotFound();
             var board = computer.Feature<AssistantBoard>();
-            return board is null ? Results.StatusCode(503) : Results.Json(board.Results(characterId, kind, objectRef), Json);
+            if (board is null) return Results.StatusCode(503);
+            var rows = kind == AssistantBoard.FightDebrief && objectRef is not null
+                && computer.Feature<TrustFeature>()?.Review(objectRef) is { } fight && fight.PilotId == characterId
+                ? board.FightResults(fight) : board.Results(characterId, kind, objectRef);
+            return Results.Json(rows, Json);
         });
 
         app.MapGet("/api/assistant/receipts", IResult (long characterId, string? kind, string? objectId) =>

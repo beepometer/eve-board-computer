@@ -95,6 +95,8 @@ public static class TrayApp
             Capture("settings-diagnostics-retry");
             window.ShowFirstRunDemo(failed: false, ready: true);
             Capture("settings-diagnostics-ready");
+            window.ShowConnectedDemo(quiet: true, docked: true);
+            Capture("ship-docked-confessor");
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-quiet");
             window.DemoAssistant = MainWindow.AssistantDemo.Saved;
@@ -183,6 +185,8 @@ public static class TrayApp
             window.DemoAssistant = MainWindow.AssistantDemo.Saved;
             window.ShowOpportunityDemo("haul");
             Capture("trading-haul-plan");
+            window.ShowOpportunityDemo("haul", withoutQuotes: true);
+            Capture("trading-haul-saved-only");
             window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
             window.ShowOpportunityDemo("haul");
             Capture("trading-haul-below-floor");

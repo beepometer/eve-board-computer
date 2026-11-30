@@ -73,10 +73,10 @@ public sealed class SettingsStore : IDisposable
 
     /// <summary>Raised after the settings changed (here, or by hand in the file).</summary>
     public event Action? Changed;
-    internal event Action<string, ComputerConfig, ComputerConfig, string>? Written;
+    internal event Action<string, WriteSource, ComputerConfig, ComputerConfig, string>? Written;
 
     /// <summary>Change settings: <paramref name="change"/> runs on a copy, which replaces the current settings when it succeeds.</summary>
-    public ComputerConfig Update(Action<ComputerConfig> change, string actor = "You")
+    public ComputerConfig Update(Action<ComputerConfig> change, string actor = "You", WriteSource source = WriteSource.Manual)
     {
         using var owner = _engineOwned && !_frozen ? Ownership.TryEnter() ?? throw new EngineInactiveException() : null;
         ComputerConfig next;
@@ -89,11 +89,11 @@ public sealed class SettingsStore : IDisposable
             try { Save(next); }
             catch (IOException)
             {
-                Written?.Invoke(actor, previous, next, "Failed");
+                Written?.Invoke(actor, source, previous, next, "Failed");
                 throw;
             }
             _current = next;
-            if (!_frozen) Written?.Invoke(actor, previous, next, "Changed");
+            if (!_frozen) Written?.Invoke(actor, source, previous, next, "Changed");
         }
         Changed?.Invoke();
         return next;
@@ -117,13 +117,13 @@ public sealed class SettingsStore : IDisposable
     /// "_redlistRemove": [names]). Keys outside <paramref name="scope"/> are refused. Strict: any refused
     /// key or bad value fails the whole patch (ArgumentException, nothing applied); otherwise those keys are skipped.
     /// </summary>
-    public ComputerConfig Apply(JsonObject patch, SettingsScope scope, bool strict, string actor = "You")
+    public ComputerConfig Apply(JsonObject patch, SettingsScope scope, bool strict, string actor = "You", WriteSource source = WriteSource.Manual)
         => Update(c =>
         {
             var problems = ApplyPatch(c, patch, scope);
             if (strict && problems.Count > 0)
                 throw new ArgumentException(string.Join(" ", problems));
-        }, actor);
+        }, actor, source);
 
     /// <summary>Screenshots: defaults in memory, never saved, the file no longer read.</summary>
     internal void Freeze(ComputerConfig settings)
@@ -514,7 +514,10 @@ public sealed class SettingsStore : IDisposable
                 var next = Parse(text, secret);
                 _lastWritten = text;
                 _lastWrittenPrivate = secret;
+                var previous = _current;
                 _current = next;
+                if (!_engineOwned || owner is not null)
+                    Written?.Invoke("You", WriteSource.Manual, previous, next, "Changed");
             }
             catch (Exception ex) when (IsConfigError(ex))
             {

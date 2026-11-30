@@ -136,7 +136,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     internal async Task PushAlertAsync(Alert alert, string origin, CancellationToken stop, Func<bool>? away = null)
     {
         var c = _settings.Current;
-        if (alert.Delivery is not { Away: not AwayAlerts.None } delivery || alert.Id is null || !c.Enabled
+        if (alert.Delivery is not { Away: not AwayAlerts.None } delivery || alert.Id is not { } eventId || !c.Enabled
             || (c.PushEvents & delivery.Away) == 0 || c.PushUrl is not { } url || AlertsMutedUntil is not null
             || !delivery.Fresh(Now) || (delivery.Live && !CanInterrupt(alert))
             || (delivery.Deadline is null && string.IsNullOrWhiteSpace(delivery.Place))
@@ -161,7 +161,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             var when = deadline is { } due ? $"{EveTime.Stamp(due)} UTC" : EveTime.Age(delivery.Observed, Now);
             var text = string.Join(" · ", new[] { delivery.Pilot, delivery.Place, when }.OfType<string>());
             if (delivery.Source is { } source) text += $"\n{source}";
-            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", origin + "/");
+            var payload = new PushPayload(delivery.Title, text, delivery.Live ? "high" : "default", $"{origin.TrimEnd('/')}/#event={eventId:N}");
             var sent = await Ambient.PushAsync(url, payload, stop);
             if (sent && deadline is { } until)
                 lock (_pushLock)

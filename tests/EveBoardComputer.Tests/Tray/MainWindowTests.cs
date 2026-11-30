@@ -76,8 +76,21 @@ public sealed class MainWindowTests
                 window.ShowOpportunityDemo("haul");
                 Children(window).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
                 AssertSelected("Route");
+                Assert.Contains(Children(window).OfType<Button>(), b => b.Name == "haul-watch" && b.Visible && b.Enabled);
                 rail.Single(b => b.Name == "Route").PerformClick();
                 Assert.Contains(Children(window).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
+
+                window.DemoAssistant = MainWindow.AssistantDemo.Saved;
+                window.ShowOpportunityDemo("haul", withoutQuotes: true);
+                Assert.Contains(Labels(), l => l.Text == "Plans");
+                Assert.Contains(Labels(), l => l.Text == "No quotes");
+                Assert.Contains(Labels(), l => l.Text.StartsWith("Quote ", StringComparison.Ordinal));
+                Assert.Contains(Labels(), l => l.Text == "Stale");
+                var plans = Assert.Single(Children(window).OfType<ComboBox>(), c => c.AccessibleName == "Saved haul plans");
+                Assert.Contains("Amarr → Jita · 294", plans.Text);
+                Assert.Contains(Children(window).OfType<ComboBox>(), c => c.AccessibleName == "Origin" && c.Text == "Amarr");
+                Assert.Single(Children(window).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
+                AssertSelected("Route");
 
                 window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
                 window.ShowOpportunityDemo("haul");
@@ -109,7 +122,7 @@ public sealed class MainWindowTests
     }
 
     [Fact]
-    public void HaulPlanPrefersTheExactQuoteAndKeepsSavedLoadsScopedToPilotRouteAndItem()
+    public void HaulPlanPrefersTheExactQuoteAndKeepsSavedLoadsScopedToPilotRouteItemAndQuantity()
     {
         var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
         var load = new HaulBoardRoute("jita", "amarr", 34, 200);
@@ -123,13 +136,37 @@ public sealed class MainWindowTests
         };
 
         Assert.Equal(now.AddMinutes(-4), load.QuotedAt(original));
-        Assert.Same(saved, MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, original));
-        Assert.Same(plans[3], MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, "new-quote"));
-        Assert.Null(MainWindow.FindHaulPlan(plans, 3, "jita", "amarr", 34, original));
+        Assert.Same(saved, MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 200, original));
+        Assert.Same(plans[3], MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 200, "new-quote"));
+        Assert.Null(MainWindow.FindHaulPlan(plans, 3, "jita", "amarr", 34, 200, original));
+        Assert.Null(MainWindow.FindHaulPlan(plans, 2, "jita", "amarr", 34, 20, "new-quote"));
 
         BoardResultView Plan(long pilot, HaulBoardRoute route, string quote) =>
             new(new(Guid.NewGuid(), "Codex", now, new(AssistantBoard.HaulPlan, pilot, quote, "Plan",
                 ["quote"], now, quote, HaulRoute: route)), "current");
+    }
+
+    [Fact]
+    public void SavedHaulPlansAreNewestFirstWithoutAQuoteAndDefaultToThePilotsHub()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 16, 0, 0, TimeSpan.Zero);
+        var load = new HaulBoardRoute("amarr", "jita", 97545, 294);
+        var old = Plan(now.AddMinutes(-1), 96812838);
+        var recent = Plan(now, 96812838);
+        Assert.Equal([recent, old], MainWindow.SavedHaulPlans([old, Plan(now, 5), recent], 96812838));
+        Assert.Empty(MainWindow.SavedHaulPlans([old, recent], 5));
+
+        var map = new EveBoardComputer.Sde.SdeLite();
+        map.Systems[30002187] = new("Amarr", 1, 10000043, 0);
+        var pilot = new EveBoardComputer.Auth.StoredCharacter(96812838, "Gorak", "refresh", [], now);
+        var docked = PilotFix.Unknown with { Who = pilot, SystemId = 30002187, Sde = map, Docked = true };
+        Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, pilot.CharacterId));
+        Assert.Equal((0, 1), MainWindow.DefaultHaulHubs(docked, 5));
+        Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, 5, new() { StationId = 60008494 }));
+
+        BoardResultView Plan(DateTimeOffset savedAt, long pilotId) =>
+            new(new(Guid.NewGuid(), "Codex", savedAt, new(AssistantBoard.HaulPlan, pilotId, "quote", "Plan",
+                ["quote"], savedAt, savedAt.ToString(), HaulRoute: load)), "stale");
     }
 
     [Fact]

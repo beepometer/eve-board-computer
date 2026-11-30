@@ -12,6 +12,29 @@ public sealed partial class TrustFeature
     /// <summary>The last fights' debriefs (debriefs.jsonl).</summary>
     public JsonLineStore<Debrief> Debriefs => _debriefs;
 
+    private const int RetainedFightShares = 256;
+    private readonly AssistantFile _fightShares;
+    internal sealed record FightShare(Guid Id, string Encounter, long PilotId, DateTime At, string Evidence, FightShareFields Fields);
+
+    internal Guid CreateFightShare(FightReview fight, FightShareFields fields)
+    {
+        if (fight.PilotId is not { } pilot) throw new ArgumentException("Encounter unavailable.");
+        var evidence = ShareReport.Fight(fight).Text(fields);
+        return _fightShares.Locked(path =>
+        {
+            var shares = AssistantFile.Read<List<FightShare>>(path) ?? [];
+            if (shares.Find(s => s.Encounter == fight.Id && s.PilotId == pilot && s.Fields == fields && s.Evidence == evidence) is { } known)
+                return known.Id;
+            var id = Guid.NewGuid();
+            shares.Add(new(id, fight.Id, pilot, fight.At, evidence, fields));
+            AssistantFile.Write(path, shares.TakeLast(RetainedFightShares).ToArray());
+            return id;
+        });
+    }
+
+    internal FightShare? SharedFight(Guid shareId) => _fightShares.Locked(path =>
+        AssistantFile.Read<List<FightShare>>(path)?.Find(share => share.Id == shareId));
+
     internal FightReview? Review(string id)
     {
         lock (_reviewLock)

@@ -27,6 +27,7 @@ internal static class WebUiDemo
     /// larger window (/demo-frame) and the picture is cut to it.
     /// </summary>
     internal const int Width = 400, Height = 860;
+    internal static readonly Guid DemoEventId = new("36aacdca-8a36-4867-a0a1-b76d8d5cae97");
 
     private const int WindowWidth = 640, WindowHeight = 1000;
 
@@ -47,6 +48,8 @@ internal static class WebUiDemo
         new("web-gate-gap", "gate-gap"),
         new("web-reroute", "reroute"),
         new("web-reroute-stopped", "reroute-stopped"),
+        new("web-gate-after-reroute", "gate-after-reroute"),
+        new("web-event", "event"),
         new("web-off-route", "off-route"),
         new("web-offline", "offline"),
         new("web-pair", "pair"),
@@ -83,6 +86,8 @@ internal static class WebUiDemo
                 route.Remove("SetBy");
             if (stopped) Overlay(states["stopped"]!.AsObject());
             ResolveTimes(sample, computer.UtcNow);
+            var rows = sample["Soon"]!.Deserialize<WebUiEndpoints.Timer[]>(WebUiEndpoints.Json);
+            sample["Soon"] = JsonSerializer.SerializeToNode(rows, WebUiEndpoints.Json);
             return Results.Json(sample, WebUiEndpoints.Json);
 
             void Overlay(JsonObject fields)
@@ -98,6 +103,9 @@ internal static class WebUiDemo
             "offline" => Results.StatusCode(503),
             _ => Demo(scenario)
         });
+        app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
+            id == DemoEventId ? Results.Json(Detail<WebUiEndpoints.PhoneEvent>(demo, "phone-event", computer.UtcNow),
+                WebUiEndpoints.Json) : Results.NotFound());
         app.MapPost("/api/route/stop", () => Demo("reroute", stopped: true));
 
         // Hold the load event until the fetch and optional disclosure have drawn.
@@ -137,7 +145,7 @@ internal static class WebUiDemo
         });
         app.MapGet("/demo-frame", (string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario == "event" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }

@@ -127,7 +127,7 @@ public static class WorldTools
 
     [McpServerTool(Name = "eve_haul_planner"), Description("Hauling/trade planner between two trade hubs: scans thousands of market items (Fuzzwork bulk prices) for goods to buy at the origin hub and sell instantly into buy orders at the destination, after sales tax (from the character's Accounting skill). Fits results to cargo m³ and budget; reports profit, ISK/m³, units and depth. Pass quoteId to refresh the exact item, quantity and stations of a previous quote. Check route risk separately with eve_route_danger.")]
     public static Task<string> HaulPlanner(
-        SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory,
+        SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory, HaulQuoteIds quoteIds,
         [Description("Origin hub: jita, amarr, dodixie, rens, hek")] string from = "jita",
         [Description("Destination hub")] string to = "amarr",
         [Description("Cargo capacity in m³ (default 5000)")] double cargo = 5000,
@@ -140,7 +140,7 @@ public static class WorldTools
         [Description("Refresh the identical load from this returned quote_id")] string? quoteId = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            if (!string.IsNullOrWhiteSpace(quoteId)) return await RefreshHaulQuoteAsync(market, quoteId.Trim(), ct);
+            if (!string.IsNullOrWhiteSpace(quoteId)) return await RefreshHaulQuoteAsync(market, quoteIds, quoteId.Trim(), ct);
 
             var sde = await sdeService.GetAsync(ct);
             var a = MarketAdvisorTools.ResolveHub(from);
@@ -167,7 +167,7 @@ public static class WorldTools
                 var route = new HaulBoardRoute(a.Key, b.Key, id, fill.Units);
                 return new
                 {
-                    quote_id = route.QuoteId(asks[id].ObservedAt!.Value, bids[id].ObservedAt!.Value),
+                    quote_id = quoteIds.Issue(route, asks[id].ObservedAt!.Value, bids[id].ObservedAt!.Value),
                     haul_route = route,
                     evidence_at = new[] { asks[id].ObservedAt!.Value, bids[id].ObservedAt!.Value }.Min(),
                     item = sde.TypeName(id),
@@ -198,7 +198,7 @@ public static class WorldTools
             };
         });
 
-    private static async Task<object> RefreshHaulQuoteAsync(MarketService market, string quoteId, CancellationToken ct)
+    internal static async Task<object> RefreshHaulQuoteAsync(MarketService market, HaulQuoteIds quoteIds, string quoteId, CancellationToken ct)
     {
         var route = HaulBoardRoute.Parse(quoteId);
         var (origin, destination) = await MarketQuotes.PairAsync(market, TradeHubs.Resolve(route.From),
@@ -206,9 +206,12 @@ public static class WorldTools
         var now = DateTimeOffset.UtcNow;
         var buy = origin.Fresh(now) ? origin.BuyNow(route.Units) : default;
         var sell = destination.Fresh(now) ? destination.InstantSell(route.Units) : default;
+        var executable = buy.Quantity == route.Units && sell.Quantity == route.Units;
         return new
         {
-            quote_id = quoteId,
+            previous_quote_id = quoteId,
+            quote_id = executable ? quoteIds.Issue(route, origin.ObservedAt!.Value, destination.ObservedAt!.Value) : null,
+            evidence_at = executable ? (origin.ObservedAt < destination.ObservedAt ? origin.ObservedAt : destination.ObservedAt) : null,
             haul_route = route,
             origin_at = origin.ObservedAt,
             destination_at = destination.ObservedAt,

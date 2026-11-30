@@ -99,14 +99,15 @@ public sealed class BoardComputer : BackgroundService
 
     internal WriteReceipts? Receipts { get; }
 
-    private void RecordSettings(string actor, ComputerConfig previous, ComputerConfig current, string outcome)
+    private void RecordSettings(string actor, WriteSource source, ComputerConfig previous, ComputerConfig current, string outcome)
     {
         var before = JsonSerializer.SerializeToNode(previous)!.AsObject();
         var after = JsonSerializer.SerializeToNode(current)!.AsObject();
         var pilotId = _pilot.Now.Who?.CharacterId;
         foreach (var (key, value) in after)
             if (!JsonNode.DeepEquals(value, before[key]))
-                Receipts?.Record(actor, pilotId, "setting", key, key, outcome);
+                Receipts?.Record(actor, pilotId, "setting", key, key, outcome, source,
+                    settingValue: key == nameof(ComputerConfig.ContractWatch) ? current.ContractWatch : null);
     }
 
     private void OnSettingsChanged()

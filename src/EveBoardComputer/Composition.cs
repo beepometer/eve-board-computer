@@ -110,6 +110,7 @@ public static class Composition
         services.AddSingleton<HistoryStore>();
         services.AddSingleton<AssistantActivity>();
         services.AddSingleton<WriteReceipts>();
+        services.AddSingleton<HaulQuoteIds>();
 
         // Hour-of-week hazard prior (zKillboard heatmaps, cached weekly in the data folder): the engine's threat field and route danger
         services.AddSingleton(sp => new HazardPriorStore(sp.GetRequiredService<ComputerOptions>().Folder));

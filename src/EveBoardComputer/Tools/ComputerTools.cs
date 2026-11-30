@@ -13,10 +13,10 @@ public static class ComputerTools
     [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, and fight review (by encounter ID, debriefs and loss autopsies).")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | route | fight | debrief | autopsy | intel | trust")] string action = "status",
+        [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust")] string action = "status",
         [Description("Number of alerts or review entries (default 20)")] int count = 20,
         CancellationToken ct = default,
-        [Description("fight: encounter ID")] string? id = null)
+        [Description("fight: encounter ID; fight_share: share ID")] string? id = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             return action.Trim().ToLowerInvariant() switch
@@ -27,11 +27,13 @@ public static class ComputerTools
                 "route" => await computer.RouteAsync(null, ct),
                 "fight" when !string.IsNullOrWhiteSpace(id) => await computer.TrustAsync("fight:" + id.Trim(), 1, ct),
                 "fight" => throw new ArgumentException("An encounter ID is required."),
+                "fight_share" when Guid.TryParse(id, out var shareId) => await computer.TrustAsync($"fight_share:{shareId:D}", 1, ct),
+                "fight_share" => throw new ArgumentException("A fight share ID is required."),
                 "debrief" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
                 "autopsy" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
                 "intel" => await computer.IntelAsync(ct),
                 "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
-                _ => throw new ArgumentException("Use status, alerts, route, fight, debrief, autopsy, intel or trust.", nameof(action))
+                _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel or trust.", nameof(action))
             };
         });
 
@@ -64,9 +66,9 @@ public static class ComputerTools
                     combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct, actor),
-                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor), ct),
+                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct),
                 "reroute_stop" when characterId is > 0 && Guid.TryParse(text, out var id) =>
-                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor), ct, characterId),
+                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
                 "reroute_stop" => throw new ArgumentException("A character ID and route ID are required."),
                 "accept" => await Accept(computer, text, ct, actor),
                 _ => throw new ArgumentException("Use configure, say, route_set, route_clear, reroute_stop or accept.", nameof(action))
@@ -79,7 +81,7 @@ public static class ComputerTools
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor), ct);
+        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct);
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>

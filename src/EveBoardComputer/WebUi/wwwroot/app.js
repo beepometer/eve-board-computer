@@ -44,6 +44,32 @@ let events;
 let pairing = false;
 let stopping;
 let stopError;
+let openedEvent;
+let eventDetail;
+const eventHash = hash => /^#event=([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(hash)?.[1];
+
+async function openLinkedEvent() {
+  const id = eventHash(location.hash);
+  if (pairing || id === openedEvent) return;
+  openedEvent = id;
+  eventDetail = null;
+  render();
+  if (!id) return;
+  try {
+    const detail = await api("/api/event/" + id);
+    if (openedEvent === id && id === eventHash(location.hash) && !pairing) eventDetail = detail;
+  } catch (error) {
+    if (openedEvent !== id || id !== eventHash(location.hash)) return;
+    if (error instanceof Unauthorized) return showPair();
+    eventDetail = { Title: "Event unavailable" };
+  }
+  render();
+}
+
+function closeEvent() {
+  history.replaceState(null, "", location.pathname + location.search);
+  void openLinkedEvent();
+}
 
 function accept(next) {
   if (connected && snapshot && stamp(next.At) < stamp(snapshot.At)) return;
@@ -79,10 +105,6 @@ const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaitin
 const evidenceKind = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill",
   intel_report: "Hostiles reported", intel_clear: "Clear report" };
 const feedState = { live: "Live", gap: "Gap", unavailable: "Unavailable", off: "Off" };
-const timerKind = { training: "Training ends", queue_empty: "Queue empty", job_due: "Job ends", job_ready: "Job ready",
-  jobs_ready: "Jobs ready", jobs_paused: "Jobs paused", extractor: "Extractor expires",
-  contract_expires: "Contract expires", contract_due: "Courier due", courier_overdue: "Courier overdue",
-  war_starts: "War starts", war_ends: "War ends", war_active: "War active" };
 
 function fill(id, value, draw) {
   const slot = $(id);
@@ -107,7 +129,7 @@ function render() {
 
   const cue = current?.Cue;
   const stopId = current?.StopRouteId;
-  const stopHere = Boolean(stopId && (cue?.Tone === "reroute" || cue?.Title === "Reroute failed"));
+  const stopHere = Boolean(stopId && !current.Route && (cue?.Tone === "reroute" || cue?.Title === "Reroute failed"));
   const idle = current
     ? join(current.Enabled ? position[current.Position] : "Paused", current.System) || "Position unknown"
     : label;
@@ -123,6 +145,19 @@ function render() {
             : snapshot ? h("span", { "data-updated": true }, "") : null,
           cue?.At ? [" · ", h("time", { datetime: cue.At, "data-age": cue.At })] : null)),
       stopHere ? stopButton(current) : null)];
+  });
+
+  $("#event").hidden = !eventDetail;
+  fill("#event", eventDetail ?? null, () => {
+    if (!eventDetail) return [];
+    const close = h("button", { class: "btn", type: "button", "aria-label": "Close event" }, "Close");
+    close.addEventListener("click", closeEvent);
+    return [
+      h("div", { class: "route-head" }, h("h2", {}, eventDetail.Title), close),
+      eventDetail.Text ? h("p", {}, eventDetail.Text) : null,
+      h("p", { class: "muted" }, join(eventDetail.Pilot, eventDetail.Place, eventDetail.Source),
+        eventDetail.At ? [" · ", h("time", { datetime: eventDetail.At, "data-age": eventDetail.At })] : null)
+    ];
   });
 
   const watched = current?.Route;
@@ -150,7 +185,7 @@ function render() {
   fill("#soon", current?.Soon ?? [], () => [
     h("h2", {}, "Soon"),
     h("ul", { class: "timer-list" }, (current?.Soon ?? []).map(item => h("li", { class: "timer" },
-      h("div", {}, h("strong", {}, timerKind[item.Kind] || item.Kind),
+      h("div", {}, h("strong", {}, item.Label),
         h("p", { class: "muted" }, join(item.Pilot, item.Subject))),
       item.At ? h("time", { class: item.Kind === "courier_overdue" ? "overdue" : "", datetime: item.At, "data-due": item.At }) : null)))
   ]);
@@ -229,6 +264,8 @@ function showPair() {
   events?.close();
   events = null;
   pairing = true;
+  openedEvent = undefined;
+  eventDetail = null;
   $("#board").hidden = true;
   $("#pair").hidden = false;
   $("#connection").hidden = true;
@@ -248,6 +285,7 @@ async function start() {
     $("#pair").hidden = true;
     $("#connection").hidden = false;
     accept(next);
+    void openLinkedEvent();
   } catch (error) {
     if (error instanceof Unauthorized) return showPair();
     disconnect();
@@ -271,6 +309,8 @@ $("#pair-form").addEventListener("submit", async event => {
     button.disabled = false;
   }
 });
+
+window.addEventListener("hashchange", () => void openLinkedEvent());
 
 setInterval(() => {
   if (!snapshotsOnly && connected && performance.now() - received > 8000) disconnect();

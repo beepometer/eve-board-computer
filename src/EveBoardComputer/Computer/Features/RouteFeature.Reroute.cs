@@ -84,7 +84,7 @@ public sealed partial class RouteFeature
         {
             if (characterId is not > 0 || routeId == Guid.Empty) throw new ArgumentException("Pilot and route ID required.");
             ct.ThrowIfCancellationRequested();
-            StopReroute(characterId.Value, routeId, request.Actor);
+            StopReroute(characterId.Value, routeId, request.Actor, request.AttributionSource);
             return new { route_id = routeId, stopped = true };
         }
 
@@ -109,7 +109,7 @@ public sealed partial class RouteFeature
     {
         if (_characters is null) throw new InvalidOperationException("Waypoints unavailable.");
         var destination = request.DestinationName ?? waypoint.ToString();
-        void Record(string outcome) => _receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome);
+        void Record(string outcome) => _receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome, request.AttributionSource);
 
         var (position, pinned) = _pilot.ForCharacter(request.RequireFollowed ? characterId : null, fix =>
         {
@@ -133,8 +133,8 @@ public sealed partial class RouteFeature
                 throw;
             }
             Record(request.AddWaypoint ? "Added" : "Set");
-            ForgetWrittenRoute(characterId, request.AddWaypoint ? null : (waypoint, destination, request.Actor));
-            RecordWatch(request.Actor, characterId, waypoint, destination, "Watch unavailable");
+            ForgetWrittenRoute(characterId, request.AddWaypoint ? null : (waypoint, destination, request.Actor, request.AttributionSource));
+            RecordWatch(request.Actor, request.AttributionSource, characterId, waypoint, destination, "Watch unavailable");
             return new RouteService.WatchFailure(false, "unavailable",
                 position.Who?.CharacterId == characterId ? "Route unavailable" : "Followed pilot changed");
         }
@@ -159,7 +159,7 @@ public sealed partial class RouteFeature
             if (fix.Who?.CharacterId != characterId)
             {
                 DeleteSavedRoute(characterId);
-                RecordWatch(request.Actor, characterId, waypoint, destination, "Watch unavailable");
+                RecordWatch(request.Actor, request.AttributionSource, characterId, waypoint, destination, "Watch unavailable");
                 return new RouteService.WatchFailure(false, "unavailable", "Followed pilot changed");
             }
             lock (_routeGate)
@@ -167,10 +167,12 @@ public sealed partial class RouteFeature
                 FollowMoves(Now, fix);
                 if (!request.AddWaypoint) ForgetWaypoints();
                 var actor = request.AddWaypoint && request.First ? Watch.Current?.SetBy : request.Actor;
-                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints, actor);
+                var source = request.AddWaypoint && request.First
+                    ? Watch.Current?.AttributionSource ?? WriteSource.Unknown : request.AttributionSource;
+                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints, actor, source);
                 if (Watch.Current is not null) _managedRouteId ??= Guid.NewGuid();
                 SaveRoute(characterId);
-                RecordWatch(request.Actor, characterId, waypoint, destination,
+                RecordWatch(request.Actor, request.AttributionSource, characterId, waypoint, destination,
                     Watch.Current is not null ? "Watch set" : _ended == "arrived" ? "Arrived" : "Watch unavailable");
                 return Status();
             }
@@ -217,7 +219,7 @@ public sealed partial class RouteFeature
             => Galaxy.Route(sde, from, to, secure, from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null);
     }
 
-    private void ForgetWrittenRoute(long characterId, (long Id, string Name, string Actor)? written = null)
+    private void ForgetWrittenRoute(long characterId, (long Id, string Name, string Actor, WriteSource Source)? written = null)
     {
         _pilot.ForCharacter(null, fix =>
         {
@@ -229,7 +231,7 @@ public sealed partial class RouteFeature
                     if (written is { } target)
                     {
                         _destination = target.Name;
-                        _unwatchedDestination = (target.Id, target.Actor);
+                        _unwatchedDestination = (target.Id, target.Actor, target.Source);
                         _failure = "Route unavailable";
                     }
                     SaveRoute(characterId);
@@ -243,10 +245,10 @@ public sealed partial class RouteFeature
     private static bool QueueMatches(RouteWatch.State route, List<RouteService.Destination>? queue)
         => queue is { Count: > 0 } && route.Destinations.SequenceEqual(queue.Select(w => w.SystemId ?? 0));
 
-    private void RecordWatch(string actor, long? pilotId, long? destination, string? name, string outcome)
-        => _receipts?.Record(actor, pilotId, "route_watch", destination?.ToString() ?? "route_watch", name ?? "Route Watch", outcome);
+    private void RecordWatch(string actor, WriteSource source, long? pilotId, long? destination, string? name, string outcome)
+        => _receipts?.Record(actor, pilotId, "route_watch", destination?.ToString() ?? "route_watch", name ?? "Route Watch", outcome, source);
 
-    internal RerouteState StopReroute(long pilotId, Guid routeId, string actor = "You")
+    internal RerouteState StopReroute(long pilotId, Guid routeId, string actor = "You", WriteSource source = WriteSource.Manual)
         => _pilot.ForCharacter(pilotId, fix =>
         {
             lock (_routeGate)
@@ -259,7 +261,7 @@ public sealed partial class RouteFeature
                     _autoStopped = true;
                     _routeChange = null;
                     SaveRoute(pilotId);
-                    _receipts?.Record(actor, pilotId, "route_watch", routeId.ToString(), _destination ?? "Route Watch", "Auto reroute stopped");
+                    _receipts?.Record(actor, pilotId, "route_watch", routeId.ToString(), _destination ?? "Route Watch", "Auto reroute stopped", source);
                     Announce(new(pilotId, fix.Who!.Name, "Auto reroute stopped"), RerouteStopped);
                 }
                 return RerouteViewLocked(fix) ?? new RerouteState(null, null);
@@ -426,7 +428,7 @@ public sealed partial class RouteFeature
         var restored = mayHaveChanged && await RestoreWaypointsAsync(pilotId, write.Previous);
         var destination = write.Detour.Waypoints[^1];
         _receipts?.Record("Board Computer", pilotId, "destination", destination.Id.ToString(), destination.Name,
-            success ? "Rerouted" : restored ? "Previous waypoints restored" : mayHaveChanged ? "Outcome unconfirmed" : "Failed");
+            success ? "Rerouted" : restored ? "Previous waypoints restored" : mayHaveChanged ? "Outcome unconfirmed" : "Failed", WriteSource.Computer);
 
         _pilot.ForCharacter(null, fix =>
         {
@@ -444,7 +446,7 @@ public sealed partial class RouteFeature
                     if (success)
                     {
                         FollowMoves(Now, fix);
-                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy);
+                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy, write.Route.AttributionSource);
                         if (_managedRouteId == write.RouteId)
                             _avoidedCamp = write.Warning with { Detail = write.Signal.Demo ? "Demo" : null };
                         _routeWarning = null;
@@ -484,7 +486,7 @@ public sealed partial class RouteFeature
         string Count(int count) => signed ? $"{count:+0;-0}" : count.ToString();
     }
 
-    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints, string? actor)
+    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints, string? actor, WriteSource source)
     {
         var offset = path.IndexOf(fix.SystemId);
         var destination = waypoints[^1].Name;
@@ -516,7 +518,7 @@ public sealed partial class RouteFeature
 
         var now = Now;
         Watch.Restore(new(targets.Select(w => w.SystemId!.Value).ToList(), path.Skip(offset).ToList(),
-            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true) { SetBy = actor });
+            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true) { SetBy = actor, AttributionSource = source });
         _waypoints = queueKnown ? targets : null;
         _evaluation = null;
         _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));

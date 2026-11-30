@@ -70,6 +70,7 @@ public sealed class ToolSafetyTests
         var save = tools["eve_board_save"].ProtocolTool;
         Assert.False(save.Annotations!.ReadOnlyHint);
         Assert.False(save.Annotations.DestructiveHint);
+        Assert.True(save.Annotations.IdempotentHint);
         Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
         Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
     }

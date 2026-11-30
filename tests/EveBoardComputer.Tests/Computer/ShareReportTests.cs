@@ -39,13 +39,22 @@ public sealed class ShareReportTests
     {
         var fight = WebUiDemo.Detail<FightReview>("fight", Now);
         var scan = WebUiDemo.ScanDetails(Now).Single(s => s.Kind == "D-scan");
-        var fightPrompt = AssistantQuestions.Fight(fight).Text(ShareReport.Fight(fight), pilot, ship, location);
+        using var engine = new Replay.ReplayEngine(Now, new());
+        var fields = (pilot ? FightShareFields.Pilot : 0) | (ship ? FightShareFields.Ship : 0)
+            | (location ? FightShareFields.Location : 0);
+        var id = engine.Trust.CreateFightShare(fight, fields);
+        Assert.Equal(id, engine.Trust.CreateFightShare(fight, fields));
+        var shared = engine.Trust.SharedFight(id)!;
+        var fightPrompt = AssistantQuestions.Fight(id).Text(ShareReport.Fight(fight), fields);
         var scanPrompt = AssistantQuestions.Scan(scan).Text(scan.Share(), pilot, ship, location);
-        Assert.Contains(fight.Id, fightPrompt);
+        Assert.Contains($"action=fight_share, id={id:D}", fightPrompt);
+        Assert.DoesNotContain(fight.Id, fightPrompt);
+        Assert.DoesNotContain(fight.Id, shared.Evidence);
+        Assert.EndsWith(shared.Evidence, fightPrompt);
         Assert.Contains(scan.CaptureId.ToString(), scanPrompt);
         Assert.Contains(scan.Previous!.Id.ToString(), scanPrompt);
 
-        foreach (var prompt in new[] { fightPrompt, scanPrompt })
+        foreach (var prompt in new[] { fightPrompt, scanPrompt, shared.Evidence })
         {
             Assert.Equal(pilot, prompt.Contains("Demo Pilot", StringComparison.Ordinal));
             Assert.Equal(ship, prompt.Contains("Confessor", StringComparison.Ordinal));

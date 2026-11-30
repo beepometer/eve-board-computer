@@ -8,10 +8,21 @@ internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
         DateTime? At = null, int? ExtraJumps = null);
+    internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record Gate(string System, string State, IReadOnlyList<GateReport> Reports);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         KillfeedFeature.CoverageStatus? Feed, string? Issue, string? SetBy = null);
-    internal sealed record Timer(string Kind, string Pilot, string? Subject, DateTime? At);
+    internal sealed record Timer(string Kind, string Pilot, string? Subject, DateTime? At)
+    {
+        public string Label => Kind switch
+        {
+            "training" => "Training ends", "training_paused" => "Training paused", "queue_empty" => "Queue empty",
+            "job_due" => "Job ends", "job_ready" => "Job ready", "jobs_ready" => "Jobs ready", "jobs_paused" => "Jobs paused",
+            "extractor" => "Extractor expires", "contract_expires" => "Contract expires", "contract_due" => "Courier due",
+            "courier_overdue" => "Courier overdue", "war_starts" => "War starts", "war_ends" => "War ends", "war_active" => "War active",
+            "order_undercut" => "Order undercut", "order_outbid" => "Order outbid", _ => Kind
+        };
+    }
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
         string? System, string Position, DateTime? MutedUntil, Cue? Cue, Guid? StopRouteId, Route? Route,
         IReadOnlyList<Timer> Soon, IReadOnlyList<string> WatchRules);
@@ -43,26 +54,32 @@ internal static partial class WebUiEndpoints
             ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), watched.Feed, view.Issue, view.SetBy)
             : null;
         var cue = FlightCue(live, reroute, route, now);
+        var watchers = computer.Feature<WatchersFeature>();
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
             fix.SystemName ?? session?.System, position, computer.AlertsMutedUntil, cue, reroute?.Change?.StopRouteId,
-            route, Soon(computer.Feature<WatchersFeature>()?.Deadlines() ?? []), []);
+            route, Soon(watchers?.Deadlines() ?? [], watchers?.OrderExceptions() ?? [], now),
+            WatchRules(config, computer.Receipts?.ContractWatch()));
     }
 
-    private static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now)
+    internal static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now)
     {
         if (live is { NextSystem: null } && live.Fresh(now))
             return new(live.Away == AwayAlerts.Tackle ? "danger" : "caution", live.Title, live.Place, live.Source, live.Observed);
+        if (live is not null && live.Fresh(now))
+            return new("caution", live.Title == "Likely gate camp" ? "Camp ahead" : live.Title, live.Place, live.Source, live.Observed);
+        if (reroute?.Warning is { } warning)
+            return new("caution", "Camp ahead", warning.Place);
+        if (route?.Gates.FirstOrDefault()?.Reports.FirstOrDefault(FreshCamp) is { } camp)
+            return CampCue(camp);
         if (reroute?.Change is { } change)
             return new(change.Title == "Rerouted" ? "reroute" : "caution", change.Title, change.Place,
                 change is { ExtraJumps: null, Detail: { } detail } ? $"Board Computer · {detail}" : "Board Computer",
                 ExtraJumps: change.ExtraJumps);
-        if (live is not null && live.Fresh(now))
-            return new("caution", live.Title == "Likely gate camp" ? "Camp ahead" : live.Title, live.Place, At: live.Observed);
-        if (reroute?.Warning is { } warning)
-            return new("caution", "Camp ahead", warning.Place);
-        var camp = route?.Gates.SelectMany(gate => gate.Reports).FirstOrDefault(report =>
-            (report.Kind is "likely_camp" or "intel_report") && report.At is { } at && at >= now.AddMinutes(-5) && at <= now);
-        return camp is null ? null : new("caution", "Camp ahead", $"{camp.System} · {camp.Gate}", At: camp.At);
+        return route?.Gates.Skip(1).SelectMany(gate => gate.Reports).FirstOrDefault(FreshCamp) is { } later ? CampCue(later) : null;
+
+        bool FreshCamp(GateReport report) => (report.Kind is "likely_camp" or "intel_report")
+            && report.At is { } at && at >= now.AddMinutes(-5) && at <= now;
+        static Cue CampCue(GateReport report) => new("caution", "Camp ahead", $"{report.System} · {report.Gate}", At: report.At);
     }
 
     internal static Gate[] NextGates(RouteFeature.WatchedRoute route)
@@ -83,13 +100,34 @@ internal static partial class WebUiEndpoints
         }).ToArray();
     }
 
-    internal static Timer[] Soon(IEnumerable<WatchersFeature.PilotDeadlines> pilots) =>
-        (from pilot in pilots
-         from check in pilot.Checks
-         where check.State is "ready" or "partial"
-         from item in check.Items
-         orderby item.At ?? check.Attempted, pilot.Pilot, item.Kind, item.Subject
-         select new Timer(item.Kind, pilot.Pilot, item.Subject, item.At)).Distinct().Take(5).ToArray();
+    internal static Timer[] Soon(IEnumerable<WatchersFeature.PilotDeadlines> pilots,
+        IEnumerable<WatchersFeature.TradingInboxOrder> orders, DateTime now)
+    {
+        var deadlines = from pilot in pilots
+                        from check in pilot.Checks
+                        where check.State is "ready" or "partial"
+                        from item in check.Items
+                        select (When: item.At ?? check.Attempted, Row: new Timer(item.Kind, pilot.Pilot, item.Subject, item.At));
+        var exceptions = from order in orders
+                         where order.Coverage is "ready" or "partial" && order.RivalPrice is not null
+                             && order.BookUntil > now && order.ExpiresAt > now
+                             && order.EvidenceAt <= now && order.EvidenceAt > now.AddHours(-1)
+                         select (When: order.EvidenceAt.UtcDateTime, Row: new Timer(
+                             order.Status == "Outbid" ? "order_outbid" : "order_undercut", order.Pilot, order.Item, null));
+        return deadlines.Concat(exceptions).OrderBy(item => item.When).ThenBy(item => item.Row.Pilot)
+            .ThenBy(item => item.Row.Kind).ThenBy(item => item.Row.Subject)
+            .Select(item => item.Row).Distinct().Take(5).ToArray();
+    }
+
+    internal static string[] WatchRules(ComputerConfig config, WriteReceipt? receipt)
+        => config is { Enabled: true, Watchers: true, ContractWatch: { Length: > 0 } target }
+            && receipt is { Source: WriteSource.Assistant, SettingValue: { } value }
+            && target == value
+                ? [$"Contract watch · {target} · {WriteReceipt.AssistantActor(receipt.Source, receipt.Actor)}"] : [];
+
+    internal static PhoneEvent Event(Alert alert)
+        => new(alert.Delivery?.Title ?? "Event", alert.Text, alert.Delivery?.Pilot,
+            alert.Delivery?.Place, alert.Delivery?.Source, alert.Delivery?.Observed ?? alert.Time);
 
     internal static void MapPhoneEndpoints(this WebApplication app, BoardComputer computer)
     {
@@ -99,6 +137,8 @@ internal static partial class WebUiEndpoints
             try { return computer.ForCharacter(characterId, fix => Results.Json(StatusForPage(computer, fix), Json)); }
             catch (EngineCharacterMismatchException) { return Results.Conflict(); }
         });
+        app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
+            computer.Journal.Find(id) is { } alert ? Results.Json(Event(alert), Json) : Results.NotFound());
         app.MapPost("/api/route/stop", IResult (RouteStop stop) =>
         {
             if (stop.PilotId <= 0 || stop.RouteId == Guid.Empty) return Results.BadRequest();

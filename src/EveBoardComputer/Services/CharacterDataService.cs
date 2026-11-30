@@ -74,6 +74,17 @@ public sealed class CharacterDataService
     public async Task<T?> GetAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
         => (await GetPageAsync<T>(who, suffix, ct)).Data;
 
+    internal async Task<string?> CurrentShipAsync(StoredCharacter who, SdeLite? map, CancellationToken ct)
+    {
+        var ship = await TryReadAsync(() => GetAsync<CharShip>(who, "ship", ct), ct);
+        if (ship is null || ship.ShipTypeId <= 0) return null;
+        var hull = map?.Types.GetValueOrDefault(ship.ShipTypeId)?.Name
+            ?? (await TryReadAsync(() => LookupNamesAsync(who, [ship.ShipTypeId], ct), ct))?.Name(ship.ShipTypeId);
+        var name = string.Join(" · ", new[] { hull, ship.ShipName }
+            .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct());
+        return name.Length > 0 ? name : $"Type {ship.ShipTypeId}";
+    }
+
     public async Task<EsiPage<T>> GetPageAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
     {
         var auth = await _sso.GetAuthAsync(who.CharacterId, ct);

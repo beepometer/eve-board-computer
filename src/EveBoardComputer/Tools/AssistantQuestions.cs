@@ -9,6 +9,8 @@ internal sealed record AskQuestion(string Label, string Instruction)
 {
     internal string Text(ShareReport share, bool pilot = false, bool ship = false, bool location = false)
         => Instruction + "\n\n" + share.Text(pilot, ship, location);
+
+    internal string Text(ShareReport share, FightShareFields fields) => Instruction + "\n\n" + share.Text(fields);
 }
 
 internal sealed record AssistantPrompt(string Name, MethodInfo Method)
@@ -25,10 +27,10 @@ internal static class AssistantQuestions
         .Select(method => new AssistantPrompt(method.GetCustomAttribute<McpServerPromptAttribute>()!.Name!, method))
         .ToArray();
 
-    internal static AskQuestion Fight(FightReview review) => new("Debrief",
-        EvePrompts.PostFight("").TrimEnd() + $"\nEncounter ID: {review.Id}"
-        + (review.KillmailId is { } mail ? $"\nKillmail ID: {mail}" : "")
-        + "\nRead this encounter with eve_computer (action=fight, id=the encounter ID). Save a short fight_debrief with eve_board_save if the evidence supports a conclusion.");
+    internal static AskQuestion Fight(Guid shareId) => new("Debrief",
+        EvePrompts.PostFight("").TrimEnd()
+        + $"\nRead the shared evidence with eve_computer (action=fight_share, id={shareId:D})."
+        + $" If the evidence supports a conclusion, save a short fight_debrief with eve_board_save (objectRef={shareId:D}). Use the share ID as the evidence reference.");
 
     internal static AskQuestion Scan(ScanMemory.ScanResult scan) => scan.Previous is { } previous
         ? new("Explain", $"Explain what changed between these two EVE Online {scan.Kind} captures. "
@@ -41,5 +43,5 @@ internal static class AssistantQuestions
         $"Should I relist EVE order {orderId} for pilot {pilotId}? Use eve_me_orders with character={pilotId} and orderId={orderId}. Compare depth, observed fills, relist fees and available cost basis. Give one action supported by the evidence."));
 
     internal static AskQuestion Haul(long pilotId, string quoteId, HaulBoardRoute route) => new("Plan", FormattableString.Invariant(
-        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger. If the evidence supports the trip, save a haul_plan with eve_board_save using this quote ID and route. Ask for my floor price and max spend if needed."));
+        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger. If the evidence supports the trip, save a haul_plan with eve_board_save using the refreshed quote_id, evidence_at and haul_route. Ask for my floor price and max spend if needed."));
 }

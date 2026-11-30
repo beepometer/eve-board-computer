@@ -12,13 +12,20 @@ public sealed record HaulBoardRoute(string From, string To, long TypeId, long Un
 
     internal bool Matches(string quoteId) => QuotedAt(quoteId) is not null;
 
-    internal DateTimeOffset? QuotedAt(string quoteId)
+    internal DateTimeOffset? QuotedAt(string quoteId) => QuoteTimes(quoteId)?.EvidenceAt;
+
+    internal sealed record QuoteEvidence(DateTimeOffset Origin, DateTimeOffset Destination, string? Signature)
+    {
+        internal DateTimeOffset EvidenceAt => Origin < Destination ? Origin : Destination;
+    }
+
+    internal QuoteEvidence? QuoteTimes(string quoteId)
     {
         if (!quoteId.StartsWith(QuotePrefix, StringComparison.Ordinal)) return null;
-        var times = quoteId[QuotePrefix.Length..].Split(':');
-        if (times is not [var first, var second] || !ReadTicks(first, out var origin) || !ReadTicks(second, out var destination))
+        var parts = quoteId[QuotePrefix.Length..].Split(':');
+        if (parts.Length is not (2 or 3) || !ReadTicks(parts[0], out var origin) || !ReadTicks(parts[1], out var destination))
             return null;
-        return new DateTimeOffset(Math.Min(origin, destination), TimeSpan.Zero);
+        return new(new(origin, TimeSpan.Zero), new(destination, TimeSpan.Zero), parts.Length == 3 ? parts[2] : null);
 
         static bool ReadTicks(string text, out long ticks) =>
             long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out ticks)
@@ -28,7 +35,7 @@ public sealed record HaulBoardRoute(string From, string To, long TypeId, long Un
     internal static HaulBoardRoute Parse(string quoteId)
     {
         var parts = quoteId.Length <= 160 ? quoteId.Split(':') : [];
-        if (parts is ["haul", var from, var to, var item, var quantity, _, _]
+        if (parts is ["haul", var from, var to, var item, var quantity, _, _, ..]
             && long.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId) && typeId > 0
             && long.TryParse(quantity, NumberStyles.None, CultureInfo.InvariantCulture, out var units) && units > 0)
         {
@@ -58,7 +65,7 @@ internal sealed record BoardResultView(BoardResult Result, string State)
 }
 
 /// <summary>Persisted answers attached to board objects, with live checks for saved haul thresholds.</summary>
-internal sealed class AssistantBoard(ComputerOptions options, MarketService market, TimeProvider time) : IBoardFeature
+internal sealed class AssistantBoard(ComputerOptions options, MarketService market, TimeProvider time, HaulQuoteIds quoteIds) : IBoardFeature
 {
     internal const string FightDebrief = "fight_debrief";
     internal const string HaulPlan = "haul_plan";
@@ -73,14 +80,23 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
     internal event Action? Changed;
 
     internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null)
+        => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef);
+
+    private IReadOnlyList<BoardResultView> Results(long pilotId, string? kind, Func<BoardResultDraft, bool> match)
     {
         lock (_gate)
         {
             var now = time.GetUtcNow();
-            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind)
-                    && (objectRef is null || r.Draft.ObjectRef == objectRef))
+            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind) && match(r.Draft))
                 .TakeLast(100).Reverse().Select(r => new BoardResultView(r, State(r, now))).ToArray();
         }
+    }
+
+    internal IReadOnlyList<BoardResultView> FightResults(FightReview fight)
+    {
+        if (fight.PilotId is not { } pilot) return [];
+        var loss = fight.KillmailId is { } mail ? FightReview.LossPrefix + mail : null;
+        return Results(pilot, FightDebrief, draft => draft.ObjectRef == fight.Id || draft.ObjectRef == loss);
     }
 
     internal Guid Save(BoardResultDraft draft, string actor, Action<BoardResultDraft>? checkObject = null)
@@ -94,10 +110,14 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
             if (rows.FirstOrDefault(r => r.Draft.PilotId == draft.PilotId && r.Draft.Kind == draft.Kind
                 && r.Draft.DedupeKey == draft.DedupeKey) is { } existing)
             {
-                if (existing.Draft.ObjectRef != draft.ObjectRef)
-                    throw new ArgumentException("The dedupe key already belongs to a different object.");
+                var prior = existing.Draft;
+                if (prior != (draft with { EvidenceRefs = prior.EvidenceRefs })
+                    || !prior.EvidenceRefs.Order(StringComparer.Ordinal).SequenceEqual(draft.EvidenceRefs))
+                    throw new ArgumentException("The dedupe key is already used with different terms. Use a new key.");
                 return existing.Id;
             }
+            if (draft.HaulRoute is { } route && !quoteIds.Verify(route, draft.ObjectRef, draft.EvidenceAt, now))
+                throw new ArgumentException("Use the issued quote ID and evidence time from eve_haul_planner.");
             checkObject?.Invoke(draft);
             result = new BoardResult(Guid.NewGuid(), actor, now, draft);
             rows.Add(result);
@@ -129,8 +149,8 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
             route = route with { From = TradeHubs.Resolve(route.From).Key, To = TradeHubs.Resolve(route.To).Key };
             if (route.From == route.To || !route.Matches(objectRef))
                 throw new ArgumentException("Use the quote ID and route returned by the haul quote.");
-            if (draft.FloorPrice <= 0 || draft.MaxSpend <= 0)
-                throw new ArgumentException("Floor price and max spend must be positive ISK amounts.");
+            if (!HasThresholds(draft))
+                throw new ArgumentException("A haul plan requires a positive floor price and max spend.");
         }
         else if (route is not null || draft.FloorPrice is not null || draft.MaxSpend is not null)
             throw new ArgumentException("Only haul plans have a haul route or price thresholds.");
@@ -140,7 +160,8 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
             ObjectRef = objectRef, HaulRoute = route,
             Conclusion = Required(ShareReport.Clean(draft.Conclusion), 320, "Conclusion"),
             DedupeKey = Required(draft.DedupeKey, 100, "Dedupe key"),
-            EvidenceRefs = draft.EvidenceRefs.Select(r => Required(r, 240, "Evidence reference")).Distinct().ToArray()
+            EvidenceRefs = draft.EvidenceRefs.Select(r => Required(r, 240, "Evidence reference"))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
         };
     }
 
@@ -165,7 +186,7 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
         if (candidates.Count == 0) return;
 
         var outcomes = new Dictionary<Guid, (string? Invalidation, DateTimeOffset? Until)>();
-        foreach (var r in candidates.Where(r => r.Draft.ExpiresAt <= now))
+        foreach (var r in candidates.Where(r => r.Draft.ExpiresAt <= now || !Verified(r.Draft, now)))
             outcomes.Add(r.Id, ("stale", null));
         foreach (var group in candidates.Where(r => !outcomes.ContainsKey(r.Id))
             .GroupBy(r => (r.Draft.HaulRoute!.From, r.Draft.HaulRoute.To, r.Draft.HaulRoute.TypeId)))
@@ -207,7 +228,7 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
     internal static (string? Invalidation, DateTimeOffset? Until) Evaluate(BoardResultDraft draft,
         MarketQuotes.Quote origin, MarketQuotes.Quote destination, DateTimeOffset now)
     {
-        if (draft.ExpiresAt <= now) return ("stale", null);
+        if (draft.ExpiresAt <= now || !HasThresholds(draft)) return ("stale", null);
         if (origin.Coverage != "complete" || destination.Coverage != "complete"
             || origin.ObservedAt is null || destination.ObservedAt is null
             || origin.FreshUntil is not { } originUntil || originUntil <= now
@@ -217,16 +238,22 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
         var units = draft.HaulRoute!.Units;
         var buy = origin.BuyNow(units);
         var sell = destination.InstantSell(units);
-        if (sell.Quantity == units && draft.FloorPrice is { } floor && sell.Total / units < (double)floor)
+        if (sell.Quantity == units && sell.ExactTotal is { } proceeds && proceeds / units < draft.FloorPrice!.Value)
             return ("below_floor", null);
-        if (buy.Quantity != units || sell.Quantity != units || draft.MaxSpend is { } cap && buy.Total > (double)cap)
+        if (buy.Quantity != units || sell.Quantity != units || buy.ExactTotal is not { } cost
+            || sell.ExactTotal is null || cost > draft.MaxSpend!.Value)
             return ("stale", null);
         return (null, originUntil < destinationUntil ? originUntil : destinationUntil);
     }
 
+    private static bool HasThresholds(BoardResultDraft draft) => draft.FloorPrice is > 0 && draft.MaxSpend is > 0;
+
+    private bool Verified(BoardResultDraft draft, DateTimeOffset now) => draft.HaulRoute is not { } route
+        || HasThresholds(draft) && quoteIds.Verify(route, draft.ObjectRef, draft.EvidenceAt, now);
+
     private string State(BoardResult row, DateTimeOffset now)
     {
-        if (row.Draft.ExpiresAt <= now) return "stale";
+        if (row.Draft.ExpiresAt <= now || !Verified(row.Draft, now)) return "stale";
         if (row.Invalidation is { } invalidation) return invalidation;
         return row.Draft.HaulRoute is null || _checkedUntil.GetValueOrDefault(row.Id) > now ? "current" : "checking";
     }

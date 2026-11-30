@@ -73,9 +73,8 @@
         "At": "@3360"
       },
       {
-        "Kind": "training",
-        "Pilot": "Demo Pilot",
-        "At": "@11520"
+        "Kind": "training_paused",
+        "Pilot": "Demo Pilot"
       },
       {
         "Kind": "war_starts",
@@ -183,6 +182,25 @@
       },
       "StopRouteId": "16700000-0000-0000-0000-000000000011"
     },
+    "gate-after-reroute": {
+      "Route": {
+        "Destination": "Hek", "State": "watching", "SetBy": "Codex", "JumpsLeft": 14,
+        "Gates": [
+          { "System": "Mai", "State": "camp", "Reports": [] },
+          { "System": "Anka", "State": "gap", "Reports": [] }
+        ]
+      },
+      "Cue": {
+        "Tone": "caution", "Title": "Smartbomb camp ahead", "Place": "Mai · Sarum Prime gate",
+        "Source": "zKill", "At": "@-20"
+      },
+      "StopRouteId": "16700000-0000-0000-0000-000000000011",
+      "Soon": [
+        { "Kind": "order_undercut", "Pilot": "Demo Hauler", "Subject": "Shield Failover Report" },
+        { "Kind": "training_paused", "Pilot": "Demo Pilot" }
+      ],
+      "WatchRules": ["Contract watch · Vexor · Claude"]
+    },
     "stopped": {
       "Cue": {
         "Tone": "caution",
@@ -201,6 +219,10 @@
       }
     }
   },
+  "phone-event": {
+    "Title": "Smartbomb camp ahead", "Text": "Smartbomb kills at the Sarum Prime gate.",
+    "Pilot": "Demo Pilot", "Place": "Kari", "Source": "zKill", "At": "@-900"
+  },
   "assistant-fitting": {
     "Actor": "Claude", "PilotId": 1, "Kind": "fitting", "ObjectId": "77", "ObjectName": "Vexor",
     "At": "@-300", "Outcome": "Saved to fittings"
@@ -213,12 +235,23 @@
       "EvidenceRefs": ["combat-log"], "EvidenceAt": "@-1080", "DedupeKey": "demo-fight"
     }
   },
+  "assistant-haul-standalone": {
+    "Id": "32000000-0000-0000-0000-000000000003", "Actor": "Codex", "SavedAt": "@-1080",
+    "Draft": {
+      "Kind": "haul_plan", "PilotId": 2, "ObjectRef": "demo-quote",
+      "Conclusion": "Review the Ahbazon crossing before hauling to Jita.",
+      "EvidenceRefs": ["market-quote", "route"], "EvidenceAt": "@-1320", "DedupeKey": "demo-haul-only",
+      "HaulRoute": { "From": "amarr", "To": "jita", "TypeId": 97545, "Units": 294 },
+      "FloorPrice": 45000, "MaxSpend": 10000000
+    }
+  },
   "assistant-haul": {
     "Id": "32000000-0000-0000-0000-000000000002", "Actor": "Codex", "SavedAt": "@-90",
     "Draft": {
       "Kind": "haul_plan", "PilotId": 2, "ObjectRef": "demo-quote",
       "Conclusion": "Buy the quoted load in Jita. Review the Ahbazon crossing before undocking.",
       "EvidenceRefs": ["market-quote", "route"], "EvidenceAt": "@-120", "DedupeKey": "demo-haul",
+      "HaulRoute": { "From": "jita", "To": "amarr", "TypeId": 1, "Units": 2860 },
       "FloorPrice": 40000, "MaxSpend": 100000000
     }
   },

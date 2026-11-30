@@ -94,7 +94,7 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(computer.Config));
 
     public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
-        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true, actor: actor)));
+        => Task.FromResult(SettingsStore.Redacted(computer.Settings.Apply(patch, SettingsScope.Claude, strict: true, actor: actor, source: WriteSource.Assistant)));
 
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
     {
@@ -123,12 +123,19 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     {
         ct.ThrowIfCancellationRequested();
         var board = computer.Feature<AssistantBoard>() ?? throw new InvalidOperationException("The assistant board is unavailable.");
+        var trust = computer.Feature<TrustFeature>();
+        if (draft.Kind == AssistantBoard.FightDebrief && Guid.TryParse(draft.ObjectRef, out var shareId))
+        {
+            var share = trust?.SharedFight(shareId) ?? throw new ArgumentException("Fight share unavailable.");
+            if (draft.PilotId != 0 && draft.PilotId != share.PilotId)
+                throw new ArgumentException("The encounter is unavailable for this pilot.");
+            draft = draft with { ObjectRef = share.Encounter, PilotId = share.PilotId };
+        }
         return Task.FromResult(board.Save(draft, actor, result =>
         {
             if (result.Kind == AssistantBoard.FightDebrief)
             {
-                if (computer.Feature<TrustFeature>()?.Review(result.ObjectRef) is not { } fight
-                    || fight.PilotId != result.PilotId || fight.Id != result.ObjectRef)
+                if (trust?.Review(result.ObjectRef) is not { } fight || fight.PilotId != result.PilotId)
                     throw new ArgumentException("The encounter is unavailable for this pilot.");
             }
             else if (!computer.KnowsPilot(result.PilotId))
@@ -140,6 +147,12 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     {
         var trust = computer.Feature<TrustFeature>()
             ?? throw new InvalidOperationException("The trust feature is not running in this engine host.");
+        if (part.StartsWith("fight_share:", StringComparison.Ordinal))
+        {
+            if (!Guid.TryParse(part[12..], out var id) || trust.SharedFight(id) is not { } share)
+                throw new ArgumentException("Fight share unavailable.");
+            return Task.FromResult<object>(new { evidence = share.Evidence, evidence_at = share.At });
+        }
         if (part.StartsWith("fight:", StringComparison.Ordinal))
             return Task.FromResult<object>(trust.Review(part[6..]) ?? throw new ArgumentException("Encounter unavailable."));
         return Task.FromResult(trust.Snapshot(part, count));

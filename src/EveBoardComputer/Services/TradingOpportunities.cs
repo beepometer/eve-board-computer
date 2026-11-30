@@ -10,7 +10,7 @@ using static EveBoardComputer.Tools.MarketAdvisorTools;
 namespace EveBoardComputer.Services;
 
 internal sealed class TradingOpportunities(SdeService staticData, MarketService market, CharacterDataService me,
-    TradingFeeService fees, InfrastructureService infrastructure, IHttpClientFactory http)
+    TradingFeeService fees, InfrastructureService infrastructure, IHttpClientFactory http, HaulQuoteIds quoteIds)
 {
     internal sealed record Books(DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, string? Problem = null)
     {
@@ -109,7 +109,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
                 fill?.Proceeds * (1 - tax), fill?.Profit - freight,
                 books.With(volume is null ? "Volume unknown" : tax is null ? TaxState(pilot) : fill is null ? "No load" : null),
-                fill?.BuyDepth, fill?.SellDepth, route?.QuoteId(a.ObservedAt!.Value, b.ObservedAt!.Value), route);
+                fill?.BuyDepth, fill?.SellDepth, route is null ? null : quoteIds.Issue(route, a.ObservedAt!.Value, b.ObservedAt!.Value), route);
         }).OrderByDescending(r => r.Profit).ToList();
         return (rows, discover ? $"Shortlist · {ids.Count:N0} books" : null);
     }
