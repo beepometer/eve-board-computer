@@ -28,7 +28,7 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
 
 - `eve-board-computer.exe --tray --render-ui <folder>` renders desktop screens.
 - `eve-board-computer.exe --tray --render-web <folder>` renders phone Now, Intel, Inbox and pairing flows at 400×860 with sample data from `src/EveBoardComputer/WebUi/Demo/demo.json`. It uses headless Chrome or Edge. Set `EVEBC_BROWSER` to select a browser. `--tray --serve-web [minutes]` serves the same demo and prints its address.
-- Add sample states and render cases for new screens. Check every affected PNG and keep checked-in images small.
+- Add sample states and render cases for new screens. Check every affected PNG and save README images as optimized PNGs with a palette of up to 256 colors.
 
 ## Code
 
