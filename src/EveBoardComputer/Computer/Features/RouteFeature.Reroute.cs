@@ -195,6 +195,8 @@ public sealed partial class RouteFeature
         List<RouteService.Destination> destinations = request.AddWaypoint ? [.. previous!] : [];
         destinations.Insert(request.AddWaypoint && request.First ? 0 : destinations.Count, point);
 
+        var preferSafer = RouteService.Preference(_settings.Current, fix.Who?.CharacterId) == Galaxy.RoutePreference.Safer;
+        var approvedHops = 0;
         List<long>? path;
         if (request.Systems is { } checkedPath)
         {
@@ -204,15 +206,20 @@ public sealed partial class RouteFeature
         }
         else if (request is { AddWaypoint: true, First: false } && watch is { Following: true } && watch.Here == fix.SystemId)
         {
-            var suffix = PlanLeg(watch.Systems[^1], request.DestinationSystemId, false);
+            var suffix = PlanLeg(watch.Systems[^1], request.DestinationSystemId, preferSafer);
             path = suffix is null ? null : [.. watch.Systems.Skip(watch.Index), .. suffix.Skip(1)];
+            approvedHops = watch.Systems.Count - watch.Index - 1;
         }
         else
             path = RouteWatch.Build(fix.SystemId, destinations.Select(d => d.SystemId!.Value).ToList(),
-                secure: false, PlanLeg);
+                secure: preferSafer, PlanLeg);
 
         if (path is null || RouteService.PinWaypoints(sde, path, destinations, fix.ZarzakhLock?.ExitSystem) is not { } pins)
             throw new ArgumentException("No stargate route.");
+        var security = Galaxy.CountSecurity(sde, path.Skip(1));
+        var approvedSecurity = Galaxy.CountSecurity(sde, path.Skip(1).Take(approvedHops));
+        if (!request.AllowInsecureRoute && !security.FitsWithin(approvedSecurity))
+            throw new ArgumentException($"Route includes {security.Low:N0} low-sec and {security.Null:N0} null-sec jumps. Confirm the route with the pilot.");
         return new(path, pins, previous);
 
         List<long>? PlanLeg(long from, long to, bool secure)

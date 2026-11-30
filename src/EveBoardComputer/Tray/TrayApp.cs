@@ -176,6 +176,9 @@ public static class TrayApp
                 {
                     ClickRow("opportunity-action");
                     Capture("trading-haul-route");
+                    ClickRow("route-shortest");
+                    Capture("trading-haul-route-shortest");
+                    ClickRow("route-safer");
                     ClickRow("haul-watch");
                     Capture("trading-haul-watch");
                     window.DeviateHaulWatchDemo();
@@ -197,6 +200,8 @@ public static class TrayApp
             Capture("trading-contract-match");
             window.ShowRouteDemo();
             Capture("route");
+            window.ShowRouteDemo("shortest");
+            Capture("route-shortest");
             window.ShowRouteDemo("public");
             Capture("route-public");
             window.ShowRouteDemo("checking");
@@ -205,6 +210,8 @@ public static class TrayApp
             Capture("route-detour");
             window.ShowRouteDemo("confirm");
             Capture("route-confirm");
+            window.ShowRouteDemo("confirm-low-sec");
+            Capture("route-confirm-low-sec");
             window.ShowRouteDemo("watching");
             Capture("route-watching");
             window.ShowRouteDemo("watching", setBy: "Codex");

@@ -265,6 +265,7 @@ public sealed class MainWindowTests
             {
                 FindButton("Set destination & watch").PerformClick();
                 Assert.True(TextIs("Replace waypoints"));
+                Assert.True(FindButton("Replace via low-sec").Enabled);
 
                 // The same destination ID no longer exists in the current map.
                 var map = ReplayEngine.Sde();

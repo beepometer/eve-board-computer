@@ -21,15 +21,24 @@ internal static class RouteService
     private const int SystemCheckLimit = 20;
     private const int DetourCandidateLimit = 20;
     private static readonly Observation Missing = new(false, null, [], []);
-    private static readonly ConditionalWeakTable<SdeLite, Dictionary<(long From, long To, long? Exit), List<long>?>> Paths = new();
+    private static readonly ConditionalWeakTable<SdeLite, Dictionary<(long From, long To, long? Exit, Galaxy.RoutePreference Preference), List<long>?>> Paths = new();
     internal sealed record Option(List<long> Path, List<Stop> Stops, List<GateReport> Reports, bool Complete)
     {
+        internal Option? Detour { get; init; }
+        internal int? DetourExtraJumps { get; init; }
         internal GateReport? Worst => Reports.FirstOrDefault();
         internal DateTime? OldestCheck => Stops.Min(stop => stop.Observed);
+        internal Galaxy.SecurityCounts Security => Stops.Skip(1).Aggregate(new Galaxy.SecurityCounts(),
+            (counts, stop) => counts.Enter(stop.Security));
     }
 
-    internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option? Detour,
-        int? DetourExtraJumps = null, bool Checking = false);
+    internal sealed record Preview(long? CharacterId, Destination Target, Option Shortest, Option Safer, bool Checking = false)
+    {
+        internal Option For(Galaxy.RoutePreference preference) => preference == Galaxy.RoutePreference.Shortest ? Shortest : Safer;
+    }
+
+    internal static Galaxy.RoutePreference Preference(ComputerConfig config, long? pilotId)
+        => pilotId is { } id && config.ShortestRoutePilots.Contains(id) ? Galaxy.RoutePreference.Shortest : Galaxy.RoutePreference.Safer;
     internal sealed record WatchFailure(
         [property: JsonPropertyName("watching")] bool Watching,
         [property: JsonPropertyName("outcome")] string Outcome,
@@ -62,7 +71,8 @@ internal static class RouteService
 
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
         SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
-        (TradeHub Origin, TradeHub Destination)? haul = null, IProgress<Preview>? progress = null)
+        (TradeHub Origin, TradeHub Destination)? haul = null, IProgress<Preview>? progress = null,
+        Galaxy.RoutePreference preference = Galaxy.RoutePreference.Safer)
     {
         var from = haul is { } pickup ? sde.StationSystem.GetValueOrDefault(pickup.Origin.StationId)
             : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
@@ -75,43 +85,58 @@ internal static class RouteService
         if (target.SystemId is not { } targetSystem || !sde.Systems.ContainsKey(targetSystem))
             throw new ToolUserException("Destination station unavailable.");
         var exit = from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null;
-        var path = ShortestPath(sde, from, targetSystem, exit)
+        var shortestPath = Plan(sde, from, targetSystem, exit, Galaxy.RoutePreference.Shortest)
             ?? throw new ToolUserException("No stargate route.");
-        if (path.Count == 1) return new(fix.Who?.CharacterId, target,
-            new(path, [new(sde.Systems[from].Name, sde.Systems[from].Security, true)], [], true), null);
+        if (shortestPath.Count == 1)
+        {
+            var here = new Option(shortestPath, [new(sde.Systems[from].Name, sde.Systems[from].Security, true)], [], true);
+            return new(fix.Who?.CharacterId, target, here, here);
+        }
+        var saferPath = Plan(sde, from, targetSystem, exit, Galaxy.RoutePreference.Safer)
+            ?? throw new ToolUserException("No stargate route.");
+        var preferShortest = preference == Galaxy.RoutePreference.Shortest;
+        var preferred = preferShortest ? shortestPath : saferPath;
+        var alternate = preferShortest ? saferPath : shortestPath;
+        var samePath = preferred.SequenceEqual(alternate);
 
         var checks = new Dictionary<long, Observation>();
         var field = new ThreatField();
         var requestsLeft = SystemCheckLimit;
         var detailsLeft = 18;
-        int? detourExtraJumps = null;
-
         Publish();
-        await ObserveAsync(path);
-        var shortest = Build(path);
-        Option? detour = null;
-        var attempted = new List<List<long>>();
-        while (attempted.Count < DetourCandidateLimit && Detour(sde, path, KnownGates(), exit, attempted) is { } alternative)
+        // Share evidence lookups and keep both paths represented when they exceed the request budget.
+        var systems = preferred.Concat(alternate).Distinct().ToList();
+        if (systems.Count > SystemCheckLimit)
+            systems = preferred.Select((system, hop) => (system, hop)).Concat(alternate.Select((system, hop) => (system, hop)))
+                .OrderBy(stop => stop.hop).Select(stop => stop.system).Distinct().ToList();
+        await ObserveAsync(systems);
+        var first = await FindDetourAsync(preferred);
+        var second = samePath ? first : await FindDetourAsync(alternate);
+        return new(fix.Who?.CharacterId, target, preferShortest ? first : second, preferShortest ? second : first);
+
+        async Task<Option> FindDetourAsync(List<long> path)
         {
-            attempted.Add(alternative);
-            detourExtraJumps ??= alternative.Count - path.Count;
-            if (!shortest.Complete) break;
-            if (alternative.Count(system => !checks.ContainsKey(system)) > requestsLeft) continue;
-            await ObserveAsync(alternative);
-            shortest = Build(path);
-            var candidate = Build(alternative);
-            if (Risk(candidate.Reports) < Risk(shortest.Reports) && Comparable(shortest, candidate))
+            var baseline = Build(path);
+            var attempted = new List<List<long>>();
+            int? extraJumps = null;
+            while (attempted.Count < DetourCandidateLimit && Detour(sde, path, KnownGates(), exit, attempted) is { } alternative)
             {
-                detour = candidate;
-                detourExtraJumps = alternative.Count - path.Count;
-                break;
+                attempted.Add(alternative);
+                extraJumps ??= alternative.Count - path.Count;
+                if (!baseline.Complete) break;
+                if (alternative.Count(system => !checks.ContainsKey(system)) > requestsLeft) continue;
+                await ObserveAsync(alternative);
+                var candidate = Build(alternative);
+                if (Risk(candidate.Reports) < Risk(baseline.Reports) && Comparable(baseline, candidate))
+                    return baseline with { Detour = candidate, DetourExtraJumps = alternative.Count - path.Count };
             }
+            return baseline with { DetourExtraJumps = extraJumps };
         }
-        return new(fix.Who?.CharacterId, target, shortest, detour, detourExtraJumps);
 
         static int Risk(IEnumerable<GateReport> reports) => reports.Select(report => Rank(report.Kind)).DefaultIfEmpty().Max();
 
-        void Publish() => progress?.Report(new(fix.Who?.CharacterId, target, Build(path, checking: true), null, Checking: true));
+        void Publish() => progress?.Report(new(fix.Who?.CharacterId, target, Build(shortestPath, checking: true),
+            Build(saferPath, checking: true), Checking: true));
 
         async Task ObserveAsync(List<long> systems)
         {
@@ -237,15 +262,15 @@ internal static class RouteService
         }
     }
 
-    private static List<long>? ShortestPath(SdeLite sde, long from, long to, long? exit)
+    private static List<long>? Plan(SdeLite sde, long from, long to, long? exit, Galaxy.RoutePreference preference)
     {
         var routes = Paths.GetValue(sde, _ => new());
         lock (routes)
         {
-            if (!routes.TryGetValue((from, to, exit), out var path))
+            if (!routes.TryGetValue((from, to, exit, preference), out var path))
             {
                 if (routes.Count >= 64) routes.Clear();
-                routes[(from, to, exit)] = path = Galaxy.Route(sde, from, to, zarzakhExitSystem: exit);
+                routes[(from, to, exit, preference)] = path = Galaxy.Route(sde, from, to, preference, zarzakhExitSystem: exit);
             }
             return path?.ToList();
         }
@@ -423,7 +448,7 @@ internal static class RouteService
     /// <summary>Write the bound pilot's waypoint, then arm the same route in the live engine.</summary>
     internal static async Task<object> SetAndWatchAsync(CharacterDataService me, IBoardComputerView? computer, long characterId,
         Destination target, CancellationToken ct, bool addWaypoint = false, bool first = false, List<long>? path = null,
-        string actor = "You", WriteReceipts? receipts = null, WriteSource source = WriteSource.Manual)
+        string actor = "You", WriteReceipts? receipts = null, WriteSource source = WriteSource.Manual, bool allowInsecureRoute = false)
     {
         me.RequireCharacter(characterId);
         if (computer is null)
@@ -438,6 +463,7 @@ internal static class RouteService
             return new WatchFailure(false, "unavailable", "Watch unavailable");
         }
         return await computer.RouteAsync(new RouteRequest(target.SystemId ?? 0, addWaypoint, first, path,
-            DestinationName: target.Name, WaypointId: target.Id, RequireFollowed: path is not null, Actor: actor, AttributionSource: source), ct, characterId);
+            DestinationName: target.Name, WaypointId: target.Id, RequireFollowed: path is not null, Actor: actor, AttributionSource: source,
+            AllowInsecureRoute: allowInsecureRoute), ct, characterId);
     }
 }

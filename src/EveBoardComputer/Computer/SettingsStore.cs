@@ -226,6 +226,7 @@ public sealed class SettingsStore : IDisposable
         if (c.ReactionSeconds is { } rs) c.ReactionSeconds = double.IsFinite(rs) ? Math.Clamp(rs, 0.5, 20) : null;
         c.WebUiPort = Math.Clamp(c.WebUiPort, 1024, 65535);
         c.Character = Blank(c.Character);
+        c.ShortestRoutePilots = (c.ShortestRoutePilots ?? []).Where(id => id > 0).ToHashSet();
         c.TradingAlts = (c.TradingAlts ?? []).Where(id => id > 0).Distinct().ToList();
         c.ContractWatch = Blank(c.ContractWatch) is { } cw && !cw.Equals("none", StringComparison.OrdinalIgnoreCase) ? cw : null;
         c.IntelChannels = (c.IntelChannels ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0)

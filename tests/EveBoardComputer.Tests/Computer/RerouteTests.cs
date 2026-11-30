@@ -107,9 +107,10 @@ public sealed class RerouteTests
         map.Systems[Camp] = map.Systems[Camp] with { Security = campSecurity };
         map.Systems[Bypass] = map.Systems[Bypass] with { Security = bypassSecurity };
         map.Systems[Rejoin] = map.Systems[Rejoin] with { Security = rejoinSecurity };
-        using var test = new Flight(map: map);
+        using var test = new Flight(map: map, shortest: true);
         await test.Cover();
-        await test.Set(Station, End, responses: campSecurity == 0 && bypassSecurity > 0 ? 2 : 1);
+        await test.Set(Station, End, responses: campSecurity == 0 && bypassSecurity > 0 ? 2 : 1,
+            allowInsecureRoute: campSecurity < .45);
         var previous = test.Writes();
         await test.CampAt(Camp, ArrivalGate);
         await test.Check();
@@ -136,9 +137,9 @@ public sealed class RerouteTests
         var map = Map();
         map.Systems[Camp] = map.Systems[Camp] with { Security = campSecurity };
         map.Systems[Bypass] = map.Systems[Bypass] with { Security = bypassSecurity };
-        using var test = new Flight(map: map);
+        using var test = new Flight(map: map, shortest: true);
         await test.Cover();
-        await test.Set(Station, End, responses: campSecurity != bypassSecurity ? 2 : 1);
+        await test.Set(Station, End, responses: campSecurity != bypassSecurity ? 2 : 1, allowInsecureRoute: true);
         var previous = test.Writes().Length;
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(2);
@@ -335,14 +336,14 @@ public sealed class RerouteTests
     {
         var map = Map();
         map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
-        using var test = new Flight(map: map);
+        using var test = new Flight(map: map, shortest: true);
         await test.Set(Next, Next);
         var before = test.Route.Watch.Current;
         test.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
             .QueueResponse(HttpStatusCode.NoContent);
 
         await Assert.ThrowsAsync<EsiApiException>(() =>
-            test.Route.ApplyAsync(new RouteRequest(End, WaypointId: Station), PilotId, default));
+            test.Route.ApplyAsync(new RouteRequest(End, WaypointId: Station, AllowInsecureRoute: true), PilotId, default));
 
         Assert.Same(before, test.Route.Watch.Current);
         Assert.Equal([Next, Camp, Station, Next], test.Writes());
@@ -354,8 +355,8 @@ public sealed class RerouteTests
     {
         var map = Map();
         map.Systems[Camp] = map.Systems[Camp] with { Security = 0.4 };
-        using var test = new Flight(map: map);
-        await test.Set(Station, End, responses: 2);
+        using var test = new Flight(map: map, shortest: true);
+        await test.Set(Station, End, responses: 2, allowInsecureRoute: true);
         test.Engine.Pilot.MoveTo(Next, 5);
         test.Route.Step();
         var first = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
@@ -474,8 +475,8 @@ public sealed class RerouteTests
         var folder = Directory.CreateTempSubdirectory("evebc-route-");
         try
         {
-            using (var before = new Flight(folder: folder.FullName, map: map))
-                await before.Set(Station, End, responses: saferDiffers ? 2 : 1);
+            using (var before = new Flight(folder: folder.FullName, map: map, shortest: saferDiffers))
+                await before.Set(Station, End, responses: saferDiffers ? 2 : 1, allowInsecureRoute: saferDiffers);
             var file = Assert.Single(folder.GetFiles("route-watch-*.json"));
             var saved = JsonNode.Parse(await File.ReadAllTextAsync(file.FullName))!;
             saved["Watch"]!.AsObject().Remove("Pinned");
@@ -489,6 +490,48 @@ public sealed class RerouteTests
             Assert.Empty(after.Writes());
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LowSecRequiresApprovalEvenWhenItIsTheOnlyPath()
+    {
+        var map = Map();
+        map.Systems[Camp] = map.Systems[Camp] with { Security = .4 };
+        map.Gates[Next].Remove(Bypass);
+        map.Gates[Spare].Remove(Bypass);
+        using var test = new Flight(map: map);
+        var path = new List<long> { Start, Next, Camp, End };
+        var request = new RouteRequest(End, WaypointId: Station, Systems: path, RequireFollowed: true);
+
+        var failure = await Assert.ThrowsAsync<ArgumentException>(() => test.Route.ApplyAsync(request, PilotId, default));
+        Assert.Contains("1 low-sec", failure.Message);
+        Assert.Empty(test.Writes());
+        Assert.Null(test.Route.Watch.Current);
+
+        test.Accept(1);
+        await test.Route.ApplyAsync(request with { AllowInsecureRoute = true }, PilotId, default);
+        Assert.Equal([Station], test.Writes());
+        Assert.Equal(path, test.Route.Watch.Current!.Systems);
+    }
+
+    [SdeFact]
+    public async Task AmarrToDodixiePinsSaferByDefault()
+    {
+        var sdeService = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var map = await sdeService.GetAsync();
+        var origin = map.SystemByName["Amarr"];
+        var destination = map.SystemByName["Dodixie"];
+        var safer = Assert.IsType<List<long>>(Galaxy.Route(map, origin, destination, secure: true));
+        Assert.Equal(default, Galaxy.CountSecurity(map, safer.Skip(1)));
+        Assert.True(safer.Count > Galaxy.Route(map, origin, destination)!.Count);
+
+        using var test = new Flight(position: origin, map: map);
+        await test.Set(destination, destination, responses: safer.Count);
+        var watch = Assert.IsType<RouteWatch.State>(test.Route.Watch.Current);
+        Assert.Equal(safer, watch.Systems);
+        Assert.True(watch.Pinned);
+        AssertPinned(map, safer, test.Writes());
     }
 
     [SdeTheory]
@@ -507,17 +550,17 @@ public sealed class RerouteTests
         Assert.Equal([origin, sarum, alkabsi], path.Take(3));
         Assert.Equal(14, path.Count - 1);
 
-        using var test = new Flight(position: origin, map: map);
+        using var test = new Flight(position: origin, map: map, shortest: !fromRouteCheck);
         test.Accept(path.Count);
         var view = test.Engine.Get<IBoardComputerView>();
         var characters = test.Engine.Get<CharacterDataService>();
         if (fromRouteCheck)
             await RouteService.SetAndWatchAsync(characters, view, PilotId, new(destination, destination, "Dodixie"),
-                default, path: path);
+                default, path: path, allowInsecureRoute: true);
         else
         {
             var result = await ActionTools.SetDestination(characters, characters.Search, sdeService, "Dodixie",
-                character: PilotId.ToString(), computer: view);
+                character: PilotId.ToString(), computer: view, allowInsecureRoute: true);
             Assert.Contains("\"watching\":true", result);
         }
 
@@ -567,12 +610,13 @@ public sealed class RerouteTests
         internal MockHttpMessageHandler Handler { get; }
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
-            long pilotId = PilotId, SdeLite? map = null)
+            long pilotId = PilotId, SdeLite? map = null, bool shortest = false)
         {
             var (client, handler) = TestEsiClientFactory.Create();
             Handler = handler;
             var config = new ComputerConfig();
             if (auto is { } enabled) config.AutoReroute = enabled;
+            if (shortest) config.ShortestRoutePilots.Add(pilotId);
             Engine = new ReplayEngine(start ?? Now, config, client, b =>
             {
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
@@ -622,11 +666,11 @@ public sealed class RerouteTests
         }
 
         internal Task Set(long id, long system, bool append = false, int responses = 1, string actor = "You",
-            WriteSource source = WriteSource.Manual)
+            WriteSource source = WriteSource.Manual, bool allowInsecureRoute = false)
         {
             Accept(responses);
             return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id, Actor: actor,
-                    AttributionSource: source),
+                    AttributionSource: source, AllowInsecureRoute: allowInsecureRoute),
                 PilotId, default);
         }
         internal Task Check() => Route.CheckRerouteAsync(default);

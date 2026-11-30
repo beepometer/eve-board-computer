@@ -311,7 +311,7 @@ public sealed class RouteWatchTests
         Assert.Equal(signedOut ? null : pilot.CharacterId, preview.CharacterId);
         Assert.Equal([Bravo, Charlie], preview.Shortest.Path);
         Assert.False(preview.Shortest.Complete);
-        Assert.Null(preview.Detour);
+        Assert.Null(preview.Shortest.Detour);
         var gate = Assert.Single(preview.Shortest.Reports);
         Assert.Equal("Partial", gate.Coverage);
         Assert.Equal("zKill", gate.Source);
@@ -360,21 +360,25 @@ public sealed class RouteWatchTests
         using var http = new HttpClient(zkill);
 
         var preview = await RouteService.CheckAsync(PilotFix.Unknown, haul ? "Ignored" : "Alpha", haul ? "Ignored" : "Delta",
-            map, new SearchService(esi), new ZkillClient(http), new GameplayService(esi), default, haul ? (pickup, dropoff) : null);
+            map, new SearchService(esi), new ZkillClient(http), new GameplayService(esi), default, haul ? (pickup, dropoff) : null,
+            preference: Galaxy.RoutePreference.Shortest);
 
         Assert.Null(preview.CharacterId);
         Assert.Equal(haul ? dropoff.StationId : Delta, preview.Target.Id);
         Assert.Equal(haul ? dropoff.Name : "Delta", preview.Target.Name);
         Assert.Equal([Alpha, Lima, Delta], preview.Shortest.Path);
+        Assert.Equal(new Galaxy.SecurityCounts(1, 0), preview.Shortest.Security);
+        Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Safer.Path);
+        Assert.Equal(default, preview.Safer.Security);
         Assert.Equal("Lima", preview.Shortest.Worst?.System);
-        Assert.Equal(1, preview.DetourExtraJumps);
+        Assert.Equal(1, preview.Shortest.DetourExtraJumps);
         if (partial)
-            Assert.Null(preview.Detour);
+            Assert.Null(preview.Shortest.Detour);
         else
         {
-            Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Detour?.Path);
-            Assert.True(preview.Detour?.Complete);
-            Assert.Null(preview.Detour?.Worst);
+            Assert.Equal([Alpha, Bravo, Charlie, Delta], preview.Shortest.Detour?.Path);
+            Assert.True(preview.Shortest.Detour?.Complete);
+            Assert.Null(preview.Shortest.Detour?.Worst);
         }
         Assert.Empty(handler.Requests);
         Assert.Equal(partial ? 4 : 5, zkill.Requests.Count);
@@ -675,11 +679,11 @@ public sealed class RouteWatchTests
         Assert.Equal(calls.Count, calls.Distinct().Count());
         Assert.Equal("Lima", preview.Shortest.Worst?.System);
         if (stale)
-            Assert.Null(preview.Detour);
+            Assert.Null(preview.Shortest.Detour);
         else
         {
-            Assert.Equal([Alpha, Echo, Foxtrot, Golf, Delta], preview.Detour?.Path);
-            Assert.Equal(2, preview.DetourExtraJumps);
+            Assert.Equal([Alpha, Echo, Foxtrot, Golf, Delta], preview.Shortest.Detour?.Path);
+            Assert.Equal(2, preview.Shortest.DetourExtraJumps);
         }
 
         ZkillKill Kill(long id, long gate) => new() { KillmailId = id, KillmailTime = at, Zkb = new() { LocationId = gate } };
@@ -721,8 +725,8 @@ public sealed class RouteWatchTests
         Assert.Contains(Charlie, calls);
         Assert.Equal(7, calls.Count);
         Assert.Equal(7, calls.Distinct().Count());
-        Assert.Equal([Alpha, Bravo, Foxtrot, Golf, Delta], preview.Detour?.Path);
-        Assert.Equal(2, preview.DetourExtraJumps);
+        Assert.Equal([Alpha, Bravo, Foxtrot, Golf, Delta], preview.Shortest.Detour?.Path);
+        Assert.Equal(2, preview.Shortest.DetourExtraJumps);
     }
 
     private sealed class RouteProgress(Action<RouteService.Preview> report) : IProgress<RouteService.Preview>
