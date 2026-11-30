@@ -12,7 +12,8 @@ public sealed class WormholeData
 {
     public sealed record JSystem(long Id, string Name, int Class, string? Effect, List<string> Statics, bool Shattered);
     public sealed record Hole(string Code, int Destination, List<int> Sources, bool Static, double LifetimeHours, double TotalMass, double JumpMass, double MassRegen, double? SignatureStrength);
-    public sealed record Site(string Name, string Category, string? WormholeCode, int? TargetClass, List<int> SpawnAreas);
+    public sealed record Site(string Name, string Category, string? WormholeCode, int? TargetClass, List<int> SpawnAreas,
+        string? Source = null, string[]? Aliases = null);
 
     public Dictionary<string, JSystem> SystemsByName { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<long, JSystem> SystemsById { get; } = [];

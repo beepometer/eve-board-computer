@@ -598,8 +598,7 @@ public static class MeTools
                 throw new ArgumentException($"categories must be from: {string.Join(", ", allowed)}.", nameof(categories));
 
             var who = me.ResolveCharacter(character);
-            var found = await me.GetAsync<Dictionary<string, List<long>>>(who,
-                $"search?categories={string.Join(',', cats)}&search={Uri.EscapeDataString(text.Trim())}&strict=false", ct) ?? [];
+            var found = await me.SearchAsync(who, text, cats, ct);
             var names = await me.LookupNamesAsync(who, found.Values.SelectMany(v => v.Take(25)), ct);
             var results = found.ToDictionary(kv => kv.Key, kv => (object)kv.Value.Take(25)
                 .Select(id => new { id, name = names.Name(id) })

@@ -79,6 +79,11 @@ public sealed class CharacterDataService
     public async Task<T?> GetAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
         => (await GetPageAsync<T>(who, suffix, ct)).Data;
 
+    internal async Task<Dictionary<string, List<long>>> SearchAsync(StoredCharacter who, string text,
+        IEnumerable<string> categories, CancellationToken ct)
+        => await GetAsync<Dictionary<string, List<long>>>(who,
+            $"search?categories={string.Join(',', categories)}&search={Uri.EscapeDataString(text.Trim())}&strict=false", ct) ?? [];
+
     internal async Task<string?> CurrentShipAsync(StoredCharacter who, SdeLite? map, CancellationToken ct)
     {
         var ship = await TryReadAsync(() => GetAsync<CharShip>(who, "ship", ct), ct);

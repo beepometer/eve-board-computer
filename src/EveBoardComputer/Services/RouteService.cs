@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
@@ -45,7 +46,7 @@ internal static class RouteService
         [property: JsonPropertyName("note")] string Note);
 
     internal static async Task<Destination> ResolveAsync(string input, SdeLite? sde, SearchService search,
-        bool nameRequired, CancellationToken ct)
+        bool nameRequired, CancellationToken ct, CharacterDataService? me = null, StoredCharacter? who = null)
     {
         var text = input.Trim();
         if (sde is not null && sde.SystemByName.TryGetValue(text, out var system))
@@ -53,7 +54,12 @@ internal static class RouteService
 
         var hit = (await ActionTools.ResolveAsync(search, sde, [text], ct, placesFirst: true)).Values
             .FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
-        if (hit.Id <= 0) throw new ToolUserException("Unknown destination.");
+        if (hit.Id <= 0)
+        {
+            if (me is null || who is null || text.Length < 3)
+                throw new ToolUserException("Unknown destination.");
+            (hit, text) = await SearchDestinationAsync(me, who, text, ct);
+        }
         if (sde is not null && sde.Systems.TryGetValue(hit.Id, out var row))
             return new Destination(hit.Id, hit.Id, row.Name);
         if (sde is not null && sde.StationSystem.TryGetValue(hit.Id, out var stationSystem))
@@ -67,6 +73,37 @@ internal static class RouteService
         }
         if (nameRequired) throw new ToolUserException("Enter a system or NPC station.");
         return new Destination(hit.Id, null, text);
+    }
+
+    private static async Task<((long Id, string Category) Hit, string Name)> SearchDestinationAsync(
+        CharacterDataService me, StoredCharacter who, string text, CancellationToken ct)
+    {
+        // ESI can return no search results for station names with a planet nickname in parentheses.
+        // Search by the leading planet name, then compare against the full station names.
+        var paren = text.IndexOf('(');
+        var prefix = paren > 0 ? text[..paren].TrimEnd() : text;
+        var found = await me.SearchAsync(who, prefix.Length >= 3 ? prefix : text, ["solar_system", "station"], ct);
+        var ids = found.Values.SelectMany(ids => ids).Distinct().ToArray();
+        var names = await me.LookupNamesAsync(who, ids, ct);
+        var matches = (from category in found
+                       from id in category.Value.Distinct()
+                       let name = names.Name(id)
+                       where name is not null
+                       let rank = name.Equals(text, StringComparison.OrdinalIgnoreCase) ? 0
+                           : name.StartsWith(text, StringComparison.OrdinalIgnoreCase) ? 1
+                           : name.Contains(text, StringComparison.OrdinalIgnoreCase) ? 2 : 3
+                       orderby rank, name
+                       select (Id: id, Category: category.Key, Name: name, Rank: rank)).ToList();
+        if (matches.Count == 0)
+            throw new ToolUserException("Unknown destination.");
+
+        var best = matches[0];
+        var candidates = matches.TakeWhile(match => match.Rank == best.Rank).ToList();
+        if (candidates.Count == 1 && (best.Rank == 0 || best.Rank < 3 && ids.Length == matches.Count))
+            return ((best.Id, best.Category), best.Name);
+
+        var suggestions = candidates.Take(5).Select(match => $"{match.Name} ({match.Id})");
+        throw new ToolUserException($"Did you mean {string.Join(" or ", suggestions)}?");
     }
 
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,

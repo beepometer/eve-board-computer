@@ -116,7 +116,7 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var sde = await TrySde(sdeService, ct);
-            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct);
+            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct, me, who);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
                 actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
