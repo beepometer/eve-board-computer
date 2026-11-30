@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
 
@@ -8,27 +9,28 @@ public sealed class PhoneSnapshotTests
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void CampsOnEitherSideBelongToTheCrossingAndSilenceHasNoReport()
+    public void CrossingsCarryProgressAndCampEvidenceFromEitherSide()
     {
-        var departure = Report(0, "departure", "likely_camp");
+        var departure = Report(0, "departure", "likely_camp") with { Kills = 7, SpanMinutes = 22 };
         var arrival = Report(1, "arrival", "gate_kill");
-        var unrelated = Report(2, "departure", "likely_camp");
+        var third = Report(2, "departure", "likely_camp");
         var behind = Report(0, "arrival", "crossing");
 
-        var gates = WebUiEndpoints.NextGates(Route(departure, arrival, unrelated, behind));
+        var gates = WebUiEndpoints.NextGates(Route(departure, arrival, third, behind) with { Checked = [true, true, false] });
         Assert.Collection(gates,
             first =>
             {
                 Assert.Equal("Kari", first.System);
                 Assert.Equal("camp", first.State);
-                Assert.Equal([departure, arrival], first.Reports);
+                Assert.Equal(new(7, 22, Now, "departure"), first.Camp);
             },
             second =>
             {
                 Assert.Equal("Kamela", second.System);
                 Assert.Equal("unreported", second.State);
-                Assert.Empty(second.Reports);
-            });
+                Assert.True(second.Checked);
+            },
+            third => Assert.Equal("camp", third.State));
     }
 
     [Fact]
@@ -42,78 +44,48 @@ public sealed class PhoneSnapshotTests
     }
 
     [Fact]
-    public void SoonMergesAltsInTimeOrderLimitsRowsAndIgnoresStaleData()
+    public void WarningUsesTheMatchingRowNameAndTackleTakesPriority()
     {
-        var first = new WatchersFeature.PilotDeadlines(1, "First",
-        [
-            new("Skills", Now, Now, "ready", [new("training", Now.AddHours(4))]),
-            new("Industry", Now, Now, "ready", [new("jobs_ready", Count: 2), new("job_due", Now.AddHours(2))]),
-            new("War notices", Now, Now, "stale", [new("war_active")])
-        ]);
-        var second = new WatchersFeature.PilotDeadlines(2, "Second",
-        [
-            new("PI", Now, null, "partial", [new("extractor", Now.AddMinutes(10))]),
-            new("Contracts", Now, Now, "ready", [new("contract_due", Now.AddHours(1)), new("contract_expires", Now.AddHours(3))])
-        ]);
+        var warning = new RouteFeature.RouteNotice(1, "Pilot", RouteFeature.NotRerouted, Place: "Departure system",
+            Reason: RouteFeature.NextGate, Crossing: 1, CampSide: "departure");
+        var reroute = new RouteFeature.RerouteState(warning, new(1, "Pilot", "Rerouted", ExtraJumps: 5));
+        var gates = WebUiEndpoints.NextGates(Route(Report(0, "departure", "likely_camp")), warning);
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3, gates, Passed: 2, SetBy: "Codex");
+        var cue = WebUiEndpoints.FlightCue(null, reroute, route, Now);
+        Assert.Equal("Not rerouted", cue?.Title);
+        Assert.Equal("NEXT GATE", cue?.Detail);
+        Assert.Equal(gates[0].System, cue?.Place);
 
-        var soon = WebUiEndpoints.Soon([first, second], [], Now);
-        Assert.Equal(["jobs_ready", "extractor", "contract_due", "job_due", "contract_expires"], soon.Select(t => t.Kind));
-        Assert.Equal(["First", "Second", "Second", "First", "Second"], soon.Select(t => t.Pilot));
-        Assert.Null(soon[0].At);
+        var tackle = new AlertDelivery("fight", 3, "Scram attempt", 1, "Pilot", "Kari", Now,
+            Now.AddSeconds(20), Now.AddMinutes(1), AwayAlerts.Tackle, Source: "Rook Venn · Svipul");
+        Assert.Equal("Scrambled", WebUiEndpoints.FlightCue(tackle, reroute, route, Now)?.Title);
+        Assert.Equal("NO WARP", WebUiEndpoints.FlightCue(tackle, reroute, route, Now)?.Detail);
+        Assert.Equal("Not rerouted", WebUiEndpoints.FlightCue(tackle, reroute, route, tackle.Expires)?.Title);
     }
 
     [Fact]
-    public void FreshNextGateWarningsOutrankPriorRerouteAndDownstreamReportsDoNot()
+    public void SuccessfulAndFailedWritesProjectDistinctCues()
     {
-        var stop = Guid.NewGuid();
-        var reroute = new RouteFeature.RerouteState(null, new(1, "Pilot", "Rerouted", StopRouteId: stop));
-        var warning = new AlertDelivery("new-gate", 1, "Smartbomb camp ahead", 1, "Pilot", "Kari",
-            Now.AddSeconds(-20), Now.AddMinutes(1), Now.AddMinutes(3), AwayAlerts.Gate, NextSystem: 2, Source: "zKill");
-        var downstream = new WebUiEndpoints.Route("Hek", "watching", 3, [
-            new("Kari", "unreported", []), new("Kamela", "camp", [Report(2, "arrival", "likely_camp")])
-        ], null);
-        Assert.Equal("Smartbomb camp ahead", WebUiEndpoints.FlightCue(warning, reroute, downstream, Now)?.Title);
-        Assert.Equal("Rerouted", WebUiEndpoints.FlightCue(warning with { Expires = Now }, reroute, downstream, Now)?.Title);
-        Assert.Equal("Camp ahead", WebUiEndpoints.FlightCue(null, null, downstream, Now)?.Title);
-        var next = downstream with { Gates = [new("Kari", "camp", [Report(1, "arrival", "likely_camp")])] };
-        Assert.Equal("Camp ahead", WebUiEndpoints.FlightCue(null, reroute, next, Now)?.Title);
-        Assert.Equal(stop, reroute.Change!.StopRouteId);
-    }
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3, [new("Kari", "camp")]);
+        var result = new RouteFeature.RouteNotice(1, "Pilot", "Rerouted", ExtraJumps: 5, Crossing: 3, CampSystem: "Austraka");
+        var rerouted = WebUiEndpoints.FlightCue(null, new(null, result), route, Now);
+        Assert.Equal(5, rerouted?.ExtraJumps);
+        Assert.Equal("Austraka", rerouted?.Place);
+        Assert.Equal("3 ahead", rerouted?.Detail);
 
-    [Fact]
-    public void SoonIncludesFreshOffPilotOrderExceptionsAndLabelsPausedTraining()
-    {
-        var pilot = new WatchersFeature.PilotDeadlines(1, "Current", [
-            new("Skills", Now, Now, "ready", [new("training_paused"), new("training", Now.AddHours(3))])
-        ]);
-        var order = new WatchersFeature.TradingInboxOrder(2, "Trading Alt", 10, "Shield Failover Report", "Amarr",
-            "Undercut", 32, 31, Now.AddMinutes(-10), Now.AddHours(2), Now.AddMinutes(-1), Now.AddMinutes(-1),
-            Now.AddMinutes(1), "ready");
+        var failure = result with { Title = "Reroute failed", ExtraJumps = null, Reason = RouteFeature.WaypointAccess, Crossing = 1 };
+        var failed = WebUiEndpoints.FlightCue(null, new(null, failure), route, Now);
+        Assert.Equal("Reroute failed", failed?.Title);
+        Assert.Equal("WAYPOINT ACCESS", failed?.Detail);
 
-        var soon = WebUiEndpoints.Soon([pilot], [
-            order, order with { Item = "Expired book", BookUntil = Now },
-            order with { Item = "Old report", EvidenceAt = Now.AddHours(-1) },
-            order with { Item = "Unverified", RivalPrice = null }
-        ], Now);
-        Assert.Collection(soon,
-            first => { Assert.Equal("Order undercut", first.Label); Assert.Equal("Trading Alt", first.Pilot); },
-            second => Assert.Equal("Training paused", second.Label),
-            third => Assert.Equal("Training ends", third.Label));
-    }
-
-    [Fact]
-    public void PhoneWarningShowsTheOutcomeAndRouteOmitsFeedStates()
-    {
-        var warning = new RouteFeature.RouteNotice(1, "Pilot", "Likely camp", Place: "Kari", NotRerouted: true);
-        var cue = WebUiEndpoints.FlightCue(null, new(warning, null), null, Now);
-        Assert.Equal("Not rerouted", cue?.Detail);
-
-        var route = new WebUiEndpoints.Route("Hek", "watching", 3,
-            WebUiEndpoints.NextGates(Route(Report(1, "arrival", "likely_camp"))), null);
-        var json = System.Text.Json.JsonSerializer.Serialize(route);
-        Assert.DoesNotContain("Feed", json, StringComparison.OrdinalIgnoreCase);
+        var snapshot = new WebUiEndpoints.PhoneStatus(true, true, Now, 1, "Pilot", "Sist", "space",
+            failed, null, route, new(2, "Codex"));
+        var json = JsonSerializer.Serialize(snapshot, WebUiEndpoints.Json);
+        Assert.DoesNotContain("Soon", json);
+        Assert.DoesNotContain("WatchRules", json);
         Assert.DoesNotContain("Coverage", json, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Partial", json, StringComparison.OrdinalIgnoreCase);
+        using var body = JsonDocument.Parse(json);
+        Assert.Equal(2, body.RootElement.GetProperty("Watch").GetProperty("MaxJumps").GetInt32());
     }
 
     private static RouteFeature.WatchedRoute Route(params GateReport[] reports)

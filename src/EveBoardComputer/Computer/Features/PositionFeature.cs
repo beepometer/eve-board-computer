@@ -100,6 +100,20 @@ public sealed class PositionFeature : IBoardFeature
         }
     }
 
+    internal void PhaseByLog(long characterId, bool docked, DateTime at, string? system = null)
+    {
+        _pilot.ForCharacter(null, fix =>
+        {
+            if (fix.Who?.CharacterId == characterId && fix.SystemId != 0
+                && (system is null || system == fix.SystemName) && Now - at < TimeSpan.FromSeconds(30))
+            {
+                _systemFromLogAt = Now;
+                _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked);
+            }
+            return true;
+        });
+    }
+
     /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>
     internal async Task LoadSdeAsync(CancellationToken stop)
     {

@@ -329,19 +329,20 @@ internal static class RouteService
                 : Galaxy.Route(sde, origin, shortest[^1], zarzakhExitSystem: exit, avoidJumps: blocked);
     }
 
-    /// <summary>Divert after the next hop, while keeping the ordered destinations the pilot set.</summary>
+    /// <summary>Divert around a crossing while keeping the ordered destinations the pilot set.</summary>
     internal static Diversion? Divert(SdeLite sde, IReadOnlyList<long> path, IReadOnlyList<Destination> waypoints,
         IReadOnlyDictionary<(long System, long Other), int> gates, int crossing, long? zarzakhExit = null,
-        HashSet<long>? candidateSystems = null)
+        HashSet<long>? candidateSystems = null, bool allowNextGate = false)
     {
-        if (crossing < 2 || crossing >= path.Count || path[1] == Galaxy.Zarzakh) return null;
+        var fixedHops = allowNextGate ? 0 : 1;
+        if (crossing <= fixedHops || crossing >= path.Count || fixedHops == 1 && path[1] == Galaxy.Zarzakh) return null;
 
         waypoints = waypoints.Where(point => !point.Via).ToList();
         if (RouteWatch.WaypointIndices(path, waypoints.Select(w => w.SystemId ?? 0).ToArray()) is not { } stops)
             return null;
         var segmentEnd = Array.FindIndex(stops, stop => stop >= crossing);
         if (segmentEnd < 0) return null;
-        var start = Math.Max(1, segmentEnd == 0 ? 0 : stops[segmentEnd - 1]);
+        var start = Math.Max(fixedHops, segmentEnd == 0 ? 0 : stops[segmentEnd - 1]);
         var end = stops[segmentEnd];
         var segment = path.Skip(start).Take(end - start + 1).ToList();
         var excluded = path.Take(start).Concat(waypoints.Select(w => w.SystemId.GetValueOrDefault()))
@@ -361,7 +362,7 @@ internal static class RouteService
         {
             var attempted = new List<List<long>>();
             while (attempted.Count < DetourCandidateLimit
-                && Detour(sde, segment, gates, null, attempted, excluded, securityLimit) is { } detour)
+                && Detour(sde, segment, gates, start == 0 ? zarzakhExit : null, attempted, excluded, securityLimit) is { } detour)
             {
                 attempted.Add(detour);
                 List<long> candidate = [.. path.Take(start), .. detour, .. path.Skip(end + 1)];
@@ -377,7 +378,8 @@ internal static class RouteService
             return null;
         }
 
-        int Risk(IReadOnlyList<long> systems) => systems.Zip(systems.Skip(1))
+        // A camp on a committed first hop cannot be avoided by a later diversion.
+        int Risk(IReadOnlyList<long> systems) => systems.Skip(fixedHops).Zip(systems.Skip(fixedHops + 1))
             .Select(edge => Math.Max(gates.GetValueOrDefault(edge), gates.GetValueOrDefault((edge.Second, edge.First))))
             .DefaultIfEmpty().Max();
     }

@@ -34,6 +34,7 @@ internal sealed partial class MainWindow
             var title = Section(cue.Title).Also(l => l.ForeColor = color);
             card.Controls.Add(actor is null ? title : Row(title, Caption(actor).Also(l => l.Margin = new Padding(8, 7, 0, 0))));
             if (cue.Place is { } place) card.Controls.Add(Caption(place, color: Theme.Text));
+            if (cue.Reason is { } reason) card.Controls.Add(Caption(reason));
             if (cue.Detail is { } detail) card.Controls.Add(Caption(detail));
             if (cue.StopRouteId is not null)
                 card.Controls.Add(Action("Stop", () =>
@@ -65,9 +66,10 @@ internal sealed partial class MainWindow
     {
         "auto" => new(1, "Demo Pilot", "Rerouted", "Avoided Auga / Amamake gate", "+2 jumps · -1 low-sec",
             StopRouteId: Guid.Parse("16700000-0000-0000-0000-000000000011")),
-        "evidence" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate",
-            $"2 jumps ahead · {RouteFeature.NotRerouted}", NotRerouted: true),
-        "security" => new(1, "Demo Pilot", "Likely camp", "Osoggur / Amamake gate", "2 jumps ahead · Detour +3 · 2 low-sec"),
+        "evidence" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
+            "2 jumps ahead", Reason: RouteFeature.NoSaferRoute),
+        "security" => new(1, "Demo Pilot", RouteFeature.NotRerouted, "Osoggur / Amamake gate",
+            "2 jumps ahead · Detour +3 · 2 low-sec", Reason: RouteFeature.AddsLowSec),
         _ => new(1, "Demo Pilot", "Likely camp", "Auga / Amamake gate")
     };
 

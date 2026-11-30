@@ -118,6 +118,7 @@ public sealed class RerouteTests
 
         var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
         Assert.Equal($"2 jumps ahead · Detour +1 · {securityLabel}", warning.Detail);
+        Assert.Equal("ADDS LOW-SEC", warning.Reason);
         Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
         Assert.Equal([Start, Next, Camp, End], test.Route.Watch.Current!.Systems);
@@ -209,6 +210,7 @@ public sealed class RerouteTests
         await test.Check();
         var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
         Assert.Equal("15 / 12 gate", warning.Place);
+        Assert.Equal("STOPPED", warning.Reason);
         Assert.Equal("13 / 12 gate", test.View()?.AvoidedCamp?.Place);
         Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
@@ -254,14 +256,114 @@ public sealed class RerouteTests
     [Theory]
     [InlineData(Start, CommittedGate)]
     [InlineData(Next, ReverseCommittedGate)]
-    public async Task TheNextCrossingIsNeverChanged(long system, long gate)
+    public async Task TheNextCrossingIsFixedWhenPhaseIsUnknown(long system, long gate)
     {
         using var test = new Flight();
         await test.Cover();
         await test.Set(Station, End);
         await test.CampAt(system, gate);
         await test.Check();
+        Assert.Equal("NEXT GATE", test.View()?.Warning?.Reason);
         Assert.Null(test.View()?.Change);
+        Assert.Single(test.Writes());
+    }
+
+    [Fact]
+    public async Task ACommittedFirstCrossingDoesNotHideTheNextDepartureCamp()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Next, ReverseCommittedGate);
+        await test.CampAt(Next, DepartureGate);
+        test.Accept(2);
+        await test.Check();
+
+        Assert.Equal([Station, Bypass, Station], test.Writes());
+        Assert.Equal(2, test.View()?.Change?.Crossing);
+        Assert.Equal("Avoided 12 / 13 gate", test.View()?.Change?.Place);
+    }
+
+    [Theory]
+    [InlineData(Start, CommittedGate)]
+    [InlineData(Next, ReverseCommittedGate)]
+    public async Task AConfirmedDockAllowsChangingTheFirstCrossing(long system, long gate)
+    {
+        var map = Map();
+        map.Gates[Start].Add(Spare);
+        map.Gates[Spare].Add(Start);
+        using var test = new Flight(map: map);
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Dock();
+        await test.CampAt(system, gate);
+        test.Accept(4);
+        await test.Check();
+
+        Assert.Equal(1, test.View()?.Change?.Crossing);
+        Assert.Equal(Spare, test.Route.Watch.Current!.Systems[1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUndockOrStaleDockFixKeepsTheFirstCrossing(bool stale)
+    {
+        var map = Map();
+        map.Gates[Start].Add(Spare);
+        map.Gates[Spare].Add(Start);
+        using var test = new Flight(map: map);
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Dock();
+        if (stale) test.Engine.Time.Advance(TimeSpan.FromSeconds(46));
+        else test.Engine.Pilot.MoveTo(Start, () => 5, docked: false);
+        await test.CampAt(Start, CommittedGate);
+        await test.Check();
+
+        Assert.Equal("NEXT GATE", test.View()?.Warning?.Reason);
+        Assert.Single(test.Writes());
+    }
+
+    [Fact]
+    public async Task DockedChecksTheWholeRouteAndDetectsACampBeyondFlightRange()
+    {
+        const long far = 18, final = 19, farGate = 50_000_006;
+        var map = Map();
+        map.Systems[far] = new("Far", 0.5, 1, 1);
+        map.Systems[final] = new("Final", 0.5, 1, 1);
+        map.Gates[End].Add(far);
+        map.Gates[far] = [End, final];
+        map.Gates[final] = [far];
+        map.GateDestinations[farGate] = far;
+        using var test = new Flight(map: map);
+        await test.Cover();
+        await test.Set(final, final);
+        await test.CampAt(final, farGate);
+        await test.Check();
+        Assert.Null(test.View());
+        Assert.Equal(3, test.Route.PhoneRoute(test.Engine.Pilot.Now).View?.Checked.Length);
+
+        await test.Dock();
+        await test.Check();
+        var board = test.Route.PhoneRoute(test.Engine.Pilot.Now).View!;
+        Assert.Equal([true, true, true, true, true], board.Checked);
+        Assert.Contains(board.Reports, report => report is { System: "Final", Kind: "likely_camp" });
+        Assert.Equal(5, test.View()?.Warning?.Crossing);
+        Assert.Equal("NO SAFER ROUTE", test.View()?.Warning?.Reason);
+    }
+
+    [Fact]
+    public async Task MissingScopeReportsWaypointAccess()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        test.Engine.Pilot.SetWho(test.Engine.Pilot.Now.Who! with { Scopes = [] });
+        await test.CampAt(Camp, ArrivalGate);
+        await test.Check();
+
+        Assert.Equal("WAYPOINT ACCESS", test.View()?.Warning?.Reason);
         Assert.Single(test.Writes());
     }
 
@@ -273,7 +375,9 @@ public sealed class RerouteTests
         await test.Route.ApplyAsync(new RouteRequest(End, WatchOnly: true), PilotId, default);
         await test.CampAt(Camp, ArrivalGate);
         await test.Check();
-        Assert.Null(Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning).StopRouteId);
+        var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
+        Assert.Null(warning.StopRouteId);
+        Assert.Equal("WATCH ONLY", warning.Reason);
         Assert.Null(test.View()?.Change);
         Assert.Empty(test.Writes());
     }
@@ -294,8 +398,8 @@ public sealed class RerouteTests
         await test.CampAt(Camp, ArrivalGate, catchUp: false);
         await test.Check();
         var warning = Assert.IsType<RouteFeature.RouteNotice>(test.View()?.Warning);
-        Assert.True(warning.NotRerouted);
-        Assert.Contains("Not rerouted", warning.Detail);
+        Assert.Equal("Not rerouted", warning.Title);
+        Assert.Equal("NO SAFER ROUTE", warning.Reason);
         Assert.Null(warning.StopRouteId);
         Assert.Null(test.View()?.Change);
         Assert.Single(test.Writes());
@@ -312,7 +416,7 @@ public sealed class RerouteTests
         await test.CampAt(Camp, ArrivalGate);
         test.Engine.Pilot.SetOnline(online);
         await test.Check();
-        Assert.NotNull(test.View()?.Warning);
+        Assert.Equal(enabled ? "PILOT OFFLINE" : "AUTO OFF", test.View()?.Warning?.Reason);
         Assert.Null(test.View()?.Change);
         Assert.Single(test.Writes());
     }
@@ -352,6 +456,63 @@ public sealed class RerouteTests
         Assert.Equal([Start, Next, Camp, End], test.Route.Watch.Current!.Systems);
         await test.Check();
         Assert.Equal(4, test.Writes().Length);
+    }
+
+    [Fact]
+    public async Task AFailedRerouteCanSucceedOnRetry()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.Handler.QueueResponse(HttpStatusCode.Forbidden);
+        await test.Check();
+        Assert.Equal("Reroute failed", test.View()?.Change?.Title);
+        await test.Check();
+        Assert.Equal(2, test.Writes().Length);
+
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        test.Accept(2);
+        await test.Check();
+        Assert.Equal("Rerouted", test.View()?.Change?.Title);
+        Assert.Equal([Station, Bypass, Bypass, Station], test.Writes());
+    }
+
+    [Fact]
+    public async Task RerouteRetriesAreBoundedPerIncident()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            test.Handler.QueueResponse(HttpStatusCode.Forbidden);
+            await test.Check();
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        }
+        await test.Check();
+
+        Assert.Equal([Station, Bypass, Bypass, Bypass], test.Writes());
+        Assert.Equal("WAYPOINT ACCESS", test.View()?.Warning?.Reason);
+    }
+
+    [Fact]
+    public async Task APartialWriteWithUnconfirmedRestorationClearsTheManagedRoute()
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+        test.Handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.Forbidden)
+            .QueueResponse(HttpStatusCode.Forbidden);
+        await test.Check();
+        Assert.Equal("Waypoints unconfirmed", test.View()?.Change?.Detail);
+        Assert.Null(test.Route.Watch.Current);
+
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        await test.Check();
+        Assert.Equal([Station, Bypass, Station, Station], test.Writes());
     }
 
     [Fact]

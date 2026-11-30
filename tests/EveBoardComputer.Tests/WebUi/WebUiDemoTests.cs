@@ -16,26 +16,25 @@ public sealed class WebUiDemoTests
         var states = Demo["phone-states"]!;
         Assert.Equal("Demo Pilot", (string?)phone["Character"]);
         Assert.Equal("Codex", (string?)phone["Route"]!["SetBy"]);
-        Assert.Equal(5, phone["Soon"]!.AsArray().Count);
-        Assert.Empty(phone["WatchRules"]!.AsArray());
-        Assert.Equal("Scram attempt", (string?)states["tackle"]!["Cue"]!["Title"]);
+        Assert.Null(phone["Soon"]);
+        Assert.Equal("Codex", (string?)phone["Watch"]!["Actor"]);
+        Assert.Equal("Scrambled", (string?)states["tackle"]!["Cue"]!["Title"]);
         Assert.Equal(5, (int?)states["reroute"]!["Cue"]!["ExtraJumps"]);
         Assert.NotNull(states["reroute"]!["StopRouteId"]);
         Assert.Null(states["stopped"]!["StopRouteId"]);
-        Assert.Equal("camp", (string?)states["camp"]!["Route"]!["Gates"]![0]!["State"]);
-        var blocked = states["reroute-evidence"]!;
-        Assert.Equal("Not rerouted", (string?)blocked["Cue"]!["Detail"]);
-        Assert.Equal("camp", (string?)blocked["Route"]!["Gates"]![1]!["State"]);
+        var blocked = states["camp"]!;
+        var gate = blocked["Route"]!["Gates"]![0]!;
+        Assert.Equal("NEXT GATE", (string?)blocked["Cue"]!["Detail"]);
+        Assert.Equal((string?)gate["System"], (string?)blocked["Cue"]!["Place"]);
+        Assert.Equal("camp", (string?)gate["State"]);
+        Assert.Equal(7, (int?)gate["Camp"]!["Kills"]);
     }
 
     [Fact]
-    public void Shots_CoverFlightEvidenceAndPairing()
+    public void Shots_CoverRouteStatesAndPairing()
     {
-        Assert.Equal(["web-docked", "web-flight", "web-assistant-watch-armed", "web-assistant-watch-match",
-            "web-route-unattributed", "web-tackle", "web-contact", "web-camp", "web-gate-evidence",
-            "web-gate-unreported", "web-reroute-evidence", "web-reroute", "web-reroute-stopped", "web-gate-after-reroute", "web-event",
-            "web-off-route", "web-offline", "web-pair"],
-            WebUiDemo.Shots.Select(s => s.Name));
+        Assert.Equal(["web-docked", "web-flight", "web-reroute", "web-camp", "web-tackle", "web-reroute-failed",
+            "web-reroute-stopped", "web-event", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);
     }
 
@@ -44,7 +43,7 @@ public sealed class WebUiDemoTests
     {
         await using var demo = WebApplication.CreateSlimBuilder().Build();
         await using var live = WebApplication.CreateSlimBuilder().Build();
-        WebUiDemo.Map(demo, null!, Demo);
+        WebUiDemo.Map(demo, Demo);
         live.MapPhoneEndpoints(null!);
 
         string[] paths = ["/api/event/{id:guid}", "/api/route/stop", "/api/status"];

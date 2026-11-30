@@ -18,7 +18,7 @@
 ```mermaid
 flowchart TD
     A["Set destination & watch with Auto reroute on"] --> B["Fresh camp report on a gate ahead"]
-    B --> C{"Camp beyond the next gate?<br/>Cleaner detour with comparable coverage?<br/>No extra low-sec or null-sec jumps?<br/>First reroute attempt for this incident?"}
+    B --> C{"Later crossing or pilot confirmed docked?<br/>Cleaner detour with comparable coverage?<br/>No extra low-sec or null-sec jumps?<br/>Reroute still eligible for this incident?"}
     C -->|All pass| D["Pin ESI waypoints so EVE follows the watched detour"]
     C -->|Any fail| E["Warn and keep the current route"]
     D --> F["Show the avoided gate, jump change and Stop on PC and phone"]
@@ -71,8 +71,8 @@ flowchart TD
 
 ## Tackle on your phone
 
-- See player contact, point and scram attempts from your combat log.
-- Keep the combat cue, upcoming gates and timers on one screen.
+- See point and scram attempts from your combat log alongside upcoming gates.
+- Check route progress, camp evidence and reroute decisions.
 - Pair over LAN or Tailscale under **Settings → Phone → Pair phone**. Scan the QR code and enter the four-digit PIN.
 
 <img src="docs/images/phone-tackle.png" width="400" alt="Paired phone showing a logged scram attempt, the hostile ship and the watched route">

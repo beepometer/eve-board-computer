@@ -14,6 +14,10 @@ public sealed record PilotFix(StoredCharacter? Who, long SystemId, bool Online, 
     public static readonly PilotFix Unknown = new(null, 0, false, new Dictionary<long, int>(), null);
     public int Radius { get; init; } = ComputerConfig.DefaultRadius;
     internal bool? Docked { get; init; }
+    internal DateTime? PhaseAt { get; init; }
+
+    internal bool ConfirmedDocked(DateTime now) => Online && Docked == true
+        && PhaseAt is { } at && now - at <= TimeSpan.FromSeconds(45);
 
     public sealed record GateLock(long ExitSystem, DateTime Until);
     public GateLock? ZarzakhLock { get; init; }
@@ -102,7 +106,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
                 if (ReferenceEquals(fix.Who, who)) return;
                 changed = fix.Who?.CharacterId != who?.CharacterId;
                 if (changed && fix.Who is not null)
-                    fix = WithWatch(fix with { Online = false, Docked = null, ZarzakhLock = null }, 0, fix.Radius);
+                    fix = WithWatch(fix with { Online = false, Docked = null, PhaseAt = null, ZarzakhLock = null }, 0, fix.Radius);
                 _now = fix with { Who = who };
             }
             if (changed) CharacterChanged?.Invoke();
@@ -120,7 +124,7 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
         }
     }
 
-    public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online, Docked = null });
+    public void SetOnline(bool online) => Change(f => f.Online == online ? f : f with { Online = online, Docked = null, PhaseAt = null });
 
     /// <summary>The pilot is in this system now: the systems within <paramref name="radius"/> jumps are worked out again.</summary>
     public void MoveTo(long systemId, int radius, DateTime? at = null, long? fromLog = null)
@@ -140,10 +144,11 @@ public sealed class PilotTracker(TimeProvider? time = null) : IPilotContext
                 gate = until > _time.GetUtcNow().UtcDateTime ? new PilotFix.GateLock(entry, until) : null;
             }
             var position = docked ?? (old.SystemId == systemId ? old.Docked : null);
+            var phaseAt = docked is not null ? _time.GetUtcNow().UtcDateTime : old.SystemId == systemId ? old.PhaseAt : null;
             if (old.SystemId != systemId || old.Radius != radius || old.ZarzakhLock != gate)
-                _now = WithWatch(old with { ZarzakhLock = gate, Docked = position }, systemId, radius);
-            else if (old.Docked != position)
-                _now = old with { Docked = position };
+                _now = WithWatch(old with { ZarzakhLock = gate, Docked = position, PhaseAt = phaseAt }, systemId, radius);
+            else if (old.Docked != position || old.PhaseAt != phaseAt)
+                _now = old with { Docked = position, PhaseAt = phaseAt };
             // The log records the actual crossing even if the location poll already reached its destination.
             var from = fromLog ?? old.SystemId;
             if (systemId != 0 && from != systemId)

@@ -2,7 +2,6 @@ using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
-using EveBoardComputer.WebUi;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -176,20 +175,19 @@ public sealed class AssistantBoardTests
         var pilot = new EveBoardComputer.Auth.StoredCharacter(42, "Pilot", "refresh", [], Now);
         services.GetRequiredService<PilotTracker>().SetWho(pilot);
         computer.Settings.Update(config => config.Watchers = true);
-        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
+        Assert.Null(receipts.ContractWatch());
         var actor = AssistantActivity.Actor(clientName);
 
         await new LocalBoardComputerView(computer).ConfigureAsync(new JsonObject { ["ContractWatch"] = "Vexor" }, default, actor);
         var receipt = Assert.IsType<WriteReceipt>(receipts.LatestAssistant(42, "setting", "ContractWatch"));
         Assert.Equal((clientName, WriteSource.Assistant), (receipt.Actor, receipt.Source));
         Assert.Contains("Assistant", receipt.Text);
-        Assert.Contains("Vexor", Assert.Single(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch())));
+        Assert.Equal("Vexor", receipts.ContractWatch()?.SettingValue);
 
         computer.Settings.Update(config => config.ContractWatch = "Confessor");
         Assert.Equal(WriteSource.Manual, receipts.ContractWatch()?.Source);
-        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
         await new LocalBoardComputerView(computer).ConfigureAsync(new JsonObject { ["ContractWatch"] = "none" }, default, actor);
-        Assert.Empty(WebUiEndpoints.WatchRules(computer.Config, receipts.ContractWatch()));
+        Assert.Null(computer.Config.ContractWatch);
     }
 
     [Fact]

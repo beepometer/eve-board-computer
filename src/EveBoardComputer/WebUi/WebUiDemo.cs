@@ -40,20 +40,12 @@ internal static class WebUiDemo
     [
         new("web-docked", "docked"),
         new("web-flight"),
-        new("web-assistant-watch-armed", "assistant-watch-armed"),
-        new("web-assistant-watch-match", "assistant-watch-match"),
-        new("web-route-unattributed", "route-unattributed"),
-        new("web-tackle", "tackle"),
-        new("web-contact", "contact"),
-        new("web-camp", "camp"),
-        new("web-gate-evidence", "gate-evidence"),
-        new("web-gate-unreported", "gate-unreported"),
-        new("web-reroute-evidence", "reroute-evidence"),
         new("web-reroute", "reroute"),
+        new("web-camp", "camp"),
+        new("web-tackle", "tackle"),
+        new("web-reroute-failed", "failed"),
         new("web-reroute-stopped", "reroute-stopped"),
-        new("web-gate-after-reroute", "gate-after-reroute"),
         new("web-event", "event"),
-        new("web-off-route", "off-route"),
         new("web-offline", "offline"),
         new("web-pair", "pair"),
     ];
@@ -76,22 +68,18 @@ internal static class WebUiDemo
         => ResolveTimes(demo[key]!.DeepClone(), now)!.Deserialize<T>(WebUiEndpoints.Json)!;
 
     /// <summary>The page's endpoints with sample answers (the same paths and shapes as the live ones).</summary>
-    internal static void Map(WebApplication app, BoardComputer computer, JsonNode demo)
+    internal static void Map(WebApplication app, JsonNode demo)
     {
         IResult Demo(string? scenario, bool stopped = false)
         {
             var sample = demo["phone"]!.DeepClone();
             var states = demo["phone-states"]!.AsObject();
-            scenario = scenario switch { "gate-evidence" => "camp", "reroute-stopped" => "reroute", _ => scenario };
+            if (scenario == "reroute-stopped") scenario = "reroute";
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
-            if (scenario == "route-unattributed" && sample["Route"] is JsonObject route)
-                route.Remove("SetBy");
             if (stopped) Overlay(states["stopped"]!.AsObject());
-            ResolveTimes(sample, computer.UtcNow);
-            var rows = sample["Soon"]!.Deserialize<WebUiEndpoints.Timer[]>(WebUiEndpoints.Json);
-            sample["Soon"] = JsonSerializer.SerializeToNode(rows, WebUiEndpoints.Json);
-            return Results.Json(sample, WebUiEndpoints.Json);
+            ResolveTimes(sample, sample["At"]!.GetValue<DateTime>());
+            return Results.Json(sample.Deserialize<WebUiEndpoints.PhoneStatus>(WebUiEndpoints.Json), WebUiEndpoints.Json);
 
             void Overlay(JsonObject fields)
             {
@@ -107,27 +95,21 @@ internal static class WebUiDemo
             _ => Demo(scenario)
         });
         app.MapGet("/api/event/{id:guid}", IResult (Guid id) =>
-            id == DemoEventId ? Results.Json(Detail<WebUiEndpoints.PhoneEvent>(demo, "phone-event", computer.UtcNow),
+            id == DemoEventId ? Results.Json(Detail<WebUiEndpoints.PhoneEvent>(demo, "phone-event", demo["phone"]!["At"]!.GetValue<DateTime>()),
                 WebUiEndpoints.Json) : Results.NotFound());
         app.MapPost("/api/route/stop", () => Demo("reroute", stopped: true));
 
-        // Hold the load event until the fetch and optional disclosure have drawn.
+        // Hold the load event until the status and optional Stop response have drawn.
         app.MapGet("/", async (string? scenario) =>
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
-            if (scenario is "gate-evidence" or "gate-unreported" or "reroute-evidence" or "reroute-stopped")
+            if (scenario == "reroute-stopped")
             {
-                var selector = scenario switch
-                {
-                    "gate-evidence" => ".gate:nth-child(1) summary",
-                    "gate-unreported" or "reroute-evidence" => ".gate:nth-child(2) summary",
-                    _ => ".stop"
-                };
-                html = html.Replace("</body>", $$"""
+                html = html.Replace("</body>", """
                     <script>
                     const reveal = new MutationObserver(() => {
-                      const control = document.querySelector('{{selector}}');
+                      const control = document.querySelector(".stop");
                       if (control) {
                         reveal.disconnect();
                         control.click();
@@ -184,7 +166,7 @@ internal static class WebUiDemo
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0)); // a free port, this PC only
         var app = builder.Build();
-        Map(app, computer, LoadDemo());
+        Map(app, LoadDemo());
         app.StartAsync().GetAwaiter().GetResult();
         return app;
     }
