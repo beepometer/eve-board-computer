@@ -1,211 +1,131 @@
 <p align="center">
-  <img src="src/EveBoardComputer/Assets/app-256.png" width="128" height="128" alt="EVE Board Computer logo">
+  <img src="src/EveBoardComputer/Assets/app-256.png" width="110" height="110" alt="EVE Board Computer logo">
 </p>
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center">
-  An EVE Online companion for Windows that watches your routes, reads your combat logs, and connects an AI assistant to your character data.
-</p>
+<p align="center">An EVE Online companion for Windows that warns you about gate camps on your route, steers your autopilot around them, flags tackle attempts on your phone, reviews your fights, tracks trading across your alts, and gives Claude, Codex, or any stdio MCP client your live game state.</p>
 
-- **[Your autopilot steers around gate camps](#your-autopilot-steers-around-gate-camps).** Set a route and get a detour when a camp appears ahead.
-- **[Ask an AI that knows EVE and your characters](#ask-an-ai-that-knows-eve-and-your-characters).** Check a fit, run a duel, or price a haul in the same conversation.
+## Download & quick start
 
-[Windows x64 releases](https://github.com/beepometer/eve-board-computer/releases) · [Quick start](#quick-start)
+1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and extract it, or [build from source](#build). Run `eve-board-computer.exe` and open the board from the tray icon.
+2. **Sign in.** Choose **Connect EVE** and sign in through EVE SSO.
+3. **Set a route.** In **Route**, enter a destination and click **Check**. Choose **Set destination & watch** and confirm the waypoints.
+4. **Connect your assistant.** Open **Settings → Assistant**. Set up Claude Code or Codex, download the Claude Desktop bundle, or copy the `--mcp` command for another stdio client.
 
-## Your autopilot steers around gate camps
+## How auto reroute works
 
-Autopilot will take a loaded hauler through a camp that wasn’t there when you plotted the route. On your first haul, that’s an expensive way to find out what’s on the other side.
+```mermaid
+flowchart TD
+    A["Set destination & watch with Auto reroute on"] --> B["Fresh camp report on a gate ahead"]
+    B --> C{"Camp beyond the next gate?<br/>Cleaner detour with comparable coverage?<br/>No extra low-sec or null-sec jumps?<br/>First reroute attempt for this incident?"}
+    C -->|All pass| D["Pin ESI waypoints so EVE follows the watched detour"]
+    C -->|Any fail| E["Warn and keep the current route"]
+    D --> F["Show the avoided gate, jump change and Stop on PC and phone"]
+```
 
-Choose **Set destination & watch** in EVE Board Computer. If a camp shows up on a gate ahead and the app finds a detour with less evidence of danger, it changes your in-game autopilot waypoints through ESI. It works while you’re docked or in space, and a reroute never adds low-sec to your route.
+**Stop** turns off further reroutes for that route and keeps the current waypoints.
 
-The paired phone shows the jump difference and the avoided gate, for example **Rerouted · +5 jumps**. Tap **Stop** to keep the current waypoints and stop further changes.
+## Your assistant, with your game state
 
-![Demo Pilot sets a route, gets a reroute notice on PC and phone, and stops further changes](docs/images/autopilot-camp-detour.gif)
+### Cut the cost of my Confessor
 
-## Ask an AI that knows EVE and your characters
+> My Confessor costs too much to lose. Make it cheaper but nearly as good.
 
-A fit check starts in Pyfa. Sizing up the other pilot sends you to zKillboard. For a haul, it’s market tabs and a spreadsheet before you know what’s left after tax.
+- `eve_fit_stats(fit="current", skills="mine")` · Demo Pilot’s fitted Confessor and stats in all three modes.
+- `eve_fit_stats(fit=<budget fit>, skills="mine")` · Simulated the four T2 swaps with the same skills.
+- `eve_price_check(hub="amarr", items=<current fit>)` · 402M ISK to replace.
+- `eve_fit_check(eft=<budget fit>, hub="amarr")` · 96.1M ISK to replace. Demo Pilot can fly it now.
 
-Connect Claude, Codex, or any stdio MCP client. Ask it to simulate a fit, run a duel, or price a haul after tax. With the relevant EVE scopes, it can read your skills, assets, and orders. It can also check your live route and pull up your last fight.
+**Keep the Confessor.** Spend 3.56M ISK on Heat Sink II, 200mm Steel Plates II, Small Armor Repairer II and 1MN Afterburner II. Keep 50 of your 492 nanite paste aboard. Sharpshooter DPS goes from 449 to 439, Defense EHP from 11.1k to 10.9k, and cap is stable at 39%. Rep drops from 94 to 76 EHP/s and Propulsion speed from 943 to 835 m/s. Amarr buy orders quote 149.8M ISK before tax for the four takeoffs.
 
-These replies came from a live Codex run with the app’s MCP tools. The fitting paste is shortened, and the haul uses the market quotes from that run.
+### Take the VNI?
 
-![Codex + EVE Board Computer conversation showing a Vexor fit check, a Confessor versus Vexor Navy Issue duel, and a Jita to Amarr haul](docs/images/codex-eve-exchanges.png)
+> There's a Vexor Navy Issue sitting on the outgate. Can I take it in my Confessor?
 
-<details>
-<summary><strong>Fit check · Vexor for L3 Guristas</strong></summary>
+- `eve_computer(action="status")` · Demo Pilot in Amarr.
+- `eve_fit_stats(fit="current", skills="mine")` · 11k EHP in Defense and 337 paper DPS with Conflag.
+- `eve_duel(ship="Vexor Navy Issue")` · Three recent VNI loss fits, each with a scram.
 
-**Pilot prompt**
+**Pass.** Your Confessor has an 11% simulated win chance. The VNIs bring 26–30k EHP against your lasers and dictate range. One fit has neuts that can shut off your rep. In Amarr, aggressing without a legal PvP flag brings CONCORD.
 
-> Is this fit good for level 3 security missions against Guristas? Answer in 5 short lines with the numbers that matter (EHP, DPS, cap stability, weak resists) and one concrete improvement. Assume all skills at V.\
-> [Vexor, L3 Guristas]
+### Haul from Amarr to Jita
 
-**Codex**
+> I've got 100M and 5,000 m³ of cargo. What's worth hauling from Amarr to Jita right now? If it's worth the trip, set my destination.
 
-Fix before undocking for L3 Guristas. You have 5 highs for 4 slots. Drop one blaster.\
-All V preview gives 11,494 Guristas EHP and 337.3 drone DPS. Blasters had no ammo specified.\
-Cap is stable at 62.9%. The sim skipped the obsolete membrane name.\
-Armor resists are 35% thermal, 70.8% kinetic, and 10% explosive. Guristas hit thermal and kinetic.\
-Fit a Thermal Armor Hardener II in the membrane slot for 14,300 Guristas EHP and 70.8% thermal resist.
+- `eve_me_market_fees(location_id=60003760)` · 7.5% sales tax at Jita 4-4.
+- `eve_haul_planner(from="amarr", to="jita", budget=100000000, cargo=5000)` · Four SARO Enforcement Boosters, 4 m³ (30 Nov 2026).
+- `eve_get_market_orders(typeId=98137, locationId=60003760, orderType="buy")` · Jita bid at 13.89M ISK for up to 14.
+- `eve_route_danger(origin="Amarr", destination="Jita", flag="shortest")` · 11 jumps via Ahbazon (0.4), with zero reported PvP kills there in three hours.
+- `eve_set_destination(character="Demo Pilot", destination="60003760")` · Needs your approval.
 
-</details>
+**Take the four boosters in your Council Diplomatic Shuttle.** They fit in its 10 m³ hold. Spend 36.136M ISK in Amarr VIII and instant-sell at Jita 4-4 for 15.257M ISK profit after sales tax.
 
-<details>
-<summary><strong>Duel · Confessor vs. Vexor Navy Issue</strong></summary>
+## Route & gates
 
-**Pilot prompt**
+- Compare **Shortest** and **Safer** by jump count, security and gate reports.
+- Check which side of the gate the report covers, its source and age, and how many kills it counts over what span.
+- Choose **Watch only** to get warnings on the route you picked and keep your in-game waypoints.
 
-> A Confessor and a Vexor Navy Issue meet on a low-sec gate, both reasonably fitted. Who is likely to win and why? Use a duel simulation if you have one. 5 short lines with the numbers.
-
-**Codex**
-
-**Vexor Navy Issue favored** if both commit. The sim gives the 1MN Confessor a **13% win chance (2–39%)** across 3 fits.\
-The two MWD brawlers dictate **7.5–10 km** at **1,953 m/s** versus the Confessor’s **691 m/s** in Defense mode.\
-At those ranges, the VNI applies **181–226 DPS** versus **46–163 DPS** from the Confessor.\
-The brawlers bring **30,197 EHP** versus **10,796–10,933 EHP**. Scram plus web or neuts seals the edge.\
-The Confessor’s best play is to stay out of tackle. Gate guns can change the fight if one pilot aggresses illegally.
-
-</details>
-
-<details>
-<summary><strong>Haul · Jita to Amarr after tax</strong></summary>
-
-**Pilot prompt**
-
-> I have 100M ISK and a hauler with 5,000 m3. What is the best single haul from Jita to Amarr right now, after sales tax? 5 short lines: item, units, buy cost, profit, and the worst gate on the way.
-
-**Codex**
-
-**Item** · Light Compact Entropic Disintegrator\
-**Units** · 4 (20 m³)\
-**Buy cost** · 31,000,000 ISK\
-**Profit** · 4,338,700 ISK after 7.5% sales tax\
-**Worst gate to watch** · Jita → Ikuchi. Jita had 1 stargate kill in 3 hours. Exact gate unconfirmed.
-
-</details>
+![Shortest and Safer routes from Amamake to Dammalin, with evidence for a likely camp on the Gulmorogod side of the Amamake gate](docs/images/gate-evidence.png)
 
 ## Tackle on your phone
 
-- See player contact, warp disruption attempts, and scram attempts as your combat log records them.
-- Check who the cue came from and the ship and system when available.
-- Keep the board open on a paired phone over LAN or Tailscale while you fly.
+- See player contact, point and scram attempts from your combat log.
+- Keep the combat cue, upcoming gates and timers on one screen.
+- Pair over LAN or Tailscale under **Settings → Phone → Pair phone**. Scan the QR code and enter the four-digit PIN.
 
-<img src="docs/images/phone-tackle.png" width="400" alt="Phone board showing a scram attempt from a Svipul">
+<img src="docs/images/phone-tackle.png" width="400" alt="Paired phone showing a logged scram attempt, the hostile ship and the watched route">
 
-## Fight review from your own logs
+## Fights
 
-- Review incoming and outgoing damage from your combat log, even when there’s no killmail.
-- Line up logged damage with player contact, tackle attempts, and your exit. The graph marks gaps in killfeed coverage.
-- Copy a debrief with your choice of pilot, ship, and location fields.
+- Graph damage dealt and taken from your combat log, including fights you escape.
+- Follow contact, tackle attempts and your exit in the fight timeline.
 
-![Demo Pilot’s encounter list, logged damage graph, and fight timeline](docs/images/fight-review.png)
+![Logged damage and a fight timeline showing contact with a Svipul, a scram attempt, and a jump out](docs/images/fight-review.png)
 
 ## Trading
 
-- Decide whether to **Reprice / Wait / Hold** with the estimated relist fee, units ahead, and recent fills in view.
-- See realized P&L after fees, with gaps flagged when cost basis or wallet-journal data is missing.
-- Compare hub quotes and send a haul to **Route** to check the gates before moving stock.
+- Compare **Reprice**, **Wait** and **Hold** with units ahead, recent fills and the estimated relist fee.
+- Track realized P&L after fees across your trading alts.
+- Compare hub quotes and check the gates for a haul from **Trading → Opportunities**.
 
-![Order decisions, units ahead, relist fee, and realized P&L for Demo Pilot in Trading](docs/images/trading-orders.png)
+## Alts & timers
 
-## Alts in one place
+- Add characters and mark your trading alts in **Settings → Characters**.
+- See skill queue, industry, PI and contract deadlines across signed-in characters.
+- Open an undercut or outbid in **Timers** to jump to that order in **Trading**.
 
-- See skill queue, industry, PI, and contract deadlines for every signed-in character.
-- Catch undercuts, outbids, and order expiries with the pilot and station attached.
-- Open an order exception to review the matching character and order in Trading.
+## Assistant on the board
 
-![Timers deadlines and order exceptions for Demo Pilot and Demo Trader](docs/images/alt-deadlines.png)
-
-## Quick start
-
-1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases), extract it, and run `eve-board-computer.exe`. The tray icon opens the board. For a source checkout, see [Build](#build).
-2. **Sign in with EVE.** Choose **Connect EVE** on first run and complete EVE SSO in your browser. Add more characters under **Settings → Characters**.
-3. **Check a route.** Open **Route**, enter an origin and destination, and compare the gate evidence. Use **Watch only** or **Set destination & watch** to follow the route.
-4. **Pair your phone.** Go to **Settings → Phone → Pair phone**. Open the shown address or scan the QR code on your phone, then enter the 4-digit PIN.
-
-<details>
-<summary><strong>Full feature list</strong></summary>
-
-- **Travel.** Compare shortest route and detour by jump count, worst observed gate, and coverage. Gate reports show side, source, age, and signs of camp dispersal. **Watch only** follows a route without setting waypoints. App-set routes can reroute around camps. Turn **Auto reroute** off under **Settings → Alerts**.
-- **Combat.** Get player contact and tackle attempt cues. Review your logged damage graph and timeline, then copy a fight summary with the fields you choose.
-- **Intel.** Paste Local to flag known pilots, compare d-scans for ship changes and combat probes, and match probe sigs across scans. Set intel channel name matches and aliases such as `TMA = Tama`, then test a pasted report.
-- **Trading.** Review orders across characters, price a relist, and track realized P&L. Compare hubs, plan hauls, and check item-exchange contracts against the estimated value of their parts.
-- **Alts.** Follow each character’s deadlines, contract watch matches, and order exceptions in **Timers**. Turn on **History** for past events.
-- **Phone.** Pair with a 4-digit PIN over LAN or Tailscale. See the live cue, watched route, and up to five upcoming timers and exceptions across characters. Tap either upcoming gate for its evidence.
-- **AI assistants.** Set up Claude, Codex, or another stdio MCP client under **Settings → Assistant**. Clients can auto-approve read tools using their read-only hints. Mail, contact, fleet, and calendar writes require opt-in and EVE authorization.
-
-</details>
-
-<details>
-<summary><strong>More screenshots</strong></summary>
-
-**Ship**
-
-![Demo Pilot’s ship, location, and gate camp alert](docs/images/desktop-ship.png)
-
-**Route evidence**
-
-![Route check comparing the shortest route and a detour, with gate age and coverage](docs/images/gate-evidence.png)
-
-**Clipboard scans**
-
-![Desktop d-scan, Local, and probe analysis](docs/images/intel-scans.png)
-
-**Phone dashboard**
-
-<img src="docs/images/phone-dashboard.png" width="400" alt="Phone board in flight showing the watched route, upcoming gates, and timers across pilots">
-
-**AI assistant setup**
-
-![Claude Code, Claude Desktop, Codex CLI, and other MCP client setup](docs/images/ai-assistants.png)
-
-**Timers history** — Recent combat, route, and character events.
-
-![Desktop Timers history with sample events](docs/images/timers-history.png)
-
-**Settings** — Configure intel channels, aliases, and expiry, and test a report.
-
-![Intel channel settings with the TMA alias and a sample report](docs/images/settings-intel-channels.png)
-
-**Contract detail** — Compare the asking price with the estimated Jita value of the included items.
-
-![Item-exchange contract with the assembled ship, parts estimate, and included items](docs/images/contract-detail.png)
-
-**Pairing** — Scan the QR code or open the address and enter the PIN.
-
-![Desktop pairing QR and demo PIN beside the phone pairing form](docs/images/phone-pairing.png)
-
-</details>
+- Use **Ask** on a fight, scan, order or haul, then paste the copied question into your assistant.
+- Read saved debriefs in **Fights** and haul plans in **Trading**. Receipts show who set a destination or changed a watch and what happened.
+- Arm an assistant’s camp watch in **Route**. The board sends matches to the PC, phone, or both while your assistant is closed.
 
 ## Is it allowed?
 
-The app uses ESI and EVE’s own log files for game access, with no input automation, memory reading, or screen scraping.
+The app reads EVE’s own log files and talks to CCP’s official ESI. No input automation, no memory reading, no screen scraping. Waypoints go through ESI’s own endpoint. [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
 
 ## Privacy
 
-- The Windows app stores its data and reads game logs locally. A paired phone connects to your running PC over LAN or Tailscale.
-- Windows DPAPI encrypts EVE refresh tokens for the current Windows user. Access tokens stay in memory.
-- A connected AI assistant receives the results of the MCP tools it calls, which can include chat lines. The MCP client and its provider handle any data sent onward.
-
-See the outgoing connection list in [SECURITY.md](SECURITY.md#outgoing-connections).
+- The app stores its data and reads game logs locally. Revoke paired phones in **Settings → Phone**.
+- Windows DPAPI encrypts refresh tokens for your Windows user. Access tokens stay in memory.
+- Your MCP client receives the tool results it requests, including chat lines from log tools. The client controls what goes to its provider. [Data access and outgoing connections](SECURITY.md)
 
 ## Build
 
-Requires Windows and the .NET 10 SDK. Test data and app modes are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+Requires Windows and the .NET 10 SDK. [Development and test data](CONTRIBUTING.md)
 
 ```powershell
 dotnet build EveBoardComputer.sln -c Release
 dotnet test EveBoardComputer.sln -c Release
-dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
+dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 ```
 
 ## Credits
 
-- The original ESI tool layer came from [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server).
-- Game data comes from CCP’s ESI, Static Data Export, and Monthly Economic Report. Kill and pilot intel, market data, and wormhole data draw on [zKillboard](https://zkillboard.com), [EVE-KILL](https://eve-kill.com), [Fuzzwork](https://market.fuzzwork.co.uk), [Mokaam](https://www.mokaam.dk), [EVE Tycoon](https://evetycoon.com), [EVE-Scout](https://www.eve-scout.com), [Pathfinder](https://github.com/exodus4d/pathfinder), and [WormholeSystems](https://github.com/wormholesystems/wormholesystems).
-- Reference text comes from the [EVE University wiki](https://wiki.eveuniversity.org), licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
-
-See [NOTICE.md](NOTICE.md) for the full list of sources and dependencies.
+- Original ESI tool layer from [pfh59/eve-mcp-server](https://github.com/pfh59/eve-mcp-server).
+- Game data from CCP’s ESI, Static Data Export and Monthly Economic Report. Kill and pilot intel from zKillboard and EVE-KILL. Market data from Fuzzwork, Mokaam and EVE Tycoon. Wormhole data from EVE-Scout, Pathfinder and WormholeSystems. [Data sources and licenses](NOTICE.md)
+- Reference text from the [EVE University wiki](https://wiki.eveuniversity.org) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 <sub>© 2014 CCP hf. All rights reserved. “EVE”, “EVE Online”, “CCP”, and all related logos and images are trademarks or registered trademarks of CCP hf.</sub>
