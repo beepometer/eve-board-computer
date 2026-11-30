@@ -20,7 +20,7 @@ public sealed class MeOverviewTests : IDisposable
     private readonly MockHttpMessageHandler _esi;
     private readonly CharacterService _characters;
     private readonly CharacterDataService _me;
-    private readonly StoredCharacter _pilot = new(PilotId, "Test Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
+    private readonly StoredCharacter _pilot = new(PilotId, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow);
 
     public MeOverviewTests()
     {
@@ -34,6 +34,46 @@ public sealed class MeOverviewTests : IDisposable
         sso.SeedAccessToken(PilotId, "pilot-token", TimeSpan.FromMinutes(20));
         _me = new CharacterDataService(client, sso, new UniverseService(client, _sde.Tables, _sde.Service),
             new SearchService(client), new MarketService(client));
+    }
+
+    [Theory]
+    [InlineData("repair", false, 2, null)]
+    [InlineData(" ENGINEERING ", false, 2, null)]
+    [InlineData("Planet", false, 0, "No trained or queued skills match \"Planet\".")]
+    [InlineData("repair", true, 2, null)]
+    [InlineData("Planet", true, 0, "No queued skills match \"Planet\".")]
+    public async Task Skills_FiltersBothListsAndReportsNoMatch(string filter, bool onlyQueue, int queueCount, string? note)
+    {
+        var sde = await _sde.Service.GetAsync();
+        sde.Groups[269] = new("Engineering", 16);
+        sde.Types[112] = new("Drones", 273, true, 1);
+        if (!onlyQueue)
+            _esi.QueueJsonResponse(new { skills = new[] { new { skill_id = 3393 }, new { skill_id = 112 } } });
+        _esi.QueueJsonResponse(new[]
+        {
+            new { skill_id = 3393, queue_position = 2, finished_level = 5, finish_date = (DateTime?)null },
+            new { skill_id = 112, queue_position = 0, finished_level = 2, finish_date = (DateTime?)DateTime.UtcNow.AddDays(1) },
+            new { skill_id = 3393, queue_position = 1, finished_level = 4, finish_date = (DateTime?)null }
+        }).QueueJsonResponse(new { charisma = 19 });
+
+        using var response = JsonDocument.Parse(await MeTools.Skills(_me, filter: filter, onlyQueue: onlyQueue));
+        var root = response.RootElement;
+        var queue = root.GetProperty("queue");
+        Assert.Equal(queueCount, queue.GetArrayLength());
+        Assert.False(root.GetProperty("queue_paused").GetBoolean());
+        if (queueCount > 0)
+            Assert.Equal(new[] { "Repair Systems IV", "Repair Systems V" }, queue.EnumerateArray().Select(q => q.GetProperty("skill").GetString()));
+        Assert.Equal(note is not null, root.TryGetProperty("note", out var actualNote));
+        if (note is not null)
+            Assert.Equal(note, actualNote.GetString());
+        Assert.Equal(!onlyQueue, root.TryGetProperty("skills", out var skills));
+        if (!onlyQueue)
+        {
+            Assert.Equal(queueCount > 0 ? 1 : 0, skills.GetArrayLength());
+            if (queueCount > 0)
+                Assert.Equal("Repair Systems", skills[0].GetProperty("name").GetString());
+        }
+        Assert.Equal(onlyQueue ? 2 : 3, _esi.Requests.Count);
     }
 
     [Fact]

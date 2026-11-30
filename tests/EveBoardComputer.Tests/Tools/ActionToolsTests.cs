@@ -184,8 +184,7 @@ public sealed class ActionToolsTests : IDisposable
         {
             skill_id = 112, active_skill_level = 1, trained_skill_level = 1, skillpoints_in_skill = 250
         } } };
-        _handler.QueueJsonResponse(skills)
-            .QueueJsonResponse(attributes).QueueJsonResponse(attributes).QueueJsonResponse(Array.Empty<long>());
+        _handler.QueueJsonResponse(attributes).QueueJsonResponse(Array.Empty<long>()).QueueJsonResponse(skills);
 
         using var remap = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me,
             "Heavy Pulse Laser I, Heavy Pulse Laser II, Drones IV"));
@@ -203,6 +202,46 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal((100L, "Heavy Pulse Laser I", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser I")!.Value);
         Assert.Equal((101L, "Heavy Pulse Laser II", (int?)null), SkillTarget.Resolve(sde, "Heavy Pulse Laser II")!.Value);
         Assert.Equal((112L, "Drones", (int?)4), SkillTarget.Resolve(sde, "Drones IV")!.Value);
+    }
+
+    [Theory]
+    [InlineData(20, 20, 21, 19, true, "1h 15m")]
+    [InlineData(23, 23, 24, 23, true, "1h 5m")]
+    [InlineData(17, 17, 28, 21, false, "1h 0m")]
+    [InlineData(23, 23, 32, 29, false, "50m")]
+    public async Task RemapPlan_ImprovesEffectiveTimeWithLegalBaseAttributesOrKeepsCurrent(
+        int charisma, int intelligence, int perception, int willpower, bool improves, string currentTime)
+    {
+        using var data = new FakeSde();
+        var sde = await AddPlanTargetAsync(data);
+        sde.Skills[112] = new(1, 167, 168);
+        sde.ImplantBonuses[13283] = [0, 0, 0, 1, 0];
+        _handler.QueueJsonResponse(new { charisma, intelligence, memory = intelligence, perception, willpower })
+            .QueueJsonResponse(new[] { 13283L })
+            .QueueJsonResponse(new[] { new { skill_id = 112, level_start_sp = 100, level_end_sp = 2410 } });
+
+        using var response = JsonDocument.Parse(await AdvisorTools.RemapPlan(data.Service, _me));
+        var root = response.RootElement;
+        Assert.Equal(2310, root.GetProperty("sp").GetInt64());
+        Assert.Equal(currentTime, root.GetProperty("current_time").GetString());
+        Assert.Equal(perception, root.GetProperty("current_attributes").GetProperty("perception").GetInt32());
+        Assert.Equal(1, root.GetProperty("implant_bonus").GetProperty("perception").GetInt32());
+        Assert.Equal(improves ? "remap" : "keep_current", root.GetProperty("recommendation").GetString());
+        Assert.Equal(improves, root.TryGetProperty("best_remap", out var allocation));
+        if (improves)
+        {
+            Assert.Equal(new[] { 17, 17, 17, 27, 21 }, allocation.EnumerateObject().Select(a => a.Value.GetInt32()));
+            Assert.Equal("1h 0m", root.GetProperty("best_time").GetString());
+            Assert.NotEqual("0m", root.GetProperty("saves").GetString());
+            Assert.True(root.GetProperty("saves_pct").GetDouble() > 0);
+        }
+        else
+        {
+            Assert.Equal(currentTime, root.GetProperty("best_time").GetString());
+            Assert.Equal("0m", root.GetProperty("saves").GetString());
+            Assert.Equal(0, root.GetProperty("saves_pct").GetDouble());
+        }
+        Assert.Equal(3, _handler.Requests.Count);
     }
 
     [SdeFact]
@@ -237,14 +276,37 @@ public sealed class ActionToolsTests : IDisposable
         Assert.DoesNotContain("Amarr Frigate I", steps);
 
         using var caldari = JsonDocument.Parse(await SkillPlanTools.SkillPlan(data, _me, "Amarr Frigate I",
-            baseline: "fresh_omega", empire: "caldari", attributes: new(17, 17, 17, 27, 21), implants: new(0, 0, 0, 3, 3)));
+            baseline: "fresh_omega", empire: "caldari",
+            attributes: JsonSerializer.SerializeToElement("17, 17, 17, 27, 21"),
+            implants: JsonSerializer.SerializeToElement(new { willpower = 3, intelligence = 0, Charisma = 0, perception = 3, memory = 0 })));
         var caldariRoot = caldari.RootElement;
         Assert.Equal("Caldari", caldariRoot.GetProperty("empire").GetString());
         Assert.Equal(30, caldariRoot.GetProperty("attributes").GetProperty("Perception").GetInt32());
+        Assert.Equal(24, caldariRoot.GetProperty("attributes").GetProperty("Willpower").GetInt32());
         var caldariTraining = caldariRoot.GetProperty("training");
         Assert.Equal(500, caldariTraining.GetProperty("sp").GetInt64());
         Assert.Equal("12m", caldariTraining.GetProperty("omega_time").GetString());
         Assert.Equal("24m", caldariTraining.GetProperty("alpha_time").GetString());
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("42", null, "Enter attributes as five comma-separated integers")]
+    [InlineData("[20,20,20,20,19]", null, "Enter attributes as five comma-separated integers")]
+    [InlineData("\"20,20,,20,19\"", null, "Enter attributes as five comma-separated integers")]
+    [InlineData("{\"charisma\":19,\"intelligence\":20,\"memory\":20,\"perception\":20}", null, "Enter attributes as five comma-separated integers")]
+    [InlineData("\"20,20,20,20,20\"", null, "Base attributes must each be 17–27 and total 99.")]
+    [InlineData(null, "{\"charisma\":\"0\",\"intelligence\":0,\"memory\":0,\"perception\":0,\"willpower\":0}", "Enter implants as five comma-separated integers")]
+    [InlineData(null, "\"0,0,0,6,0\"", "Implant bonuses must each be 0–5.")]
+    public async Task SkillPlan_RejectsInvalidAttributesAndImplants(string? attributes, string? implants, string expected)
+    {
+        using var baseJson = JsonDocument.Parse(attributes ?? "null");
+        using var implantJson = JsonDocument.Parse(implants ?? "null");
+        var (message, failed) = await ToolRunner.WithErrorTrackingAsync(async () =>
+            await SkillPlanTools.SkillPlan(_sde, _me, "Drones IV", baseline: "fresh_omega",
+                attributes: baseJson.RootElement, implants: implantJson.RootElement));
+        Assert.True(failed);
+        Assert.Contains(expected, message);
         Assert.Empty(_handler.Requests);
     }
 
