@@ -10,8 +10,9 @@ namespace EveBoardComputer.Computer;
 /// Live kills near the pilot (zKillboard R2Z2), and the threats they add up to before contact
 /// (flight assistant phase B): probable gate camps and roaming gangs heading the pilot's way.
 /// </summary>
-public sealed class KillfeedFeature : IBoardFeature
+public sealed partial class KillfeedFeature : IBoardFeature
 {
+    private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(45);
     private readonly IKillFeed _feed;
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
@@ -20,16 +21,14 @@ public sealed class KillfeedFeature : IBoardFeature
     private readonly ThreatField _threats;
     private readonly HashSet<long> _seenKillIds = [];
     private readonly Queue<(long Id, DateTime SeenAt)> _killReceipts = new();
-    private long _killSequence;
+    private long _nextSequence;
     private int _killsSeen;
     private int _misses;
+    private bool _missing;
     private TimeSpan _backoff;
-    internal sealed record FeedCoverage(DateTime From, DateTime Through);
-    private volatile FeedCoverage? _coverage;
-    internal FeedCoverage? Coverage => _coverage;
-    private volatile FeedCoverage? _lastCoverage;
 
     internal sealed record CoverageStatus(string State, DateTime? From, DateTime? Through);
+    private volatile CoverageStatus _coverage = new("late", null, null);
 
     internal CoverageStatus PhoneCoverage()
     {
@@ -37,9 +36,12 @@ public sealed class KillfeedFeature : IBoardFeature
         var coverage = _coverage;
         var state = !config.Enabled || !config.Killfeed ? "off"
             : _pilot.Now.Near.Count == 0 ? "unavailable"
-            : coverage is not null && Now - coverage.Through <= TimeSpan.FromSeconds(45) ? "live" : "gap";
-        return new(state, coverage?.From, _lastCoverage?.Through);
+            : coverage.State == "live" && !Fresh(coverage, Now) ? "late" : coverage.State;
+        return state == coverage.State ? coverage : coverage with { State = state };
     }
+
+    private static bool Fresh(CoverageStatus coverage, DateTime now)
+        => coverage.Through is { } through && through <= now && now - through <= Freshness;
 
     internal List<GateReport> GateReports(IEnumerable<RouteWatch.Leg> legs, SdeLite sde, DateTime now)
     {
@@ -52,8 +54,13 @@ public sealed class KillfeedFeature : IBoardFeature
                 && (c.ObservedKills >= 2 || c.Kills > 0 && now - c.LastKill < TimeSpan.FromMinutes(20))))
             {
                 var through = feed.State == "live" && feed.From <= camp.LastKill ? feed.Through : null;
-                var coverage = feed.State != "live" ? "Feed gap"
-                    : feed.From > now.AddMinutes(-45) ? "Partial" : "Live";
+                var coverage = feed.State switch
+                {
+                    "gap" => "Feed gap",
+                    "late" => "Feed late",
+                    "live" when feed.From <= now.AddMinutes(-45) => "Live",
+                    _ => "Partial"
+                };
                 reports.Add(GateReport.FromCamp(camp, leg, sde, coverage, through));
             }
         }
@@ -70,7 +77,7 @@ public sealed class KillfeedFeature : IBoardFeature
 
     /// <param name="reporters">Intel reporters whose open reports a kill confirms.</param>
     public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null,
-        HazardPriorStore? hazard = null, ReporterReliability? reporters = null)
+        HazardPriorStore? hazard = null, ReporterReliability? reporters = null, ComputerOptions? options = null)
     {
         _reporters = reporters;
         _time = time ?? TimeProvider.System;
@@ -80,6 +87,7 @@ public sealed class KillfeedFeature : IBoardFeature
         _alerts = alerts;
         _pilot = pilot;
         _logger = logger;
+        _checkpointPath = options is null ? null : Path.Combine(options.Folder, "killfeed.json");
     }
 
     public string Name => "killfeed";
@@ -102,14 +110,17 @@ public sealed class KillfeedFeature : IBoardFeature
     /// </summary>
     public async Task RunAsync(CancellationToken stop)
     {
-        _misses = 0;
         _backoff = TimeSpan.Zero;
-        while (!stop.IsCancellationRequested)
+        try
         {
-            var wait = await StepAsync(stop);
-            if (wait > TimeSpan.Zero)
-                await Task.Delay(wait, _time, stop);
+            while (!stop.IsCancellationRequested)
+            {
+                var wait = await StepAsync(stop);
+                if (wait > TimeSpan.Zero)
+                    await Task.Delay(wait, _time, stop);
+            }
         }
+        finally { SaveCheckpoint(force: true); }
     }
 
     /// <summary>One look at the feed (at most one kill); returns how long to wait before the next look.</summary>
@@ -118,39 +129,29 @@ public sealed class KillfeedFeature : IBoardFeature
         var config = _settings.Current;
         if (!config.Enabled || !config.Killfeed || _pilot.Now.Near.Count == 0)
         {
-            _coverage = null;
-            _killSequence = 0;
-            _misses = 0;
+            MarkLate();
             return TimeSpan.FromSeconds(10);
         }
+        RestoreCheckpoint();
         try
         {
-            if (_killSequence == 0)
+            long? head = null;
+            if (_nextSequence == 0)
             {
-                _killSequence = await _feed.LiveSequenceAsync(stop) + 1;
-                _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}, {Systems} systems in range", _killSequence, _pilot.Now.Near.Count);
-            }
-            var online = _pilot.Now.Online;
-            // A sequence can disappear after a long gap. Resync after ~3 minutes of 404s.
-            // Try the head query again if it was throttled, keeping the current sequence meanwhile.
-            if (_misses >= (online ? 30 : 6))
-            {
-                var next = await _feed.LiveSequenceAsync(stop) + 1;
-                if (next != _killSequence) _coverage = null;
-                _killSequence = next;
-                _misses = 0;
+                head = await _feed.LiveSequenceAsync(stop);
+                _nextSequence = head.Value + 1;
+                _logger.LogInformation("Killfeed: following R2Z2 from sequence {Sequence}", _nextSequence);
             }
 
             LiveKill? kill;
-            try { kill = await _feed.LiveKillAsync(_killSequence, stop); }
+            try { kill = await _feed.LiveKillAsync(_nextSequence, stop); }
             catch (JsonException ex)
             {
-                _coverage = null;
-                _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _killSequence, ex.Message);
-                _killSequence++;
+                SkipEntry(ex.Message);
                 return TimeSpan.Zero;
             }
 
+            var wait = kill is null ? await CheckFrontierAsync(head, stop) : TimeSpan.Zero;
             if (_backoff > TimeSpan.Zero)
             {
                 _logger.LogInformation("Killfeed: zKillboard answers again");
@@ -158,23 +159,29 @@ public sealed class KillfeedFeature : IBoardFeature
             }
             if (kill is null)
             {
-                _misses++;
-                var now = Now;
-                var from = _coverage is { } coverage && now - coverage.Through <= TimeSpan.FromSeconds(45) ? coverage.From : now;
-                _lastCoverage = _coverage = new FeedCoverage(from, now);
-                return TimeSpan.FromSeconds(online ? 6 : 30);
+                SaveCheckpoint();
+                return wait;
             }
+            if (kill.KillmailId <= 0 || kill.Esi is not { SolarSystemId: > 0, Attackers: not null } esi
+                || esi.KillmailTime == default)
+            {
+                SkipEntry("Missing killmail details");
+                return TimeSpan.Zero;
+            }
+
             _misses = 0;
-            _killSequence++;
-            if (kill.Esi is null) _coverage = null;
-            if (Interlocked.Increment(ref _killsSeen) % 100 == 0)
-                _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _killSequence);
+            _missing = false;
             ProcessKill(kill);
+            _nextSequence++;
+            if (Interlocked.Increment(ref _killsSeen) % 100 == 0)
+                _logger.LogInformation("Killfeed: {Count} kills processed (at {Sequence})", _killsSeen, _nextSequence);
+            SaveCheckpoint();
             return TimeSpan.Zero;
         }
         catch (ZkillBusyException busy) when (!stop.IsCancellationRequested)
         {
-            _coverage = null;
+            MarkLate();
+            SaveCheckpoint();
             _backoff = busy.RetryAfter is { } ra && ra > TimeSpan.Zero ? ra
                 : _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: zKillboard answered {Status}; pausing {Minutes:0.#} min", busy.Status, _backoff.TotalMinutes);
@@ -182,12 +189,64 @@ public sealed class KillfeedFeature : IBoardFeature
         }
         catch (Exception ex) when (!stop.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or JsonException)
         {
-            _coverage = null;
+            MarkLate();
+            SaveCheckpoint();
             // Network or unreadable sequence response. Keep the current cursor.
             _backoff = _backoff == TimeSpan.Zero ? TimeSpan.FromMinutes(1) : TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, TimeSpan.FromMinutes(15).Ticks));
             _logger.LogWarning("Killfeed: {Error}; pausing {Minutes:0.#} min", ex.Message, _backoff.TotalMinutes);
             return _backoff;
         }
+    }
+
+    private void MarkLate()
+    {
+        if (_coverage.State == "live") _coverage = _coverage with { State = "late" };
+    }
+
+    private void SkipEntry(string error)
+    {
+        _logger.LogWarning("Killfeed: unreadable entry {Sequence} ({Error}); skipping it", _nextSequence, error);
+        AdvancePastGap(_nextSequence + 1);
+    }
+
+    private void AdvancePastGap(long next)
+    {
+        _coverage = new("gap", null, _coverage.Through);
+        _nextSequence = next;
+        _misses = 0;
+        _missing = false;
+        SaveCheckpoint(force: true);
+    }
+
+    private async Task<TimeSpan> CheckFrontierAsync(long? head, CancellationToken stop)
+    {
+        var observed = Now;
+        var online = _pilot.Now.Online;
+        var wait = TimeSpan.FromSeconds(online ? 6 : 30);
+        var misses = _misses + 1;
+        var recheck = misses >= (online ? 30 : 6);
+        var wasMissing = _missing;
+        var coverage = _coverage;
+        // A 404 usually means the next kill is still unpublished. A head at or beyond the
+        // cursor establishes that the file is missing. Give it time to appear before jumping.
+        if (recheck || !wasMissing && (coverage.State != "live" || !Fresh(coverage, observed)))
+        {
+            MarkLate();
+            head ??= await _feed.LiveSequenceAsync(stop);
+            _missing = head.Value >= _nextSequence;
+            if (recheck && wasMissing && _missing)
+            {
+                _logger.LogWarning("Killfeed: sequence {Sequence} unavailable; resuming after {Head}", _nextSequence, head);
+                AdvancePastGap(head.Value + 1);
+                return wait;
+            }
+            if (_missing && !wasMissing) misses = 1;
+            else if (recheck) misses = 0;
+        }
+        _misses = misses;
+        if (!_missing)
+            _coverage = new("live", coverage.From ?? observed, observed);
+        return wait;
     }
 
     // ---- threats before contact (flight assistant phase B) ----
@@ -249,7 +308,10 @@ public sealed class KillfeedFeature : IBoardFeature
             a.ShipTypeId, a.WeaponTypeId)).ToList();
         var gate = kill.Zkb?.LocationId is { } id && sde.GateDestinations.ContainsKey(id) ? id : (long?)null;
         var sighting = new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victim?.GroupId ?? 0,
-            victim?.Name ?? "ship", victim?.GroupId == ThreatField.CapsuleGroup, attackers, now, Nearby: jumps is <= 10);
+            victim?.Name ?? "ship", victim?.GroupId == ThreatField.CapsuleGroup, attackers, now, Nearby: jumps is <= 10)
+        {
+            KillmailId = kill.KillmailId
+        };
         _threats.Add(sighting);
         if (jumps is not <= 10 || !fix.Online || !Fresh(esi)) return;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";

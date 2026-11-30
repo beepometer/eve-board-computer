@@ -17,7 +17,10 @@ public sealed class ThreatField
     public sealed record Attacker(long? CharacterId, long? CorporationId, long? AllianceId, long? ShipGroupId, string? Ship, bool Smartbomb);
 
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers,
-        DateTime? Received = null, bool Nearby = true);
+        DateTime? Received = null, bool Nearby = true)
+    {
+        public long KillmailId { get; init; }
+    }
 
     public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
         List<string> Ships, DateTime LastKill, string Reasons, DateTime? Received, int ObservedKills,

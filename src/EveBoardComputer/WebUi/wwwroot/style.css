@@ -105,7 +105,7 @@ h2 { color: var(--muted); font-size: .82rem; font-weight: 660; }
 .gate summary::-webkit-details-marker { display: none; }
 .gate-node { width: 9px; height: 9px; margin-left: 1px; border: 2px solid #7e9eb1; border-radius: 50%; }
 .gate-state { color: var(--muted); font-size: .84rem; font-weight: 650; }
-.gate-state.camp { color: var(--amber); }
+.gate-state.camp, .gate-state.late, .feed.late { color: var(--amber); }
 .gate-state.clear { color: var(--mint); }
 .chevron { width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg) translateY(-2px); }
 .gate[open] .chevron { transform: rotate(225deg); }

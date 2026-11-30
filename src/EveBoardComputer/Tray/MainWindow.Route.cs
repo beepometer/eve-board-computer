@@ -203,14 +203,21 @@ internal sealed partial class MainWindow
             var state = warning is not null ? "unavailable" : armed?.State;
             var reports = armed?.Reports ?? [];
             var feed = _computer.Feature<KillfeedFeature>()?.PhoneCoverage();
+            var feedNotice = state == "watching" ? feed?.State switch
+            {
+                "late" => "Feed late",
+                "gap" => "Feed gap",
+                _ => null
+            } : null;
+            if (reports.Any(r => r.Coverage == feedNotice)) feedNotice = null;
             watchState.Text = state is null ? "" : string.Join(" · ", new[]
             {
                 armed?.SetBy is not null ? null : armed?.WatchOnly == true ? "Watch only" : "Destination set",
                 state == "watching" && armed?.WatchOnly == true ? null : WatchLabel(state), warning?.Item3 ?? armed?.Issue,
                 armed?.AutoRerouteStopped == true ? "Auto reroute stopped" : null,
-                state == "watching" && feed?.State == "gap" && reports.All(r => r.Coverage != "Feed gap") ? "Feed gap" : null
+                feedNotice
             }.OfType<string>().Distinct());
-            watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
+            watchState.ForeColor = feedNotice is null && (state is "watching" or "arrived") ? Theme.Good : Theme.Warn;
             attribution.Visible = warning is null && armed?.SetBy is not null;
             attribution.Text = armed?.SetBy is { } actor ? $"Set by {actor}" : "";
             watchPath.Text = armed is { State: "watching", Ahead.Count: > 0 }
@@ -591,7 +598,7 @@ internal sealed partial class MainWindow
             title.Margin = new Padding(0, 0, 8, 0);
             var heading = Row(title, Theme.Badge(GateKind(report.Kind), tone));
             if (showCoverage || report.Coverage == "Partial")
-                heading.Controls.Add(Theme.Badge(report.Coverage, report.Coverage == "Feed gap" ? Theme.Warn : Theme.Dim));
+                heading.Controls.Add(Theme.Badge(report.Coverage, report.Coverage is "Feed gap" or "Feed late" ? Theme.Warn : Theme.Dim));
             group.Controls.AddRange([heading, _meta, _driver]);
             _meta.Margin = new Padding(0, 2, 0, 2);
             _driver.Margin = Padding.Empty;
@@ -613,7 +620,7 @@ internal sealed partial class MainWindow
                 + (r.At is { } at ? EveTime.Age(at, now) : "Undated");
             _driver.Text = string.Join(" · ", new[]
             {
-                r.Evidence.Length == 0 ? null : r.Source == "zKill" ? r.Evidence.Replace(" observed kill", " kill") : r.Evidence,
+                r.Evidence.Length == 0 ? null : r.Evidence,
                 r.Elsewhere is { } system && r.ElsewhereAt is { } elsewhere ? $"Attacker kill in {system} ({EveTime.Age(elsewhere, now)})" : null,
                 r.QuietMinutes is { } minutes ? $"{minutes:N0} min without reports" : null
             }.OfType<string>());
@@ -628,7 +635,7 @@ internal sealed partial class MainWindow
         return option.Complete ? $"Oldest check · {age}" : $"Partial · oldest check {age}";
     }
 
-    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null)
+    internal void ShowRouteDemo(string state = "preview", string? setBy = null, string? assistantWatch = null, bool late = false)
     {
         ClearHaulRoute();
         _routeMission = false;
@@ -690,7 +697,7 @@ internal sealed partial class MainWindow
         {
             _demoRoute = new("Rens", state, state == "watching" ? 2 : null,
                 state == "watching" ? ["Auga", "Rens"] : [],
-                state == "watching" ? [camp with { Coverage = "Feed gap", QuietMinutes = null },
+                state == "watching" ? [camp with { Coverage = late ? "Feed late" : "Feed gap", QuietMinutes = null },
                     new("Auga", "Rens gate", 1, "departure", "intel_report", now.AddMinutes(-3), now.AddMinutes(-2),
                         "Ink Intel", "Partial", "Rens gate in Auga +3 hostiles"),
                     new("Amamake", "Vard gate", 0, "arrival", "crossing", now.AddMinutes(-1), now.AddSeconds(-58),

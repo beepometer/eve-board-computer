@@ -159,11 +159,10 @@ public sealed partial class TrustFeature
             }
             else
             {
-                var feed = _killfeed.Coverage;
-                var config = _settings.Current;
+                var feed = _killfeed.PhoneCoverage();
                 var reliable = !track.FeedInterrupted && track.Encounter.CharacterId is { } id && _pilot.Now.Who?.CharacterId == id
-                    && config.Enabled && config.Killfeed && feed is { } active && active.From <= track.Start;
-                covered = reliable && feed!.Through >= track.Checks[^1];
+                    && (feed.State is "live" or "late") && feed.From <= track.Start;
+                covered = reliable && feed.Through >= track.Checks[^1];
                 if (reliable && !covered && now < track.Checks[^1].AddSeconds(45)) continue;
                 _lossSource = covered ? "Killfeed" : "Loss coverage incomplete";
             }
