@@ -30,7 +30,9 @@ public sealed class ToolErrorFilterTests
                 McpServerTool.Create((string ids) => SearchTools.ResolveIdsToNames(search, ids),
                     new McpServerToolCreateOptions { Name = "eve_resolve_ids_to_names" }),
                 McpServerTool.Create((string characterIds) => CharacterTools.GetCharacterAffiliations(characters, characterIds),
-                    new McpServerToolCreateOptions { Name = "eve_get_character_affiliations" })
+                    new McpServerToolCreateOptions { Name = "eve_get_character_affiliations" }),
+                McpServerTool.Create((string[] entries) => entries.Length.ToString(),
+                    new McpServerToolCreateOptions { Name = "accepts_array" })
             ]
         };
         options.Filters.Request.CallToolFilters.Add(ToolErrorFilter.MarkErrors);
@@ -61,6 +63,18 @@ public sealed class ToolErrorFilterTests
             var oversized = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = string.Join(',', Enumerable.Range(1, 1001)) }, cancellationToken: stop.Token);
             Assert.True(oversized.IsError);
             Assert.Contains("at most 1000", Assert.IsType<TextContentBlock>(oversized.Content.Single()).Text);
+        }
+
+        foreach (var (name, parameter, value) in new (string, string, object)[]
+        {
+            ("eve_resolve_ids_to_names", "ids", new[] { 34 }),
+            ("accepts_array", "entries", "34"),
+            ("accepts_array", "entries", new[] { 34 })
+        })
+        {
+            var badShape = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = value }, cancellationToken: stop.Token);
+            Assert.True(badShape.IsError);
+            Assert.Equal("Invalid argument type or format. Use the tool's input schema.", Assert.IsType<TextContentBlock>(badShape.Content.Single()).Text);
         }
         Assert.Empty(handler.Requests);
         await stop.CancelAsync();

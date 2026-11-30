@@ -381,6 +381,8 @@ public sealed class CharAttributes
     [JsonPropertyName("willpower")] public int Willpower { get; set; }
     [JsonPropertyName("bonus_remaps")] public int? BonusRemaps { get; set; }
     [JsonPropertyName("accrued_remap_cooldown_date")] public DateTime? RemapAvailable { get; set; }
+
+    internal TrainingAttributes TrainingValues() => new(Charisma, Intelligence, Memory, Perception, Willpower);
 }
 
 public sealed class CharAsset
