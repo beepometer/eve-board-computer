@@ -8,20 +8,15 @@ namespace EveBoardComputer.Computer;
 /// <param name="DestinationSystemId">The destination's solar system (a station's or structure's system).</param>
 /// <param name="Systems">The planned systems, origin first, when the caller has them; else the engine plans over the stargate map.</param>
 /// <param name="Clear">Forget the route.</param>
-public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null, bool Clear = false, string? DestinationName = null, bool WatchOnly = false);
+public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
+    bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
+    Guid? StopRerouteId = null, bool RequireFollowed = false);
 
 /// <summary>
-/// Route checks on autopilot (flight assistant phase B): while the pilot's jumps follow the route
-/// set through our tools (<see cref="RouteWatch"/>), the next three systems are checked against the
-/// threat field every two seconds: a probable camp on the gate the pilot will arrive at or leave by
-/// ("Camp likely on the Kedama gate in Okkamon, two jumps ahead"), or a recent kill on one of those
-/// gates. ESI does not expose the in-game autopilot route: a route set in the client itself is not
-/// known here. The systems ahead are also what the hazard prior looks up next.
+/// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
 /// </summary>
-public sealed class RouteFeature : IBoardFeature
+public sealed partial class RouteFeature : IBoardFeature
 {
-    public const string Limit = "Live warnings cover routes watched by the board computer while your jumps follow the route. ESI does not expose the in-game autopilot route. The safer or shorter preference is inferred from your jumps.";
-
     private readonly SettingsStore _settings;
     private readonly AlertBus _alerts;
     private readonly PilotTracker _pilot;
@@ -43,7 +38,8 @@ public sealed class RouteFeature : IBoardFeature
 
     public RouteFeature(SettingsStore settings, AlertBus alerts, PilotTracker pilot, KillfeedFeature killfeed,
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
-        ChatIntelFeature? chat = null, ComputerOptions? options = null)
+        ChatIntelFeature? chat = null, ComputerOptions? options = null, CharacterDataService? characters = null,
+        Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null)
     {
         _settings = settings;
         _alerts = alerts;
@@ -54,10 +50,13 @@ public sealed class RouteFeature : IBoardFeature
         _hazard = hazard;
         _time = time ?? TimeProvider.System;
         _chat = chat;
+        _characters = characters;
+        _logger = logger;
         if (chat is not null) chat.GateWarning += RecordChatWarning;
         _leadTime = options is null ? null : new(options.Folder);
+        _routeFolder = options?.Folder;
         killfeed.WarnRouteCamp = WarnCampOnRoute;
-        pilot.CharacterChanged += Reset;
+        pilot.CharacterChanged += FollowNewPilot;
     }
 
     public string Name => "route";
@@ -89,6 +88,7 @@ public sealed class RouteFeature : IBoardFeature
             _lastCrossing = null;
             _watchOnly = false;
             _destination = _failure = _ended = null;
+            ForgetWaypoints();
         }
     }
 
@@ -97,43 +97,51 @@ public sealed class RouteFeature : IBoardFeature
     {
         lock (_routeGate)
         {
-            var now = Now;
             var fix = _pilot.Now;
-            FollowMoves(now, fix);
-            if (request.Clear) Reset();
-            else if (request.DestinationSystemId != 0 || request.DestinationName is not null)
-            {
-                var name = request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
-                var path = request.Systems;
-                if (path is { Count: > 1 } && (path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
-                    || (path[0] == Galaxy.Zarzakh && fix.ZarzakhLock is { } gate && path[1] != gate.ExitSystem)))
-                    path = null;
-                var issue = request.DestinationSystemId == 0 || fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId)
-                    ? "Destination system unknown" : null;
-                var previous = Watch.Current;
-                if (request.WatchOnly && request.Systems is not null && (fix.SystemId == 0 || path is not { Count: > 1 }
-                    || path[0] != fix.SystemId || path[^1] != request.DestinationSystemId
-                    || fix.Sde is not { } map || path.Zip(path.Skip(1)).Any(jump =>
-                        map.Gates.GetValueOrDefault(jump.First)?.Contains(jump.Second) != true)))
-                    throw new ArgumentException("Pilot location or route changed.");
-                _leadTime?.Reset();
-                _watchOnly = request.WatchOnly;
-                if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
-                    request.First, path, Plan, now, request.WatchOnly) is null)
-                    issue = "No stargate route";
-
-                if (issue is not null)
-                {
-                    Watch.Clear();
-                    _destination = name;
-                }
-                else if (!request.AddWaypoint || !request.First || previous is null or { WatchOnly: true })
-                    _destination = name;
-                _failure = issue;
-                _ended = null;
-                _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
-            }
+            FollowMoves(Now, fix);
+            ApplyWatch(request, fix);
+            if (request.Clear || request.DestinationSystemId != 0 || request.DestinationName is not null)
+                SaveRoute(fix.Who?.CharacterId);
             return Status();
+        }
+    }
+
+    private void ApplyWatch(RouteRequest request, PilotFix fix)
+    {
+        var now = Now;
+        if (request.Clear) Reset();
+        else if (request.DestinationSystemId != 0 || request.DestinationName is not null)
+        {
+            var name = request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
+            var path = request.Systems;
+            if (path is { Count: > 1 } && (path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
+                || (path[0] == Galaxy.Zarzakh && fix.ZarzakhLock is { } gate && path[1] != gate.ExitSystem)))
+                path = null;
+            var issue = request.DestinationSystemId == 0 || fix.Sde is { } sde && !sde.Systems.ContainsKey(request.DestinationSystemId)
+                ? "Destination system unknown" : null;
+            var previous = Watch.Current;
+            if (request.WatchOnly && request.Systems is not null && (fix.SystemId == 0 || path is not { Count: > 1 }
+                || path[0] != fix.SystemId || path[^1] != request.DestinationSystemId
+                || fix.Sde is not { } map || path.Zip(path.Skip(1)).Any(jump =>
+                    map.Gates.GetValueOrDefault(jump.First)?.Contains(jump.Second) != true)))
+                throw new ArgumentException("Pilot location or route changed.");
+            _leadTime?.Reset();
+            ForgetWaypoints();
+            _watchOnly = request.WatchOnly;
+            if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
+                request.First, path, Plan, now, request.WatchOnly) is null)
+                issue = "No stargate route";
+
+            if (issue is not null)
+            {
+                Watch.Clear();
+                _destination = name;
+            }
+            else if (!request.AddWaypoint || !request.First || previous is null or { WatchOnly: true })
+                _destination = name;
+            _failure = issue;
+            _ended = null;
+            _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
     }
 
@@ -158,6 +166,7 @@ public sealed class RouteFeature : IBoardFeature
         {
             var now = Now;
             var fix = _pilot.Now;
+            if (_restorePending && Watch.Current is null) FollowMoves(now, fix);
             string Sys(long id) => SystemName(fix, id);
             var s = Watch.Current;
             var state = State(fix, s);
@@ -167,6 +176,11 @@ public sealed class RouteFeature : IBoardFeature
                 state,
                 destination = _destination,
                 issue = _failure,
+                auto_reroute = _managedRouteId is { } id ? new
+                {
+                    route_id = id, enabled = _settings.Current.AutoReroute && !_autoStopped, stopped = _autoStopped
+                } : null,
+                reroute = RerouteViewLocked(fix),
                 route = s is null ? null : new
                 {
                     destination = _destination ?? Sys(s.Destinations[^1]),
@@ -178,8 +192,7 @@ public sealed class RouteFeature : IBoardFeature
                     preference = s.Secure ? "safer" : "shorter",
                     set_at = s.SetAt,
                     ahead = Watch.Ahead(5).Select(l => new { jumps = l.Jumps, system = Sys(l.System), usually = _hazard?.Get(l.System)?.Usually(now) }).ToList()
-                },
-                note = Limit
+                }
             };
         }
     }
@@ -261,6 +274,7 @@ public sealed class RouteFeature : IBoardFeature
         {
             await Task.Delay(TimeSpan.FromSeconds(2), _time, stop);
             Step();
+            await CheckRerouteAsync(stop);
         }
     }
 
@@ -316,7 +330,9 @@ public sealed class RouteFeature : IBoardFeature
 
     private void FollowMoves(DateTime now, PilotFix fix)
     {
-        if (Watch.Current is { } old && now - old.LastMove > RouteWatch.Idle) Reset();
+        var original = Watch.Current;
+        var managed = _managedRouteId is not null;
+        if (original is { } old && now - old.LastMove > RouteWatch.Idle) Reset();
         while (_moves.TryRead(out var move))
         {
             if (move.CharacterId != fix.Who?.CharacterId || fix.Sde is null) continue;
@@ -327,6 +343,7 @@ public sealed class RouteFeature : IBoardFeature
             }
             var previous = Watch.Current;
             var change = Watch.Moved(move, Plan);
+            if (change != RouteWatch.Change.None) AlignWaypoints(previous, Watch.Current);
             if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
             if (change == RouteWatch.Change.Left) _ended = "off_route";
             if (change == RouteWatch.Change.Arrived)
@@ -337,6 +354,7 @@ public sealed class RouteFeature : IBoardFeature
             }
             if (change is not RouteWatch.Change.None) _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
         }
+        RestoreRoute(_pilot.Now, now);
         if (!_settings.Current.WarningLeadTime) _leadTime?.Reset();
         else _leadTime?.Prune(now, Watch.Current);
         if (fix.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
@@ -345,6 +363,7 @@ public sealed class RouteFeature : IBoardFeature
             _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
             _leadTime?.Prune(now, Watch.Current);
         }
+        if (managed && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
     }
 
     private bool WarnCampOnRoute(ThreatField.Camp camp, long? characterId) => _pilot.ForCharacter(null, fix =>

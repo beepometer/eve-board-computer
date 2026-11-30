@@ -11,6 +11,18 @@
     "Mission": null,
     "Gate": "Osoggur"
   },
+  "reroute-auto": {
+    "Change": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Rerouted", "Place": "Avoided Auga / Amamake gate",
+      "Detail": "+2 jumps · -1 low-sec", "StopRouteId": "16700000-0000-0000-0000-000000000011" }
+  },
+  "reroute-stopped": {
+    "Warning": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Likely camp",
+      "Place": "Osoggur / Amamake gate", "Detail": "2 jumps ahead" }
+  },
+  "reroute-security": {
+    "Warning": { "PilotId": 1, "Pilot": "Demo Pilot", "Title": "Likely camp",
+      "Place": "Osoggur / Amamake gate", "Detail": "2 jumps ahead · Detour +3 · 2 low-sec" }
+  },
   "mission": {
     "Title": "The Blockade (Guristas Pirates) (Level 3)",
     "Next": { "Trigger": "Pithior Renegade", "Effect": "Spawns reinforcement 1", "Pocket": "Single Pocket", "Wave": "Initial Group" }

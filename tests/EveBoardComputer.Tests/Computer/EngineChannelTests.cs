@@ -27,7 +27,7 @@ public class EngineChannelTests
         public readonly SettingsStore Settings = new(null);
         public readonly List<(string Text, int Priority, DateTime At)> Said = [];
         public Func<JsonObject, ComputerConfig>? Configure { get; init; }
-        public Action<RouteRequest?, long?>? OnRoute { get; init; }
+        public Func<RouteRequest?, CancellationToken, long?, Task<object>>? OnRoute { get; set; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
         public Task<List<Alert>> RecentAsync(int count, CancellationToken ct)
@@ -54,8 +54,8 @@ public class EngineChannelTests
         public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null)
         {
             lock (Routes) Routes.Add(request);
-            OnRoute?.Invoke(request, characterId);
-            return Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
+            return OnRoute?.Invoke(request, ct, characterId)
+                ?? Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
         }
         public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
     }
@@ -91,14 +91,7 @@ public class EngineChannelTests
         var pipe = NewPipe();
         using var stop = new CancellationTokenSource();
         long? addressed = null;
-        var engine = new FakeEngine
-        {
-            OnRoute = (_, id) =>
-            {
-                addressed = id;
-                stop.Cancel(); // close the channel after dispatch, before it can reply
-            }
-        };
+        var engine = new FakeEngine();
         var server = EngineChannel.ServeAsync(pipe, engine, null, null, stop.Token);
         var starts = 0;
         var client = new RemoteBoardComputer(pipe, startEngine: () => { starts++; return false; });
@@ -115,6 +108,13 @@ public class EngineChannelTests
             sso.SeedAccessToken(characterId, "test-token", TimeSpan.FromMinutes(20));
             var search = new SearchService(esi);
             var me = new CharacterDataService(esi, sso, new UniverseService(esi), search, new MarketService(esi));
+            engine.OnRoute = async (request, ct, id) =>
+            {
+                addressed = id;
+                await me.SetWaypointAsync(id!.Value, request!.WaypointId!.Value, request.AddWaypoint, request.First, ct);
+                stop.Cancel(); // close the channel after the ESI write, before it can reply
+                return new { watching = true };
+            };
             var sde = new SdeService(new SdeOptions { Path = folder.FullName }, NullLogger<SdeService>.Instance);
             var data = ReplayEngine.Sde();
             const string generation = "route-watch-test";
@@ -133,9 +133,7 @@ public class EngineChannelTests
 
             var result = await ActionTools.SetDestination(me, search, sde, ReplayEngine.Tama.ToString(), computer: client);
 
-            using var json = JsonDocument.Parse(result);
-            Assert.Equal("destination set", json.RootElement.GetProperty("done").GetString());
-            Assert.Equal("uncertain", json.RootElement.GetProperty("route_watch").GetProperty("outcome").GetString());
+            Assert.Contains("Engine outcome uncertain", result, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("/ui/autopilot/waypoint", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
             Assert.Equal(ReplayEngine.Tama, Assert.Single(engine.Routes)!.DestinationSystemId);
             Assert.Equal(characterId, addressed);

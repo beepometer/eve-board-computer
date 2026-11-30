@@ -6,7 +6,8 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 ## Before the gate
 
-- Check a route between two systems with public data before signing in. **Watch only** follows the planned route without changing EVE waypoints. **Set destination & watch** also writes a waypoint through ESI on the pilot's request. The engine checks the pilot's jumps against the watched route. ESI cannot read a route entered in the game.
+- Check a route between two systems with public data before signing in. **Watch only** follows the planned route. **Set destination & watch** writes EVE waypoints through ESI. The engine checks the pilot's jumps against the watched route.
+- App-set routes automatically reroute around likely camps when both paths have comparable coverage and the detour stays within the route's low-sec and null-sec counts. A detour that exceeds either count appears in the warning with its cost and security. The next hop stays in place. **Stop** keeps the current waypoints and continues watching. The global **Auto reroute** switch is in **Settings → Notifications**.
 - Lead with the gate and side, the source (zKillboard, intel channel or the pilot's log), when the event happened, when it was observed, and coverage. Repeated kills with the same attackers can support a camp warning. Kill activity elsewhere by those attackers or a quiet interval after a streak can suggest dispersal. Show that evidence alongside the last kill. A feed gap means recent coverage is incomplete even when earlier evidence is available.
 - Compare the shortest route and detour by extra jumps and the worst observed gate. A haul quote carries the origin, destination, load, ISK at risk and executable depth into **Check route**, where the pilot can compare route evidence with estimated trip profit and arm the watch.
 - **Intel** shows nearby threats and scans. Use the Local roster, d-scan or probe results the pilot copies. Match intel channels and aliases under **Settings → Intel channels**, which shows the last matching line, expiry and what a pasted test line would trigger.
@@ -31,7 +32,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 ## Access and data
 
-- Check routes with public data, sign in to follow a pilot, and request waypoint or open-window permissions on first use. In-game writes use ESI on an explicit pilot request. The app uses CCP-written logs and pilot-copied scans alongside public data and ESI. Keep simulated input, client memory reads, screen scraping and game-window overlays out of the design.
+- Check routes with public data, sign in to follow a pilot, and grant waypoint or open-window permissions on first use. In-game writes use CCP's official ESI. The app uses CCP-written logs and pilot-copied scans alongside public data and ESI. Keep simulated input, client memory reads, screen scraping and game-window overlays out of the design.
 - A connected assistant reads live state through `eve_computer`. `eve_computer_write` handles local changes. Waypoints, opening windows and saving fittings use their own ESI tools. Mail, contact, fleet and calendar writes require opt-in under **Settings → AI assistants** and permission in EVE.
 - Log files stay on this PC. A connected AI assistant receives what its tools return, including chat lines. Configured push destinations receive the enabled alert payloads. See [Security](../SECURITY.md).
 

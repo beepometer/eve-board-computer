@@ -65,7 +65,9 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     {
         if (route is null) throw new InvalidOperationException("This board computer has no route watch.");
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult(computer.ForCharacter(characterId, _ => request is null ? route.Status() : route.Apply(request)));
+        return request is null
+            ? Task.FromResult(computer.ForCharacter(characterId, _ => route.Status()))
+            : route.ApplyAsync(request, characterId, ct);
     }
 
     public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult(computer.Status());

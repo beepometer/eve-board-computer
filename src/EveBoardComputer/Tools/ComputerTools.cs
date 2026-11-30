@@ -32,12 +32,12 @@ public static class ComputerTools
             };
         });
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line when speech is enabled, set or clear Route Watch, or apply a trust proposal. Route Watch changes only the board computer; use eve_set_destination for a waypoint in EVE.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = true), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
-        [Description("configure | say | route_set | route_clear | accept")] string action,
-        [Description("say: text to speak; accept: proposal ID; route_set: destination system name or ID")] string? text = null,
+        [Description("configure | say | route_set | route_clear | reroute_stop | accept")] string action,
+        [Description("say: text to speak; accept: proposal ID; route_set: destination system name or ID; reroute_stop: route ID")] string? text = null,
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
         [Description("configure: killfeed on/off")] bool? killfeed = null,
@@ -50,6 +50,7 @@ public static class ComputerTools
         [Description("configure: contract watch list, comma-separated ships/items (announced when one is up cheaply near you or at Jita/Amarr); 'none' clears it")] string? contractWatch = null,
         [Description("configure: contract watch minimum discount against the parts, %")] double? contractMinDiscount = null,
         [Description("configure: contract watch: also announce any watched contract at or under this price (ISK; 0 clears)")] double? contractMaxPrice = null,
+        [Description("reroute_stop: followed pilot's character ID (required)")] long? characterId = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -60,8 +61,11 @@ public static class ComputerTools
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct),
                 "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true), ct),
+                "reroute_stop" when characterId is > 0 && Guid.TryParse(text, out var id) =>
+                    await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id), ct, characterId),
+                "reroute_stop" => throw new ArgumentException("A character ID and route ID are required."),
                 "accept" => await Accept(computer, text, ct),
-                _ => throw new ArgumentException("Use configure, say, route_set, route_clear or accept.", nameof(action))
+                _ => throw new ArgumentException("Use configure, say, route_set, route_clear, reroute_stop or accept.", nameof(action))
             };
         });
 

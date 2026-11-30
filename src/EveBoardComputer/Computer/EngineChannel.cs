@@ -18,7 +18,7 @@ namespace EveBoardComputer.Computer;
 /// </summary>
 public static class EngineChannel
 {
-    public const int Protocol = 2;
+    public const int Protocol = 3;
 
     /// <summary>Requests, responses and results on the wire (nulls left out, names as in the C# types).</summary>
     internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
@@ -397,7 +397,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         => (await CallAsync("route_watch", new JsonObject
            {
                ["request"] = JsonSerializer.SerializeToNode(request, EngineChannel.Wire), ["characterId"] = characterId
-           }, ct))?.Deserialize<JsonElement>()
+           }, ct, request is { WaypointId: not null } ? TimeSpan.FromSeconds(60) : null))?.Deserialize<JsonElement>()
            ?? (object)new { };
 
     public Task<object> IntelAsync(CancellationToken ct) => RawAsync("intel", ct);

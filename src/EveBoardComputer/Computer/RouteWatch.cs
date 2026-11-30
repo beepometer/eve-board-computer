@@ -26,7 +26,7 @@ public sealed class RouteWatch
     /// <param name="Source">"set" (the system list from setting the destination), "planned" (planned here), "inferred" (re-planned to match the pilot's jumps).</param>
     /// <param name="Following">The pilot's last jump was on the plan (warnings only then).</param>
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
-        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false)
+        bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false, bool Pinned = false)
     {
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
@@ -81,6 +81,16 @@ public sealed class RouteWatch
         lock (_lock) ClearPlan();
     }
 
+    internal void Restore(State route)
+    {
+        lock (_lock)
+        {
+            ClearPlan();
+            _off = 0;
+            _state = route;
+        }
+    }
+
     private void ClearPlan()
     {
         _state = null;
@@ -91,6 +101,12 @@ public sealed class RouteWatch
     internal bool PositionPending(long system)
     {
         lock (_lock) return _positionEdges.Any(edge => edge.From == system);
+    }
+
+    internal bool WaypointVisitPending()
+    {
+        lock (_lock)
+            return _state is { } route && _positionEdges.Any(edge => edge.ArrivalIndex == NextDestinationIndex(route));
     }
 
     internal Change Moved(PilotTracker.Movement move, Func<long, long, bool, List<long>?> plan)
@@ -192,7 +208,7 @@ public sealed class RouteWatch
             return reached ? Change.Waypoint : Change.OnRoute;
         }
 
-        if (s.WatchOnly)
+        if (s.WatchOnly || s.Pinned)
         {
             ClearPlan();
             return Change.Left;
@@ -224,7 +240,7 @@ public sealed class RouteWatch
         {
             if (_state is not { Here: Galaxy.Zarzakh, JumpsLeft: > 0 } s || s.Systems[s.Index + 1] == exitSystem)
                 return false;
-            if (s.WatchOnly)
+            if (s.WatchOnly || s.Pinned)
             {
                 ClearPlan();
                 return true;
@@ -269,6 +285,20 @@ public sealed class RouteWatch
         return at;
     }
 
+    internal static int[]? WaypointIndices(IReadOnlyList<long> path, IReadOnlyList<long> destinations)
+    {
+        if (path.Count == 0 || destinations.Count == 0 || path[^1] != destinations[^1]) return null;
+        var stops = new int[destinations.Count];
+        var at = path.Count - 1;
+        for (var i = stops.Length - 1; i >= 0; i--)
+        {
+            while (at >= 0 && path[at] != destinations[i]) at--;
+            if (at < 0) return null;
+            stops[i] = at;
+        }
+        return stops;
+    }
+
     private static IReadOnlyList<long> Reach(IReadOnlyList<long> destinations, long system)
     {
         var count = 0;
@@ -284,7 +314,7 @@ public sealed class RouteWatch
     }
 
     /// <summary>The systems from origin through every destination in turn (null when one is unreachable).</summary>
-    private static List<long>? Build(long origin, IReadOnlyList<long> destinations, bool secure, Func<long, long, bool, List<long>?> plan)
+    internal static List<long>? Build(long origin, IReadOnlyList<long> destinations, bool secure, Func<long, long, bool, List<long>?> plan)
     {
         var path = new List<long> { origin };
         foreach (var d in destinations)
