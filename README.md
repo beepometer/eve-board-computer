@@ -11,7 +11,7 @@
 1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and extract it, or [build from source](#build). Run `eve-board-computer.exe` and open the board from the tray icon.
 2. **Sign in.** Choose **Connect EVE** and sign in through EVE SSO.
 3. **Set a route.** In **Route**, enter a destination and click **Check**. Choose **Set destination & watch** and confirm the waypoints.
-4. **Connect your assistant.** Open **Settings → Assistant**. Set up Claude Code or Codex, download the Claude Desktop bundle, or copy the `--mcp` command for another stdio client.
+4. **Connect your Assistant.** Open **Settings → Assistant**. Set up Claude Code or Codex, download the Claude Desktop bundle, or copy the command for another stdio client. For manual setup, use the full path to `eve-board-computer-mcp.exe` with no arguments. Keep it next to `eve-board-computer.exe`.
 
 ## How auto reroute works
 
