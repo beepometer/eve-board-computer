@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.WebUi;
 
@@ -6,33 +7,35 @@ namespace EveBoardComputer.Tests.WebUi;
 public sealed class PhoneSnapshotTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly PilotFix Site = new(new(1, "Pilot", "", [], Now), 10, true, new Dictionary<long, int>(), null);
 
     [Fact]
-    public void CampsOnEitherSideBelongToTheCrossingAndSilenceHasNoReport()
+    public void CrossingsCarryProgressAndCampEvidenceFromEitherSide()
     {
-        var departure = Report(0, "departure", "likely_camp");
+        var departure = Report(0, "departure", "likely_camp") with { Kills = 7, SpanMinutes = 22 };
         var arrival = Report(1, "arrival", "gate_kill");
-        var unrelated = Report(2, "departure", "likely_camp");
+        var third = Report(2, "departure", "likely_camp");
         var behind = Report(0, "arrival", "crossing");
 
-        var gates = WebUiEndpoints.NextGates(Route(departure, arrival, unrelated, behind));
+        var gates = WebUiEndpoints.NextGates(Route(departure, arrival, third, behind) with { Checked = [true, true, false] });
         Assert.Collection(gates,
             first =>
             {
                 Assert.Equal("Kari", first.System);
                 Assert.Equal("camp", first.State);
-                Assert.Equal([departure, arrival], first.Reports);
+                Assert.Equal(new(7, 22, Now, "departure"), first.Camp);
             },
             second =>
             {
                 Assert.Equal("Kamela", second.System);
                 Assert.Equal("unreported", second.State);
-                Assert.Empty(second.Reports);
-            });
+                Assert.True(second.Checked);
+            },
+            third => Assert.Equal("camp", third.State));
     }
 
     [Fact]
-    public void ClearRequiresReportsFromBothSidesAndNoThreatEvidence()
+    public void ReportedClearRequiresReportsFromBothSidesAndNoThreatEvidence()
     {
         var departure = Report(0, "departure", "intel_clear");
         var arrival = Report(1, "arrival", "intel_clear");
@@ -42,79 +45,136 @@ public sealed class PhoneSnapshotTests
     }
 
     [Fact]
-    public void SoonMergesAltsInTimeOrderLimitsRowsAndIgnoresStaleData()
+    public void CheckedGatesWithNoThreatEvidenceShareTheClearDisplayState()
     {
-        var first = new WatchersFeature.PilotDeadlines(1, "First",
-        [
-            new("Skills", Now, Now, "ready", [new("training", Now.AddHours(4))]),
-            new("Industry", Now, Now, "ready", [new("jobs_ready", Count: 2), new("job_due", Now.AddHours(2))]),
-            new("War notices", Now, Now, "stale", [new("war_active")])
-        ]);
-        var second = new WatchersFeature.PilotDeadlines(2, "Second",
-        [
-            new("PI", Now, null, "partial", [new("extractor", Now.AddMinutes(10))]),
-            new("Contracts", Now, Now, "ready", [new("contract_due", Now.AddHours(1)), new("contract_expires", Now.AddHours(3))])
-        ]);
+        var gates = WebUiEndpoints.NextGates(Route() with { Checked = [true, false, true] });
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(gates, WebUiEndpoints.Json));
+        Assert.Equal(["clear", "unreported", "clear"],
+            json.RootElement.EnumerateArray().Select(gate => gate.GetProperty("DisplayState").GetString()));
+    }
 
-        var soon = WebUiEndpoints.Soon([first, second], [], Now);
-        Assert.Equal(["jobs_ready", "extractor", "contract_due", "job_due", "contract_expires"], soon.Select(t => t.Kind));
-        Assert.Equal(["First", "Second", "Second", "First", "Second"], soon.Select(t => t.Pilot));
-        Assert.Null(soon[0].At);
+    [Theory]
+    [InlineData("likely_camp", "camp")]
+    [InlineData("gate_kill", "kill")]
+    public void ThreatEvidenceTakesPrecedenceOverCheckedCoverage(string report, string expected)
+    {
+        var route = Route(Report(1, "arrival", report)) with { Checked = [true] };
+        Assert.Equal(expected, WebUiEndpoints.NextGates(route)[0].DisplayState);
     }
 
     [Fact]
-    public void FreshNextGateWarningsOutrankPriorRerouteAndDownstreamReportsDoNot()
+    public void WarningUsesTheMatchingRowNameAndTackleTakesPriority()
     {
-        var stop = Guid.NewGuid();
-        var reroute = new RouteFeature.RerouteState(null, new(1, "Pilot", "Rerouted", StopRouteId: stop));
-        var warning = new AlertDelivery("new-gate", 1, "Smartbomb camp ahead", 1, "Pilot", "Kari",
-            Now.AddSeconds(-20), Now.AddMinutes(1), Now.AddMinutes(3), AwayAlerts.Gate, NextSystem: 2, Source: "zKill");
-        var downstream = new WebUiEndpoints.Route("Hek", "watching", 3, [
-            new("Kari", "unreported", []), new("Kamela", "camp", [Report(2, "arrival", "likely_camp")])
-        ], null);
-        Assert.Equal("Smartbomb camp ahead", WebUiEndpoints.FlightCue(warning, reroute, downstream, Now)?.Title);
-        Assert.Equal("Rerouted", WebUiEndpoints.FlightCue(warning with { Expires = Now }, reroute, downstream, Now)?.Title);
-        Assert.Equal("Camp ahead", WebUiEndpoints.FlightCue(null, null, downstream, Now)?.Title);
-        var next = downstream with { Gates = [new("Kari", "camp", [Report(1, "arrival", "likely_camp")])] };
-        Assert.Equal("Camp ahead", WebUiEndpoints.FlightCue(null, reroute, next, Now)?.Title);
-        Assert.Equal(stop, reroute.Change!.StopRouteId);
+        var warning = new RouteFeature.RouteNotice(1, "Pilot", RouteFeature.NotRerouted, Place: "Departure system",
+            Reason: RouteFeature.NextGate, Crossing: 1, CampSide: "departure");
+        var reroute = new RouteFeature.RerouteState(warning, new(1, "Pilot", "Rerouted", ExtraJumps: 5));
+        var gates = WebUiEndpoints.NextGates(Route(Report(0, "departure", "likely_camp")), warning);
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3, gates, Passed: 2, SetBy: "Codex");
+        var cue = WebUiEndpoints.FlightCue(null, reroute, route);
+        Assert.Equal("Not rerouted", cue?.Title);
+        Assert.Equal("NEXT GATE", cue?.Detail);
+        Assert.Equal(gates[0].System, cue?.Place);
+
+        var fight = new FightState();
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        var pressure = fight.ReadPlayerPressure(Site, Now);
+        Assert.Equal("Scrambled", WebUiEndpoints.FlightCue(pressure, reroute, route)?.Title);
+        var expired = fight.ReadPlayerPressure(Site, Now.AddSeconds(20));
+        Assert.Equal("Not rerouted", WebUiEndpoints.FlightCue(expired, reroute, route)?.Title);
     }
 
     [Fact]
-    public void SoonIncludesFreshOffPilotOrderExceptionsAndLabelsPausedTraining()
+    public void ScramOutranksPointAndIncomingFireUntilItExpires()
     {
-        var pilot = new WatchersFeature.PilotDeadlines(1, "Current", [
-            new("Skills", Now, Now, "ready", [new("training_paused"), new("training", Now.AddHours(3))])
-        ]);
-        var order = new WatchersFeature.TradingInboxOrder(2, "Trading Alt", 10, "Shield Failover Report", "Amarr",
-            "Undercut", 32, 31, Now.AddMinutes(-10), Now.AddHours(2), Now.AddMinutes(-1), Now.AddMinutes(-1),
-            Now.AddMinutes(1), "ready");
+        var fight = new FightState();
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "Warp disruption attempt from Nia Vol[STAR](Garmur) to you!");
+        Feed(fight, 19, "60 from Varo Jin[ABCD](Comet) - Light Ion Blaster II - Hits");
 
-        var soon = WebUiEndpoints.Soon([pilot], [
-            order, order with { Item = "Expired book", BookUntil = Now },
-            order with { Item = "Old report", EvidenceAt = Now.AddHours(-1) },
-            order with { Item = "Unverified", RivalPrice = null }
-        ], Now);
-        Assert.Collection(soon,
-            first => { Assert.Equal("Order undercut", first.Label); Assert.Equal("Trading Alt", first.Pilot); },
-            second => Assert.Equal("Training paused", second.Label),
-            third => Assert.Equal("Training ends", third.Label));
+        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul"), Combat(fight, 19));
+        Assert.Equal(new("point", "Pointed", Source: "Nia Vol · Garmur"), Combat(fight, 20));
+        Assert.Equal(new("fire", "Under fire", Source: "Varo Jin · Comet"), Combat(fight, 21));
+        Assert.Null(Combat(fight, 29));
+        Assert.Null(fight.ReadPlayerPressure(Site with { SystemId = 11 }, Now.AddSeconds(19)));
     }
 
     [Fact]
-    public void PhoneWarningShowsTheOutcomeAndRouteOmitsFeedStates()
+    public void RepeatedTackleAndTankFadingKeepTheCountdownOnTheTackleCue()
     {
-        var warning = new RouteFeature.RouteNotice(1, "Pilot", "Likely camp", Place: "Kari", NotRerouted: true);
-        var cue = WebUiEndpoints.FlightCue(null, new(warning, null), null, Now);
-        Assert.Equal("Not rerouted", cue?.Detail);
+        var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
+        Feed(fight, 0, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 15, "Warp scramble attempt from Rook Venn[VOID](Svipul) to you!");
+        Assert.Equal("Scrambled", Combat(fight, 20)?.Title);
 
-        var route = new WebUiEndpoints.Route("Hek", "watching", 3,
-            WebUiEndpoints.NextGates(Route(Report(1, "arrival", "likely_camp"))), null);
-        var json = System.Text.Json.JsonSerializer.Serialize(route);
-        Assert.DoesNotContain("Feed", json, StringComparison.OrdinalIgnoreCase);
+        Feed(fight, 21, "280 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Feed(fight, 21, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Assert.Equal(new("scram", "Scrambled", Source: "Rook Venn · Svipul", HullSeconds: 27, Webbed: true), Combat(fight, 21));
+    }
+
+    [Fact]
+    public void LeaveVerdictAddsOnlyTheHullCountdownToUnderFire()
+    {
+        var fight = new FightState { Ship = new("Confessor", 1020, 0, 450, 0, 0, 2) };
+        Feed(fight, 0, "100 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Assert.Equal(new("fire", "Under fire", Source: "Rook Venn · Svipul"), Combat(fight, 0));
+        Feed(fight, 1, "220 from Rook Venn[VOID](Svipul) - Autocannon - Hits");
+        Feed(fight, 1, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "42 GJ energy neutralized Rook Venn[VOID](Svipul) - Small Energy Neutralizer");
+
+        Assert.Equal(FightState.Verdict.Leave, fight.Current);
+        Assert.Equal(new("fire", "Under fire", Source: "Rook Venn · Svipul", HullSeconds: 7, Webbed: true, Neuted: true), Combat(fight, 1));
+    }
+
+    [Fact]
+    public void NpcCallsLowCapacitorPlayerMissesAndStandaloneEffectsHaveNoCombatCue()
+    {
+        var fight = new FightState
+        {
+            Ship = new("Confessor", 1020, 0, 450, 0, 0, 2,
+                CapCapacity: 100, CapRechargeSeconds: 300, CapUsagePerSecond: 20)
+        };
+        var calls = Feed(fight, 0, "990 from Corpii Herald - Hits");
+        Assert.Contains(calls, call => call.Rule == "fight.capacitor");
+        Feed(fight, 1, "Warp scramble attempt from Corpii Herald to you!");
+        Feed(fight, 1, "Rook Venn[VOID](Svipul) misses you completely - Autocannon");
+        Feed(fight, 1, "Stasis webifier from Rook Venn[VOID](Svipul) to you!");
+        Feed(fight, 1, "Energy neutralizer from Rook Venn[VOID](Svipul) to you!");
+        Assert.Null(Combat(fight, 1));
+    }
+
+    [Fact]
+    public void SuccessfulAndFailedWritesProjectDistinctCues()
+    {
+        var route = new WebUiEndpoints.Route("Hek", "watching", 3, [new("Kari", "camp")]);
+        var result = new RouteFeature.RouteNotice(1, "Pilot", "Rerouted", ExtraJumps: 5, Crossing: 3, CampSystem: "Austraka");
+        var rerouted = WebUiEndpoints.FlightCue(null, new(null, result), route);
+        Assert.Equal(5, rerouted?.ExtraJumps);
+        Assert.Equal("Austraka", rerouted?.Place);
+        Assert.Equal("3 ahead", rerouted?.Detail);
+
+        var failure = result with { Title = "Reroute failed", ExtraJumps = null, Reason = RouteFeature.WaypointAccess, Crossing = 1 };
+        var failed = WebUiEndpoints.FlightCue(null, new(null, failure), route);
+        Assert.Equal("Reroute failed", failed?.Title);
+        Assert.Equal("WAYPOINT ACCESS", failed?.Detail);
+
+        var snapshot = new WebUiEndpoints.PhoneStatus(true, true, Now, 1, "Pilot", "Sist", "space",
+            failed, null, route, new(2, "Codex"));
+        var json = JsonSerializer.Serialize(snapshot, WebUiEndpoints.Json);
+        Assert.DoesNotContain("Soon", json);
+        Assert.DoesNotContain("WatchRules", json);
         Assert.DoesNotContain("Coverage", json, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Partial", json, StringComparison.OrdinalIgnoreCase);
+        using var body = JsonDocument.Parse(json);
+        Assert.Equal(2, body.RootElement.GetProperty("Watch").GetProperty("MaxJumps").GetInt32());
     }
+
+    private static List<FightState.Call> Feed(FightState fight, int seconds, string line)
+    {
+        var at = Now.AddSeconds(seconds);
+        return fight.Feed($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {line}", at, Site);
+    }
+
+    private static WebUiEndpoints.Cue? Combat(FightState fight, int seconds)
+        => WebUiEndpoints.FlightCue(fight.ReadPlayerPressure(Site, Now.AddSeconds(seconds)), null, null);
 
     private static RouteFeature.WatchedRoute Route(params GateReport[] reports)
         => new("Hek", "watching", 3, ["Kari", "Kamela", "Hek"], [.. reports], null, true);

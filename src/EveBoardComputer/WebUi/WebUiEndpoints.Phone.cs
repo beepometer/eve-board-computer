@@ -7,26 +7,19 @@ namespace EveBoardComputer.WebUi;
 internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        DateTime? At = null, int? ExtraJumps = null, string? Detail = null);
+        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, int? HullSeconds = null,
+        bool Webbed = false, bool Neuted = false);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
-    internal sealed record Gate(string System, string State, IReadOnlyList<GateReport> Reports);
-    internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
-        string? Issue, string? SetBy = null);
-    internal sealed record PhoneWatchRule(int MaxJumps, string State, string Actor, string Delivery, DateTime ExpiresAt, WatchMatch? LastMatch);
-    internal sealed record Timer(string Kind, string Pilot, string? Subject, DateTime? At)
+    internal sealed record CampEvidence(int? Kills, int? SpanMinutes, DateTime? At, string Side);
+    internal sealed record Gate(string System, string State, bool Checked = false, CampEvidence? Camp = null)
     {
-        public string Label => Kind switch
-        {
-            "training" => "Training ends", "training_paused" => "Training paused", "queue_empty" => "Queue empty",
-            "job_due" => "Job ends", "job_ready" => "Job ready", "jobs_ready" => "Jobs ready", "jobs_paused" => "Jobs paused",
-            "extractor" => "Extractor expires", "contract_expires" => "Contract expires", "contract_due" => "Courier due",
-            "courier_overdue" => "Courier overdue", "war_starts" => "War starts", "war_ends" => "War ends", "war_active" => "War active",
-            "order_undercut" => "Order undercut", "order_outbid" => "Order outbid", _ => Kind
-        };
+        public string DisplayState => State == "unreported" && Checked ? "clear" : State;
     }
+    internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
+        int Passed = 0, string? SetBy = null, int? WatchCrossing = null);
+    internal sealed record PhoneWatchRule(int MaxJumps, string Actor);
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
-        string? System, string Position, DateTime? MutedUntil, Cue? Cue, Guid? StopRouteId, Route? Route,
-        IReadOnlyList<Timer> Soon, IReadOnlyList<string> WatchRules, IReadOnlyList<PhoneWatchRule> TripWatches);
+        string? System, string Position, Cue? Cue, Guid? StopRouteId, Route? Route, PhoneWatchRule? Watch);
 
     internal static PhoneStatus StatusForPage(BoardComputer computer) =>
         computer.ForCharacter(null, fix => StatusForPage(computer, fix));
@@ -37,101 +30,83 @@ internal static partial class WebUiEndpoints
         var active = computer.Summary.Active;
         var config = computer.Config;
         var session = fix.Who is null ? null : computer.Session;
-        var ownPosition = session is { State: not PilotSession.Where.Unknown }
-            && (session.System is null || fix.SystemName is null || session.System == fix.SystemName)
-            && (fix.Docked is null || now - session.LastLine <= TimeSpan.FromSeconds(30))
-            ? session.State == PilotSession.Where.Docked : fix.Docked;
-        var position = fix.Who is null ? "no_pilot" : !fix.Online ? "offline" : ownPosition switch
+        var position = fix.Who is null ? "no_pilot" : !fix.Online ? "offline" : fix.Docked switch
         {
-            true => "docked",
+            true when fix.ConfirmedDocked(now) => "docked",
             false => "space",
             _ => "unknown"
         };
 
-        var watched = computer.Feature<RouteFeature>()?.PhoneRoute(fix);
-        var reroute = active ? watched?.Reroute : null;
-        var live = active && computer.AlertsMutedUntil is null ? computer.LiveAlert?.Delivery : null;
-        var route = watched?.View is { State: not "arrived" } view
-            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view), view.Issue, view.SetBy)
-            : null;
         var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
-        var rules = tripWatches?.Views(fix.Who!.CharacterId) ?? [];
         var match = computer.AlertsMutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
-        var cue = FlightCue(live, reroute, route, now, match);
-        var watchers = computer.Feature<WatchersFeature>();
+        var watch = match ?? tripWatches?.Views(fix.Who!.CharacterId).FirstOrDefault(rule => rule.Phone && rule.State == "armed");
+        var watched = computer.Feature<RouteFeature>()?.PhoneRoute(fix, match?.LastMatch);
+        var reroute = active ? watched?.Reroute : null;
+        var pressure = active && config is { Enabled: true, CombatAlerts: true }
+            && config.Events.GetValueOrDefault("combat")?.Enabled != false && computer.AlertsMutedUntil is null
+            && position != "docked" && session?.State != PilotSession.Where.Docked
+                ? computer.Fight.ReadPlayerPressure(fix, now) : null;
+        var warning = reroute?.Warning is { Crossing: not null, Reason: not null } decision ? decision : null;
+        var route = watched?.View is { State: not "arrived" } view
+            ? new Route(view.Destination, view.State, view.JumpsLeft, NextGates(view, warning), view.Passed, view.SetBy, watched.WatchCrossing)
+            : null;
+        var cue = FlightCue(pressure, reroute, route);
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.SystemName ?? session?.System, position, computer.AlertsMutedUntil, cue, reroute?.Change?.StopRouteId,
-            route, Soon(watchers?.Deadlines() ?? [], watchers?.OrderExceptions() ?? [], now),
-            WatchRules(config, computer.Receipts?.ContractWatch()),
-            rules.Where(rule => rule.State != "proposed")
-                .Select(rule => new PhoneWatchRule(rule.MaxJumps, rule.State, rule.Actor, rule.Delivery, rule.ExpiresAt, rule.LastMatch)).ToArray());
+            fix.SystemName ?? session?.System, position, cue, reroute?.Change?.StopRouteId, route,
+            watch is null ? null : new(watch.MaxJumps, watch.Actor));
     }
 
-    internal static Cue? FlightCue(AlertDelivery? live, RouteFeature.RerouteState? reroute, Route? route, DateTime now, WatchRuleView? match = null)
+    internal static Cue? FlightCue(FightState.PlayerPressure? pressure, RouteFeature.RerouteState? reroute, Route? route)
     {
-        if (live is { NextSystem: null } && live.Fresh(now))
-            return new(live.Away == AwayAlerts.Tackle ? "danger" : "caution", live.Title, live.Place, live.Source, live.Observed);
-        if (live is not null && live.Fresh(now))
-            return new("caution", live.Title == "Likely gate camp" ? "Camp ahead" : live.Title, live.Place, live.Source, live.Observed);
-        if (reroute?.Warning is { } warning)
-            return new("caution", "Camp ahead", warning.Place, Detail: warning.NotRerouted ? RouteFeature.NotRerouted : null);
-        if (route?.Gates.FirstOrDefault()?.Reports.FirstOrDefault(FreshCamp) is { } camp)
-            return CampCue(camp);
-        if (reroute?.Change is { } change)
-            return new(change.Title == "Rerouted" ? "reroute" : "caution", change.Title, change.Place,
-                change is { ExtraJumps: null, Detail: { } detail } ? $"Board Computer · {detail}" : "Board Computer",
-                ExtraJumps: change.ExtraJumps);
-        if (match?.LastMatch is { } hit)
-            return new("caution", hit.Title, hit.Place, $"{hit.Source} · {match.Actor} watch", hit.EvidenceAt);
-        return route?.Gates.Skip(1).SelectMany(gate => gate.Reports).FirstOrDefault(FreshCamp) is { } later ? CampCue(later) : null;
-
-        bool FreshCamp(GateReport report) => (report.Kind is "likely_camp" or "intel_report")
-            && report.At is { } at && at >= now.AddMinutes(-5) && at <= now;
-        static Cue CampCue(GateReport report) => new("caution", "Camp ahead", $"{report.System} · {report.Gate}", At: report.At);
-    }
-
-    internal static Gate[] NextGates(RouteFeature.WatchedRoute route)
-    {
-        return route.Ahead.Take(2).Select((system, index) =>
+        if (pressure is not null)
         {
-            var jump = index + 1;
-            // A crossing has two sides. Departure from the current system is part of jump one.
-            var reports = route.Reports.Where(report => report.Kind != "crossing" &&
-                (report.Side == "arrival" && report.Jumps == jump || report.Side == "departure" && report.Jumps == jump - 1))
-                .OrderByDescending(report => report.At).ToArray();
-            var state = reports.Any(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report") ? "camp"
-                : reports.Any(report => report.Kind == "gate_kill") ? "kill"
-                : reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
-                    && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" }) ? "clear"
-                : "unreported";
-            return new Gate(system, state, reports);
+            var title = pressure.Kind switch { "scram" => "Scrambled", "point" => "Pointed", _ => "Under fire" };
+            var source = pressure.Hull is { } hull ? $"{pressure.Attacker} · {hull}" : pressure.Attacker;
+            return new(pressure.Kind, title, Source: source, HullSeconds: pressure.HullSeconds,
+                Webbed: pressure.Webbed, Neuted: pressure.Neuted);
+        }
+        if (reroute?.Change is { Title: "Reroute failed" } failure)
+        {
+            var place = GateAt(route, failure.Crossing) is { State: "camp" } failedGate && failedGate.System == failure.CampSystem
+                ? failedGate.System : null;
+            return new("warning", failure.Title, place, Detail: failure.Reason, Crossing: place is not null ? failure.Crossing : null);
+        }
+        if (reroute?.Warning is { Crossing: { } crossing, Reason: { } reason }
+            && GateAt(route, crossing) is { State: "camp" } warnedGate)
+            return new("warning", RouteFeature.NotRerouted, warnedGate.System, Detail: reason, Crossing: crossing);
+        if (reroute?.Change is { Title: "Rerouted" } change)
+            return new("reroute", change.Title, change.CampSystem, ExtraJumps: change.ExtraJumps,
+                Detail: change.Crossing is { } avoided ? $"{avoided} ahead" : null);
+        return null;
+    }
+
+    private static Gate? GateAt(Route? route, int? crossing) =>
+        crossing is > 0 && route is not null && crossing.Value <= route.Gates.Count ? route.Gates[crossing.Value - 1] : null;
+
+    internal static Gate[] NextGates(RouteFeature.WatchedRoute route, RouteFeature.RouteNotice? warning = null)
+    {
+        // A departure report at the current system belongs to crossing one.
+        var byCrossing = route.Reports.Where(report => report.Kind != "crossing")
+            .ToLookup(report => report.Jumps + (report.Side == "departure" ? 1 : 0));
+        return route.Ahead.Select((system, index) =>
+        {
+            var reports = byCrossing[index + 1];
+            var camp = reports.Where(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report")
+                .OrderByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
+                .ThenByDescending(report => report.Kind == "likely_camp")
+                .ThenByDescending(report => report.At).FirstOrDefault();
+            var checkedGate = index < route.Checked.Length && route.Checked[index];
+            if (camp is not null)
+                return new Gate(system, "camp", Camp: new(camp.Kills, camp.SpanMinutes, camp.At, camp.Side));
+            if (warning?.Crossing == index + 1 && warning.CampSide is { } side)
+                return new Gate(system, "camp", Camp: new(null, null, warning.Expires?.AddMinutes(-5), side));
+            if (reports.Any(report => report.Kind == "gate_kill"))
+                return new Gate(system, "kill");
+            var clear = reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
+                && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" });
+            return new Gate(system, clear ? "clear" : "unreported", checkedGate || clear);
         }).ToArray();
     }
-
-    internal static Timer[] Soon(IEnumerable<WatchersFeature.PilotDeadlines> pilots,
-        IEnumerable<WatchersFeature.TradingInboxOrder> orders, DateTime now)
-    {
-        var deadlines = from pilot in pilots
-                        from check in pilot.Checks
-                        where check.State is "ready" or "partial"
-                        from item in check.Items
-                        select (When: item.At ?? check.Attempted, Row: new Timer(item.Kind, pilot.Pilot, item.Subject, item.At));
-        var exceptions = from order in orders
-                         where order.Coverage is "ready" or "partial" && order.RivalPrice is not null
-                             && order.BookUntil > now && order.ExpiresAt > now
-                             && order.EvidenceAt <= now && order.EvidenceAt > now.AddHours(-1)
-                         select (When: order.EvidenceAt.UtcDateTime, Row: new Timer(
-                             order.Status == "Outbid" ? "order_outbid" : "order_undercut", order.Pilot, order.Item, null));
-        return deadlines.Concat(exceptions).OrderBy(item => item.When).ThenBy(item => item.Row.Pilot)
-            .ThenBy(item => item.Row.Kind).ThenBy(item => item.Row.Subject)
-            .Select(item => item.Row).Distinct().Take(5).ToArray();
-    }
-
-    internal static string[] WatchRules(ComputerConfig config, WriteReceipt? receipt)
-        => config is { Enabled: true, Watchers: true, ContractWatch: { Length: > 0 } target }
-            && receipt is { Source: WriteSource.Assistant, SettingValue: { } value }
-            && target == value
-                ? [$"Contract watch · {target} · {WriteReceipt.AssistantActor(receipt.Source, receipt.Actor)}"] : [];
 
     internal static PhoneEvent Event(Alert alert)
         => new(alert.Delivery?.Title ?? "Event", alert.Text, alert.Delivery?.Pilot,

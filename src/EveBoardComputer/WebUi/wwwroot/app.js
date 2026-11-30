@@ -13,17 +13,14 @@ function h(tag, attrs, ...children) {
 
 const stamp = value => Date.parse(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(value) ? value + "Z" : value);
 const join = (...parts) => parts.filter(Boolean).join(" · ");
-const jumps = (count, signed = false) => (signed && count >= 0 ? "+" : "") + count
-  + (Math.abs(count) === 1 ? " jump" : " jumps");
 const age = (at, now) => {
   const mins = Math.max(0, Math.floor((now - stamp(at)) / 60000));
-  if (mins < 1) return "<1m ago";
-  if (mins < 60) return mins + "m ago";
-  if (mins < 1440) return Math.floor(mins / 60) + "h ago";
-  return Math.floor(mins / 1440) + "d ago";
+  if (mins < 1) return "<1m";
+  if (mins < 60) return mins + "m";
+  if (mins < 1440) return Math.floor(mins / 60) + "h";
+  return Math.floor(mins / 1440) + "d";
 };
-const time = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const date = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" });
+const time = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit" });
 
 class Unauthorized extends Error {}
 async function api(path, body) {
@@ -100,13 +97,48 @@ function connectEvents() {
   };
 }
 
-const position = { docked: "Docked", space: "In space", offline: "Pilot offline", no_pilot: "No pilot" };
+const position = {
+  docked: { Title: "Docked", Tone: "dock" },
+  space: { Title: "In space" },
+  offline: { Title: "Pilot offline", Tone: "offline" },
+  no_pilot: { Title: "No pilot" }
+};
 const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
-const evidenceKind = { likely_camp: "Likely camp", possible_camp: "Possible camp", gate_kill: "Gate kill",
-  intel_report: "Hostiles reported", intel_clear: "Clear report" };
-const gateState = { camp: "Camp", kill: "Kill", clear: "Clear report" };
-const watchState = { armed: "Armed", paused: "Paused", waiting: "Waiting" };
-const watchDelivery = { both: "Desktop + Phone", desktop: "Desktop", phone: "Phone" };
+const gateState = { camp: "CAMP", kill: "KILL", clear: "CLEAR" };
+
+const marks = {
+  dock: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
+  offline: [["path", { d: "M18 3v13M9 9a14 14 0 1 0 18 0" }]],
+  clear: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
+  reroute: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
+  warning: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
+  scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
+  point: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9M18 9v18M9 18h18" }]],
+  fire: [["path", { d: "m2 5 8 8M2 18h9M2 31l8-8m11-9 4-9 2 9 8-3-5 7 5 7-8-3-2 9-4-9-7 3 4-7-4-7z" }]],
+  web: [["path", { d: "M18 3 31 10.5v15L18 33 5 25.5v-15L18 3v30M5 10.5l26 15M5 25.5l26-15" }]],
+  neut: [["path", { d: "M3 9h27v18H3zm27 6h3v6h-3m-20-3h13" }]]
+};
+
+const combatCue = tone => tone === "scram" || tone === "point" || tone === "fire";
+
+function mark(kind, label) {
+  if (!marks[kind]) return null;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 36 36");
+  if (label) {
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", label);
+  } else {
+    svg.setAttribute("aria-hidden", "true");
+  }
+  for (const [tag, attrs] of marks[kind]) {
+    const shape = document.createElementNS(ns, tag);
+    for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
+    svg.append(shape);
+  }
+  return svg;
+}
 
 function fill(id, value, draw) {
   const slot = $(id);
@@ -119,142 +151,116 @@ function fill(id, value, draw) {
 function render() {
   if (pairing) return;
   const current = connected && snapshot?.Active ? snapshot : null;
-  const elapsed = performance.now() - received;
-  const now = snapshot ? stamp(snapshot.At) + elapsed : Date.now();
+  const now = snapshot ? stamp(snapshot.At) + performance.now() - received : Date.now();
   const label = !connected ? (snapshot ? "Disconnected" : "PC offline") : current ? "" : "PC inactive";
-  const connection = $("#connection");
-  connection.classList.toggle("online", Boolean(current));
+  $("#connection").classList.toggle("online", Boolean(current));
   const connectionLabel = $("#connection-label");
   const connectionText = current ? "Connected" : label;
   if (connectionLabel.textContent !== connectionText) connectionLabel.textContent = connectionText;
-  $("#delivery-mute").hidden = !current?.MutedUntil || stamp(current.MutedUntil) <= now;
+  $("#utc").textContent = time.format(now) + " UTC";
 
-  const cue = current?.Cue;
-  const stopId = current?.StopRouteId;
-  const stopHere = Boolean(stopId && !current.Route && (cue?.Tone === "reroute" || cue?.Title === "Reroute failed"));
-  const idle = current
-    ? join(current.Enabled ? position[current.Position] : "Paused", current.System) || "Position unknown"
-    : label;
-  fill("#flight", [cue, idle, current?.Character, stopHere && stopId, stopHere && stopping, stopHere && stopError, !!snapshot], () => {
-    const extra = cue?.ExtraJumps;
-    const title = cue ? join(cue.Title, extra == null ? null : jumps(extra, true)) : idle;
-    return [h("section", { class: "flight " + (cue?.Tone || "idle") },
-      h("div", { class: "flight-content" },
-        h("h1", {}, title),
-        cue?.Source || cue?.Place ? h("p", { class: "flight-source" }, join(cue.Source || cue.Place, cue.Detail)) : null,
-        h("p", { class: "muted flight-meta" },
-          current ? join(current.Character, cue && (cue.Source ? cue.Place : current.System))
-            : snapshot ? h("span", { "data-updated": true }, "") : null,
-          cue?.At ? [" · ", h("time", { datetime: cue.At, "data-age": cue.At })] : null)),
-      stopHere ? stopButton(current) : null)];
-  });
+  $("#board").hidden = Boolean(openedEvent);
+  $("#event").hidden = !openedEvent;
+  if (openedEvent) {
+    fill("#event", eventDetail ?? null, () => {
+      const close = h("button", { type: "button" }, "Close");
+      close.addEventListener("click", closeEvent);
+      return [
+        h("div", { class: "summary" }, h("strong", {}, eventDetail?.Title ?? "Loading"), close),
+        eventDetail?.Text ? h("p", {}, eventDetail.Text) : null,
+        h("p", { class: "muted" }, join(eventDetail?.Pilot, eventDetail?.Place, eventDetail?.Source),
+          eventDetail?.At ? [" · ", h("time", { datetime: eventDetail.At, "data-age": eventDetail.At, "data-ago": true })] : null)
+      ];
+    });
+  } else {
+    const route = current?.Route;
+    const clear = current?.Enabled && current.Position === "space"
+      && route?.Gates[0]?.State === "clear" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
+    const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
+      : { Title: current ? "Paused" : label };
+    const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
+    const stop = cue.Tone === "reroute" ? current?.StopRouteId : null;
+    fill("#flight", [cue, current?.System, stop, Boolean(stopping), stopError], () => [cueSlab(cue, current, stop)]);
+    $("#route").hidden = !route;
+    fill("#route", [route, cue.Crossing, cue.Tone], () => route ? routePanel(route, cue) : []);
+    const watch = current?.Watch;
+    $("#watch").hidden = !watch;
+    fill("#watch", watch ?? null, () => watch ? [
+      h("span", {}, `${watch.Actor} · CAMP WATCH ≤${watch.MaxJumps} JUMPS`), h("b", {}, "ARMED")
+    ] : []);
+  }
 
-  $("#event").hidden = !eventDetail;
-  fill("#event", eventDetail ?? null, () => {
-    if (!eventDetail) return [];
-    const close = h("button", { class: "btn", type: "button", "aria-label": "Close event" }, "Close");
-    close.addEventListener("click", closeEvent);
-    return [
-      h("div", { class: "route-head" }, h("h2", {}, eventDetail.Title), close),
-      eventDetail.Text ? h("p", {}, eventDetail.Text) : null,
-      h("p", { class: "muted" }, join(eventDetail.Pilot, eventDetail.Place, eventDetail.Source),
-        eventDetail.At ? [" · ", h("time", { datetime: eventDetail.At, "data-age": eventDetail.At })] : null)
-    ];
-  });
-
-  const watched = current?.Route;
-  const routeSlot = $("#route");
-  routeSlot.hidden = !watched && (!stopId || stopHere);
-  const openKeys = new Set([...routeSlot.querySelectorAll("details[open]")].map(gate => gate.dataset.gate));
-  const focused = document.activeElement?.parentElement?.dataset.gate;
-  fill("#route", [current?.CharacterId, current?.System, watched, !stopHere && stopId, !stopHere && stopping, !stopHere && stopError], () => [
-    watched ? h("div", { class: "route-head" },
-      h("div", {}, h("h2", {}, "Route"), h("strong", { class: "destination" }, watched.Destination),
-        watched.SetBy ? h("p", { class: "muted attribution" }, "Set by " + watched.SetBy) : null),
-      h("div", { class: "route-state" }, watched.JumpsLeft == null
-        ? routeState[watched.State] : jumps(watched.JumpsLeft))) : null,
-    watched?.Issue ? h("p", { class: "muted issue" }, watched.Issue) : null,
-    watched?.Gates.length ? h("div", { class: "gates" }, watched.Gates.map((gate, index) => {
-      const key = [current.CharacterId, current.System, watched.Destination, index, gate.System].join("/");
-      return gateRow(gate, key, openKeys.has(key));
-    })) : null,
-    !stopHere && stopId ? h("div", { class: "route-stop" }, stopButton(current)) : null
-  ]);
-  if (focused && document.activeElement === document.body)
-    [...routeSlot.querySelectorAll("details")].find(gate => gate.dataset.gate === focused)?.firstElementChild.focus({ preventScroll: true });
-
-  const tripWatches = current?.TripWatches ?? [];
-  $("#trip-watches").hidden = tripWatches.length === 0;
-  fill("#trip-watches", tripWatches, () => [
-    h("h2", {}, "Trip watches"),
-    h("ul", { class: "trip-watch-list" }, tripWatches.map(rule => h("li", {},
-      h("div", { class: "route-head" },
-        h("strong", {}, "Fresh camp · ≤ " + jumps(rule.MaxJumps)),
-        h("span", { class: "route-state " + rule.State }, watchState[rule.State])),
-      h("p", { class: "muted" }, join(rule.Actor, watchDelivery[rule.Delivery]), " · Trip end or ",
-        h("time", { datetime: rule.ExpiresAt, "data-due": rule.ExpiresAt })),
-      rule.LastMatch ? h("p", { class: "muted watch-match" }, join(rule.LastMatch.Place, rule.LastMatch.Source), " · ",
-        h("time", { datetime: rule.LastMatch.EvidenceAt, "data-age": rule.LastMatch.EvidenceAt })) : null)))
-  ]);
-
-  $("#soon").hidden = !current?.Soon.length;
-  fill("#soon", current?.Soon ?? [], () => [
-    h("h2", {}, "Soon"),
-    h("ul", { class: "timer-list" }, (current?.Soon ?? []).map(item => h("li", { class: "timer" },
-      h("div", {}, h("strong", {}, item.Label),
-        h("p", { class: "muted" }, join(item.Pilot, item.Subject))),
-      item.At ? h("time", { class: item.Kind === "courier_overdue" ? "overdue" : "", datetime: item.At, "data-due": item.At }) : null)))
-  ]);
-
-  $("#rules").hidden = !current?.WatchRules.length;
-  fill("#rules", current?.WatchRules ?? [], () => [
-    h("h2", {}, "Watch rules"),
-    h("ul", { class: "rules-list" }, (current?.WatchRules ?? []).map(rule => h("li", {}, rule)))
-  ]);
-
-  for (const item of document.querySelectorAll("[data-age]")) item.textContent = age(item.dataset.age, now);
-  for (const item of document.querySelectorAll("[data-updated]")) item.textContent = "Updated " + age(snapshot.At, now);
-  for (const item of document.querySelectorAll("[data-due]")) updateTimer(item, now);
+  for (const item of document.querySelectorAll("[data-age]"))
+    item.textContent = age(item.dataset.age, now) + (item.dataset.ago != null ? " ago" : "");
 }
 
-function gateRow(gate, key, open) {
-  const state = gateState[gate.State];
-  return h("details", { class: "gate", "data-gate": key, open },
-    h("summary", {},
-      h("span", { class: "gate-node", "aria-hidden": "true" }),
-      h("strong", {}, gate.System),
-      h("span", { class: "gate-state " + gate.State }, state),
-      h("span", { class: "chevron", "aria-hidden": "true" })),
+function cueSlab(cue, current, stop) {
+  const { Tone, Title, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
+  const delta = ExtraJumps == null ? null : (ExtraJumps >= 0 ? "+" : "") + ExtraJumps;
+  const combat = combatCue(Tone);
+  const critical = combat && (Tone !== "fire" || HullSeconds != null);
+  const foot = combat ? [
+    Source ? h("span", { class: "source" }, Source) : null,
+    Webbed || Neuted ? h("span", { class: "combat-marks" },
+      Webbed ? mark("web", "Webbed") : null, Neuted ? mark("neut", "Neuted") : null) : null
+  ] : {
+    dock: [current?.System],
+    clear: [join(current?.System, "In space")],
+    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(current) : null],
+    warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
+  }[Tone] ?? [current?.System];
+  return h("section", { class: ["cue", Tone, combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
+    h("div", { class: "cue-head" }, mark(Tone), h("h1", {}, Title),
+      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
+      HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),
+    foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
+}
+
+function routePanel(route, cue) {
+  const passed = route.Passed ?? 0;
+  const rows = route.Gates.slice(0, combatCue(cue.Tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
+  const crossing = cue.Crossing ?? route.WatchCrossing;
+  if (crossing > rows.length && route.Gates[crossing - 1]?.State === "camp")
+    rows.splice(-1, 1, { gate: route.Gates[crossing - 1], jump: crossing });
+  return [
+    h("span", { class: "tab" }, "ROUTE"),
+    route.SetBy ? h("span", { class: "tab setter", "aria-label": "Route set by " + route.SetBy }, route.SetBy) : null,
+    h("div", { class: "summary" }, h("h2", {}, route.Destination),
+      route.JumpsLeft == null ? h("span", { class: "unit" }, routeState[route.State])
+        : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
+    route.Gates.length ? h("div", {
+      class: passed + route.Gates.length > 48 ? "strip compact" : "strip", role: "img",
+      "aria-label": `${passed} jumps completed, ${route.Gates.length} remaining, ${route.Gates.filter(gate => gate.DisplayState === "clear").length} checked, ${route.Gates.filter(gate => gate.DisplayState === "camp").length} camps`
+    }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
+    route.Gates.map((gate, index) => h("i", {
+      class: [gate.DisplayState, index === 0 ? "here" : ""].join(" ")
+    }))) : null,
+    ...rows.map(({ gate, jump }) => gateRow(gate, jump))
+  ];
+}
+
+function gateRow(gate, jump) {
+  const status = gateState[gate.DisplayState];
+  const row = h("div", { class: "gate" },
+    h("span", { class: "num" }, String(jump).padStart(2, "0")),
+    h("span", { class: "name" }, gate.System),
+    status ? h("span", { class: "status " + gate.DisplayState }, status) : null);
+  if (!gate.Camp) return row;
+  const { Kills, SpanMinutes, At, Side } = gate.Camp;
+  const metric = (value, unit) => h("b", {}, value ?? "–", h("small", {}, unit));
+  return h("div", {}, row,
     h("div", { class: "evidence" },
-      gate.Reports.map(report => h("div", { class: "report" },
-        h("div", { class: "report-head" },
-          h("strong", {}, evidenceKind[report.Kind]),
-          report.At ? h("time", { class: "muted", datetime: report.At, "data-age": report.At }) : null),
-        h("p", { class: "muted" }, join(report.System, report.Gate, report.Side, report.Source)),
-        report.Evidence ? h("p", { class: "report-detail" }, report.Evidence) : null,
-        report.Elsewhere && report.ElsewhereAt ? h("p", { class: "muted" },
-          "Attacker sighting · " + report.Elsewhere + " · ",
-          h("time", { datetime: report.ElsewhereAt, "data-age": report.ElsewhereAt })) : null)),
-      gate.Reports.length ? null : h("p", { class: "muted" }, "No gate reports")));
-}
-
-function updateTimer(item, now) {
-  const when = stamp(item.dataset.due);
-  const mins = Math.ceil((when - now) / 60000);
-  item.title = date.format(when) + " · " + time.format(when) + " UTC";
-  item.textContent = mins <= 0 ? time.format(when) + " UTC"
-    : mins < 60 ? mins + "m"
-    : mins < 1440 ? Math.floor(mins / 60) + "h " + (mins % 60 ? mins % 60 + "m" : "")
-    : date.format(when) + " · " + time.format(when);
+      metric(Kills, "KILLS"), metric(SpanMinutes == null ? null : SpanMinutes ? SpanMinutes + "m" : "<1m", "SPAN"),
+      metric(At ? h("time", { datetime: At, "data-age": At }) : null, "AGO"),
+      metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")));
 }
 
 function stopButton(current) {
   const stopId = current.StopRouteId;
-  const button = h("button", { class: "btn stop", type: "button", "aria-label": "Stop auto rerouting",
-    disabled: Boolean(stopping) }, "Stop");
+  const button = h("button", { class: "stop", type: "button", "aria-label": "Stop auto rerouting",
+    disabled: Boolean(stopping) }, stopError === stopId ? "RETRY" : "STOP");
   button.addEventListener("click", () => stopRoute(current.CharacterId, stopId));
-  return h("div", { class: "stop-control" }, button,
-    stopError === stopId ? h("p", { class: "overdue", role: "status" }, "Stop failed") : null);
+  return button;
 }
 
 async function stopRoute(pilotId, routeId) {
@@ -280,6 +286,7 @@ function showPair() {
   openedEvent = undefined;
   eventDetail = null;
   $("#board").hidden = true;
+  $("#event").hidden = true;
   $("#pair").hidden = false;
   $("#connection").hidden = true;
 }

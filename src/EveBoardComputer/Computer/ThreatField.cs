@@ -24,7 +24,10 @@ public sealed class ThreatField
 
     public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
         List<string> Ships, DateTime LastKill, string Reasons, DateTime? Received, int ObservedKills,
-        long? Elsewhere, DateTime? ElsewhereAt);
+        long? Elsewhere, DateTime? ElsewhereAt)
+    {
+        internal int SpanMinutes { get; init; }
+    }
 
     /// <param name="Probability">That this is a live roaming gang still hunting (pilots, kills, trail, recency, the hour's prior).</param>
     public sealed record Gang(string Key, long? AllianceId, long? CorporationId, int Pilots, List<string> Ships, long LastSystem,
@@ -121,7 +124,8 @@ public sealed class ThreatField
             var pilots = list.SelectMany(k => k.Attackers).Where(a => a.CharacterId is not null).Select(a => a.CharacterId).Distinct().Count();
             var hulls = list.SelectMany(k => k.Attackers).Where(a => a.Ship is not null).GroupBy(a => a.Ship!)
                 .OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
-            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, last.Time, string.Join(" · ", reasons), last.Received, list.Count, elsewhere?.SystemId, elsewhere?.Time));
+            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, last.Time, string.Join(" · ", reasons), last.Received, list.Count, elsewhere?.SystemId, elsewhere?.Time)
+                { SpanMinutes = span });
         }
         return camps.OrderByDescending(c => c.Probability).ToList();
     }

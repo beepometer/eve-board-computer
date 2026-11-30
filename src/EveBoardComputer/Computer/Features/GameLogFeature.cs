@@ -211,9 +211,14 @@ public sealed partial class GameLogFeature : IBoardFeature
                 }
                 if (e.Kind == "undocked")
                 {
+                    if (!sde.SystemByName.ContainsKey(move.To))
+                        _position.PhaseByLog(characterId, docked: false, move.At);
                     _briefing.Undocked(characterId);
                     _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true), _logger);
                 }
+                break;
+            case "docked" when followed && e.DockedAt is { } dockedAt:
+                _position.PhaseByLog(characterId, docked: true, dockedAt, SessionOf(characterId).System);
                 break;
             case "arrived" when followed:
                 _alerts.Raise(1, "system", e.Text, "Destination reached.", facts: new AlertFacts("nav.arrived", Subject: SessionOf(characterId).System));

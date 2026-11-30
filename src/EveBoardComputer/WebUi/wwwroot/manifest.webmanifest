@@ -3,7 +3,7 @@
   "short_name": "Board Computer",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d1218",
-  "theme_color": "#0d1218",
+  "background_color": "#090b08",
+  "theme_color": "#090b08",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

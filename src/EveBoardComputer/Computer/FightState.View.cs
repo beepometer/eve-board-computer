@@ -37,4 +37,28 @@ public sealed partial class FightState
         => new(now, Active(now), Started, Current, LastWhy, Ship, IncomingDps(now), OutgoingDps(now), Estimate(now), TimeToHull(now),
             ExitSeconds, Attackers(now), TacklesOn(now), CurrentTarget, MissionTitle, Spoken(now),
             EnemyCounts(now), RangeEstimate(now), CrystalChoice(now), ShieldGoneAt);
+
+    internal sealed record PlayerPressure(string Kind, string Attacker, string? Hull, int? HullSeconds, bool Webbed, bool Neuted);
+
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    internal PlayerPressure? ReadPlayerPressure(PilotFix fix, DateTime now)
+    {
+        if (fix.Who is null || !Active(now) || Recording.Site is not { } site
+            || fix.Who.CharacterId != site.Who?.CharacterId || fix.SystemId != site.SystemId)
+            return null;
+
+        var effects = TacklesOn(now).Where(effect => effect.LastSeen <= now
+            && _attackers.GetValueOrDefault(effect.Source)?.Player == true).ToLookup(effect => effect.Kind);
+        var tackle = effects["scram"].MaxBy(effect => effect.LastSeen) ?? effects["point"].MaxBy(effect => effect.LastSeen);
+        var from = now.AddSeconds(-DamageWindowSeconds);
+        var attacker = tackle is not null ? _attackers[tackle.Source]
+            : _in.Where(hit => hit.Amount > 0 && hit.Time > from && hit.Time <= now)
+                .OrderByDescending(hit => hit.Time).Select(hit => _attackers[hit.Who]).FirstOrDefault(a => a.Player);
+        if (attacker is null) return null;
+
+        var ttl = TimeToHull(now);
+        var fading = tackle is not null ? TankFading(ttl) : Current == Verdict.Leave && NeedsImmediateExit(ttl);
+        var seconds = fading && ttl is >= 0 and <= int.MaxValue ? (int?)Math.Ceiling(ttl.Value) : null;
+        return new(tackle?.Kind ?? "fire", attacker.Name, attacker.Ship, seconds, effects["web"].Any(), effects["neut"].Any());
+    }
 }

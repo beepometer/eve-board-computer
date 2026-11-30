@@ -774,6 +774,9 @@ public sealed partial class FightState
 
     // ---- decisions ----
 
+    private static bool TankFading(double? ttl) => ttl is < 30;
+    private bool NeedsImmediateExit(double? ttl) => ttl < 1.5 * ExitSeconds;
+
     private Call? Decide(DateTime now)
     {
         var want = Classify(now, out var why);
@@ -786,7 +789,7 @@ public sealed partial class FightState
             _verdict = want;
 
         // Scrambled with the tank running out: the one thing left to say is what to do about it
-        if (want == Verdict.Tackled && !_tackledLosingSaid && TimeToHull(now) is { } ttl && ttl < 30
+        if (want == Verdict.Tackled && !_tackledLosingSaid && TankFading(TimeToHull(now))
             && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
         {
             _tackledLosingSaid = true;
@@ -821,7 +824,7 @@ public sealed partial class FightState
         if (!tankKnown) return Verdict.Unknown;
         if (dps < 1) return Verdict.Idle;
         if (ttl is null) return Verdict.Holding;
-        if (ttl < 1.5 * exit) return Verdict.Leave;
+        if (NeedsImmediateExit(ttl)) return Verdict.Leave;
         if (ttl < 3 * exit) return Verdict.Thinning;
         return Verdict.Holding;
     }

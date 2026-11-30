@@ -2,326 +2,207 @@
   "phone": {
     "Active": true,
     "Enabled": true,
-    "At": "@0",
+    "At": "2026-11-30T09:54:00Z",
     "CharacterId": 1,
     "Character": "Demo Pilot",
-    "System": "Sarum Prime",
+    "System": "Sist",
     "Position": "space",
     "Route": {
       "Destination": "Hek",
       "State": "watching",
       "SetBy": "Codex",
       "JumpsLeft": 9,
+      "Passed": 0,
       "Gates": [
-        {
-          "System": "Kari",
-          "State": "clear",
-          "Reports": [
-            {
-              "System": "Kari",
-              "Gate": "Sarum Prime gate",
-              "Jumps": 1,
-              "Side": "arrival",
-              "Kind": "intel_clear",
-              "At": "@-40",
-              "Source": "Providence Intel",
-              "Evidence": "Sarum Prime gate clear in Kari"
-            },
-            {
-              "System": "Sarum Prime",
-              "Gate": "Kari gate",
-              "Jumps": 0,
-              "Side": "departure",
-              "Kind": "intel_clear",
-              "At": "@-61",
-              "Source": "Providence Intel",
-              "Evidence": "Kari gate clear in Sarum Prime"
-            }
-          ]
-        },
-        {
-          "System": "Kamela",
-          "State": "unreported",
-          "Reports": []
-        }
+        {"System": "Dumkirinur", "State": "clear", "Checked": true},
+        {"System": "Obrolber", "State": "clear", "Checked": true},
+        {"System": "Austraka", "State": "clear", "Checked": true},
+        {"System": "Aeddin", "State": "unreported"},
+        {"System": "Teonusude", "State": "unreported"},
+        {"System": "Magiko", "State": "unreported"},
+        {"System": "Vullat", "State": "unreported"},
+        {"System": "Eystur", "State": "unreported"},
+        {"System": "Hek", "State": "unreported"}
       ]
     },
-    "WatchRules": [],
-    "TripWatches": [],
-    "Soon": [
-      {
-        "Kind": "courier_overdue",
-        "Pilot": "Demo Hauler",
-        "Subject": "Rens courier",
-        "At": "@-300"
-      },
-      {
-        "Kind": "extractor",
-        "Pilot": "Demo Miner",
-        "Subject": "Ashab",
-        "At": "@1020"
-      },
-      {
-        "Kind": "job_due",
-        "Pilot": "Demo Builder",
-        "Subject": "Vexor",
-        "At": "@3360"
-      },
-      {
-        "Kind": "training_paused",
-        "Pilot": "Demo Pilot"
-      },
-      {
-        "Kind": "war_starts",
-        "Pilot": "Demo Pilot",
-        "At": "@78480"
-      }
-    ]
-  },
-  "assistant-watch": {
-    "Id": "814c115b-949e-4483-b78e-dcf0f435ac35",
-    "PilotId": 1,
-    "Pilot": "Demo Pilot",
-    "TripId": "92119ee1-0638-416d-a37c-09b69b9a1cd1",
-    "Destination": "Rens",
-    "Trigger": "fresh_camp",
-    "MaxJumps": 2,
-    "Delivery": "both",
-    "ExpiresAt": "@5400",
-    "Actor": "Codex",
-    "State": "armed",
-    "LastMatch": {
-      "Title": "Hostiles reported",
-      "Place": "Auga / Rens gate",
-      "Source": "Ink Intel",
-      "Jumps": 2,
-      "EvidenceAt": "@-180",
-      "FiredAt": "@-120",
-      "System": 30002537,
-      "Other": 30002510
+    "Watch": {
+      "MaxJumps": 2,
+      "Actor": "Codex"
     }
   },
   "phone-states": {
-    "reroute-evidence": {
-      "Cue": {
-        "Tone": "caution",
-        "Title": "Camp ahead",
-        "Place": "Kamela · Kari gate",
-        "Detail": "Not rerouted",
-        "At": "@-90"
-      },
-      "Route": {
-        "Destination": "Hek",
-        "State": "watching",
-        "SetBy": "Codex",
-        "JumpsLeft": 9,
-        "Gates": [{
-          "System": "Kari",
-          "State": "unreported",
-          "Reports": []
-        }, {
-          "System": "Kamela",
-          "State": "camp",
-          "Reports": [{
-            "System": "Kamela",
-            "Gate": "Kari gate",
-            "Jumps": 2,
-            "Side": "arrival",
-            "Kind": "likely_camp",
-            "At": "@-90",
-            "Source": "Killmails",
-            "Evidence": "4 observed kills · 6 min span · same attackers"
-          }]
-        }]
-      }
-    },
-    "assistant-watch-armed": {
-      "TripWatches": [{
-        "MaxJumps": 2,
-        "State": "armed",
-        "Actor": "Codex",
-        "Delivery": "both",
-        "ExpiresAt": "@5400"
-      }]
-    },
-    "assistant-watch-match": {
-      "Cue": {
-        "Tone": "caution",
-        "Title": "Likely camp",
-        "Place": "Kari / Kamela gate",
-        "Source": "Killmails · Codex watch",
-        "At": "@-43"
-      },
-      "Route": {
-        "Destination": "Hek",
-        "State": "watching",
-        "SetBy": "Codex",
-        "JumpsLeft": 9,
-        "Gates": [{
-          "System": "Kari",
-          "State": "unreported",
-          "Reports": []
-        }, {
-          "System": "Kamela",
-          "State": "camp",
-          "Reports": [{
-            "System": "Kari",
-            "Gate": "Kamela gate",
-            "Jumps": 1,
-            "Side": "departure",
-            "Kind": "likely_camp",
-            "At": "@-43",
-            "Source": "Killmails",
-            "Evidence": "3 observed kills · 4 min span · same attackers"
-          }]
-        }]
-      },
-      "TripWatches": [{
-        "MaxJumps": 2,
-        "State": "armed",
-        "Actor": "Codex",
-        "Delivery": "both",
-        "ExpiresAt": "@5400",
-        "LastMatch": {
-          "Title": "Likely camp",
-          "Place": "Kari / Kamela gate",
-          "Source": "Killmails",
-          "Jumps": 2,
-          "EvidenceAt": "@-43",
-          "FiredAt": "@-41"
-        }
-      }, {
-        "MaxJumps": 1,
-        "State": "paused",
-        "Actor": "Claude",
-        "Delivery": "phone",
-        "ExpiresAt": "@1800"
-      }]
-    },
     "docked": {
+      "At": "2026-11-30T09:53:00Z",
       "Position": "docked",
-      "System": "Amarr",
-      "Route": null,
-      "Soon": []
-    },
-    "tackle": {
-      "Cue": {
-        "Tone": "danger",
-        "Title": "Scram attempt",
-        "Place": "Sarum Prime",
-        "Source": "Hostile Pilot \u00b7 Svipul",
-        "At": "@-5"
-      }
-    },
-    "contact": {
-      "Cue": {
-        "Tone": "caution",
-        "Title": "Player contact",
-        "Place": "Sarum Prime",
-        "Source": "Hostile Pilot \u00b7 Stiletto",
-        "At": "@-3"
-      }
-    },
-    "camp": {
-      "Cue": {
-        "Tone": "caution",
-        "Title": "Camp ahead",
-        "Place": "Kari \u00b7 Sarum Prime gate",
-        "At": "@-90"
-      },
       "Route": {
         "Destination": "Hek",
         "State": "watching",
         "SetBy": "Codex",
         "JumpsLeft": 9,
+        "Passed": 0,
         "Gates": [
-          {
-            "System": "Kari",
-            "State": "camp",
-            "Reports": [
-              {
-                "System": "Kari",
-                "Gate": "Sarum Prime gate",
-                "Jumps": 1,
-                "Side": "arrival",
-                "Kind": "likely_camp",
-                "At": "@-90",
-                "Source": "Killmails",
-                "Evidence": "4 observed kills \u00b7 6 min span \u00b7 same attackers \u00b7 interdictor"
-              }
-            ]
-          },
-          {
-            "System": "Kamela",
-            "State": "unreported",
-            "Reports": []
-          }
+          {"System": "Dumkirinur", "State": "clear", "Checked": true},
+          {"System": "Obrolber", "State": "clear", "Checked": true},
+          {"System": "Austraka", "State": "clear", "Checked": true},
+          {"System": "Aeddin", "State": "unreported", "Checked": true},
+          {"System": "Teonusude", "State": "unreported", "Checked": true},
+          {"System": "Magiko", "State": "unreported", "Checked": true},
+          {"System": "Vullat", "State": "unreported", "Checked": true},
+          {"System": "Eystur", "State": "unreported", "Checked": true},
+          {"System": "Hek", "State": "unreported", "Checked": true}
         ]
       }
     },
     "reroute": {
+      "At": "2026-11-30T09:56:00Z",
       "Route": {
         "Destination": "Hek",
         "State": "watching",
         "SetBy": "Codex",
         "JumpsLeft": 14,
+        "Passed": 0,
         "Gates": [
-          {
-            "System": "Mai",
-            "State": "unreported",
-            "Reports": []
-          },
-          {
-            "System": "Anka",
-            "State": "unreported",
-            "Reports": []
-          }
+          {"System": "Dumkirinur", "State": "clear", "Checked": true},
+          {"System": "Kronsur", "State": "clear", "Checked": true},
+          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
+          {"System": "Hulm", "State": "unreported"},
+          {"System": "Ameinaka", "State": "unreported"},
+          {"System": "Ivar", "State": "unreported"},
+          {"System": "Meirakulf", "State": "unreported"},
+          {"System": "Frarn", "State": "unreported"},
+          {"System": "Gyng", "State": "unreported"},
+          {"System": "Onga", "State": "unreported"},
+          {"System": "Magiko", "State": "unreported"},
+          {"System": "Vullat", "State": "unreported"},
+          {"System": "Eystur", "State": "unreported"},
+          {"System": "Hek", "State": "unreported"}
         ]
       },
       "Cue": {
         "Tone": "reroute",
         "Title": "Rerouted",
-        "Source": "Board Computer",
-        "Place": "Avoided Kari \u00b7 Sarum Prime gate",
+        "Place": "Austraka",
+        "Detail": "3 ahead",
         "ExtraJumps": 5
       },
       "StopRouteId": "16700000-0000-0000-0000-000000000011"
     },
-    "gate-after-reroute": {
+    "camp": {
+      "At": "2026-11-30T09:58:00Z",
+      "System": "Dumkirinur",
       "Route": {
-        "Destination": "Hek", "State": "watching", "SetBy": "Codex", "JumpsLeft": 14,
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 13,
+        "Passed": 1,
         "Gates": [
-          { "System": "Mai", "State": "camp", "Reports": [] },
-          { "System": "Anka", "State": "unreported", "Reports": [] }
+          {"System": "Kronsur", "State": "camp", "Camp": {"Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
+          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
+          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Ameinaka", "State": "unreported"},
+          {"System": "Ivar", "State": "unreported"},
+          {"System": "Meirakulf", "State": "unreported"},
+          {"System": "Frarn", "State": "unreported"},
+          {"System": "Gyng", "State": "unreported"},
+          {"System": "Onga", "State": "unreported"},
+          {"System": "Magiko", "State": "unreported"},
+          {"System": "Vullat", "State": "unreported"},
+          {"System": "Eystur", "State": "unreported"},
+          {"System": "Hek", "State": "unreported"}
         ]
       },
       "Cue": {
-        "Tone": "caution", "Title": "Smartbomb camp ahead", "Place": "Mai · Sarum Prime gate",
-        "Source": "Killmails", "At": "@-20"
-      },
-      "StopRouteId": "16700000-0000-0000-0000-000000000011",
-      "Soon": [
-        { "Kind": "order_undercut", "Pilot": "Demo Hauler", "Subject": "Shield Failover Report" },
-        { "Kind": "training_paused", "Pilot": "Demo Pilot" }
-      ],
-      "WatchRules": ["Contract watch · Vexor · Claude"]
+        "Tone": "warning",
+        "Title": "Not rerouted",
+        "Detail": "NEXT GATE",
+        "Place": "Kronsur",
+        "Crossing": 1
+      }
     },
-    "stopped": {
-      "Cue": {
-        "Tone": "caution",
-        "Title": "Camp ahead",
-        "Place": "Kari \u00b7 Sarum Prime gate",
-        "At": "@-90"
-      },
-      "StopRouteId": null
-    },
-    "off-route": {
+    "tackle": {
+      "At": "2026-11-30T09:59:00Z",
+      "System": "Kronsur",
       "Route": {
         "Destination": "Hek",
-        "State": "off_route",
+        "State": "watching",
         "SetBy": "Codex",
-        "Gates": []
+        "JumpsLeft": 12,
+        "Passed": 2,
+        "Gates": [
+          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
+          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Ameinaka", "State": "unreported"},
+          {"System": "Ivar", "State": "unreported"},
+          {"System": "Meirakulf", "State": "unreported"},
+          {"System": "Frarn", "State": "unreported"},
+          {"System": "Gyng", "State": "unreported"},
+          {"System": "Onga", "State": "unreported"},
+          {"System": "Magiko", "State": "unreported"},
+          {"System": "Vullat", "State": "unreported"},
+          {"System": "Eystur", "State": "unreported"},
+          {"System": "Hek", "State": "unreported"}
+        ]
+      },
+      "Watch": null,
+      "Cue": {
+        "Tone": "scram",
+        "Title": "Scrambled",
+        "Source": "Rook Venn · Svipul"
       }
+    },
+    "stopped": {
+      "StopRouteId": null,
+      "Cue": null
+    },
+    "failed": {
+      "At": "2026-11-30T09:58:00Z",
+      "System": "Dumkirinur",
+      "Route": {
+        "Destination": "Hek",
+        "State": "watching",
+        "SetBy": "Codex",
+        "JumpsLeft": 13,
+        "Passed": 1,
+        "Gates": [
+          {"System": "Kronsur", "State": "camp", "Camp": {"Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
+          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
+          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Ameinaka", "State": "unreported"},
+          {"System": "Ivar", "State": "unreported"},
+          {"System": "Meirakulf", "State": "unreported"},
+          {"System": "Frarn", "State": "unreported"},
+          {"System": "Gyng", "State": "unreported"},
+          {"System": "Onga", "State": "unreported"},
+          {"System": "Magiko", "State": "unreported"},
+          {"System": "Vullat", "State": "unreported"},
+          {"System": "Eystur", "State": "unreported"},
+          {"System": "Hek", "State": "unreported"}
+        ]
+      },
+      "Cue": {
+        "Tone": "warning",
+        "Title": "Reroute failed",
+        "Detail": "WAYPOINT ACCESS",
+        "Place": "Kronsur",
+        "Crossing": 1
+      }
+    }
+  },
+  "phone-combat-cues": {
+    "pointed": {
+      "Tone": "point", "Title": "Pointed", "Source": "Rook Venn · Svipul"
+    },
+    "scrambled-fading": {
+      "Tone": "scram", "Title": "Scrambled", "Source": "Rook Venn · Svipul",
+      "HullSeconds": 28, "Webbed": true
+    },
+    "under-fire": {
+      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul"
+    },
+    "under-fire-critical": {
+      "Tone": "fire", "Title": "Under fire", "Source": "Rook Venn · Svipul",
+      "HullSeconds": 8, "Webbed": true, "Neuted": true
     }
   },
   "phone-event": {

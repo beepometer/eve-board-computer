@@ -86,6 +86,8 @@ public sealed partial class RouteFeature : IBoardFeature
     {
         internal bool AutoRerouteStopped { get; init; }
         internal string? SetBy { get; init; }
+        internal int Passed { get; init; }
+        internal bool[] Checked { get; init; } = [];
     }
 
     private void Reset()
@@ -225,15 +227,27 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute);
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing);
 
-    internal PhoneWatch PhoneRoute(PilotFix fix)
+    internal PhoneWatch PhoneRoute(PilotFix fix, WatchMatch? match = null)
     {
         lock (_routeGate)
-            return new(View(fix), RerouteViewLocked(fix));
+        {
+            int? crossing = null;
+            if (match is not null && Watch.Current is { } route)
+                for (var i = route.Index; i < route.Systems.Count - 1; i++)
+                {
+                    var from = route.Systems[i];
+                    var to = route.Systems[i + 1];
+                    if ((from, to) != (match.System, match.Other) && (from, to) != (match.Other, match.System)) continue;
+                    crossing = i - route.Index + 1;
+                    break;
+                }
+            return new(View(fix, phoneHorizon: Math.Max(4, crossing ?? 0)), RerouteViewLocked(fix), crossing);
+        }
     }
 
-    internal WatchedRoute? View(PilotFix fix)
+    internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null)
     {
         lock (_routeGate)
         {
@@ -247,20 +261,38 @@ public sealed partial class RouteFeature : IBoardFeature
                     };
             var sde = fix.Sde;
             var watching = state == "watching" && sde is not null;
+            var now = Now;
+            var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
-                watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route))
+                watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : 3)
+                    .Select(l => SystemName(fix, l.System)).ToList() : [],
+                watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : 3) : [],
+                null, route.WatchOnly, DestinationId(route))
             {
                 AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
-                SetBy = WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy)
+                SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
+                    ? "You" : WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy),
+                Passed = route.Index,
+                Checked = phoneHorizon is not null && watching ? CheckedCrossings(route, horizon, now) : []
             };
         }
     }
 
-    private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now)
+    private bool[] CheckedCrossings(RouteWatch.State route, int horizon, DateTime now)
     {
-        var legs = RouteWatch.TravelLegs(route.Systems, route.Index, 3).ToList();
+        var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
+        var from = now.AddMinutes(-45);
+        var through = now - KillfeedFeature.Freshness;
+        if (_killfeed.Covers(systems, from, through))
+            return Enumerable.Repeat(true, systems.Length - 1).ToArray();
+
+        return systems.Zip(systems.Skip(1), (start, end) => _killfeed.Covers([start, end], from, through)).ToArray();
+    }
+
+    private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now, int horizon)
+    {
+        var legs = RouteWatch.TravelLegs(route.Systems, route.Index, horizon).ToList();
         var reports = _killfeed.GateReports(legs, sde, now);
         if (_settings.Current.ChatIntel && _chat is not null)
             foreach (var chat in _chat.Gates(fix.Who?.CharacterId, now))
