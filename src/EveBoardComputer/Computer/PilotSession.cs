@@ -80,23 +80,28 @@ public sealed partial class PilotSession
     }
 
     /// <summary>Feed one raw gamelog line ("[ 2026.11.29 12:00:00 ] (None) Jumping from A to B").</summary>
-    public List<Event> Feed(string rawLine)
+    public List<Event> Feed(string rawLine) => Feed(rawLine, null);
+
+    internal List<Event> Feed(string rawLine, string? listener)
     {
         var m = Line().Match(rawLine);
         if (!m.Success)
             return [];
         var time = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
-        return Feed(time, m.Groups[2].Value, EveLogService.StripTags(m.Groups[3].Value));
+        return Feed(time, m.Groups[2].Value, EveLogService.StripTags(m.Groups[3].Value), listener);
     }
 
     public List<Event> Feed(DateTime time, string category, string text)
+        => Feed(time, category, text, null);
+
+    private List<Event> Feed(DateTime time, string category, string text, string? listener)
     {
-        var events = FeedLine(time, category, text);
+        var events = FeedLine(time, category, text, listener);
         Publish();
         return events;
     }
 
-    private List<Event> FeedLine(DateTime time, string category, string text)
+    private List<Event> FeedLine(DateTime time, string category, string text, string? listener)
     {
         var events = new List<Event>();
         // A long silence ends the previous session before this line counts
@@ -145,6 +150,7 @@ public sealed partial class PilotSession
         switch (category.ToLowerInvariant())
         {
             case "combat":
+                if (CombatLogEffect.Parse(text) is { } effect && !effect.IsIncoming(listener)) break;
                 LastCombat = time;
                 if (_combat.Count < 20_000) _combat.Add(new LogLine(time, "combat", null, text));
                 if (State == Where.Unknown) State = Where.InSpace;

@@ -148,6 +148,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 if (fix.Who is null && _settings.Current.Character is null)
                     Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
                 var followed = IsFollowed(characterId);
+                var listener = file.File.Listener ?? (fix.Who is { } who && who.CharacterId == characterId ? who.Name : null);
                 var events = new List<PilotSession.Event>();
                 var initialSystem = followed && session.System is null
                     ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
@@ -155,11 +156,11 @@ public sealed partial class GameLogFeature : IBoardFeature
                 foreach (var raw in file.Lines)
                 {
                     var lastCombat = session.LastCombat;
-                    var lineEvents = session.Feed(raw);
+                    var lineEvents = session.Feed(raw, listener);
                     events.AddRange(lineEvents);
                     if (_settings.Current.CombatAlerts && followed)
                     {
-                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem);
+                        HandleCombat(EveLogService.StripTags(raw), characterId, session.Latest, initialSystem, listener);
                         if (session.LastCombat > lastCombat) _combatLog = file.File.Name;
                     }
                     if (followed && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)

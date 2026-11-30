@@ -108,7 +108,8 @@ public sealed partial class GameLogFeature
         => $"Win chance vs {result.Pilot} ({result.Ship}) · {result.PWin:P0} ({result.PWinLow:P0}–{result.PWinHigh:P0})";
 
     /// <summary>One stripped combat-log line of the followed pilot.</summary>
-    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null, string? initialSystem = null)
+    internal void HandleCombat(string line, long? logPilot = null, PilotSession.Snapshot? session = null, string? initialSystem = null,
+        string? listener = null)
     {
         if (!_duelHooked)
         {
@@ -128,20 +129,24 @@ public sealed partial class GameLogFeature
         lock (_fight)
         {
             var previous = _fight.Recording;
-            calls = _fight.Feed(line, Now, site);
+            calls = _fight.Feed(line, Now, site, listener);
             if (previous != _fight.Recording) QueueRecording(previous);
             started = _fight.Started;
         }
         RaiseFightCalls(calls, pilot, started, system, place);
     }
 
-    /// <summary>Advice the throttle held back (see <see cref="FightState.Tick"/>).</summary>
+    /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
     private void TickFight()
     {
         List<FightState.Call> calls;
+        long system;
         lock (_fight)
+        {
             calls = _fight.Tick(Now);
-        RaiseFightCalls(calls);
+            system = _fight.Recording.Site?.SystemId ?? 0;
+        }
+        RaiseFightCalls(calls, system: system);
     }
 
     private void RaiseFightCalls(List<FightState.Call> calls, Auth.StoredCharacter? pilot = null, DateTime? started = null,

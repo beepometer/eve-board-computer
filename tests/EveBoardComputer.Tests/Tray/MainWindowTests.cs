@@ -19,7 +19,7 @@ public sealed class MainWindowTests
     {
         var now = DateTime.UtcNow;
         var (esi, http) = TestEsiClientFactory.Create();
-        http.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "Deas Mumhain" },
+        http.QueueJsonResponse(new { ship_type_id = 34317, ship_item_id = 1, ship_name = "Demo Ship" },
             expiresIn: TimeSpan.FromMinutes(-1));
         http.Queue404();
         using var replay = new ReplayEngine(now, new ComputerConfig(), esi, configure: b =>
@@ -50,7 +50,7 @@ public sealed class MainWindowTests
             await WithViewAsync(replay.Services, async (window, view) =>
             {
                 var label = Descendants(view).OfType<Label>().Single(l => l.AccessibleName == "Ship");
-                const string ship = "Confessor · Deas Mumhain";
+                const string ship = "Confessor · Demo Ship";
                 var lastKnown = $"{ship} · Last known";
                 await AssertShipLabelAsync(lastKnown);
                 Assert.EndsWith("/characters/42/ship", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
@@ -226,23 +226,24 @@ public sealed class MainWindowTests
     [Fact]
     public void SavedHaulPlansAreNewestFirstWithoutAQuoteAndDefaultToThePilotsHub()
     {
+        const long pilotId = 90000001;
         var now = new DateTimeOffset(2026, 11, 30, 16, 0, 0, TimeSpan.Zero);
         var load = new HaulBoardRoute("amarr", "jita", 97545, 294);
-        var old = Plan(now.AddMinutes(-1), 96812838);
-        var recent = Plan(now, 96812838);
-        Assert.Equal([recent, old], MainWindow.SavedHaulPlans([old, Plan(now, 5), recent], 96812838));
+        var old = Plan(now.AddMinutes(-1), pilotId);
+        var recent = Plan(now, pilotId);
+        Assert.Equal([recent, old], MainWindow.SavedHaulPlans([old, Plan(now, 5), recent], pilotId));
         Assert.Empty(MainWindow.SavedHaulPlans([old, recent], 5));
 
         var map = new EveBoardComputer.Sde.SdeLite();
         map.Systems[30002187] = new("Amarr", 1, 10000043, 0);
-        var pilot = new EveBoardComputer.Auth.StoredCharacter(96812838, "Gorak", "refresh", [], now);
+        var pilot = new EveBoardComputer.Auth.StoredCharacter(pilotId, "Demo Pilot", "refresh", [], now);
         var docked = PilotFix.Unknown with { Who = pilot, SystemId = 30002187, Sde = map, Docked = true };
         Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, pilot.CharacterId));
         Assert.Equal((0, 1), MainWindow.DefaultHaulHubs(docked, 5));
         Assert.Equal((1, 0), MainWindow.DefaultHaulHubs(docked, 5, new() { StationId = 60008494 }));
 
-        BoardResultView Plan(DateTimeOffset savedAt, long pilotId) =>
-            new(new(Guid.NewGuid(), "Codex", savedAt, new(AssistantBoard.HaulPlan, pilotId, "quote", "Plan",
+        BoardResultView Plan(DateTimeOffset savedAt, long ownerId) =>
+            new(new(Guid.NewGuid(), "Codex", savedAt, new(AssistantBoard.HaulPlan, ownerId, "quote", "Plan",
                 ["quote"], savedAt, savedAt.ToString(), HaulRoute: load)), "stale");
     }
 
