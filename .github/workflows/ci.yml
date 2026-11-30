@@ -59,7 +59,22 @@ jobs:
 
       # Tests needing CCP's static data skip without EVEBC_SDE_ZIP
       - name: Test
-        run: dotnet test EveBoardComputer.sln --no-build --configuration Release --verbosity normal --collect:"XPlat Code Coverage" --results-directory TestResults
+        run: >-
+          dotnet test EveBoardComputer.sln --no-build --configuration Release --verbosity normal
+          --collect:"XPlat Code Coverage" --results-directory TestResults --logger trx
+          --blame-hang-timeout 5m --blame-hang-dump-type mini
+
+      - name: Upload Windows test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: windows-test-diagnostics
+          path: |
+            TestResults/**/*.dmp
+            TestResults/**/*_Sequence.xml
+            TestResults/**/*.trx
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload coverage
         if: always()

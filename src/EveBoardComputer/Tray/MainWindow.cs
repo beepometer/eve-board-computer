@@ -56,20 +56,27 @@ internal sealed partial class MainWindow : Form
         Controls.Add(_content);
         Controls.Add(_nav);
         Theme.Apply(this);
-        _refresh.Tick += (_, _) => _refreshPage?.Invoke();
+        _refresh.Tick += (_, _) => RefreshView();
         _computer.ConfigChanged += OnConfigChanged;
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
+        InitializeView();
+        _refresh.Start();
+    }
+
+    internal void InitializeView()
+    {
         ClientSize = Px(new Size(888, 608));
         MinimumSize = Px(new Size(864, 536));
         if (StartPosition == FormStartPosition.CenterScreen) CenterToScreen();
         BuildChrome();
         ShowPage("Ship");
-        _refresh.Start();
     }
+
+    internal void RefreshView() => _refreshPage?.Invoke();
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -211,7 +218,7 @@ internal sealed partial class MainWindow : Form
             _updating = false;
             _content.ResumeLayout();
         }
-        _refreshPage?.Invoke();
+        RefreshView();
     }
 
     internal void ShowSetting(string section, bool intel = false)
