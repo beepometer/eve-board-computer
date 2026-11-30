@@ -27,7 +27,7 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
 
     /// <summary>Queue a response to be returned on the next SendAsync call.</summary>
     public MockHttpMessageHandler QueueResponse(HttpStatusCode statusCode, object? body = null, string? etag = null, TimeSpan? expiresIn = null,
-        int? pages = null, string? cacheControl = null, TimeSpan? age = null)
+        int? pages = null, string? cacheControl = null, TimeSpan? age = null, DateTimeOffset? lastModified = null)
     {
         var response = new HttpResponseMessage(statusCode);
         if (pages is not null)
@@ -43,6 +43,7 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
         }
         if (expiresIn is { } expires) response.Content.Headers.Expires = DateTimeOffset.UtcNow.Add(expires);
         if (cacheControl is not null) response.Headers.CacheControl = CacheControlHeaderValue.Parse(cacheControl);
+        if (lastModified is { } modified) response.Content.Headers.LastModified = modified;
         response.Headers.Age = age;
         if (etag is not null)
         {

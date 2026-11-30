@@ -299,8 +299,11 @@ public sealed class UniverseService
     public Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
         => _client.GetAsync<List<SystemJumps>>("/universe/system_jumps/", ct);
 
-    public Task<List<SystemKills>?> GetSystemKillsAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<SystemKills>>("/universe/system_kills/", ct);
+    public async Task<List<SystemKills>?> GetSystemKillsAsync(CancellationToken ct = default)
+        => (await GetSystemKillsPageAsync(ct)).Data;
+
+    internal Task<EsiPage<List<SystemKills>>> GetSystemKillsPageAsync(CancellationToken ct)
+        => _client.GetPageAsync<List<SystemKills>>("/universe/system_kills/", ct);
 
     // ---- names (the SDE has none for celestials and stations: build them the way the game does) ----
 
