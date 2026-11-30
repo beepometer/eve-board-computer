@@ -41,15 +41,20 @@ public static class AutopsyBuilder
 
     /// <param name="samples">The recorded fight (empty when none was seen).</param>
     /// <param name="alerts">The journal around the loss: fight calls, intel, threats, kills.</param>
-    public static Autopsy Build(Evidence.Kill loss, string? system, IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> alerts, string? debriefId = null)
+    public static Autopsy Build(Evidence.Kill loss, string? system, IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> alerts, string? debriefId = null,
+        DateTime? recordedAt = null, IReadOnlyList<AutopsyEvent>? recordedEvents = null)
     {
         var at = loss.Time;
         var from = at - Lookback;
         var fight = samples.Where(s => s.At >= from && s.At <= at).OrderBy(s => s.At).ToList();
         var calls = alerts.Where(a => a.Time >= from && a.Time <= at + TimeSpan.FromSeconds(5)).OrderBy(a => a.Time).ToList();
         var timeline = Timeline(loss, fight, calls);
+        var start = recordedAt ?? fight.FirstOrDefault()?.At;
+        if (recordedEvents is { } events)
+            timeline = timeline.Concat(events).OrderBy(e => e.At).ToList();
+        else if (fight.Count == 0 && start is { } contact)
+            timeline.Insert(0, new(contact, "Combat logged"));
         var verdict = new List<string>();
-        var start = fight.FirstOrDefault()?.At;
         verdict.Add($"Lost{(start is { } s ? $" {(at - s).TotalSeconds:0} s into the fight" : "")}{(loss.Attackers is null ? "" : $" to {loss.Attackers}")}.");
 
         var exits = calls.Where(c => c.RuleId is { } r && ExitCalls.Contains(r) && c.Time <= at).ToList();
@@ -60,7 +65,7 @@ public static class AutopsyBuilder
 
         var (counterfactual, pnr) = Counterfactual(at, fight, exits);
         return new Autopsy(loss.KillmailId.ToString(), at, loss.VictimShip, system, loss.Attackers, verdict, counterfactual, pnr, timeline,
-            fight.Count == 0
+            start is null
                 ? "No fight was recorded before the loss (the game log was not followed, or it was one volley): the timeline is from the journal only."
                 : "Times from the game log; the tank and the time getting out takes are the board computer's estimates, not a full simulation.",
             debriefId)

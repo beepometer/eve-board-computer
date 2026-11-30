@@ -14,6 +14,11 @@ public static class FitParser
     {
         public List<FitItemResolution> Resolutions { get; init; } = [];
         internal Dictionary<long, long> Cargo { get; } = [];
+        internal DateTimeOffset? AssetSnapshotAt { get; init; }
+        internal DateTimeOffset? ChargeSnapshotAt { get; init; }
+
+        internal bool HasChargeDataAfter(DateTime boundary, DateTime now)
+            => ChargeSnapshotAt is { } at && at > boundary && at <= now && Unknown.Count == 0;
         public List<long> Implants { get; } = [];
         public List<long> Boosters { get; } = [];
     }
@@ -124,27 +129,62 @@ public static class FitParser
     /// <summary>The ship the character is flying, from assets (modules, loaded charges, drones).</summary>
     public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct, bool requireComplete = false)
     {
-        var ship = await me.GetAsync<CharShip>(who, "ship", ct) ?? throw new ArgumentException("Could not read the current ship.");
-        var assets = requireComplete
-            ? (await me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct))?.Data
-                ?? throw new InvalidDataException("Current ship inventory is incomplete.")
-            : await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+        var shipPage = await me.GetPageAsync<CharShip>(who, "ship", ct);
+        var ship = shipPage.Data ?? throw new ArgumentException("Could not read the current ship.");
+        if (!requireComplete)
+            return FromAssets(ship, await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct), sde);
+
+        var assetPage = await me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct)
+            ?? throw new InvalidDataException("Current ship inventory is incomplete.");
+        var assets = assetPage.Data!;
+        // Serving a still-valid cached page does not date the fit. Both the ship identity and
+        // the assets must carry a generation timestamp before absence of a charge can be confirmed.
+        DateTimeOffset? chargeAt = null;
+        if (assetPage.ModifiedAt is { } assetAt && shipPage.ModifiedAt is { } shipAt && CharacterDataService.IsFresh(shipPage)
+            && assets.Any(a => a.ItemId == ship.ShipItemId && a.TypeId == ship.ShipTypeId))
+            chargeAt = assetAt < shipAt ? assetAt : shipAt;
+        return FromAssets(ship, assets, sde) with { AssetSnapshotAt = assetPage.ModifiedAt, ChargeSnapshotAt = chargeAt };
+    }
+
+    internal static ParsedFit FromAssets(CharShip ship, IReadOnlyList<CharAsset> assets, SdeLite sde)
+    {
+        long? Category(long id) => sde.Types.TryGetValue(id, out var type)
+            ? sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId : null;
+
         var inside = assets.Where(a => a.LocationId == ship.ShipItemId).ToList();
-        bool IsCharge(long id) => sde.Types.TryGetValue(id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 8;
-        var slots = inside.Where(a => a.LocationFlag.StartsWith("HiSlot") || a.LocationFlag.StartsWith("MedSlot") || a.LocationFlag.StartsWith("LoSlot")
-                                      || a.LocationFlag.StartsWith("RigSlot") || a.LocationFlag.StartsWith("SubSystemSlot"))
-            .GroupBy(a => a.LocationFlag);
-        var modules = slots.Select(g =>
+        var slots = inside.Where(a => Eft.IsModuleFlag(a.LocationFlag)).ToLookup(a => a.LocationFlag, StringComparer.Ordinal);
+        var slotRowsByOwner = assets.Where(a => Eft.IsModuleFlag(a.LocationFlag)).ToLookup(a => (a.LocationId, a.LocationFlag));
+        var fit = new ParsedFit(ship.ShipTypeId, ship.ShipName, [], [], []);
+
+        foreach (var slot in slots)
         {
-            var module = g.FirstOrDefault(a => !IsCharge(a.TypeId));
-            var charge = g.FirstOrDefault(a => IsCharge(a.TypeId));
-            return module is null ? null : new ParsedModule(module.TypeId, g.Key, ModuleState.Active, charge?.TypeId, charge?.Quantity);
-        }).OfType<ParsedModule>().ToList();
-        var drones = inside.Where(a => a.LocationFlag == "DroneBay").GroupBy(a => a.TypeId)
-            .Select(g => new ParsedDrone(g.Key, (int)g.Sum(a => Math.Max(1, a.Quantity)))).ToList();
-        var fit = new ParsedFit(ship.ShipTypeId, ship.ShipName, modules, drones, []);
+            var modules = slot.Where(row => Category(row.TypeId) is 7 or 32 or 66).ToArray();
+            if (modules.Length != 1 || slot.Any(row => Category(row.TypeId) is not (7 or 8 or 32 or 66)))
+            {
+                fit.Unknown.Add(slot.Key);
+                continue;
+            }
+            var module = modules[0];
+            var charges = slot.Where(row => Category(row.TypeId) == 8)
+                .Concat(slotRowsByOwner[(module.ItemId, slot.Key)]).ToArray();
+            var chargeIds = charges.Select(row => row.TypeId).Distinct().ToArray();
+            if (chargeIds.Length > 1 || charges.Any(row => Category(row.TypeId) != 8 || row.Quantity <= 0))
+            {
+                fit.Unknown.Add(slot.Key);
+                fit.Modules.Add(new(module.TypeId, slot.Key, ModuleState.Active, null));
+                continue;
+            }
+            fit.Modules.Add(new(module.TypeId, slot.Key, ModuleState.Active, chargeIds.Length == 1 ? chargeIds[0] : null,
+                charges.Length > 0 ? charges.Sum(row => row.Quantity) : null));
+        }
+
+        foreach (var stack in inside.Where(a => a.LocationFlag == "DroneBay").GroupBy(a => a.TypeId))
+            fit.Drones.Add(new(stack.Key, (int)stack.Sum(a => Math.Max(1, a.Quantity))));
         foreach (var stack in inside.Where(a => a.LocationFlag == "Cargo").GroupBy(a => a.TypeId))
+        {
+            if (Category(stack.Key) is null || stack.Any(a => a.Quantity <= 0)) fit.Unknown.Add($"Cargo type {stack.Key}");
             fit.Cargo[stack.Key] = stack.Sum(a => Math.Max(0, a.Quantity));
+        }
         return fit;
     }
 }

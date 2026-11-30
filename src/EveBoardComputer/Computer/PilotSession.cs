@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
 
@@ -34,6 +35,8 @@ public sealed partial class PilotSession
     /// <summary>The pilot's state at the last change, for readers on other threads (voice, tools, the web page, modules).</summary>
     public sealed record Snapshot(Where State, string? System, string? Station, bool Autopilot, DateTime LastLine, DateTime LastCombat, Report? Running)
     {
+        internal DateTime? UndockedAt { get; init; }
+
         public static readonly Snapshot Empty = new(Where.Unknown, null, null, false, default, DateTime.MinValue, null);
 
         public bool InCombat(DateTime now) => now - LastCombat < CombatWindow;
@@ -42,12 +45,15 @@ public sealed partial class PilotSession
         public Report? Current(DateTime now) => Running is { } r ? r with { End = now } : null;
     }
 
+    internal SdeLite? StaticData { get; set; }
+
     private volatile Snapshot _latest = Snapshot.Empty;
 
     /// <summary>The latest state, safe to read from any thread.</summary>
     public Snapshot Latest => _latest;
 
-    private void Publish() => _latest = new Snapshot(State, System, Station, Autopilot, LastLine, LastCombat, _start is { } s ? Build(s, LastLine) : null);
+    private void Publish() => _latest = new Snapshot(State, System, Station, Autopilot, LastLine, LastCombat,
+        _start is { } s ? Build(s, LastLine) : null) { UndockedAt = _undockedAt };
 
     public static readonly TimeSpan IdleEnd = TimeSpan.FromMinutes(20); // warping between sites, scanning, a short break
     public static readonly TimeSpan CombatWindow = TimeSpan.FromSeconds(30);
@@ -60,6 +66,7 @@ public sealed partial class PilotSession
     public DateTime LastCombat { get; private set; } = DateTime.MinValue;
 
     private DateTime? _start;
+    private DateTime? _undockedAt;
     private string? _startSystem;
     private double _bounty;
     private int _bountyTicks, _jumps, _lines;
@@ -121,6 +128,7 @@ public sealed partial class PilotSession
             State = Where.InSpace;
             Station = null;
             System = u.Groups[2].Value.Trim();
+            _undockedAt = time;
             Begin(time);
             events.Add(new Event("undocked", $"Undocked from {u.Groups[1].Value.Trim()} into {System}.", Move: new Travel(null, System, time)));
         }
@@ -137,6 +145,7 @@ public sealed partial class PilotSession
         else if (Dock().Match(text) is { Success: true } d)
         {
             State = Where.Docked;
+            _undockedAt = null;
             Station = d.Groups[1].Value.Trim();
             Autopilot = false;
             events.AddRange(End(time));
@@ -225,7 +234,7 @@ public sealed partial class PilotSession
         _start = null;
         // Only worth a report when something happened besides travelling
         var eventful = report.BountyIsk > 0 || report.DamageTaken > 0 || report.DamageDealt > 0 || report.OreUnits > 0;
-        var review = _combat.Count > 0 ? FightCoach.Analyze(GamelogAnalyzer.Analyze(_combat)) : null;
+        var review = _combat.Count > 0 ? FightCoach.Analyze(GamelogAnalyzer.Analyze(_combat), StaticData) : null;
         return eventful ? [new Event("session", "Session ended.", report, review)] : [];
     }
 

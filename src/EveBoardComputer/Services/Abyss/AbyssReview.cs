@@ -5,7 +5,10 @@ namespace EveBoardComputer.Services.Abyss;
 
 public sealed record AbyssReviewInput(string PredictionId, string File, string Listener, DateTimeOffset Entry,
     DateTimeOffset Exit, DateTimeOffset[]? Gates = null, AbyssHpSample[]? Samples = null, string? Room = null,
-    int? Roll = null, bool? Adverse = null);
+    int? Roll = null, bool? Adverse = null, bool BurstHeat = false, bool DamageFirst = false,
+    AbyssRosterSample[][]? Rosters = null);
+
+public sealed record AbyssRosterSample(long TypeId, int Count);
 
 public sealed record AbyssHpSample(DateTimeOffset Time, double? ArmorPct = null, double? HullPct = null);
 
@@ -32,7 +35,8 @@ internal static class AbyssReview
             if (full.Length == 0) return new { status = "no_matching_log_evidence" };
             var expectedPlan = gates.Length == 2 ? AbyssPlan.Repeat : AbyssPlan.Fresh;
             var available = scenarios.Where(s => s.Plan == expectedPlan && s.Sequence[0].Room.Id == input.Room
-                && s.Roll == input.Roll && s.Run.Adverse == input.Adverse).ToArray();
+                && s.Roll == input.Roll && s.Run.Adverse == input.Adverse && s.Policy.BurstHeat == input.BurstHeat
+                && s.Policy.DamageFirst == input.DamageFirst).ToArray();
             var plan = available.Length == 1 ? available[0] : null;
             var comparisons = new List<object>();
             var matched = 0;
@@ -45,14 +49,20 @@ internal static class AbyssReview
                 var names = predicted?.Encounter.Members.Select(m => m.Npc.Name.Split(" (")[0])
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var actors = summary.DamageTaken.ByCounterparty.Keys.Concat(summary.DamageDealt.ByCounterparty.Keys).Distinct().ToArray();
-                var match = names is not null && actors.Length > 0 && actors.All(names.Contains) && names.All(n =>
+                var namesMatch = names is not null && actors.Length > 0 && actors.All(names.Contains) && names.All(n =>
                     actors.Contains(n, StringComparer.OrdinalIgnoreCase));
+                var recorded = input.Rosters is { } rosters && rosters.Length == times.Length - 1 ? rosters[i] : null;
+                var expectedRoster = predicted?.Encounter.Members.GroupBy(m => m.Npc.Id).OrderBy(g => g.Key)
+                    .Select(g => new AbyssRosterSample(g.Key, g.Sum(m => m.Member.Count)));
+                var match = recorded is not null && expectedRoster is not null &&
+                    expectedRoster.SequenceEqual(recorded.OrderBy(r => r.TypeId));
                 if (match) matched++;
                 var actual = Math.Round(summary.DamageTaken.Total / seconds, 2);
                 var expected = match ? Math.Round(predicted!.DamageReceived / Math.Max(.5, predicted.Elapsed), 2) : (double?)null;
                 comparisons.Add(new { room = gates.Length == 2 ? i + 1 : (int?)null, elapsed_s = seconds,
                     observed_in_hp_s = actual, predicted_in_hp_s = expected, delta_hp_s = actual - expected,
-                    predicted_s = match ? predicted!.Elapsed : (double?)null, roster_match = match ? "names_only" : "unverified" });
+                    predicted_s = match ? predicted!.Elapsed : (double?)null,
+                    roster_match = match ? "ids_and_counts" : recorded is not null ? "unverified" : namesMatch ? "names_only" : "unverified" });
             }
 
             var samples = (input.Samples ?? []).Where(s => s.Time >= input.Entry && s.Time <= input.Exit).ToArray();

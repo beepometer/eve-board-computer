@@ -203,19 +203,21 @@ function cueSlab(cue, current, stop) {
   const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
   const delta = ExtraJumps == null ? null : (ExtraJumps >= 0 ? "+" : "") + ExtraJumps;
   const combat = combatCue(Tone);
+  const fitWarning = Tone === "fit-warning";
   const critical = combat && (Tone !== "fire" || HullSeconds != null);
   const foot = combat ? [
     Source ? h("span", { class: "source" }, Source) : null,
     Webbed || Neuted ? h("span", { class: "combat-marks" },
       Webbed ? mark("web", "Webbed") : null, Neuted ? mark("neut", "Neuted") : null) : null
   ] : {
+    "fit-warning": [],
     dock: [current?.System],
     clear: [join(current?.System, "In space")],
     reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(cue.PilotId ?? current.CharacterId, stop) : null],
     warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
   }[Tone] ?? [current?.System];
   return h("section", { class: ["cue", Tone, combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
-    h("div", { class: "cue-head" }, mark(Tone),
+    h("div", { class: "cue-head" }, mark(fitWarning ? "warning" : Tone),
       h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot ? h("p", { class: "cue-pilot" }, Pilot) : null),
       delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
       HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),

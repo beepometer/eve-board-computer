@@ -40,6 +40,7 @@ internal static class WebUiDemo
     [
         new("web-docked", "docked"),
         new("web-flight"),
+        new("web-undock-no-charges", "undock-no-charges"),
         new("web-reroute", "reroute"),
         new("web-camp", "camp"),
         new("web-tackle", "tackle"),

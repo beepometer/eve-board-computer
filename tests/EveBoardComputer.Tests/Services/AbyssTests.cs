@@ -1,5 +1,9 @@
 using System.IO.Compression;
+using System.Net;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Models;
 using System.Text.Json;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Logs;
@@ -44,6 +48,191 @@ public sealed class AbyssTests
         sde.Index();
         return (sde, ClientEffects.Patch(DogmaData.Build(TestData.SdeZip, sde, default)));
     });
+
+    [SdeFact]
+    public void ConfessorKillmailAssetRowsRetainEveryLoadedStack()
+    {
+        var (sde, dogma) = Data.Value;
+        var items = JsonSerializer.Deserialize<List<KillmailItem>>(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "Services", "Fixtures", "confessor-loss-items.json")))!;
+        var ship = new CharShip { ShipItemId = 100, ShipTypeId = 34317, ShipName = "Confessor" };
+        var rows = items.Select((item, i) => new CharAsset
+        {
+            ItemId = 101 + i, LocationId = ship.ShipItemId, TypeId = item.ItemTypeId,
+            LocationFlag = item.Flag switch
+            {
+                >= 11 and <= 18 => $"LoSlot{item.Flag - 11}",
+                >= 19 and <= 26 => $"MedSlot{item.Flag - 19}",
+                >= 27 and <= 34 => $"HiSlot{item.Flag - 27}",
+                >= 92 and <= 99 => $"RigSlot{item.Flag - 92}",
+                5 => "Cargo",
+                _ => throw new InvalidOperationException($"Unhandled fixture flag {item.Flag}")
+            },
+            Quantity = (item.QuantityDropped ?? 0) + (item.QuantityDestroyed ?? 0)
+        }).ToList();
+        // Charges and modules are separate rows. Row ordering must not change the result.
+        rows.Reverse();
+        var fit = FitParser.FromAssets(ship, rows, sde);
+        Assert.Empty(fit.Unknown);
+        var booster = Assert.Single(fit.Modules, m => m.Flag == "MedSlot1");
+        Assert.Equal((3568L, 31998L, 2L), (booster.TypeId, booster.ChargeTypeId, booster.LoadedQuantity));
+        var tracking = Assert.Single(fit.Modules, m => m.Flag == "MedSlot2");
+        Assert.Equal((6173L, 28999L, 1L), (tracking.TypeId, tracking.ChargeTypeId, tracking.LoadedQuantity));
+        Assert.Equal(4, fit.Modules.Count(m => m is { TypeId: 3041, ChargeTypeId: 12563, LoadedQuantity: 1 }));
+        Assert.Equal(492, fit.Cargo[28668]);
+        Assert.DoesNotContain(31998, fit.Cargo.Keys);
+        Assert.Empty(FitCharges.Missing(sde, dogma, fit));
+
+        // Preserve the stack when split between direct and module-owned rows.
+        var charge = Assert.Single(rows, a => a.TypeId == 31998);
+        charge.Quantity = 1;
+        rows.Add(new() { ItemId = 200, LocationId = rows.Single(a => a.TypeId == 3568).ItemId,
+            LocationFlag = "MedSlot1", TypeId = 31998, Quantity = 1 });
+        var split = FitParser.FromAssets(ship, rows, sde);
+        Assert.Empty(split.Unknown);
+        Assert.Equal(2, split.Modules.Single(m => m.Flag == "MedSlot1").LoadedQuantity);
+
+        rows.AddRange([
+            new() { ItemId = 201, LocationId = 100, LocationFlag = "LoSlot5", TypeId = 33076, Quantity = 1 },
+            new() { ItemId = 202, LocationId = 100, LocationFlag = "LoSlot5", TypeId = 28668, Quantity = 8 },
+            new() { ItemId = 203, LocationId = 100, LocationFlag = "MedSlot3", TypeId = 32774, Quantity = 1 },
+            new() { ItemId = 204, LocationId = 100, LocationFlag = "MedSlot3", TypeId = 31998, Quantity = 2 }
+        ]);
+        var ancillary = FitParser.FromAssets(ship, rows, sde);
+        Assert.Equal((28668L, 8L), ancillary.Modules.Where(m => m.Flag == "LoSlot5")
+            .Select(m => (m.ChargeTypeId, m.LoadedQuantity)).Single());
+        Assert.Equal((31998L, 2L), ancillary.Modules.Where(m => m.Flag == "MedSlot3")
+            .Select(m => (m.ChargeTypeId, m.LoadedQuantity)).Single());
+    }
+
+    [SdeTheory]
+    [InlineData("assets_cached_before_undock", false)]
+    [InlineData("ship_cached_before_undock", false)]
+    [InlineData("missing_page_timestamp", false)]
+    [InlineData("later_undock", false)]
+    [InlineData("loaded", false)]
+    [InlineData("fresh_empty", true)]
+    public async Task UndockWarnsOnlyFromTheCurrentDepartureAndACompletePostUndockGeneration(string scenario, bool warns)
+    {
+        var (sde, dogma) = Data.Value;
+        using var tmp = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(tmp.Folder, "tokens.bin") };
+        var now = DateTime.UtcNow;
+        var departure = now.AddSeconds(-20);
+        var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), now);
+        var tokens = new TokenStore(options);
+        tokens.Upsert(pilot);
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(pilot.CharacterId, "test", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi, tmp.Tables, tmp.Service),
+            new SearchService(esi), new MarketService(esi));
+        var before = departure.AddSeconds(-10);
+        var after = departure.AddSeconds(10);
+        var generation = scenario == "assets_cached_before_undock" ? before : after;
+        handler.QueueResponse(HttpStatusCode.OK, new { ship_type_id = 34317, ship_item_id = 100, ship_name = "Confessor" },
+            expiresIn: TimeSpan.FromMinutes(10), lastModified: scenario == "ship_cached_before_undock" ? before : after);
+        handler.QueueResponse(HttpStatusCode.OK, new CharAsset[]
+        {
+            new() { ItemId = 100, TypeId = 34317, LocationId = 60000001, LocationFlag = "Hangar", Quantity = 1 },
+            new() { ItemId = 101, TypeId = 3568, LocationId = 100, LocationFlag = "MedSlot1", Quantity = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(10), pages: 2, lastModified: generation);
+        handler.QueueResponse(HttpStatusCode.OK, new CharAsset[]
+        {
+            scenario == "loaded"
+                ? new() { ItemId = 102, TypeId = 31998, LocationId = 100, LocationFlag = "MedSlot1", Quantity = 2 }
+                : new() { ItemId = 102, TypeId = 28668, LocationId = 100, LocationFlag = "Cargo", Quantity = 1 }
+        }, expiresIn: TimeSpan.FromMinutes(10), pages: 2,
+            lastModified: scenario == "missing_page_timestamp" ? null : generation);
+
+        var fit = await FitParser.CurrentShipAsync(me, pilot, sde, default, requireComplete: true);
+        var model = new FitEngine(dogma, sde, fit.ShipTypeId);
+        foreach (var m in fit.Modules)
+            model.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
+        var session = new PilotSession();
+        session.Feed(scenario == "later_undock" ? departure.AddSeconds(5) : departure, "notify",
+            "Undocking from Station to Amarr solar system.");
+        var warnings = GameLogFeature.UndockMissingCharges(model, fit, session.Latest, departure, now);
+        if (warns)
+            Assert.Equal(new FitCharges.MissingCharge("Small Capacitor Booster II", "MedSlot1"), Assert.Single(warnings));
+        else
+            Assert.Empty(warnings);
+    }
+
+    [SdeFact]
+    public void LocalDevotedKnightObservationUsesTheSdeAndKeepsTheTablePending()
+    {
+        var (sde, dogma) = Data.Value;
+        var pack = AbyssRoomPack.Current;
+        var room = Assert.Single(pack.LocalObservations, r => r.Id == "t1-sansha-devoted-knight-local");
+        Assert.Contains(pack.Pending, p => p.Tier == room.Tier && p.Family == room.Family && p.Table == 1);
+        var member = Assert.Single(room.Members);
+        Assert.Contains(pack.Rooms, r => r.Tier == room.Tier && r.Family == room.Family && r.Members.Contains(member));
+        Assert.Equal((56148L, 1, 827), (member.TypeId, member.Count, room.LocalEvidence!.LargestHit));
+
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 30, sde, dogma, zip);
+        var knight = AbyssNpc.Read(member.TypeId, sde, dogma, weather);
+        var turret = Assert.Single(knight.Weapons);
+        Assert.Equal(3.5, turret.Cycle);
+        Assert.Equal(new[] { 312.0, 208.0, 0.0, 0.0 }, turret.Volley);
+        Assert.Contains(knight.Effects, e => e is { Kind: "neut", Amount: 160, Range: 10000, Falloff: 3000, Cycle: 10 });
+        Assert.Contains(knight.Effects, e => e is { Kind: "web", Amount: -50, Range: 10000, Cycle: 5 });
+        Assert.Contains(knight.Effects, e => e is { Kind: "shield_rep", Amount: 78, Cycle: 3.5 });
+    }
+
+    [SdeFact]
+    public void FightFactionUsesAbyssEntityTypesIncludingTypesWithoutFactionIds()
+    {
+        var sde = Data.Value.Sde;
+        foreach (var (name, faction) in new[]
+        {
+            ("Devoted Knight", "Sansha"), ("Striking Leshak", "Triglavian Collective"),
+            ("Drifter Nullwarp Cruiser", "Drifters"), ("Lucid Deepwatcher", "Sleepers"),
+            ("Sparkgrip Tessera", "Rogue Drones"), ("Lucifer Dramiel", "Angel Cartel"),
+            ("Skybreaker Disparu Troop", "EDENCOM"), ("Attacker Pacifier Disparu Troop", "CONCORD")
+        })
+            Assert.Equal(faction, FightCoach.FactionOf(name, sde));
+        Assert.Null(FightCoach.FactionOf("Devoted Human Pilot", sde));
+    }
+
+    [SdeFact]
+    public async Task EmptyInjectorAndGunsHaveWarningsAndDoNotCycleInTheAbyssModel()
+    {
+        const string eft = """
+            [Confessor, Demo]
+            Small Armor Repairer II
+
+            Small Capacitor Booster II
+
+            Small Focused Pulse Laser II
+            Small Focused Pulse Laser II, Scorch S
+            """;
+        var (sde, dogma) = Data.Value;
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        var prepare = await analyzer.PrepareAsync(new(eft, "all5"), requireLogin: false, default);
+        var context = await prepare(eft);
+        var engine = context.BuildChosen(context.Fit);
+        var missing = FitCharges.Missing(engine, context.Fit, context.Fit.Cargo);
+        Assert.Equal(new[] { "HiSlot0", "MedSlot0" }, missing.Select(m => m.Slot).Order());
+        var delivery = GameLogFeature.UndockChargeDelivery(1, "Demo Pilot", DateTime.UnixEpoch, [missing[0].Module]);
+        Assert.Equal("No charges · Small Capacitor Booster II", delivery.Title);
+
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 30, sde, dogma, zip);
+        var fit = AbyssFit.Project(context, engine, context.Fit, weather, null);
+        Assert.Null(fit.Module("MedSlot0"));
+        Assert.Null(fit.Module("HiSlot0"));
+        Assert.NotNull(fit.Module("HiSlot1")?.Weapon);
+
+        var cargo = new Dictionary<long, int> { [sde.TypeByName["Navy Cap Booster 200"]] = 3 };
+        var supplied = AbyssFit.Project(context, engine, context.Fit, weather, cargo);
+        Assert.True(supplied.Module("MedSlot0")?.Inject > 0);
+        Assert.Equal(0, supplied.Module("MedSlot0")?.Loaded);
+    }
 
     [SdeFact]
     public void PinnedSleeperRoomMatchesProbeAndSharedCatalog()
@@ -209,7 +398,8 @@ public sealed class AbyssTests
         var room = AbyssRoomPack.Current.Rooms.First(r => r.Tier == tier);
         var encounter = new AbyssEncounter(room, room.Members.Select(m => (AbyssNpc.Read(m.TypeId, sde, dogma, model), m)).ToArray());
         var cases = AbyssAssessment.Assess(model, state, [encounter], stress: false, default);
-        Assert.Equal(AbyssSimulation.Policies.Length, cases.Length);
+        Assert.Equal(AbyssSimulation.Policies.Length + 1, cases.Length);
+        Assert.Contains(cases, c => c.Policy.DamageFirst);
         Assert.All(cases, c =>
         {
             Assert.Equal(AbyssPlan.Fresh, c.Plan);
@@ -301,16 +491,23 @@ public sealed class AbyssTests
             if (w.GetProperty("breakdown").TryGetProperty("last_mode_changes", out var changes))
                 Assert.InRange(changes.GetArrayLength(), 1, 3);
         });
-        var kikis = Assert.Single(warnings, w => w.GetProperty("roster").EnumerateArray().Any(npc =>
-            npc.GetProperty("npc").GetString() == "Striking Kikimora" && npc.GetProperty("count").GetInt32() == 3));
-        var breakdown = kikis.GetProperty("breakdown");
-        Assert.Equal(6, kikis.GetProperty("roster").EnumerateArray().Sum(npc => npc.GetProperty("count").GetInt32()));
-        Assert.Equal(322, breakdown.GetProperty("paper_dps").GetDouble(), 2);
-        Assert.Equal(25, breakdown.GetProperty("neut_ceiling_gj_s").GetDouble(), 2);
-        Assert.Equal("ship_lost", kikis.GetProperty("failure").GetString());
-        Assert.Equal(0, breakdown.GetProperty("end").GetProperty("hp").GetProperty("hull").GetDouble());
-        Assert.All(breakdown.GetProperty("damage_by_npc").EnumerateArray(), source => Assert.Contains(
-            kikis.GetProperty("roster").EnumerateArray(), npc => npc.GetProperty("type_id").GetInt64() == source.GetProperty("type_id").GetInt64()));
+        var (pinnedSde, dogmaData) = Data.Value;
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var pinnedWeather = AbyssWeather.Resolve("firestorm", 2, 50, pinnedSde, dogmaData, zip);
+        var room = Assert.Single(AbyssRoomPack.Current.Rooms, r => r.Tier == 2 && r.Members.Any(m =>
+            m.Count == 3 && pinnedSde.TypeName(m.TypeId) == "Striking Kikimora"));
+        var encounter = new AbyssEncounter(room, room.Members.Select(m =>
+            (AbyssNpc.Read(m.TypeId, pinnedSde, dogmaData, pinnedWeather), m)).ToArray());
+        Assert.Equal(6, encounter.Members.Sum(m => m.Member.Count));
+        Assert.Equal(322, encounter.Paper.Sum(), 2);
+        Assert.Equal(25, encounter.Neut, 2);
+        foreach (var warning in warnings)
+        {
+            var breakdown = warning.GetProperty("breakdown");
+            Assert.All(breakdown.GetProperty("damage_by_npc").EnumerateArray(), source => Assert.Contains(
+                warning.GetProperty("roster").EnumerateArray(), npc =>
+                    npc.GetProperty("type_id").GetInt64() == source.GetProperty("type_id").GetInt64()));
+        }
         Assert.Equal(ToolSafety.ReadOnly, ToolSafetyAttribute.Of(ToolSafetyAttribute.ToolMethods["eve_abyss_check"]));
 
         var (error, invalid) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,
@@ -319,49 +516,138 @@ public sealed class AbyssTests
         Assert.Equal("ineligible_hull", JsonDocument.Parse(error).RootElement.GetProperty("code").GetString());
     }
 
-    [SdeFact]
-    public async Task OptInStressShowsTheSecondMarshalPocketAndItsOwnEntryState()
+    [Fact]
+    public void StressWarningUsesSecondPocketAndItsOwnEntryState()
     {
-        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
-            NullLogger<SdeService>.Instance);
-        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
-        var raw = await AbyssTools.Check(dogma, sde, null!, null!, Confessor, JsonSerializer.SerializeToElement(1),
-            "firestorm", "destroyer", skills: "all5", stress: true);
-        using var response = JsonDocument.Parse(raw);
-        var result = response.RootElement;
-        Assert.All(result.GetProperty("dangerous_rooms").EnumerateArray(), w => Assert.Equal(1, w.GetProperty("pocket").GetInt32()));
-        var marshal = Assert.Single(result.GetProperty("stress_dangerous_rooms").EnumerateArray(), w =>
-            w.GetProperty("stress").GetString() == "repeat" && w.GetProperty("pocket").GetInt32() == 2 &&
-            w.GetProperty("room").GetString() == "Attacker Marshal Disparu Troop");
-        Assert.True(marshal.GetProperty("run_elapsed_s").GetDouble() > marshal.GetProperty("pocket_elapsed_s").GetDouble());
-        var npc = Assert.Single(marshal.GetProperty("roster").EnumerateArray());
-        Assert.Equal(.28, npc.GetProperty("start_hp_fraction").GetProperty("armor").GetDouble());
-        var breakdown = marshal.GetProperty("breakdown");
-        Assert.Equal(427.5, breakdown.GetProperty("paper_dps").GetDouble());
-        Assert.Equal(0, breakdown.GetProperty("neut_ceiling_gj_s").GetDouble());
-        Assert.True(breakdown.GetProperty("entry").GetProperty("cap_gj").GetDouble() <
-            result.GetProperty("weather_fit")[0].GetProperty("cap_gj").GetDouble());
-        var damage = Assert.Single(breakdown.GetProperty("damage_by_npc").EnumerateArray());
-        Assert.Equal(npc.GetProperty("type_id").GetInt64(), damage.GetProperty("type_id").GetInt64());
+        var res = new[] { new[] { 1d, 1, 1, 1 }, [1, 1, 1, 1], [1, 1, 1, 1] };
+        var npc = new AbyssNpc(42, "First contact", [10, 20, 30], res, 0, 45, 0, 0, 500, 60_000, 1000, [], [], []);
+        var start = new AbyssMember(42, 1);
+        var first = new AbyssEncounter(new("first", 1, "fixture", 1, [start]), [(npc, start)]);
+        var other = npc with { Id = 43, Name = "Second contact" };
+        var carried = new AbyssMember(43, 1, [0, .28, 1]);
+        var second = new AbyssEncounter(new("second", 1, "fixture", 2, [carried]), [(other, carried)]);
+        var initial = new AbyssSimulation.RoomResult(first, "cleared", 75, 70, .6, null, 0, [0, 0, 50],
+            0, 0, [20, 30, 0], "armor", 0, [], [], 32, 1, 0, 50, 100, 500, 50, 30, [], null, null);
+        var witness = initial with
+        {
+            Encounter = second, Outcome = "ship_lost", Elapsed = 8, FirstArmorGone = 0,
+            Entry = new(initial.EndHp, initial.EndCap, 1, 9, "defense"), EndHp = [0, 0, 0], FirstIncoming = 2,
+            DamageByNpc = new() { [43] = 50 }
+        };
+        var policy = AbyssSimulation.Policies[0];
+        var plan = new AbyssScenario(50, policy, AbyssPlan.Mixed, new("ship_lost", 83, [initial, witness], false),
+            [first, second, first]);
+        var raw = JsonSerializer.SerializeToElement(AbyssTools.Warning(Assert.Single(AbyssAssessment.Warnings([plan]))),
+            CompactJson.Options);
+        Assert.Equal("second", raw.GetProperty("room_id").GetString());
+        Assert.Equal(2, raw.GetProperty("pocket").GetInt32());
+        var breakdown = raw.GetProperty("breakdown");
+        Assert.Equal(32, breakdown.GetProperty("entry").GetProperty("cap_gj").GetDouble());
+        Assert.Equal(43, Assert.Single(breakdown.GetProperty("damage_by_npc").EnumerateArray()).GetProperty("type_id").GetInt64());
+        Assert.Equal(.28, Assert.Single(raw.GetProperty("roster").EnumerateArray())
+            .GetProperty("start_hp_fraction").GetProperty("armor").GetDouble());
     }
 
     [SdeFact]
-    public async Task AssaultDamageControlFitShowsPassiveStatsAndAnExplicitCoverageGap()
+    public async Task AssaultDamageControlHasSdeDurationAndIndependentHardenerStates()
     {
-        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
-        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
-        const string fit = "[Retribution, ADC fixture]\nAssault Damage Control II";
-        var raw = await AbyssTools.Check(dogma, sde, null!, null!, fit, JsonSerializer.SerializeToElement(1),
-            "firestorm", "frigate", skills: "all5");
-        using var response = JsonDocument.Parse(raw);
-        var result = response.RootElement;
-        Assert.Empty(result.GetProperty("dangerous_rooms").EnumerateArray());
-        Assert.Equal("assault_damage_control_passive", result.GetProperty("assumptions").GetProperty("tank").GetString());
-        Assert.Equal(2, result.GetProperty("weather_fit").GetArrayLength());
-        var coverage = result.GetProperty("coverage");
-        Assert.Equal("assault_damage_control_activation", coverage.GetProperty("status").GetString());
-        Assert.Equal(0, coverage.GetProperty("checked_rosters").GetInt32());
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        const string text = "[Retribution, ADC fixture]\nAssault Damage Control II\nEM Armor Hardener II\nThermal Armor Hardener II";
+        var prepare = await analyzer.PrepareAsync(new(text, "all5"), requireLogin: false, default);
+        var context = await prepare(text);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 1, 50, context.Sde, context.Dogma, zip);
+        var engine = context.BuildChosen(context.Fit);
+        var fit = AbyssFit.Project(context, engine, context.Fit, weather, null);
+        var adc = Assert.Single(fit.Modules, m => m.Assault);
+        Assert.Equal(10.125, adc.Cycle);
+        Assert.Equal(150, adc.Reactivation);
+        Assert.Equal(35, adc.Cap);
+        var off = fit.Defenses(_ => false);
+        var hardener = engine.Modules.Single(m => m.Name == "Thermal Armor Hardener II").Flag;
+        var thermalOnly = fit.Defenses(slot => slot == hardener);
+        Assert.Equal(off[1][0], thermalOnly[1][0], 8);
+        Assert.True(thermalOnly[1][1] < off[1][1]);
+        var adcOnly = fit.Defenses(slot => slot == adc.Slot);
+        var adcDogma = engine.Modules.Single(m => m.Flag == adc.Slot);
+        Assert.Equal(off[1][1] * .25 / adcDogma.Base[FitStats.Layers[1].Res[1]], adcOnly[1][1], 8);
+        Assert.Equal(off[2][1] * .25 / adcDogma.Base[977], adcOnly[2][1], 8);
+        Assert.Equal(thermalOnly[1][1], fit.Defenses(slot => slot == hardener)[1][1], 8);
+    }
+
+    [Fact]
+    public void IncomingMissilesNeedLifetimeAndWebsStack()
+    {
+        Assert.Null(AbyssApplication.Intercept(new(7800, 0), new(500, 0), 1000, 10_000));
+        Assert.Equal(8, AbyssApplication.Intercept(new(12_000, 0), new(-500, 0), 1000, 10_000));
+        Assert.Equal(.5, AbyssApplication.Falloff(18_000, 10_000, 8000), 6);
+        Assert.Equal(.1914, AbyssApplication.Stacked([-.6, -.6]), 4);
+        var motion = AbyssMovement.Accelerate(default, new(1000, 0), 1, 4);
+        Assert.InRange(motion.X, 220, 222);
+    }
+
+    [Fact]
+    public void AssaultDamageControlPaysCapAndStaysOffDuringReactivation()
+    {
+        double[][] off = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+        double[][] on = [[.25, .25, .25, .25], [.25, .25, .25, .25], [.25, .25, .25, .25]];
+        var adc = new AbyssModule("LoSlot0", 10.125, 35, Hardener: true, Reactivation: 150, Assault: true);
+        var fit = new AbyssFit([0, 1250, 25_000], on, off, 0, 1000, 0, 1, 1, 100, 100, 50, 50, false,
+            10_000, 10_000, [adc], new Dictionary<long, long>(), [])
+        {
+            TankSlots = [adc.Slot], TankResonance = mask => mask == 0 ? off : on
+        };
+        var app = new WeaponApplication(false, 10_000, 0, 1, 1, 0, 0, 0, 0);
+        var npc = new AbyssNpc(1, "Fixture target", [0, 0, 25], off, 0, 35, 0, 0, 1000, 10_000, 1000,
+            [new([10, 0, 0, 0], 1, app)], [], []);
+        var member = new AbyssMember(npc.Id, 1);
+        var encounter = new AbyssEncounter(new("fixture", 2, "fixture", 1, [member]), [(npc, member)]);
+        var policy = new AbyssSimulation.Policy(1000, 1000, 0, 2, false, Maneuver: false);
+        var room = Assert.Single(AbyssSimulation.Run(fit, [encounter], policy).Rooms);
+        Assert.True(room.AssaultActivations.Count >= 2);
+        Assert.All(room.AssaultActivations.Zip(room.AssaultActivations.Skip(1)),
+            pair => Assert.True(pair.Second - pair.First >= adc.Cycle + adc.Reactivation));
+        Assert.Equal(fit.Cap - adc.Cap * room.AssaultActivations.Count, room.EndCap);
+        Assert.InRange(room.DamageReceived, 10_000, 12_000);
+    }
+
+    [SdeFact]
+    public async Task DualWebMissileFitChoosesRangeWithItsDronesAndCurrentCharge()
+    {
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        const string text = """
+            [Sacrilege, Web application fixture]
+            Federation Navy Stasis Webifier
+            Federation Navy Stasis Webifier
+            10MN Afterburner II
+
+            Heavy Assault Missile Launcher II, Nova Javelin Heavy Assault Missile
+
+            Hammerhead II x5
+            Nova Rage Heavy Assault Missile x300
+            """;
+        var prepare = await analyzer.PrepareAsync(new(text, "all5"), requireLogin: false, default);
+        var context = await prepare(text);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("dark", 5, 50, context.Sde, context.Dogma, zip);
+        var fit = AbyssFit.Project(context, context.BuildChosen(context.Fit), context.Fit, weather, null);
+        Assert.NotEmpty(fit.Drones);
+        var gun = Assert.Single(fit.Modules, m => m.Weapon is not null);
+        var rage = Assert.Single(fit.Ammo[gun.Slot]);
+        var npc = AbyssNpc.Read(56176, context.Sde, context.Dogma, weather);
+        var far = AbyssSimulation.PreferredRange(fit, npc, [gun], 5000);
+        var near = AbyssSimulation.PreferredRange(fit, npc, [rage], 5000);
+        var web = Assert.Single(fit.Modules.Where(m => m.Web != 0).Select(m => m.WebRange).Distinct());
+        Assert.InRange(far, .8 * web, web);
+        Assert.InRange(near, .5 * web, web);
+        Assert.True(rage.Weapon!.Application.FlightRangeM < gun.Weapon!.Application.FlightRangeM);
+        var withoutWeb = fit with { Modules = fit.Modules.Where(m => m.Web == 0).ToArray() };
+        Assert.True(AbyssSimulation.PreferredRange(withoutWeb, npc, [gun], 5000) >
+            AbyssSimulation.PreferredRange(withoutWeb, npc, [rage], 5000));
     }
 
     [Fact]

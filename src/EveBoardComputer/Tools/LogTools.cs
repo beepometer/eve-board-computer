@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Sde;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -104,19 +105,20 @@ public static class LogTools
 
     [McpServerTool(Name = "eve_fight_review"), Description("Coaching after a fight or a ratting session, from the game log: who damaged you and which damage types that means (NPC factions recognised by ship names), how well your shots landed (glancing/grazing hits = range or tracking trouble, misses = tracking), damage dealt vs taken, and concrete advice including what to check with eve_fit_stats. Default: the last 2 hours.")]
     public static Task<string> FightReview(
-        EveLogService logs,
+        EveLogService logs, SdeService sdeService,
         [Description("Optional: a gamelog file name. Omit for recent sessions.")] string? file = null,
         [Description("Without file: how many hours back (default 2)")] double hours = 2,
-        [Description("Optional: only sessions of this character name")] string? character = null)
-        => ToolRunner.RunAsync<object>(() =>
+        [Description("Optional: only sessions of this character name")] string? character = null, CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
         {
             EnsureFolder(logs);
             var lines = GameLines(logs, file, hours, character).Select(l => l.Line).ToList();
             var s = GamelogAnalyzer.Analyze(lines);
             if (s.DamageDealt.Hits + s.DamageDealt.Misses + s.DamageTaken.Hits == 0)
-                return Task.FromResult<object?>(new { note = "No combat in the game log for that period." });
-            var r = Computer.FightCoach.Analyze(s);
-            return Task.FromResult<object?>(new
+                return new { note = "No combat in the game log for that period." };
+            var sde = File.Exists(sdeService.ZipPath) ? await sdeService.GetAsync(ct) : null;
+            var r = Computer.FightCoach.Analyze(s, sde);
+            return new
             {
                 from = s.From,
                 to = s.To,
@@ -128,7 +130,7 @@ public static class LogTools
                 weak_hits_pct = r.WeakHitShare,
                 miss_pct = r.MissShare,
                 advice = r.Advice
-            });
+            };
         });
 
     [McpServerTool(Name = "eve_logs_chat"), Description("Read a chat log: Local, Corp, Fleet, private convos or any joined channel. Give a channel name to read its most recent session, or a file name from eve_logs_list. Local chat shows who spoke in system (it does not list everyone present).")]

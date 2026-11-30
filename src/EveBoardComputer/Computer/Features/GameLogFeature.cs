@@ -178,6 +178,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 lock (_sessions) _sessions[characterId] = session = new PilotSession();
             }
             if (live is not null) live.Log = file.File.Name;
+            session.StaticData = fix.Sde ?? _pilot.Now.Sde;
             var initialSystem = session.System is null
                 ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
             var listener = file.File.Listener ?? fix.Who?.Name;
@@ -217,7 +218,12 @@ public sealed partial class GameLogFeature : IBoardFeature
             var context = await prepare("current");
             if (context.Unknown.Count == 0 && context.Fit.Modules.Count > 0 &&
                 Now - started <= TimeSpan.FromSeconds(45) && AbyssHistory.Trace(context.Sde, context.Fit.ShipTypeId) is { } trace)
-                history.SaveFit(characterId, started, AbyssLoadout.Capture(context, context.BuildChosen(context.Fit), trace));
+            {
+                var loadout = AbyssLoadout.Capture(context, context.BuildChosen(context.Fit), trace);
+                if (!context.Fit.HasChargeDataAfter(started, Now))
+                    loadout = loadout with { ChargeSnapshotAt = null };
+                history.SaveFit(characterId, started, loadout);
+            }
         }, _logger);
     }
 
@@ -266,7 +272,9 @@ public sealed partial class GameLogFeature : IBoardFeature
                     if (!sde.SystemByName.ContainsKey(move.To))
                         _position.PhaseByLog(fix.Who?.CharacterId, docked: false, move.At);
                     if (followed) _briefing.Undocked(characterId);
-                    _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true, fix.Who), _logger);
+                    if (fix.Who is { } who)
+                        _settings.TryStartEngineWork(ct => RefreshShipProfileAsync(ct, force: true, who,
+                            undockedAt: followed ? move.At : null), _logger);
                 }
                 break;
             case "docked" when (followed || fix.Who is not null) && e.DockedAt is { } dockedAt:

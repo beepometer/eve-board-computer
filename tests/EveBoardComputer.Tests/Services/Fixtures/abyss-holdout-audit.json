@@ -1,0 +1,3373 @@
+{
+  "sources": [
+    [
+      "https://data.everef.net/killmails/2026/killmails-2026-11-24.tar.bz2",
+      "657045d19b7677b95890087962e07e447f0a07a9d067b0e4c8a5b873b1ae4128"
+    ],
+    [
+      "https://data.everef.net/killmails/2026/killmails-2026-11-25.tar.bz2",
+      "4841b336061a563dac0ea86fcb7fd6837da563f3eb0b47158411a73cc888f638"
+    ],
+    [
+      "https://data.everef.net/killmails/2026/killmails-2026-11-26.tar.bz2",
+      "fbd579eb2bed6fcee02a9fdb045fbef658c64903652c6e796d042293a07b354d"
+    ],
+    [
+      "https://data.everef.net/killmails/2026/killmails-2026-11-27.tar.bz2",
+      "2dd129d8657298a31b747bb5a167a6563f41aee850908c1d2f4ee48825dccc79"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Dark/Chaotic?page=1",
+      "ea4cebbc3161c6543ec751859bdc04c497265b49f8f2d069d42182900c830380"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Electrical/Agitated?page=1",
+      "1e03d06ef0485f0a986931b76815b704adea0a9a58f0e5ab2aaf15fe5d8337d4"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Firestorm/Agitated?page=1",
+      "c02443784890fb03f9fd58bbd8496488da44392c0203c0ae5a8c1c62909b0916"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Firestorm/Calm?page=1",
+      "c4695569af78a206c818866e0f4208b7c131e974e51ca7513ae2a125030b70f8"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Firestorm/Fierce?page=1",
+      "c312472998e4ab5f51daa84f37c040cb9a24d2c9214174772abe005439b0adc6"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/abyss-tracker/runs/Firestorm/Tranquil?page=1",
+      "04c65593178f0e04a9b3cec37c929643dad3efc260571b3a805f0481ffa98af3"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/557cf65f-d8f8-4f46-8205-bebc85c85539/eft",
+      "7a63ebdf30289ba411d3a16861ef6283837719e0dabb3f9d966e3e222abf0068"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/1ffa8cfa-c2eb-47d7-90bf-ae8543af0cd6/eft",
+      "3be43c6a3126c83085c4128e34cd9393e618e12efb2bb8d38b3299ecdd472795"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/99bb686b-36fb-4cc3-996c-35f99ecb0003/eft",
+      "ddec67287e3e96f41eeec2f7dabd7063563a990c313df9fa8f0562ebe3b9a50a"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/557cf65f-d8f8-4f46-8205-bebc85c85539/eft",
+      "7a63ebdf30289ba411d3a16861ef6283837719e0dabb3f9d966e3e222abf0068"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/2cb94695-5d45-42a6-93a9-94e6855bad54/eft",
+      "e989f4ac89008cdf4df6c5707f087e951890548baa995a15861ccbf5805935d8"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/54a8f899-4dd0-4662-ab34-65a6ceb260fa/eft",
+      "3d4b2c4874b672bf0b111ee0bbde4e7ff1413cc22eb68ab2210aff444479a30b"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/4c278fec-2f8b-484f-96db-ede36e6e96b0/eft",
+      "da22f7ca22ae03d2b356bfe0e62e6b3c4d469e1d43ebaad534e41336f63ebb4e"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/74e5fb0e-7a45-4d28-b31b-b389d6fce9a0/eft",
+      "064e89f1561a49807f94efef9a63225f6d3d3d06bbf82edf59d7db6af810a60c"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/4216cc42-eb1c-4813-a92d-26223e1b0876/eft",
+      "b378170c1c1a084f4af41054d7c003735d69904a74c3cf92f8a3e4f2d5f2c008"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/30bcfcb2-2b78-49ba-9a58-4ceca820a739/eft",
+      "a8411c01d8a4012f63ed91ef6cd5e500085e7716a81c6da1657131326ecb10fa"
+    ],
+    [
+      "https://api.eveworkbench.com/v1/fits/60562b6b-d737-4455-a8bd-e7caf8bdbebf/eft",
+      "29664b61f5515f1b596f177a58c9afa42eba34fe3103aad6e0fc939dd472c4de"
+    ],
+    [
+      "https://abyssal.space/api/run/627d23587483f03a06eb6fff",
+      "9a083ab7e54b4bb86b08ff5c3acead9b472a5b480b37d8fedb1d2a5735bb1bbe"
+    ],
+    [
+      "https://abyssal.space/api/run/627d30e6442e93d13f49d858",
+      "4728d49e66566b43dc4b9322bbf01da1408a4d56397a6008e4f3ff5e0669a0f8"
+    ],
+    [
+      "https://abyssal.space/api/run/627d54a1e29183f894a5a559",
+      "499e34cb5e0fc0fa63671f409c24f46bc3990641b91766d5b4631c4f2144b2d6"
+    ],
+    [
+      "https://abyssal.space/api/run/630632ff73e5f9b010703afe",
+      "7d625e14af958634f82a08f65b943a3f2ddf88fdd8ef067b21ce18dd3f5e1fc6"
+    ],
+    [
+      "https://abyssal.space/api/run/6306366c73e5f9b010703b00",
+      "a34c90968b0694a66d290a0dfaf07d38572f6b651f07d96f068b164b5a83b277"
+    ],
+    [
+      "https://abyssal.space/api/run/6518884627bd188d3c1e9575",
+      "c4542cb8a06a6269d75eec563e1a0c3a7df1124807d2e4bc02b25f202a2a2128"
+    ],
+    [
+      "https://abyssal.space/api/run/65188b6a27bd188d3c1e957a",
+      "6c4a3db1945c21549311cd6b11041e06854b9df8cccfe3dd3c2205496a1b495c"
+    ],
+    [
+      "https://abyssal.space/api/run/65195076c48938d271101840",
+      "c0189219528e99cfa41ca28d8809f271d902fe1eb59c4e88cadcab67639649b4"
+    ],
+    [
+      "https://abyssal.space/api/run/6891b8d7199e9a47e7e9fdb0",
+      "ff993c468ecc47ff93f38defbf46957df0cf2b0f6098963eca122809b0367e8d"
+    ],
+    [
+      "https://abyssal.space/api/run/689209e72034a97ad8880204",
+      "fabaa7e3bdc47b48edb8eb2b43c950be2bff6c5dddb7cad5bf1c555375144186"
+    ],
+    [
+      "https://abyssal.space/api/run/689213c32034a97ad888020e",
+      "a01df08ff5fc7f2541597b6906d60748187909fa1b948933c835aee9dc6393f4"
+    ],
+    [
+      "https://abyssal.space/api/run/695321c7e4a4770e9ed54f7c",
+      "584cf6e0f79366867beefd6f54affb6f03c66786ee64d990881c15f948e62db3"
+    ],
+    [
+      "https://abyssal.space/api/run/695326b049069b16e7590a49",
+      "be5b59c7b2f678137269d0cf4469642cdaec652f884de2c609fbf7b94207cc68"
+    ],
+    [
+      "https://abyssal.space/api/run/695329b249069b16e7590a4b",
+      "e590d05240e796f6b42cf9c61e4a2a14e9970c7461f63215e1b61b65f2ca16fc"
+    ]
+  ],
+  "local_killfeed_counts": {
+    "frigate": 1
+  },
+  "counts": {
+    "frigate": {
+      "clear_candidates": 50,
+      "clear_solo_established": 0,
+      "loss_candidates": 280,
+      "loss_solo_established": 0
+    },
+    "destroyer": {
+      "clear_candidates": 9,
+      "clear_solo_established": 0,
+      "loss_candidates": 26,
+      "loss_solo_established": 0
+    },
+    "cruiser": {
+      "clear_candidates": 65,
+      "clear_solo_established": 65,
+      "loss_candidates": 86,
+      "loss_solo_established": 86
+    }
+  },
+  "clear_examples": [
+    {
+      "id": "b336f23b-8ea4-419d-b04d-1adc6e5449bd",
+      "fit_id": "557cf65f-d8f8-4f46-8205-bebc85c85539",
+      "trace": "cruiser",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 613,
+      "solo_established": true,
+      "eft": [
+        "[Gila, Outcome audit]",
+        "Damage Control II",
+        "Drone Damage Amplifier II",
+        "Drone Damage Amplifier II",
+        "",
+        "Pithum C-Type Medium Shield Booster",
+        "Republic Fleet Large Cap Battery",
+        "Multispectrum Shield Hardener II",
+        "10MN Y-S8 Compact Afterburner",
+        "Shield Boost Amplifier II",
+        "Pithum C-Type Medium Shield Booster",
+        "",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Medium Ghoul Compact Energy Nosferatu",
+        "",
+        "Medium Capacitor Control Circuit II",
+        "Medium Capacitor Control Circuit II",
+        "Medium EM Shield Reinforcer I",
+        "",
+        "",
+        "Caldari Navy Vespa x2",
+        "",
+        "",
+        "Standard Blue Pill Booster",
+        "Agency 'Hardshell' TB5 Dose II"
+      ]
+    },
+    {
+      "id": "90ff313f-a7bd-4bb4-8a19-4da683e8585b",
+      "fit_id": "1ffa8cfa-c2eb-47d7-90bf-ae8543af0cd6",
+      "trace": "frigate",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 795,
+      "solo_established": false,
+      "eft": [
+        "[Retribution, Outcome audit]",
+        "Coreli A-Type Small Armor Repairer",
+        "Heat Sink II",
+        "Coreli A-Type Small Armor Repairer",
+        "Shadow Serpentis Multispectrum Energized Membrane",
+        "Reactive Armor Hardener",
+        "",
+        "Coreli A-Type 5MN Microwarpdrive",
+        "Thukker Small Cap Battery",
+        "",
+        "Small Focused Pulse Laser II",
+        "Small Focused Pulse Laser II",
+        "Small Focused Pulse Laser II",
+        "Small Focused Pulse Laser II",
+        "",
+        "Small Capacitor Control Circuit II",
+        "Small Auxiliary Nano Pump II",
+        "",
+        "",
+        "Agency 'Hardshell' TB7 Dose III",
+        "",
+        "",
+        "Scorch S x8",
+        "Conflagration S x8"
+      ]
+    },
+    {
+      "id": "7682e4bc-b666-4df3-84ab-ff39326034e9",
+      "fit_id": "2a4fef1a-e444-497d-880a-6b86adebbcd7",
+      "trace": "cruiser",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 692,
+      "solo_established": true
+    },
+    {
+      "id": "1f2d1887-1b1c-4115-8bec-fa17069eaa34",
+      "fit_id": "99bb686b-36fb-4cc3-996c-35f99ecb0003",
+      "trace": "cruiser",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 450,
+      "solo_established": true,
+      "eft": [
+        "[Phantasm, Outcome audit]",
+        "Damage Control II",
+        "Tracking Enhancer II",
+        "Heat Sink II",
+        "Heat Sink II",
+        "Heat Sink II",
+        "",
+        "Republic Fleet Large Cap Battery",
+        "Multispectrum Shield Hardener II",
+        "Pith X-Type EM Shield Hardener",
+        "Pith X-Type Thermal Shield Hardener",
+        "Pithum B-Type Medium Shield Booster",
+        "10MN Afterburner II",
+        "",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "",
+        "Medium EM Shield Reinforcer I",
+        "Medium Energy Metastasis Adjuster II",
+        "Medium Core Defense Operational Solidifier II",
+        "",
+        "",
+        "Imperial Navy Acolyte x3",
+        "",
+        "",
+        "Imperial Navy Multifrequency M x6",
+        "Scorch M x12",
+        "Imperial Navy Xray M x6",
+        "Conflagration M x12"
+      ]
+    },
+    {
+      "id": "26e85792-d072-4405-8225-845bafe92645",
+      "fit_id": "557cf65f-d8f8-4f46-8205-bebc85c85539",
+      "trace": "cruiser",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 600,
+      "solo_established": true,
+      "eft": [
+        "[Gila, Outcome audit]",
+        "Damage Control II",
+        "Drone Damage Amplifier II",
+        "Drone Damage Amplifier II",
+        "",
+        "Pithum C-Type Medium Shield Booster",
+        "Republic Fleet Large Cap Battery",
+        "Multispectrum Shield Hardener II",
+        "10MN Y-S8 Compact Afterburner",
+        "Shield Boost Amplifier II",
+        "Pithum C-Type Medium Shield Booster",
+        "",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Rapid Light Missile Launcher II, Scourge Fury Light Missile",
+        "Medium Ghoul Compact Energy Nosferatu",
+        "",
+        "Medium Capacitor Control Circuit II",
+        "Medium Capacitor Control Circuit II",
+        "Medium EM Shield Reinforcer I",
+        "",
+        "",
+        "Caldari Navy Vespa x2",
+        "",
+        "",
+        "Standard Blue Pill Booster",
+        "Agency 'Hardshell' TB5 Dose II"
+      ]
+    },
+    {
+      "id": "5bf5d2fe-88d1-4dd4-9a97-ea6d78ad87ba",
+      "fit_id": "2cb94695-5d45-42a6-93a9-94e6855bad54",
+      "trace": "cruiser",
+      "weather": "Electrical",
+      "tier": "Agitated",
+      "elapsed": 624,
+      "solo_established": true,
+      "eft": [
+        "[Zealot, Outcome audit]",
+        "Medium Armor Repairer II",
+        "Reactive Armor Hardener",
+        "Multispectrum Energized Membrane II",
+        "Multispectrum Energized Membrane II",
+        "Compact EM Energized Membrane",
+        "Heat Sink II",
+        "Heat Sink II",
+        "",
+        "10MN Afterburner II",
+        "Stasis Webifier II",
+        "Large Compact Pb-Acid Cap Battery",
+        "",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "Heavy Pulse Laser II",
+        "",
+        "Medium Auxiliary Nano Pump II",
+        "Medium Nanobot Accelerator II",
+        "",
+        "",
+        "Acolyte II x5",
+        "",
+        "",
+        "Scorch M x10",
+        "Conflagration M x10",
+        "Agitated Electrical Filament x1"
+      ]
+    },
+    {
+      "id": "e8d87905-93a2-42d9-8c52-6f17a0c44921",
+      "fit_id": "54a8f899-4dd0-4662-ab34-65a6ceb260fa",
+      "trace": "frigate",
+      "weather": "Firestorm",
+      "tier": "Calm",
+      "elapsed": 352,
+      "solo_established": false,
+      "eft": [
+        "[Worm, Outcome audit]",
+        "Drone Damage Amplifier II",
+        "Drone Damage Amplifier II",
+        "",
+        "Small Shield Booster II",
+        "Republic Fleet Small Cap Battery",
+        "Republic Fleet Small Shield Extender",
+        "Coreli A-Type 5MN Microwarpdrive",
+        "",
+        "Arbalest Compact Light Missile Launcher, Caldari Navy Scourge Light Missile",
+        "Arbalest Compact Light Missile Launcher, Caldari Navy Scourge Light Missile",
+        "Arbalest Compact Light Missile Launcher, Caldari Navy Scourge Light Missile",
+        "",
+        "Small Thermal Shield Reinforcer II",
+        "Small EM Shield Reinforcer II",
+        "Small Capacitor Control Circuit II",
+        "",
+        "",
+        "Caldari Navy Hornet x2",
+        "Hornet II x3",
+        "",
+        "",
+        "Caldari Navy Scourge Light Missile x2120"
+      ]
+    },
+    {
+      "id": "18e91448-c393-4e9a-9f1d-47226b0b61f5",
+      "fit_id": "4c278fec-2f8b-484f-96db-ede36e6e96b0",
+      "trace": "destroyer",
+      "weather": "Firestorm",
+      "tier": "Calm",
+      "elapsed": 435,
+      "solo_established": false,
+      "eft": [
+        "[Gila, Outcome audit]",
+        "Drone Damage Amplifier II",
+        "Drone Damage Amplifier II",
+        "Drone Damage Amplifier II",
+        "",
+        "Multispectrum Shield Hardener II",
+        "Caldari Navy Large Shield Extender",
+        "Caldari Navy Large Shield Extender",
+        "Caldari Navy Large Shield Extender",
+        "Caldari Navy Large Shield Extender",
+        "10MN Afterburner II",
+        "",
+        "Drone Link Augmentor II",
+        "Rapid Light Missile Launcher II, Nova Fury Light Missile",
+        "Rapid Light Missile Launcher II, Nova Fury Light Missile",
+        "Rapid Light Missile Launcher II, Nova Fury Light Missile",
+        "Rapid Light Missile Launcher II, Nova Fury Light Missile",
+        "",
+        "Medium Core Defense Field Extender II",
+        "Medium Core Defense Field Extender II",
+        "Medium Core Defense Field Extender II",
+        "",
+        "",
+        "Republic Fleet Valkyrie x2"
+      ]
+    },
+    {
+      "id": "0f4e0095-221a-44b4-b8f8-0ccd4c056a0f",
+      "fit_id": "74e5fb0e-7a45-4d28-b31b-b389d6fce9a0",
+      "trace": "frigate",
+      "weather": "Firestorm",
+      "tier": "Calm",
+      "elapsed": 305,
+      "solo_established": false,
+      "eft": [
+        "[Worm, Outcome audit]",
+        "Imperial Navy Drone Damage Amplifier",
+        "Sentient Drone Damage Amplifier",
+        "",
+        "Gistii A-Type Small Shield Booster",
+        "Coreli A-Type 5MN Microwarpdrive",
+        "Multispectrum Shield Hardener II",
+        "Thukker Small Cap Battery",
+        "",
+        "Light Missile Launcher II",
+        "Light Missile Launcher II",
+        "Domination Light Missile Launcher",
+        "",
+        "Small EM Shield Reinforcer II",
+        "Small Thermal Shield Reinforcer II",
+        "Small Capacitor Control Circuit II",
+        "",
+        "",
+        "Imperial Navy Acolyte x2",
+        "Federation Navy Hobgoblin x2",
+        "Republic Fleet Warrior x1",
+        "",
+        "",
+        "Caldari Navy Inferno Light Missile x1379",
+        "Tranquil Firestorm Filament x2",
+        "Agitated Exotic Filament x1",
+        "Calm Exotic Filament x1",
+        "Calm Gamma Filament x31",
+        "Calm Electrical Filament x2",
+        "Agitated Firestorm Filament x2"
+      ]
+    },
+    {
+      "id": "f1586ea3-89c9-4306-907c-5f4130aa959b",
+      "fit_id": "4216cc42-eb1c-4813-a92d-26223e1b0876",
+      "trace": "destroyer",
+      "weather": "Firestorm",
+      "tier": "Tranquil",
+      "elapsed": 225,
+      "solo_established": false,
+      "eft": [
+        "[Catalyst Navy Issue, Outcome audit]",
+        "Multispectrum Energized Membrane II",
+        "Magnetic Field Stabilizer II",
+        "Small I-a Enduring Armor Repairer",
+        "",
+        "5MN Y-T8 Compact Microwarpdrive",
+        "Small Compact Pb-Acid Cap Battery",
+        "Eutectic Compact Cap Recharger",
+        "",
+        "150mm Prototype Gauss Gun",
+        "150mm Prototype Gauss Gun",
+        "150mm Prototype Gauss Gun",
+        "[Empty High slot]",
+        "150mm Prototype Gauss Gun",
+        "150mm Prototype Gauss Gun",
+        "150mm Prototype Gauss Gun",
+        "",
+        "Small Explosive Armor Reinforcer I",
+        "Small Auxiliary Nano Pump I",
+        "Small Capacitor Control Circuit I",
+        "",
+        "",
+        "Iridium Charge S x1874",
+        "Thorium Charge S x1800",
+        "Uranium Charge S x140",
+        "Antimatter Charge S x1340",
+        "Data Analyzer I x1",
+        "Tranquil Gamma Filament x1",
+        "Tranquil Dark Filament x1",
+        "Tranquil Firestorm Filament x4"
+      ]
+    },
+    {
+      "id": "24f65468-2f2e-4756-bb38-0453d44a9f30",
+      "fit_id": "30bcfcb2-2b78-49ba-9a58-4ceca820a739",
+      "trace": "frigate",
+      "weather": "Firestorm",
+      "tier": "Tranquil",
+      "elapsed": 440,
+      "solo_established": false,
+      "eft": [
+        "[Rifter, Outcome audit]",
+        "Counterbalanced Compact Gyrostabilizer",
+        "Counterbalanced Compact Gyrostabilizer",
+        "Damage Control II",
+        "Small Armor Repairer II",
+        "",
+        "1MN Monopropellant Enduring Afterburner",
+        "X5 Enduring Stasis Webifier",
+        "Small Compact Pb-Acid Cap Battery",
+        "",
+        "200mm Light 'Scout' Autocannon I",
+        "200mm Light 'Scout' Autocannon I",
+        "200mm Light 'Scout' Autocannon I",
+        "",
+        "Small Projectile Burst Aerator I",
+        "Small Auxiliary Nano Pump I",
+        "Small Auxiliary Nano Pump I",
+        "",
+        "",
+        "Phased Plasma S x4000",
+        "Nanite Repair Paste x20",
+        "Tranquil Firestorm Filament x3"
+      ]
+    },
+    {
+      "id": "bd505161-210a-472d-94f4-945447c90833",
+      "fit_id": "60562b6b-d737-4455-a8bd-e7caf8bdbebf",
+      "trace": "frigate",
+      "weather": "Firestorm",
+      "tier": "Tranquil",
+      "elapsed": 192,
+      "solo_established": false,
+      "eft": [
+        "[Imperial Navy Slicer, Outcome audit]",
+        "Heat Sink II",
+        "Heat Sink II",
+        "Heat Sink II",
+        "Nanofiber Internal Structure II",
+        "Small Armor Repairer II",
+        "",
+        "1MN Monopropellant Enduring Afterburner",
+        "Small Compact Pb-Acid Cap Battery",
+        "",
+        "Small Focused Beam Laser II, Imperial Navy Multifrequency S",
+        "Small Focused Beam Laser II, Imperial Navy Multifrequency S",
+        "",
+        "Small Energy Locus Coordinator II",
+        "Small Energy Locus Coordinator II",
+        "Small Energy Metastasis Adjuster I",
+        "",
+        "",
+        "Gamma S x2",
+        "Imperial Navy Gamma S x2",
+        "True Sanshas Microwave S x2",
+        "Imperial Navy Multifrequency S x2"
+      ]
+    },
+    {
+      "id": "7d77e8c6-a4a8-4a8c-a697-daa6f047e2c2",
+      "fit_id": "0501650a-0ff6-4752-b0c8-20d77cb29297",
+      "trace": "destroyer",
+      "weather": "Firestorm",
+      "tier": "Tranquil",
+      "elapsed": 279,
+      "solo_established": false
+    }
+  ],
+  "loss_examples": [
+    {
+      "id": 140130670,
+      "hull": 11379,
+      "trace": "frigate",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000125,
+      "npc_attackers": [
+        48092,
+        56167,
+        56315
+      ],
+      "listed_tier_candidates": [],
+      "loss_items": [
+        [
+          5,
+          24495,
+          2004
+        ],
+        [
+          5,
+          27361,
+          1012
+        ],
+        [
+          5,
+          28668,
+          25
+        ],
+        [
+          5,
+          32006,
+          7
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          19,
+          438,
+          1
+        ],
+        [
+          20,
+          6437,
+          1
+        ],
+        [
+          21,
+          6437,
+          1
+        ],
+        [
+          22,
+          4787,
+          1
+        ],
+        [
+          23,
+          5011,
+          1
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          24495,
+          50
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          24495,
+          50
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          24495,
+          50
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          24495,
+          50
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31722,
+          1
+        ]
+      ],
+      "filament_cargo": []
+    },
+    {
+      "id": 140130680,
+      "hull": 11379,
+      "trace": "frigate",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000125,
+      "npc_attackers": [
+        56167,
+        56346
+      ],
+      "listed_tier_candidates": [],
+      "loss_items": [
+        [
+          5,
+          24495,
+          1948
+        ],
+        [
+          5,
+          27361,
+          1012
+        ],
+        [
+          5,
+          28668,
+          25
+        ],
+        [
+          5,
+          32006,
+          8
+        ],
+        [
+          5,
+          47746,
+          1
+        ],
+        [
+          5,
+          47898,
+          1
+        ],
+        [
+          5,
+          47905,
+          1
+        ],
+        [
+          5,
+          47967,
+          1
+        ],
+        [
+          5,
+          47975,
+          66
+        ],
+        [
+          5,
+          48107,
+          1
+        ],
+        [
+          5,
+          48121,
+          266
+        ],
+        [
+          5,
+          85954,
+          1
+        ],
+        [
+          5,
+          90490,
+          1
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          19,
+          438,
+          1
+        ],
+        [
+          20,
+          6437,
+          1
+        ],
+        [
+          21,
+          6437,
+          1
+        ],
+        [
+          22,
+          4787,
+          1
+        ],
+        [
+          23,
+          5011,
+          1
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          24495,
+          44
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          24495,
+          44
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          24495,
+          44
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          24495,
+          44
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31722,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47898,
+        47905
+      ]
+    },
+    {
+      "id": 140130689,
+      "hull": 11379,
+      "trace": "frigate",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000125,
+      "npc_attackers": [
+        56315
+      ],
+      "listed_tier_candidates": [
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          24495,
+          2108
+        ],
+        [
+          5,
+          27361,
+          1012
+        ],
+        [
+          5,
+          28668,
+          25
+        ],
+        [
+          5,
+          32006,
+          9
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          19,
+          438,
+          1
+        ],
+        [
+          20,
+          6437,
+          1
+        ],
+        [
+          21,
+          6437,
+          1
+        ],
+        [
+          22,
+          4787,
+          1
+        ],
+        [
+          23,
+          5011,
+          1
+        ],
+        [
+          23,
+          32006,
+          1
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          24495,
+          49
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          24495,
+          49
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          24495,
+          49
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          24495,
+          49
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31722,
+          1
+        ]
+      ],
+      "filament_cargo": []
+    },
+    {
+      "id": 140130774,
+      "hull": 17619,
+      "trace": "frigate",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000144,
+      "npc_attackers": [
+        47855
+      ],
+      "listed_tier_candidates": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          27361,
+          1031
+        ],
+        [
+          5,
+          47762,
+          4
+        ],
+        [
+          5,
+          56131,
+          1
+        ],
+        [
+          5,
+          56132,
+          1
+        ],
+        [
+          5,
+          56133,
+          1
+        ],
+        [
+          5,
+          56134,
+          1
+        ],
+        [
+          5,
+          56136,
+          1
+        ],
+        [
+          11,
+          16457,
+          1
+        ],
+        [
+          12,
+          16457,
+          1
+        ],
+        [
+          19,
+          6437,
+          1
+        ],
+        [
+          20,
+          4787,
+          1
+        ],
+        [
+          21,
+          4787,
+          1
+        ],
+        [
+          22,
+          6001,
+          1
+        ],
+        [
+          23,
+          9568,
+          1
+        ],
+        [
+          27,
+          8089,
+          1
+        ],
+        [
+          27,
+          27361,
+          23
+        ],
+        [
+          28,
+          8089,
+          1
+        ],
+        [
+          28,
+          27361,
+          23
+        ],
+        [
+          29,
+          8089,
+          1
+        ],
+        [
+          29,
+          27361,
+          23
+        ],
+        [
+          92,
+          31586,
+          1
+        ],
+        [
+          93,
+          31716,
+          1
+        ],
+        [
+          94,
+          31604,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47762,
+        56131,
+        56132,
+        56133,
+        56134,
+        56136
+      ]
+    },
+    {
+      "id": 140130923,
+      "hull": 11393,
+      "trace": "frigate",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000080,
+      "npc_attackers": [
+        48234,
+        56138
+      ],
+      "listed_tier_candidates": [
+        0,
+        1,
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          12557,
+          40
+        ],
+        [
+          5,
+          12559,
+          3
+        ],
+        [
+          5,
+          12559,
+          5
+        ],
+        [
+          5,
+          28668,
+          30
+        ],
+        [
+          5,
+          47765,
+          9
+        ],
+        [
+          5,
+          47889,
+          1
+        ],
+        [
+          5,
+          47901,
+          1
+        ],
+        [
+          5,
+          47904,
+          1
+        ],
+        [
+          5,
+          47904,
+          29
+        ],
+        [
+          5,
+          47905,
+          1
+        ],
+        [
+          5,
+          48121,
+          11
+        ],
+        [
+          5,
+          48121,
+          13
+        ],
+        [
+          5,
+          84398,
+          1
+        ],
+        [
+          11,
+          13941,
+          1
+        ],
+        [
+          12,
+          19015,
+          1
+        ],
+        [
+          13,
+          47258,
+          1
+        ],
+        [
+          14,
+          13941,
+          1
+        ],
+        [
+          15,
+          18708,
+          1
+        ],
+        [
+          19,
+          14142,
+          1
+        ],
+        [
+          20,
+          19325,
+          1
+        ],
+        [
+          27,
+          3033,
+          1
+        ],
+        [
+          27,
+          12557,
+          1
+        ],
+        [
+          28,
+          3033,
+          1
+        ],
+        [
+          28,
+          12557,
+          1
+        ],
+        [
+          29,
+          3033,
+          1
+        ],
+        [
+          29,
+          12557,
+          1
+        ],
+        [
+          30,
+          3033,
+          1
+        ],
+        [
+          30,
+          12557,
+          1
+        ],
+        [
+          92,
+          31376,
+          1
+        ],
+        [
+          93,
+          31376,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47765,
+        47889,
+        47901,
+        47904,
+        47904,
+        47905
+      ]
+    },
+    {
+      "id": 140132597,
+      "hull": 17715,
+      "trace": "cruiser",
+      "date": "2026-11-24",
+      "solo_established": true,
+      "system": 32000054,
+      "npc_attackers": [
+        48090
+      ],
+      "listed_tier_candidates": [
+        2,
+        5,
+        6
+      ],
+      "loss_items": [
+        [
+          5,
+          213,
+          300
+        ],
+        [
+          5,
+          47764,
+          21
+        ],
+        [
+          5,
+          47790,
+          1
+        ],
+        [
+          5,
+          47975,
+          2
+        ],
+        [
+          5,
+          48112,
+          6
+        ],
+        [
+          5,
+          48121,
+          10
+        ],
+        [
+          5,
+          48121,
+          27
+        ],
+        [
+          11,
+          2048,
+          1
+        ],
+        [
+          12,
+          4405,
+          1
+        ],
+        [
+          13,
+          4405,
+          1
+        ],
+        [
+          19,
+          19187,
+          1
+        ],
+        [
+          20,
+          41218,
+          1
+        ],
+        [
+          21,
+          2281,
+          1
+        ],
+        [
+          22,
+          35656,
+          1
+        ],
+        [
+          23,
+          24443,
+          1
+        ],
+        [
+          24,
+          19187,
+          1
+        ],
+        [
+          27,
+          213,
+          1
+        ],
+        [
+          27,
+          8023,
+          1
+        ],
+        [
+          28,
+          213,
+          1
+        ],
+        [
+          28,
+          8023,
+          1
+        ],
+        [
+          29,
+          213,
+          1
+        ],
+        [
+          29,
+          8023,
+          1
+        ],
+        [
+          30,
+          213,
+          1
+        ],
+        [
+          30,
+          8023,
+          1
+        ],
+        [
+          31,
+          24348,
+          1
+        ],
+        [
+          87,
+          31874,
+          1
+        ],
+        [
+          87,
+          31874,
+          2
+        ],
+        [
+          87,
+          31882,
+          3
+        ],
+        [
+          87,
+          31890,
+          2
+        ],
+        [
+          92,
+          31378,
+          1
+        ],
+        [
+          93,
+          31378,
+          1
+        ],
+        [
+          94,
+          31718,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47764
+      ]
+    },
+    {
+      "id": 140132883,
+      "hull": 49710,
+      "trace": "destroyer",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000092,
+      "npc_attackers": [
+        48245,
+        56152
+      ],
+      "listed_tier_candidates": [],
+      "loss_items": [
+        [
+          5,
+          3297,
+          1
+        ],
+        [
+          5,
+          28668,
+          125
+        ],
+        [
+          5,
+          32006,
+          8
+        ],
+        [
+          5,
+          47888,
+          1
+        ],
+        [
+          5,
+          47896,
+          1
+        ],
+        [
+          5,
+          47900,
+          1
+        ],
+        [
+          5,
+          47924,
+          1247
+        ],
+        [
+          5,
+          47925,
+          2041
+        ],
+        [
+          5,
+          47926,
+          1321
+        ],
+        [
+          5,
+          48121,
+          9
+        ],
+        [
+          5,
+          48121,
+          10
+        ],
+        [
+          11,
+          49734,
+          1
+        ],
+        [
+          12,
+          4403,
+          1
+        ],
+        [
+          13,
+          47769,
+          1
+        ],
+        [
+          14,
+          47769,
+          1
+        ],
+        [
+          19,
+          18658,
+          1
+        ],
+        [
+          20,
+          41212,
+          1
+        ],
+        [
+          21,
+          3568,
+          1
+        ],
+        [
+          21,
+          32006,
+          1
+        ],
+        [
+          27,
+          47915,
+          1
+        ],
+        [
+          27,
+          47925,
+          489
+        ],
+        [
+          92,
+          31045,
+          1
+        ],
+        [
+          93,
+          31051,
+          1
+        ],
+        [
+          94,
+          31376,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47888,
+        47896,
+        47900
+      ]
+    },
+    {
+      "id": 140133331,
+      "hull": 17715,
+      "trace": "cruiser",
+      "date": "2026-11-24",
+      "solo_established": true,
+      "system": 32000161,
+      "npc_attackers": [
+        48091
+      ],
+      "listed_tier_candidates": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "loss_items": [
+        [
+          5,
+          24499,
+          5689
+        ],
+        [
+          5,
+          27371,
+          4000
+        ],
+        [
+          5,
+          28668,
+          116
+        ],
+        [
+          5,
+          47901,
+          1
+        ],
+        [
+          5,
+          47903,
+          1
+        ],
+        [
+          5,
+          47907,
+          1
+        ],
+        [
+          5,
+          47966,
+          1
+        ],
+        [
+          5,
+          47975,
+          81
+        ],
+        [
+          5,
+          48103,
+          1
+        ],
+        [
+          5,
+          48112,
+          517
+        ],
+        [
+          5,
+          48121,
+          546
+        ],
+        [
+          5,
+          49723,
+          1
+        ],
+        [
+          5,
+          56142,
+          1
+        ],
+        [
+          5,
+          84399,
+          1
+        ],
+        [
+          5,
+          90470,
+          1
+        ],
+        [
+          5,
+          90590,
+          1
+        ],
+        [
+          11,
+          2048,
+          1
+        ],
+        [
+          12,
+          4405,
+          1
+        ],
+        [
+          13,
+          4405,
+          1
+        ],
+        [
+          19,
+          41218,
+          1
+        ],
+        [
+          20,
+          2281,
+          1
+        ],
+        [
+          21,
+          19189,
+          1
+        ],
+        [
+          22,
+          19284,
+          1
+        ],
+        [
+          23,
+          15753,
+          1
+        ],
+        [
+          24,
+          14047,
+          1
+        ],
+        [
+          27,
+          1877,
+          1
+        ],
+        [
+          27,
+          24499,
+          9
+        ],
+        [
+          28,
+          1877,
+          1
+        ],
+        [
+          28,
+          24499,
+          9
+        ],
+        [
+          29,
+          1877,
+          1
+        ],
+        [
+          29,
+          24499,
+          9
+        ],
+        [
+          30,
+          1877,
+          1
+        ],
+        [
+          30,
+          24499,
+          9
+        ],
+        [
+          31,
+          16505,
+          1
+        ],
+        [
+          87,
+          28272,
+          1
+        ],
+        [
+          87,
+          28272,
+          3
+        ],
+        [
+          87,
+          31874,
+          2
+        ],
+        [
+          87,
+          31890,
+          2
+        ],
+        [
+          92,
+          31718,
+          1
+        ],
+        [
+          93,
+          31824,
+          1
+        ],
+        [
+          94,
+          31378,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47901,
+        47903,
+        47907,
+        56142
+      ]
+    },
+    {
+      "id": 140133952,
+      "hull": 17634,
+      "trace": "cruiser",
+      "date": "2026-11-24",
+      "solo_established": true,
+      "system": 32000094,
+      "npc_attackers": [
+        48127,
+        48253
+      ],
+      "listed_tier_candidates": [
+        4
+      ],
+      "loss_items": [
+        [
+          5,
+          2679,
+          10024
+        ],
+        [
+          5,
+          24492,
+          2556
+        ],
+        [
+          5,
+          27413,
+          2240
+        ],
+        [
+          5,
+          28668,
+          150
+        ],
+        [
+          5,
+          47762,
+          1
+        ],
+        [
+          5,
+          48112,
+          27
+        ],
+        [
+          5,
+          48121,
+          11
+        ],
+        [
+          5,
+          83709,
+          1
+        ],
+        [
+          11,
+          16457,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          13,
+          1248,
+          1
+        ],
+        [
+          19,
+          4871,
+          1
+        ],
+        [
+          20,
+          19187,
+          1
+        ],
+        [
+          21,
+          4027,
+          1
+        ],
+        [
+          22,
+          2281,
+          1
+        ],
+        [
+          23,
+          6005,
+          1
+        ],
+        [
+          24,
+          16535,
+          1
+        ],
+        [
+          27,
+          24492,
+          54
+        ],
+        [
+          27,
+          25715,
+          1
+        ],
+        [
+          28,
+          24492,
+          54
+        ],
+        [
+          28,
+          25715,
+          1
+        ],
+        [
+          29,
+          24492,
+          54
+        ],
+        [
+          29,
+          25715,
+          1
+        ],
+        [
+          30,
+          24492,
+          54
+        ],
+        [
+          30,
+          25715,
+          1
+        ],
+        [
+          31,
+          24492,
+          54
+        ],
+        [
+          31,
+          25715,
+          1
+        ],
+        [
+          32,
+          24492,
+          54
+        ],
+        [
+          32,
+          25715,
+          1
+        ],
+        [
+          92,
+          31640,
+          1
+        ],
+        [
+          93,
+          31724,
+          1
+        ],
+        [
+          94,
+          31652,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47762
+      ]
+    },
+    {
+      "id": 140135450,
+      "hull": 17715,
+      "trace": "cruiser",
+      "date": "2026-11-24",
+      "solo_established": true,
+      "system": 32000079,
+      "npc_attackers": [
+        48262,
+        56159,
+        56350
+      ],
+      "listed_tier_candidates": [],
+      "loss_items": [
+        [
+          5,
+          3297,
+          1
+        ],
+        [
+          5,
+          24495,
+          2109
+        ],
+        [
+          5,
+          27441,
+          960
+        ],
+        [
+          5,
+          28668,
+          196
+        ],
+        [
+          5,
+          56141,
+          1
+        ],
+        [
+          11,
+          33846,
+          1
+        ],
+        [
+          12,
+          33846,
+          1
+        ],
+        [
+          13,
+          33846,
+          1
+        ],
+        [
+          19,
+          4348,
+          1
+        ],
+        [
+          20,
+          41220,
+          1
+        ],
+        [
+          21,
+          19191,
+          1
+        ],
+        [
+          22,
+          21472,
+          1
+        ],
+        [
+          23,
+          41220,
+          1
+        ],
+        [
+          24,
+          4348,
+          1
+        ],
+        [
+          27,
+          1877,
+          1
+        ],
+        [
+          27,
+          24495,
+          14
+        ],
+        [
+          28,
+          1877,
+          1
+        ],
+        [
+          28,
+          24495,
+          14
+        ],
+        [
+          29,
+          1877,
+          1
+        ],
+        [
+          29,
+          24495,
+          14
+        ],
+        [
+          30,
+          20599,
+          1
+        ],
+        [
+          30,
+          27441,
+          18
+        ],
+        [
+          31,
+          24427,
+          1
+        ],
+        [
+          87,
+          28300,
+          1
+        ],
+        [
+          87,
+          31874,
+          2
+        ],
+        [
+          87,
+          60479,
+          2
+        ],
+        [
+          87,
+          60479,
+          3
+        ],
+        [
+          92,
+          31824,
+          1
+        ],
+        [
+          93,
+          31760,
+          1
+        ],
+        [
+          94,
+          31360,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        56141
+      ]
+    },
+    {
+      "id": 140135518,
+      "hull": 17715,
+      "trace": "cruiser",
+      "date": "2026-11-24",
+      "solo_established": true,
+      "system": 32000158,
+      "npc_attackers": [
+        48086,
+        48122
+      ],
+      "listed_tier_candidates": [
+        4
+      ],
+      "loss_items": [
+        [
+          5,
+          9950,
+          1
+        ],
+        [
+          5,
+          24495,
+          10548
+        ],
+        [
+          5,
+          28668,
+          298
+        ],
+        [
+          5,
+          46002,
+          1
+        ],
+        [
+          5,
+          47891,
+          2
+        ],
+        [
+          5,
+          47893,
+          1
+        ],
+        [
+          5,
+          47903,
+          1
+        ],
+        [
+          5,
+          48112,
+          300
+        ],
+        [
+          5,
+          48121,
+          436
+        ],
+        [
+          5,
+          48469,
+          1
+        ],
+        [
+          5,
+          48473,
+          1
+        ],
+        [
+          5,
+          49725,
+          1
+        ],
+        [
+          5,
+          83709,
+          1
+        ],
+        [
+          5,
+          90458,
+          1
+        ],
+        [
+          11,
+          4405,
+          1
+        ],
+        [
+          12,
+          4405,
+          1
+        ],
+        [
+          13,
+          2048,
+          1
+        ],
+        [
+          19,
+          19187,
+          1
+        ],
+        [
+          20,
+          35656,
+          1
+        ],
+        [
+          21,
+          41218,
+          1
+        ],
+        [
+          22,
+          2281,
+          1
+        ],
+        [
+          23,
+          15905,
+          1
+        ],
+        [
+          24,
+          19187,
+          1
+        ],
+        [
+          27,
+          1877,
+          1
+        ],
+        [
+          27,
+          24495,
+          6
+        ],
+        [
+          28,
+          1877,
+          1
+        ],
+        [
+          28,
+          24495,
+          6
+        ],
+        [
+          29,
+          16505,
+          1
+        ],
+        [
+          30,
+          1877,
+          1
+        ],
+        [
+          30,
+          24495,
+          6
+        ],
+        [
+          31,
+          1877,
+          1
+        ],
+        [
+          31,
+          24495,
+          6
+        ],
+        [
+          87,
+          21638,
+          2
+        ],
+        [
+          87,
+          31874,
+          3
+        ],
+        [
+          92,
+          31718,
+          1
+        ],
+        [
+          93,
+          31378,
+          1
+        ],
+        [
+          94,
+          31378,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47891,
+        47893,
+        47903
+      ]
+    },
+    {
+      "id": 140137128,
+      "hull": 34828,
+      "trace": "destroyer",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000095,
+      "npc_attackers": [
+        56316
+      ],
+      "listed_tier_candidates": [
+        1
+      ],
+      "loss_items": [
+        [
+          5,
+          2613,
+          1505
+        ],
+        [
+          5,
+          24495,
+          1720
+        ],
+        [
+          5,
+          24497,
+          1685
+        ],
+        [
+          5,
+          24499,
+          1605
+        ],
+        [
+          5,
+          27361,
+          2000
+        ],
+        [
+          5,
+          27371,
+          2035
+        ],
+        [
+          5,
+          27381,
+          1890
+        ],
+        [
+          5,
+          27387,
+          1835
+        ],
+        [
+          5,
+          28668,
+          69
+        ],
+        [
+          5,
+          32006,
+          12
+        ],
+        [
+          5,
+          45999,
+          1
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          13,
+          5839,
+          1
+        ],
+        [
+          19,
+          2281,
+          1
+        ],
+        [
+          20,
+          19187,
+          1
+        ],
+        [
+          21,
+          3568,
+          1
+        ],
+        [
+          21,
+          32006,
+          1
+        ],
+        [
+          22,
+          41214,
+          1
+        ],
+        [
+          23,
+          18692,
+          1
+        ],
+        [
+          27,
+          2404,
+          1
+        ],
+        [
+          27,
+          27381,
+          50
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          27381,
+          50
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          27381,
+          50
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          27381,
+          50
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          27381,
+          50
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31716,
+          1
+        ],
+        [
+          94,
+          31716,
+          1
+        ]
+      ],
+      "filament_cargo": []
+    },
+    {
+      "id": 140137135,
+      "hull": 34828,
+      "trace": "destroyer",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000095,
+      "npc_attackers": [
+        48252,
+        56315
+      ],
+      "listed_tier_candidates": [
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          2613,
+          1315
+        ],
+        [
+          5,
+          24495,
+          1655
+        ],
+        [
+          5,
+          24497,
+          1965
+        ],
+        [
+          5,
+          24499,
+          1545
+        ],
+        [
+          5,
+          27361,
+          2000
+        ],
+        [
+          5,
+          27371,
+          2000
+        ],
+        [
+          5,
+          27381,
+          1900
+        ],
+        [
+          5,
+          27387,
+          1815
+        ],
+        [
+          5,
+          28668,
+          86
+        ],
+        [
+          5,
+          32006,
+          11
+        ],
+        [
+          5,
+          45999,
+          1
+        ],
+        [
+          5,
+          46002,
+          1
+        ],
+        [
+          5,
+          47750,
+          1
+        ],
+        [
+          5,
+          47756,
+          1
+        ],
+        [
+          5,
+          47890,
+          1
+        ],
+        [
+          5,
+          48121,
+          154
+        ],
+        [
+          5,
+          48472,
+          1
+        ],
+        [
+          5,
+          90469,
+          1
+        ],
+        [
+          5,
+          90526,
+          1
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          13,
+          5839,
+          1
+        ],
+        [
+          19,
+          2281,
+          1
+        ],
+        [
+          20,
+          19187,
+          1
+        ],
+        [
+          21,
+          3568,
+          1
+        ],
+        [
+          21,
+          32006,
+          1
+        ],
+        [
+          22,
+          41214,
+          1
+        ],
+        [
+          23,
+          18692,
+          1
+        ],
+        [
+          27,
+          2404,
+          1
+        ],
+        [
+          27,
+          27381,
+          46
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          27381,
+          46
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          27381,
+          46
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          27381,
+          46
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          27381,
+          46
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31716,
+          1
+        ],
+        [
+          94,
+          31716,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47890
+      ]
+    },
+    {
+      "id": 140145862,
+      "hull": 34828,
+      "trace": "destroyer",
+      "date": "2026-11-24",
+      "solo_established": false,
+      "system": 32000105,
+      "npc_attackers": [
+        48234,
+        48264,
+        56148
+      ],
+      "listed_tier_candidates": [
+        1,
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          24499,
+          2485
+        ],
+        [
+          5,
+          32006,
+          1
+        ],
+        [
+          5,
+          47299,
+          1
+        ],
+        [
+          5,
+          47894,
+          4
+        ],
+        [
+          5,
+          47897,
+          1
+        ],
+        [
+          5,
+          47898,
+          1
+        ],
+        [
+          5,
+          47975,
+          76
+        ],
+        [
+          5,
+          48121,
+          251
+        ],
+        [
+          5,
+          49715,
+          1
+        ],
+        [
+          5,
+          53031,
+          1
+        ],
+        [
+          11,
+          22291,
+          1
+        ],
+        [
+          12,
+          22291,
+          1
+        ],
+        [
+          13,
+          5839,
+          1
+        ],
+        [
+          19,
+          2281,
+          1
+        ],
+        [
+          20,
+          19183,
+          1
+        ],
+        [
+          21,
+          3568,
+          1
+        ],
+        [
+          21,
+          32006,
+          1
+        ],
+        [
+          22,
+          18692,
+          1
+        ],
+        [
+          23,
+          41212,
+          1
+        ],
+        [
+          27,
+          2404,
+          1
+        ],
+        [
+          27,
+          24499,
+          41
+        ],
+        [
+          28,
+          2404,
+          1
+        ],
+        [
+          28,
+          24499,
+          41
+        ],
+        [
+          29,
+          2404,
+          1
+        ],
+        [
+          29,
+          24499,
+          41
+        ],
+        [
+          30,
+          2404,
+          1
+        ],
+        [
+          30,
+          24499,
+          41
+        ],
+        [
+          31,
+          2404,
+          1
+        ],
+        [
+          31,
+          24499,
+          41
+        ],
+        [
+          92,
+          31592,
+          1
+        ],
+        [
+          93,
+          31716,
+          1
+        ],
+        [
+          94,
+          31716,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47894,
+        47897,
+        47898
+      ]
+    },
+    {
+      "id": 140151143,
+      "hull": 49710,
+      "trace": "destroyer",
+      "date": "2026-11-25",
+      "solo_established": false,
+      "system": 32000142,
+      "npc_attackers": [
+        47855,
+        56148
+      ],
+      "listed_tier_candidates": [
+        1,
+        3
+      ],
+      "loss_items": [
+        [
+          5,
+          5403,
+          1
+        ],
+        [
+          5,
+          28999,
+          1
+        ],
+        [
+          5,
+          33076,
+          1
+        ],
+        [
+          5,
+          47765,
+          1
+        ],
+        [
+          5,
+          47924,
+          4459
+        ],
+        [
+          5,
+          48121,
+          2
+        ],
+        [
+          5,
+          48121,
+          4
+        ],
+        [
+          5,
+          48472,
+          1
+        ],
+        [
+          5,
+          56133,
+          1
+        ],
+        [
+          5,
+          86033,
+          1
+        ],
+        [
+          5,
+          86073,
+          1
+        ],
+        [
+          11,
+          2048,
+          1
+        ],
+        [
+          12,
+          47911,
+          1
+        ],
+        [
+          13,
+          47909,
+          1
+        ],
+        [
+          14,
+          4529,
+          1
+        ],
+        [
+          19,
+          6003,
+          1
+        ],
+        [
+          20,
+          5011,
+          1
+        ],
+        [
+          21,
+          6176,
+          1
+        ],
+        [
+          27,
+          47914,
+          1
+        ],
+        [
+          27,
+          47924,
+          471
+        ],
+        [
+          28,
+          4471,
+          1
+        ]
+      ],
+      "filament_cargo": [
+        47765,
+        56133
+      ]
+    }
+  ],
+  "telemetry": [
+    {
+      "id": "627d23587483f03a06eb6fff",
+      "tier": 5,
+      "weather": "Dark",
+      "success": true,
+      "room_durations": [
+        290,
+        271,
+        305
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 48
+    },
+    {
+      "id": "627d30e6442e93d13f49d858",
+      "tier": 5,
+      "weather": "Dark",
+      "success": true,
+      "room_durations": [
+        271,
+        205,
+        309
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 50
+    },
+    {
+      "id": "627d54a1e29183f894a5a559",
+      "tier": 5,
+      "weather": "Dark",
+      "success": true,
+      "room_durations": [
+        280,
+        319,
+        368
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 51
+    },
+    {
+      "id": "630632ff73e5f9b010703afe",
+      "tier": 2,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        223,
+        192,
+        312
+      ],
+      "logged_ships": 2,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 35
+    },
+    {
+      "id": "6306366c73e5f9b010703b00",
+      "tier": 2,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        269,
+        325,
+        165
+      ],
+      "logged_ships": 2,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 43
+    },
+    {
+      "id": "6518884627bd188d3c1e9575",
+      "tier": 2,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        164,
+        167,
+        221
+      ],
+      "logged_ships": 2,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 45
+    },
+    {
+      "id": "65188b6a27bd188d3c1e957a",
+      "tier": 2,
+      "weather": "Firestorm",
+      "success": false,
+      "room_durations": [
+        656
+      ],
+      "logged_ships": 2,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 13
+    },
+    {
+      "id": "65195076c48938d271101840",
+      "tier": 2,
+      "weather": "Firestorm",
+      "success": false,
+      "room_durations": [
+        255,
+        163
+      ],
+      "logged_ships": 2,
+      "fit_present": false,
+      "fitting_hash_present": false,
+      "timed_events": 20
+    },
+    {
+      "id": "6891b8d7199e9a47e7e9fdb0",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        104,
+        147,
+        292
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 26
+    },
+    {
+      "id": "689209e72034a97ad8880204",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        111,
+        113,
+        84
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 26
+    },
+    {
+      "id": "689213c32034a97ad888020e",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        106,
+        109,
+        0
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 24
+    },
+    {
+      "id": "695321c7e4a4770e9ed54f7c",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        170,
+        162,
+        93
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 27
+    },
+    {
+      "id": "695326b049069b16e7590a49",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        211,
+        189,
+        178
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 27
+    },
+    {
+      "id": "695329b249069b16e7590a4b",
+      "tier": 1,
+      "weather": "Firestorm",
+      "success": true,
+      "room_durations": [
+        192,
+        164,
+        150
+      ],
+      "logged_ships": 1,
+      "fit_present": false,
+      "fitting_hash_present": true,
+      "timed_events": 29
+    }
+  ],
+  "scored_cases": []
+}

@@ -72,12 +72,12 @@ internal static partial class Eft
         return sb.ToString().TrimEnd() + "\n";
     }
 
+    internal static bool IsModuleFlag(string flag)
+        => SlotFamilies.Any(slot => flag.StartsWith(slot.Family, StringComparison.Ordinal));
+
     /// <summary>Flags that place an item "in" the ship's fit (slots and bays).</summary>
     public static bool IsFitFlag(string flag)
-        => flag.StartsWith("LoSlot", StringComparison.Ordinal) || flag.StartsWith("MedSlot", StringComparison.Ordinal)
-           || flag.StartsWith("HiSlot", StringComparison.Ordinal) || flag.StartsWith("RigSlot", StringComparison.Ordinal)
-           || flag.StartsWith("SubSystemSlot", StringComparison.Ordinal)
-           || flag is "DroneBay" or "FighterBay" or "Cargo";
+        => IsModuleFlag(flag) || flag is "DroneBay" or "FighterBay" or "Cargo";
 
     private static int SlotIndex(string flag)
     {

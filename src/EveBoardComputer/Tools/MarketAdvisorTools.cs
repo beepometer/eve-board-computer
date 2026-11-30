@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -245,7 +246,7 @@ public static partial class MarketAdvisorTools
             };
         });
 
-    [McpServerTool(Name = "eve_fit_check"), Description("Check an EFT fit: what it costs at a hub (hull + modules + charges/drones), whether the logged-in character can fly the hull and use every module now, and the training plan (time) for what is missing.")]
+    [McpServerTool(Name = "eve_fit_check"), Description("Check an EFT fit: what it costs at a hub (hull + modules + charges/drones), whether the logged-in character can fly the hull and use every module now, the training plan for what is missing, and which modules have no compatible charges loaded or in cargo.")]
     public static Task<string> FitCheck(
         SdeService sdeService,
         MarketService market,
@@ -253,7 +254,7 @@ public static partial class MarketAdvisorTools
         [Description("EFT fit text (as exported by the game or Pyfa)")] string eft,
         [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
         [Description("Optional: character name or ID")] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, DogmaService? dogmaService = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -265,6 +266,13 @@ public static partial class MarketAdvisorTools
             if (lines.Count == 0)
                 return new { ship = shipName, warning, unknown, resolutions };
 
+            FitCharges.MissingCharge[]? missingCharges = null;
+            if (dogmaService is not null && shipName is not null && sde.TypeByName.ContainsKey(shipName))
+            {
+                var dogma = await dogmaService.GetAsync(sde, ct);
+                var fit = FitParser.Parse(eft, sde, dogma);
+                missingCharges = FitCharges.Missing(sde, dogma, fit);
+            }
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
             var priced = merged.Select(m =>
@@ -311,6 +319,7 @@ public static partial class MarketAdvisorTools
             return new
             {
                 warning,
+                missing_charges = missingCharges is { Length: > 0 } ? missingCharges : null,
                 resolutions,
                 ship = shipName,
                 hub = h.Name,

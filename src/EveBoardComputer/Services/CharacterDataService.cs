@@ -144,15 +144,17 @@ public sealed class CharacterDataService
         if (!complete && !keepPartial) return (null, false);
 
         var rows = new List<T>(initial);
+        var modifiedAt = first.ModifiedAt;
         for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
         {
             var next = await TryReadAsync(() => GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct), ct);
             if (next?.Data is not { Count: > 0 } items || next.TotalPages != first.TotalPages || !IsFresh(next)
                 || first.ModifiedAt is { } modified && next.ModifiedAt is { } other && modified != other)
                 return (keepPartial ? first with { Data = rows } : null, false);
+            if (next.ModifiedAt != first.ModifiedAt) modifiedAt = null;
             rows.AddRange(items);
         }
-        return (first with { Data = rows }, complete);
+        return (first with { Data = rows, ModifiedAt = modifiedAt }, complete);
     }
 
     internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)

@@ -74,7 +74,8 @@ public abstract record Evidence(DateTime Time)
     /// <param name="Attackers">"3 attackers (Thrasher, Atron)", for the loss autopsy.</param>
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, bool Npc, bool PilotVictim, bool PilotAttacker, bool Pod,
         string? VictimShip, IReadOnlyCollection<long> AttackerIds, int? JumpsFromPilot, long KillmailId = 0, string? Attackers = null,
-        long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null) : Evidence(Time);
+        long? CharacterId = null, long? VictimId = null, FightEncounter? Encounter = null,
+        IReadOnlyCollection<string>? AbyssNpcs = null) : Evidence(Time);
 
     /// <summary>The pilot entered a system (a jump in the game log).</summary>
     public sealed record Arrived(DateTime Time, long FromSystemId, long SystemId, long? CharacterId = null) : Evidence(Time);

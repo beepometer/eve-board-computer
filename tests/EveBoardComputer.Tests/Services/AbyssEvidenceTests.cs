@@ -24,6 +24,7 @@ public sealed class AbyssEvidenceTests : IDisposable
         map.Systems[1] = new("Normal", 0.5, 1, 2);
         map.Systems[Abyss] = new("AD001", -0.99, 12000001, 22000001);
         map.Types[Hull] = new("Confessor", 1305, true, null);
+        map.Types[47763] = new("Calm Firestorm Filament", 1979, true, null);
         map.Types[670] = new("Capsule", 29, true, null);
         map.Types[48234] = new("Ephialtes Lancer", 1982, false, null);
         map.Types[48238] = new("Ephialtes Dissipator", 1982, false, null);
@@ -46,7 +47,7 @@ public sealed class AbyssEvidenceTests : IDisposable
         history.RememberFollowed(Pilot);
         var time = history.Observe(Pilot, "a", [
             Log(0, "Switched to Defense Mode"),
-            Log(1, "You activated an Agitated Firestorm Filament for solo entry"),
+            Log(1, "You activated an Agitated Firestorm Filament for fleet entry"),
             Log(2, "Jumping from Normal to AD001"),
             Log(3, "20 from Ephialtes Lancer - Hits", "combat"),
             Log(3, "20 from Ephialtes Lancer - Hits", "combat"),
@@ -66,7 +67,9 @@ public sealed class AbyssEvidenceTests : IDisposable
         var run = Assert.Single(history.Runs(Pilot));
         Assert.Equal("completed", run.Outcome);
         Assert.Equal((2, "firestorm"), (run.Tier, run.Weather));
-        Assert.True(run.Solo);
+        Assert.True(run.FleetActivation);
+        Assert.Null(run.Entrants);
+        Assert.Null(run.Solo);
         Assert.Equal(3, run.Rooms.Count);
         Assert.Equal(1, run.Rooms[0].MinimumCounts["Ephialtes Lancer"]);
         Assert.Equal(40, run.Rooms[0].DamageTaken);
@@ -77,7 +80,8 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Empty(history.Runs(Other));
 
         var local = AbyssHistory.Summarize([run], 2, "firestorm", Loadout, AbyssData.Family);
-        Assert.Equal(1, local.Comparable);
+        Assert.Equal(0, local.Comparable);
+        Assert.Equal(1, local.OccupancyUnknown);
         Assert.Equal(1, local.Outcomes["completed"]);
         Assert.Equal(1, local.FirstRoomTypes["sleepers"]);
         Assert.Equal(0, AbyssHistory.Summarize([run], 2, "firestorm", Loadout with { Key = "changed" },
@@ -105,6 +109,36 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Equal(0, Assert.Single(run.Rooms).MinHullPct);
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, null)]
+    [InlineData(2, null)]
+    public void PilotKillmailEnrichesAnExistingLossFromFilamentCargoDelta(int remaining, int? tier)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.TrackPosition(Pilot, map, Abyss, Start);
+        history.SaveFit(Pilot, Start, Loadout with { Cargo = new() { [47763] = 2 } });
+        history.ObserveKill(Mail(4, Abyss, 48234), map, Pilot);
+        var mail = new Killmail
+        {
+            KillmailId = 4, KillmailTime = Start.AddSeconds(60), SolarSystemId = Abyss, Attackers = [new() { ShipTypeId = 48234 }],
+            Victim = new()
+            {
+                CharacterId = Pilot, ShipTypeId = Hull,
+                Items = [new() { Flag = 5, ItemTypeId = 47763, QuantityDestroyed = remaining }]
+            }
+        };
+        history.ObserveKill(mail, map, Pilot);
+        var repaired = Assert.Single(history.Runs(Pilot));
+        Assert.Equal(("lost", 4L, tier, tier is null ? null : "firestorm"),
+            (repaired.Outcome, repaired.LossKillmailId, repaired.Tier, repaired.Weather));
+        Assert.Equal(tier is null ? null : "cargo_delta", repaired.FilamentSource);
+        Assert.False(repaired.EntryMarked);
+        Assert.Null(repaired.Mode);
+        Assert.Null(repaired.Fit!.Mode);
+    }
+
     private static LiveKill Mail(long id, long system, long npc, long hull = Hull, long? secondNpc = null)
     {
         var attackers = new List<ZkillAttacker> { new() { ShipTypeId = npc } };
@@ -121,10 +155,14 @@ public sealed class AbyssEvidenceTests : IDisposable
     {
         var run = new AbyssLogRun(Start, 2, "firestorm", Abyss, true, true, "defense", "unfinished",
             Start.AddSeconds(20), null, [], Loadout);
-        var summary = AbyssHistory.Summarize([run, run with { Solo = null, Outcome = "completed" },
-            run with { Mode = null, Outcome = "lost" }], 2, "firestorm", Loadout, AbyssData.Family);
+        var confirmed = Loadout with { ChargeSnapshotAt = Start.AddSeconds(1) };
+        var summary = AbyssHistory.Summarize([run with { Entrants = 1, FleetActivation = true, Fit = confirmed },
+            run with { Solo = false, Outcome = "completed" }, run with { Entrants = 2, Mode = null, Outcome = "lost" }],
+            2, "firestorm", Loadout, AbyssData.Family);
         Assert.Equal(3, summary.Runs);
         Assert.Equal(1, summary.Comparable);
+        Assert.Equal(0, AbyssHistory.Summarize([run with { Entrants = 1 }], 2, "firestorm", Loadout, AbyssData.Family).Comparable);
+        Assert.Equal(1, summary.OccupancyUnknown);
         Assert.Equal(1, summary.Outcomes["unfinished"]);
         Assert.Equal(1, summary.Outcomes["completed"]);
         Assert.Equal(1, summary.Outcomes["lost"]);

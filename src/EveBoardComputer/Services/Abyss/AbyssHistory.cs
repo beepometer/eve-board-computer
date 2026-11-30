@@ -14,7 +14,8 @@ internal sealed record AbyssLogRoom(int Index, DateTime Start, DateTime? End, Di
     long DamageTaken = 0, double? MinHullPct = null, double? MinArmorPct = null,
     double? MinShieldPct = null, string? HpSource = null);
 internal sealed record AbyssLoadout(string Key, long Hull, int Build, string Trace, string? Mode,
-    FitParser.ParsedModule[] Modules, FitParser.ParsedDrone[] Drones, Dictionary<long, long> Cargo)
+    FitParser.ParsedModule[] Modules, FitParser.ParsedDrone[] Drones, Dictionary<long, long> Cargo,
+    DateTimeOffset? AssetSnapshotAt = null, DateTimeOffset? ChargeSnapshotAt = null)
 {
     public static AbyssLoadout Capture(FitAnalysisService.PreparedFit fit, FitEngine engine, string trace,
         IReadOnlyDictionary<long, int>? supplies = null)
@@ -32,16 +33,19 @@ internal sealed record AbyssLoadout(string Key, long Hull, int Build, string Tra
             boosters = fit.Fit.Boosters.Order(), fit.Mode, fit.Sde.Build
         };
         return new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(source))),
-            fit.Fit.ShipTypeId, fit.Sde.Build, trace, fit.Mode, modules, drones, cargo);
+            fit.Fit.ShipTypeId, fit.Sde.Build, trace, fit.Mode, modules, drones, cargo,
+            fit.Fit.AssetSnapshotAt, fit.Fit.ChargeSnapshotAt);
     }
 }
 
 internal sealed record AbyssLogRun(DateTime Start, int? Tier, string? Weather, long? SystemId, bool EntryMarked, bool? Solo,
-    string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null);
+    string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null,
+    bool? FleetActivation = null, int? Entrants = null, string? FilamentSource = null,
+    long? LossKillmailId = null);
 
 internal sealed record AbyssLoss(long KillId, DateTime At, long Hull, string Trace, long[] Npcs, string Source);
 internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictionary<string, int> Outcomes,
-    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes);
+    int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes, int OccupancyUnknown);
 
 /// <summary>Local-only evidence shared by the engine writer and the read-only MCP process.</summary>
 public sealed partial class AbyssHistory(ComputerOptions options)
@@ -51,8 +55,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
     private readonly Dictionary<long, string> _lastFile = [];
     private readonly Dictionary<long, long> _lastSystem = [];
     private static readonly ConditionalWeakTable<SdeLite, HashSet<string>> NpcNames = new();
-    private readonly Dictionary<long, (DateTime At, int Tier, string Weather, bool? Solo)> _filaments = [];
-    private readonly Dictionary<long, string> _modes = [];
+    private readonly Dictionary<long, (DateTime At, int Tier, string Weather, bool? Fleet)> _filaments = [];
+    private readonly Dictionary<long, (DateTime At, string Mode)> _modes = [];
     private List<AbyssLoss>? _losses;
     private long? _followed;
     private string FollowedPath => Path.Combine(options.Folder, "abyss-followed.json");
@@ -134,13 +138,17 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     var tier = AbyssData.TierNumber(filament.Groups[1].Value);
                     if (tier.HasValue)
                     {
-                        bool? solo = text.Contains("fleet", StringComparison.OrdinalIgnoreCase) ? false
-                            : text.Contains("solo", StringComparison.OrdinalIgnoreCase) ? true : null;
-                        _filaments[pilot] = (line.Time, tier.Value, filament.Groups[2].Value.ToLowerInvariant(), solo);
+                        bool? fleet = text.Contains("fleet", StringComparison.OrdinalIgnoreCase) ? true
+                            : text.Contains("solo", StringComparison.OrdinalIgnoreCase) ? false : null;
+                        _filaments[pilot] = (line.Time, tier.Value, filament.Groups[2].Value.ToLowerInvariant(), fleet);
                     }
                 }
                 if (line.Category != "combat" && TacticalMode().Match(text) is { Success: true } tactical)
-                    _modes[pilot] = tactical.Groups[1].Value.ToLowerInvariant();
+                {
+                    var mode = tactical.Groups[1].Value.ToLowerInvariant();
+                    if (run is null) _modes[pilot] = (line.Time, mode);
+                    else if (run.Mode is null) run = run with { Mode = mode };
+                }
 
                 var travel = Jump().Match(text);
                 if (travel.Success)
@@ -223,9 +231,12 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     && hint.At <= at && at - hint.At <= TimeSpan.FromMinutes(2);
                 var label = hasLabel ? _filaments[pilot] : default;
                 _filaments.Remove(pilot);
+                var mode = _modes.Remove(pilot, out var observed) && observed.At <= at &&
+                    at - observed.At <= TimeSpan.FromMinutes(2) ? observed.Mode : null;
                 run = new(at, hasLabel ? label.Tier : null, hasLabel ? label.Weather : null, location, marked,
-                    hasLabel ? label.Solo : null, _modes.GetValueOrDefault(pilot), "unfinished", at, null,
-                    [new(marked ? 1 : 0, at, null, [])]);
+                    null, mode, "unfinished", at, null,
+                    [new(marked ? 1 : 0, at, null, [])], FleetActivation: hasLabel ? label.Fleet : null,
+                    FilamentSource: hasLabel ? "activation_log" : null);
                 opened = at;
                 changed = true;
             }
@@ -257,7 +268,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             var rows = RunsForWrite(pilot);
             var i = rows.FindLastIndex(r => r.Start == start);
             if (i < 0 || rows[i].End is not null) return;
-            rows[i] = rows[i] with { Fit = fit, Solo = fit.Trace == "cruiser" ? true : rows[i].Solo };
+            rows[i] = rows[i] with { Fit = fit with { Mode = rows[i].Mode }, Solo = fit.Trace == "cruiser" ? true : null,
+                Entrants = fit.Trace == "cruiser" ? 1 : rows[i].Entrants };
             Save(RunPath(pilot), rows);
         }
     }
@@ -295,36 +307,83 @@ public sealed partial class AbyssHistory(ComputerOptions options)
 
     internal void ObserveKill(LiveKill kill, SdeLite? sde, long? followed)
     {
-        if (kill.Esi is not { Victim: { } victim } mail || sde is null || !IsPocket(sde, mail.SolarSystemId) ||
-            Trace(sde, victim.ShipTypeId) is not { } trace) return;
-        var npcs = mail.Attackers.Where(a => a.CharacterId is null && a.ShipTypeId is { } id && IsNpc(sde, id))
+        if (kill.Esi is not { Victim: { } victim } mail) return;
+        ObserveKill(kill.KillmailId, mail.KillmailTime, mail.SolarSystemId, victim.ShipTypeId, victim.CharacterId,
+            mail.Attackers.Select(a => (a.CharacterId, a.ShipTypeId)), victim.Items, sde, followed,
+            kill.FromEveKill ? "CCP / Eve-Kill" : "CCP / zKillboard");
+    }
+
+    internal void ObserveKill(Killmail mail, SdeLite? sde, long pilot)
+    {
+        if (mail.Victim is not { } victim || victim.CharacterId != pilot) return;
+        ObserveKill(mail.KillmailId, mail.KillmailTime, mail.SolarSystemId, victim.ShipTypeId, victim.CharacterId,
+            (mail.Attackers ?? []).Select(a => (a.CharacterId, a.ShipTypeId)), victim.Items, sde, pilot, "CCP / ESI");
+    }
+
+    private void ObserveKill(long id, DateTime at, long system, long hull, long? victim,
+        IEnumerable<(long? CharacterId, long? ShipTypeId)> attackers, List<KillmailItem>? items,
+        SdeLite? sde, long? followed, string source)
+    {
+        if (sde is null || !IsPocket(sde, system) || Trace(sde, hull) is not { } trace) return;
+        at = at.ToUniversalTime();
+        var participants = attackers.ToArray();
+        var npcs = participants.Where(a => a.CharacterId is null && a.ShipTypeId is { } type && IsNpc(sde, type))
             .Select(a => a.ShipTypeId!.Value).Distinct().Order().ToArray();
         lock (_gate)
         {
-            if (npcs.Length > 0 && mail.Attackers.All(a => a.CharacterId is null))
+            if (npcs.Length > 0 && participants.All(a => a.CharacterId is null))
             {
                 _losses ??= Read<AbyssLoss>(LossPath);
-                if (!_losses.Any(k => k.KillId == kill.KillmailId))
+                if (!_losses.Any(k => k.KillId == id))
                 {
-                    _losses.Add(new(kill.KillmailId, mail.KillmailTime, victim.ShipTypeId, trace, npcs,
-                        kill.FromEveKill ? "CCP / Eve-Kill" : "CCP / zKillboard"));
+                    _losses.Add(new(id, at, hull, trace, npcs, source));
                     Save(LossPath, _losses);
                 }
             }
 
-            if (followed is not { } pilot || victim.CharacterId != pilot) return;
+            if (followed is not { } pilot || victim != pilot) return;
             var rows = RunsForWrite(pilot);
-            var i = rows.FindLastIndex(r => r.SystemId == mail.SolarSystemId &&
-                (r.Outcome == "unfinished" || r.Outcome == "escaped" && r.End >= mail.KillmailTime) &&
-                mail.KillmailTime >= r.Start && mail.KillmailTime <= r.Start.AddMinutes(23)
-                && (r.Fit is null || r.Fit.Hull == victim.ShipTypeId));
+            var i = rows.FindLastIndex(r => r.SystemId == system &&
+                (r.Outcome == "unfinished" || r.Outcome == "escaped" && r.End >= at
+                    || r.Outcome == "lost" && (r.LossKillmailId == id || r.LossKillmailId is null && r.End == at)) &&
+                at >= r.Start && at <= r.Start.AddMinutes(23) && (r.Fit is null || r.Fit.Hull == hull));
             if (i < 0) return;
+
             var run = rows[i];
-            if (run.Rooms[^1].Start <= mail.KillmailTime)
-                run.Rooms[^1] = run.Rooms[^1] with { End = mail.KillmailTime, MinHullPct = 0, HpSource = "ship_loss" };
-            rows[i] = run with { Outcome = "lost", End = mail.KillmailTime, LastEvidence = mail.KillmailTime };
+            var label = run.Tier is null && run.Weather is null && items is not null
+                ? ConsumedFilament(run.Fit, items, sde, trace) : null;
+            var evidenceEnd = run.LastEvidence > at && run.LastEvidence <= at.AddSeconds(15) ? run.LastEvidence : at;
+            var rooms = run.Rooms.ToList();
+            var roomIndex = rooms.FindLastIndex(r => r.Start <= at);
+            if (roomIndex >= 0)
+                rooms[roomIndex] = rooms[roomIndex] with { End = evidenceEnd, MinHullPct = 0, HpSource = "ship_loss" };
+            rows[i] = run with
+            {
+                Outcome = "lost", End = at, LastEvidence = evidenceEnd, Rooms = rooms, LossKillmailId = id,
+                Tier = run.Tier ?? label?.Tier, Weather = run.Weather ?? label?.Weather,
+                FilamentSource = label is null ? run.FilamentSource : "cargo_delta",
+                Fit = run.Fit is null ? null : run.Fit with { Mode = run.Mode }
+            };
             Save(RunPath(pilot), rows);
         }
+    }
+
+    private static (int Tier, string Weather)? ConsumedFilament(AbyssLoadout? fit, List<KillmailItem> items,
+        SdeLite sde, string trace)
+    {
+        if (fit is null) return null;
+        const int cargoFlag = 5;
+        var remaining = items.Where(i => i.Flag == cargoFlag).GroupBy(i => i.ItemTypeId)
+            .ToDictionary(g => g.Key, g => g.Sum(i => (i.QuantityDestroyed ?? 0) + (i.QuantityDropped ?? 0)));
+        var required = AbyssTrace.All.Single(t => t.Name == trace).Filaments;
+        var changes = fit.Cargo.Where(stack => sde.Types.GetValueOrDefault(stack.Key)?.GroupId == 1979 &&
+            stack.Value > remaining.GetValueOrDefault(stack.Key)).ToArray();
+        if (changes.Length != 1 || changes[0].Value - remaining.GetValueOrDefault(changes[0].Key) != required)
+            return null;
+
+        var match = Filament().Match(sde.Types[changes[0].Key].Name);
+        return match.Success && AbyssData.TierNumber(match.Groups[1].Value) is { } tier
+            ? (tier, match.Groups[2].Value.ToLowerInvariant()) : null;
     }
 
     internal IReadOnlyList<AbyssLoss> Losses(string trace, long hull) => Read<AbyssLoss>(LossPath)
@@ -336,13 +395,16 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         AbyssLoadout fit, Func<string, string?> family)
     {
         var cell = runs.Where(r => r.Tier == tier && r.Weather == weather).ToArray();
-        var comparable = cell.Where(r => r.EntryMarked && r.Solo == true && r.Fit?.Key == fit.Key &&
-            (fit.Mode is null || r.Mode == fit.Mode)).ToArray();
+        // Old Solo flags on multi-seat traces were inferred from activation wording.
+        static int? Occupancy(AbyssLogRun run) => run.Entrants ?? (run.Fit?.Trace == "cruiser" ? 1 : null);
+        var comparable = cell.Where(r => r.EntryMarked && Occupancy(r) == 1 &&
+            r.Fit is { ChargeSnapshotAt: { } observed } recorded && observed > r.Start && recorded.Key == fit.Key
+            && (fit.Mode is null || r.Mode == fit.Mode)).ToArray();
         var outcomes = cell.GroupBy(r => r.Outcome).ToDictionary(g => g.Key, g => g.Count());
         var rooms = cell.SelectMany(r => r.Rooms).Where(r => r.Index > 0).ToArray();
         var first = rooms.Where(r => r.Index == 1).Select(RoomType).OfType<string>()
             .GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count());
-        return new(cell.Length, comparable.Length, outcomes, rooms.Count(r => RoomType(r) is not null), rooms.Length, first);
+        return new(cell.Length, comparable.Length, outcomes, rooms.Count(r => RoomType(r) is not null), rooms.Length, first, cell.Count(r => Occupancy(r) is null));
 
         string? RoomType(AbyssLogRoom room)
         {

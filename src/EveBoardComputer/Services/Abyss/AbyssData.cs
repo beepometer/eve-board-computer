@@ -15,12 +15,17 @@ internal sealed record AbyssMember(long TypeId, int Count, double[]? Start = nul
 }
 internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, AbyssMember[] Members,
     int? SourceRevision = null, int? SourceTable = null, string[]? DocumentedHazards = null, string? Label = null, string? ObservationSource = null,
-    DateTimeOffset? ObservedAt = null, int? ObservedRoll = null);
+    DateTimeOffset? ObservedAt = null, int? ObservedRoll = null, string? ObservedWeather = null,
+    string? ObservedTrace = null, AbyssLocalEvidence? LocalEvidence = null);
+internal sealed record AbyssLocalEvidence(long DamageTaken, long DamageDealt, int CombatSeconds,
+    int LargestHit, string LargestHitQuality, string LargestHitAt, double IncomingDpsBeforeCapWarning,
+    double IncomingDpsFromCapWarning, Dictionary<string, int> IncomingHitQuality, string? LoadoutEvidence = null);
 internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason, string? Name = null,
     string? Note = null, int? ConditionalVariants = null);
 internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, string ClassScope, string WeatherScope,
     AbyssRoom[] Rooms, AbyssGap[] Pending, string? HazardScope = null, string? SequenceScope = null)
 {
+    public AbyssRoom[] LocalObservations { get; init; } = [];
     public string ContentHash { get; private init; } = "";
 
     private static readonly Lazy<AbyssRoomPack> Pack = new(() =>
@@ -104,8 +109,18 @@ internal static class AbyssData
         return index >= 0 ? index : null;
     }
 
-    internal static string Family(string name)
+    internal static string Family(string name) => Family(name, null);
+
+    internal static string Family(string name, SdeLite? sde)
     {
+        var faction = sde?.AbyssFactionByName.GetValueOrDefault(name);
+        var family = faction switch
+        {
+            "Angel Cartel" => "angels", "Sansha" => "sansha", "EDENCOM" or "CONCORD" => "edencom",
+            "Sleepers" or "Drifters" => "sleepers", "Rogue Drones" => "drones",
+            "Triglavian Collective" => "triglavians", _ => null
+        };
+        if (family is not null) return family;
         if (name.StartsWith("Lucifer ", StringComparison.OrdinalIgnoreCase) ||
             name.StartsWith("Elite Lucifer ", StringComparison.OrdinalIgnoreCase)) return "angels";
         if (name.StartsWith("Devoted ", StringComparison.OrdinalIgnoreCase)) return "sansha";
