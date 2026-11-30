@@ -55,14 +55,6 @@ public sealed class ContractWatchFeature : IBoardFeature
         }).ToArray();
     }
 
-    internal ContractMatch? FindMatch(long pilotId, long id)
-    {
-        if (Query(_settings.Current) is not { } query) return null;
-        var pilot = _position.TradingPilots(requireOrdersScope: false).FirstOrDefault(w => w.CharacterId == pilotId);
-        return pilot is not null && _matches.GetValueOrDefault(pilot.GrantId) is { } match && match.Query == query
-            ? match.Items.FirstOrDefault(m => m.ContractId == id) : null;
-    }
-
     internal static ContractMatch? FromAlert(Alert alert)
     {
         if (alert.RuleId != "contract.find" || alert.Payload is not { ValueKind: JsonValueKind.Object } payload

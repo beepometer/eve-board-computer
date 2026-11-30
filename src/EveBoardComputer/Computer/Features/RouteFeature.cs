@@ -79,7 +79,10 @@ public sealed partial class RouteFeature : IBoardFeature
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
-        List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null);
+        List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null)
+    {
+        internal bool AutoRerouteStopped { get; init; }
+    }
 
     private void Reset()
     {
@@ -142,7 +145,7 @@ public sealed partial class RouteFeature : IBoardFeature
             ForgetWaypoints();
             _watchOnly = request.WatchOnly;
             if (issue is null && Watch.Set(fix.SystemId, request.DestinationSystemId, request.AddWaypoint,
-                request.First, path, Plan, now, request.WatchOnly) is null)
+                request.First, path, Plan, now, request.WatchOnly, request.Actor) is null)
                 issue = "No stargate route";
 
             if (issue is not null)
@@ -213,12 +216,18 @@ public sealed partial class RouteFeature : IBoardFeature
         }
     }
 
-    internal string? PhoneNextGate(PilotFix fix)
+    internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute,
+        KillfeedFeature.CoverageStatus Feed, bool AutoReroute, string? SetBy);
+
+    internal PhoneWatch PhoneRoute(PilotFix fix)
     {
         lock (_routeGate)
         {
-            var route = Watch.Current;
-            return State(fix, route) == "watching" ? SystemName(fix, route!.Systems[route.Index + 1]) : null;
+            var current = Watch.Current;
+            var auto = current is { WatchOnly: false, Pinned: true } route && _managedRouteId is not null
+                && QueueMatches(route, _waypoints) && AutoEnabled(fix);
+            var actor = current?.SetBy is { Length: > 0 } name && name != "You" ? name : null;
+            return new(View(fix), RerouteViewLocked(fix), _killfeed.PhoneCoverage(), auto, actor);
         }
     }
 
@@ -235,7 +244,10 @@ public sealed partial class RouteFeature : IBoardFeature
             return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
                 watching ? route.JumpsLeft : null,
                 watching ? RouteWatch.Ahead(route, 3).Select(l => SystemName(fix, l.System)).ToList() : [],
-                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route));
+                watching ? Evidence(route, fix, sde!, Now) : [], null, route.WatchOnly, DestinationId(route))
+            {
+                AutoRerouteStopped = _managedRouteId is not null && _autoStopped
+            };
         }
     }
 

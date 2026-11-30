@@ -40,6 +40,31 @@ public sealed partial class TrustFeature
         }
     }
 
+    internal sealed record EncounterSummary(string Id, long? PilotId, string? Pilot, string? Ship, string? System, DateTime At, string Outcome);
+
+    internal EncounterSummary[] Encounters()
+    {
+        lock (_reviewLock)
+        {
+            var losses = Autopsies.All();
+            var byMail = losses.ToDictionary(a => a.Id);
+            var byDebrief = losses.Where(a => a.DebriefId is not null).ToLookup(a => a.DebriefId!);
+            var linked = new HashSet<string>();
+            var rows = new List<EncounterSummary>();
+            foreach (var fight in Debriefs.All())
+            {
+                var loss = fight.AutopsyId is { } mail ? byMail.GetValueOrDefault(mail) : byDebrief[fight.Id].LastOrDefault();
+                if (loss is not null) linked.Add(loss.Id);
+                rows.Add(new(fight.Id, fight.Encounter?.CharacterId ?? loss?.PilotId, fight.Pilot ?? loss?.Pilot,
+                    fight.Ship ?? loss?.Ship, fight.System ?? loss?.System, loss?.At ?? fight.LeftAt ?? fight.End,
+                    loss is not null || fight.Lost ? "Ship lost" : fight.Ending));
+            }
+            foreach (var loss in losses.Where(a => !linked.Contains(a.Id)))
+                rows.Add(new(FightReview.LossPrefix + loss.Id, loss.PilotId, loss.Pilot, loss.Ship, loss.System, loss.At, "Ship lost"));
+            return rows.OrderByDescending(row => row.At).ThenBy(row => row.Id, StringComparer.Ordinal).ToArray();
+        }
+    }
+
     internal static string? ReviewId(Alert alert)
     {
         if (alert.Payload is not { ValueKind: JsonValueKind.Object } payload) return null;

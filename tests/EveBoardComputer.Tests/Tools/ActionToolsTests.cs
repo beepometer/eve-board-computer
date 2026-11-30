@@ -646,7 +646,7 @@ public sealed class ActionToolsTests : IDisposable
             await ActionTools.SetContact(_me, _sso, _search, "A Pilot", remove: true),
             await ActionTools.FleetWrite(_me, _sso, _search, "kick", "A Pilot"),
             await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted")
-        }, message => Assert.Contains("Settings → AI assistants", message));
+        }, message => Assert.Contains("Settings → Assistant", message));
         Assert.Empty(_handler.Requests);
 
         _handler.QueueJsonResponse(Array.Empty<object>());

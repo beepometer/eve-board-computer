@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
         _demoIntelTest = true;
         _demoIntelExpired = expired;
         _demoIntelCooldown = cooldown;
-        ShowSetting("Intel channels");
+        ShowSetting("Alerts", intel: true);
     }
 
     private Control IntelChannelSettings()
@@ -34,6 +34,7 @@ internal sealed partial class MainWindow
         var demo = _computer.IsDemo;
         var feature = _computer.Feature<ChatIntelFeature>();
         var body = Column();
+        body.Controls.Add(Row(Action("‹ Alerts", () => ShowSetting("Alerts")), Section("Intel channels")));
         var latest = Column(card: true);
         latest.Controls.Add(Section("Last matching lines"));
         var lines = Column();

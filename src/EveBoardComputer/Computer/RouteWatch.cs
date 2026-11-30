@@ -28,6 +28,7 @@ public sealed class RouteWatch
     public sealed record State(IReadOnlyList<long> Destinations, IReadOnlyList<long> Systems, int Index, bool Secure, string Source,
         bool Following, DateTime SetAt, DateTime LastMove, bool WatchOnly = false, bool Pinned = false)
     {
+        public string? SetBy { get; init; }
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
     }
@@ -58,7 +59,7 @@ public sealed class RouteWatch
     /// </summary>
     /// <param name="plan">From, to, secure → the systems (null: no path).</param>
     public State? Set(long origin, long destination, bool addWaypoint, bool first, IReadOnlyList<long>? systems,
-        Func<long, long, bool, List<long>?> plan, DateTime now, bool watchOnly = false)
+        Func<long, long, bool, List<long>?> plan, DateTime now, bool watchOnly = false, string? setBy = null)
     {
         lock (_lock)
         {
@@ -72,7 +73,10 @@ public sealed class RouteWatch
             _off = 0;
             _positionEdges.Clear();
             _positionArrival = null;
-            return _state = new State(dests, path ?? [], 0, secure, given && !watchOnly ? "set" : "planned", true, now, now, watchOnly);
+            return _state = new State(dests, path ?? [], 0, secure, given && !watchOnly ? "set" : "planned", true, now, now, watchOnly)
+            {
+                SetBy = !watchOnly && addWaypoint && first && _state is { WatchOnly: false } existing ? existing.SetBy : setBy
+            };
         }
     }
 

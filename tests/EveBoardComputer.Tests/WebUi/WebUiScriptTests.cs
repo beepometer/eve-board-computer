@@ -6,9 +6,9 @@ namespace EveBoardComputer.Tests.WebUi;
 public sealed class WebUiScriptTests
 {
     [Fact]
-    public void PairingDirectionsPointToTheDesktopDevicesSection()
+    public void PairingDirectionsPointToTheDesktopPhoneSection()
     {
-        const string section = "Devices";
+        const string section = "Phone";
         Assert.Contains(section, MainWindow.SettingsSections);
         using var stream = typeof(WebUiEndpoints).Assembly.GetManifestResourceStream("webui/index.html");
         Assert.NotNull(stream);

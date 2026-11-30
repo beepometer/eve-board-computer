@@ -160,7 +160,7 @@ public sealed class EveSsoService
     internal void RequireAssistantWrites()
     {
         if (!AssistantWritesAllowed)
-            throw new ToolUserException("Enable writes in Settings → AI assistants.");
+            throw new ToolUserException("Enable writes in Settings → Assistant.");
     }
 
     public IReadOnlyList<StoredCharacter> Characters => ReadLogins().Characters;

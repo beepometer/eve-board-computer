@@ -79,7 +79,7 @@ internal sealed partial class MainWindow
         pane.Controls.Add(Row(modeButtons.Cast<Control>().ToArray()), 0, 0);
         var inputs = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         pane.Controls.Add(inputs, 0, 1);
-        var grid = TradingGrid(44);
+        var grid = ReadOnlyGrid(44);
         grid.AccessibleName = "Trading opportunities";
         grid.Margin = Padding.Empty;
         grid.CellPainting += PaintOpportunityCell;
@@ -218,7 +218,7 @@ internal sealed partial class MainWindow
             grid.RowTemplate.Height = Px(mode == OpportunityMode.Contracts ? 54 : 44);
             var columns = OpportunityColumns[(int)mode];
             for (var i = 0; i < columns.Length; i++)
-                AddTradingColumn(grid, columns[i].Name, columns[i].Weight, right: i > (mode == OpportunityMode.Contracts ? 1 : 0));
+                AddGridColumn(grid, columns[i].Name, columns[i].Weight, right: i > (mode == OpportunityMode.Contracts ? 1 : 0));
             OpportunityResult? initial = _computer.IsDemo ? _opportunityDemo : cache.GetValueOrDefault(mode);
             if (mode == OpportunityMode.Contracts && _opportunityContract is { } match)
                 initial ??= ContractMatchRow(match);

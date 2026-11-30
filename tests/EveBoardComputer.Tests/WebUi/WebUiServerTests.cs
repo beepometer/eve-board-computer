@@ -1,17 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Esi;
-using EveBoardComputer.Services;
 using EveBoardComputer.WebUi;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -59,14 +55,13 @@ public sealed class WebUiServerTests : IDisposable
         using var status = JsonDocument.Parse(await ReadEvent(secondStream, "status", stop.Token));
         Assert.False(status.RootElement.GetProperty("Active").GetBoolean());
         Assert.True(status.RootElement.GetProperty("Enabled").GetBoolean());
-        Assert.Equal("unavailable", status.RootElement.GetProperty("Combat").GetString());
-        Assert.False(status.RootElement.TryGetProperty("muted", out _));
+        Assert.Equal("no_pilot", status.RootElement.GetProperty("Position").GetString());
+        Assert.False(status.RootElement.TryGetProperty("Combat", out _));
 
         WebUiAccess.SignOut(WebUiAccess.Sessions().Single(s => s.Device == "First").Hash);
-        services.GetRequiredService<AlertBus>().Raise(0, "status", "New alert");
-        var remaining = await firstStream.ReadToEndAsync(stop.Token);
-        Assert.DoesNotContain("New alert", remaining);
-        Assert.Contains("New alert", await ReadEvent(secondStream, "alert", stop.Token));
+        await firstStream.ReadToEndAsync(stop.Token);
+        using var next = JsonDocument.Parse(await ReadEvent(secondStream, "status", stop.Token));
+        Assert.Equal("no_pilot", next.RootElement.GetProperty("Position").GetString());
         using var refused = await Connect(client, first, stop.Token);
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
 
@@ -117,7 +112,7 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
-    public async Task PilotSwitchRejectsStaleRequestsAndHidesThePreviousPilotsRouteAndHistory()
+    public async Task PilotSwitchRejectsStaleRequestsAndHidesThePreviousPilotsRoute()
     {
         using var services = CreateServices();
         var computer = services.GetRequiredService<BoardComputer>();
@@ -138,135 +133,18 @@ public sealed class WebUiServerTests : IDisposable
         store.Upsert(second);
         pilot.SetWho(first);
         await route.RouteAsync(new RouteRequest(0, DestinationName: "First destination"), stop.Token, 101);
-        var alerts = services.GetRequiredService<AlertBus>();
-        alerts.Raise(1, "intel", "First report");
-        var now = DateTime.UtcNow;
-        var due = now.AddHours(1);
-        var deadline = Assert.IsType<Alert>(alerts.Raise(1, "skills", "Training ends", delivery:
-            new("first:training", 1, "Training ends", 101, "First", null, now, due, due, AwayAlerts.Deadlines, Deadline: due)));
-        var eventUrl = $"/api/event/{deadline.Id:N}";
-        using (var intel = JsonDocument.Parse(await client.GetStringAsync("/api/intel?characterId=101", stop.Token)))
+        using (var before = JsonDocument.Parse(await client.GetStringAsync("/api/status?characterId=101", stop.Token)))
         {
-            Assert.Equal(101, intel.RootElement.GetProperty("CharacterId").GetInt64());
-            Assert.Equal("unavailable", intel.RootElement.GetProperty("Route").GetProperty("State").GetString());
+            Assert.Equal(101, before.RootElement.GetProperty("CharacterId").GetInt64());
+            Assert.Equal("unavailable", before.RootElement.GetProperty("Route").GetProperty("State").GetString());
         }
-        Assert.Contains("First report", await client.GetStringAsync("/api/history?characterId=101", stop.Token));
-        using (var inbox = JsonDocument.Parse(await client.GetStringAsync("/api/inbox?characterId=101", stop.Token)))
-            Assert.Equal(new long[] { 101, 202 }, inbox.RootElement.GetProperty("Deadlines").EnumerateArray()
-                .Select(group => group.GetProperty("PilotId").GetInt64()).Order());
 
         pilot.SetWho(second);
-        foreach (var page in new[] { "status", "intel", "inbox", "history" })
-        {
-            using var stale = await client.GetAsync($"/api/{page}?characterId=101", stop.Token);
-            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        }
-        using var current = JsonDocument.Parse(await client.GetStringAsync("/api/intel?characterId=202", stop.Token));
+        using var stale = await client.GetAsync("/api/status?characterId=101", stop.Token);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var current = JsonDocument.Parse(await client.GetStringAsync("/api/status?characterId=202", stop.Token));
         Assert.Equal(202, current.RootElement.GetProperty("CharacterId").GetInt64());
         Assert.Equal(JsonValueKind.Null, current.RootElement.GetProperty("Route").ValueKind);
-        Assert.Equal("[]", await client.GetStringAsync("/api/history?characterId=202", stop.Token));
-        using (var inbox = JsonDocument.Parse(await client.GetStringAsync("/api/inbox?characterId=202", stop.Token)))
-            Assert.Equal(new long[] { 101, 202 }, inbox.RootElement.GetProperty("Deadlines").EnumerateArray()
-                .Select(group => group.GetProperty("PilotId").GetInt64()).Order());
-
-        using var linked = JsonDocument.Parse(await client.GetStringAsync(eventUrl, stop.Token));
-        Assert.Equal(101, linked.RootElement.GetProperty("CharacterId").GetInt64());
-        Assert.Equal(deadline.Id, linked.RootElement.GetProperty("Id").GetGuid());
-    }
-
-    [Fact]
-    public async Task PairedPhoneOpensTheExactAltOrderAndRejectsResolvedOrders()
-    {
-        var (esi, handler) = TestEsiClientFactory.Create();
-        using var services = CreateServices(esi);
-        services.GetRequiredService<SettingsStore>().Freeze(new() { TradingAlts = [202] });
-        var store = services.GetRequiredService<TokenStore>();
-        var sso = services.GetRequiredService<EveSsoService>();
-        var primary = new StoredCharacter(101, "First", "first-refresh", [TradingOrderService.OrdersScope], DateTimeOffset.UtcNow);
-        var alt = new StoredCharacter(202, "Second", "second-refresh", [TradingOrderService.OrdersScope], DateTimeOffset.UtcNow);
-        store.Upsert(primary);
-        store.Upsert(alt);
-        sso.SeedAccessToken(101, "first-token", TimeSpan.FromHours(1));
-        sso.SeedAccessToken(202, "second-token", TimeSpan.FromHours(1));
-        services.GetRequiredService<PilotTracker>().SetWho(primary);
-        var computer = services.GetRequiredService<BoardComputer>();
-        var now = DateTime.UtcNow;
-        object Order(long id, int price) => new
-        {
-            order_id = id, type_id = 34, location_id = 60003760, price, volume_remain = 10,
-            region_id = 10000002, duration = 1, issued = now, is_buy_order = false
-        };
-        handler.QueueJsonResponse(Array.Empty<object>())
-            .QueueJsonResponse(new[] { Order(77, 100) })
-            .QueueJsonResponse(new[] { Order(77, 100), Order(78, 90) }, expiresIn: TimeSpan.FromMinutes(5))
-            .QueueJsonResponse(new[] { new { id = 34, name = "Tritanium", category = "inventory_type" },
-                new { id = 60003760, name = "Jita", category = "station" } });
-
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var watch = services.GetRequiredService<WatchersFeature>();
-        await watch.CheckTradingAsync(primary, [primary, alt], stop.Token);
-        await watch.CheckTradingAsync(alt, [primary, alt], stop.Token);
-
-        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
-        await using var app = CreateStreamApp(server);
-        app.MapPhoneEndpoints(computer);
-        var opened = new List<(long, long)>();
-        app.MapTradingInbox(computer, (pilot, order) => { opened.Add((pilot, order)); return true; });
-        await app.StartAsync(stop.Token);
-        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        var url = "/api/inbox/orders/202/77/open";
-        using var unpaired = await client.PostAsJsonAsync(url, new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone"));
-        using var wrongPilot = await client.PostAsJsonAsync("/api/inbox/orders/101/77/open", new { }, stop.Token);
-        using var correct = await client.PostAsJsonAsync(url, new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.NotFound, wrongPilot.StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, correct.StatusCode);
-        Assert.Equal((202L, 77L), Assert.Single(opened));
-
-        handler.QueueJsonResponse(Array.Empty<object>());
-        await watch.CheckTradingAsync(alt, [primary, alt], stop.Token);
-        using var gone = await client.PostAsJsonAsync(url, new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
-        Assert.Single(opened);
-    }
-
-    [Fact]
-    public async Task ContractOpen_RequiresAPairedPhoneAndTheMatchingUnexpiredPilot()
-    {
-        using var services = CreateServices();
-        var computer = services.GetRequiredService<BoardComputer>();
-        var now = computer.UtcNow;
-        var eventId = Guid.NewGuid();
-        var match = new ContractWatchFeature.ContractMatch(77, 202, "Confessor", "Jita", 0.9, 2, 80_000_000,
-            false, null, null, now.AddHours(1), now, [], 30000142);
-        computer.Journal.Append(new Alert(now, 1, "market", "Contract match", RuleId: "contract.find", Id: eventId,
-            Payload: JsonSerializer.SerializeToElement(new { match }, AlertJournal.LineJson)) { CharacterId = 202 });
-
-        var expiredId = Guid.NewGuid();
-        var expired = match with { ContractId = 78, Expires = now.AddMinutes(-1) };
-        computer.Journal.Append(new Alert(now, 1, "market", "Expired contract match", RuleId: "contract.find", Id: expiredId,
-            Payload: JsonSerializer.SerializeToElement(new { match = expired }, AlertJournal.LineJson)) { CharacterId = 202 });
-
-        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
-        await using var app = CreateStreamApp(server);
-        var opened = new List<ContractWatchFeature.ContractMatch>();
-        app.MapTradingContracts(computer, request => { opened.Add(request); return true; });
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await app.StartAsync(stop.Token);
-        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        var url = $"/api/inbox/contracts/202/77/open?eventId={eventId}";
-        using var unpaired = await client.PostAsJsonAsync(url, new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone"));
-        using var wrongPilot = await client.PostAsJsonAsync($"/api/inbox/contracts/101/77/open?eventId={eventId}", new { }, stop.Token);
-        using var correct = await client.PostAsJsonAsync(url, new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.NotFound, wrongPilot.StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, correct.StatusCode);
-        using var gone = await client.PostAsJsonAsync($"/api/inbox/contracts/202/78/open?eventId={expiredId}", new { }, stop.Token);
-        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
-        var row = Assert.Single(opened);
-        Assert.Equal((match.PilotId, match.ContractId, match.SystemId), (row.PilotId, row.ContractId, row.SystemId));
     }
 
     [Fact]
@@ -301,7 +179,7 @@ public sealed class WebUiServerTests : IDisposable
         await stop.CancelAsync();
     }
 
-    private ServiceProvider CreateServices(EsiClient? esi = null)
+    private ServiceProvider CreateServices()
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -311,11 +189,6 @@ public sealed class WebUiServerTests : IDisposable
         b.Configuration["EveSso:TokenFile"] = Path.Combine(_folder, "tokens.bin");
         b.Configuration["Computer:DataPath"] = _folder;
         b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
-        if (esi is not null)
-        {
-            b.Services.Replace(ServiceDescriptor.Singleton(esi));
-            b.Services.Replace(ServiceDescriptor.Singleton(new UniverseService(esi)));
-        }
         return b.Services.BuildServiceProvider();
     }
 

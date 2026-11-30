@@ -19,7 +19,7 @@ Autopilot will take a loaded hauler through a camp that wasn’t there when you 
 
 Choose **Set destination & watch** in EVE Board Computer. If a camp shows up on a gate ahead and the app finds a detour with less evidence of danger, it changes your in-game autopilot waypoints through ESI. It works while you’re docked or in space, and a reroute never adds low-sec to your route.
 
-You’ll see a notice like **Rerouted · Avoided Auga / Amamake gate · +2 jumps · -1 low-sec** on your PC and paired phone. Tap **Stop** once to keep the current waypoints and stop further changes.
+The paired phone shows the jump difference and the avoided gate, for example **Rerouted · +5 jumps**. Tap **Stop** to keep the current waypoints and stop further changes.
 
 ![Demo Pilot sets a route, gets a reroute notice on PC and phone, and stops further changes](docs/images/autopilot-camp-detour.gif)
 
@@ -87,11 +87,11 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 
 ## Tackle on your phone
 
-- See player contact, warp disruption attempts, and scram attempts in **Now** as your combat log records them.
+- See player contact, warp disruption attempts, and scram attempts as your combat log records them.
 - Check who the cue came from and the ship and system when available.
-- Keep **Now** open on a paired phone over LAN or Tailscale while you fly.
+- Keep the board open on a paired phone over LAN or Tailscale while you fly.
 
-<img src="docs/images/phone-tackle.png" width="400" alt="Demo Pilot’s phone Now tab showing a scram attempt from a Svipul">
+<img src="docs/images/phone-tackle.png" width="400" alt="Phone board showing a scram attempt from a Svipul">
 
 ## Fight review from your own logs
 
@@ -99,7 +99,7 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 - Line up logged damage with player contact, tackle attempts, and your exit. The graph marks gaps in killfeed coverage.
 - Copy a debrief with your choice of pilot, ship, and location fields.
 
-![Demo Pilot’s fight review with logged damage, tackle attempt markers, and Copy summary](docs/images/fight-review.png)
+![Demo Pilot’s encounter list, logged damage graph, and fight timeline](docs/images/fight-review.png)
 
 ## Trading
 
@@ -109,40 +109,40 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 
 ![Order decisions, units ahead, relist fee, and realized P&L for Demo Pilot in Trading](docs/images/trading-orders.png)
 
-## Alts in one Inbox
+## Alts in one place
 
 - See skill queue, industry, PI, and contract deadlines for every signed-in character.
 - Catch undercuts, outbids, and order expiries with the pilot and station attached.
 - Open an order exception to review the matching character and order in Trading.
 
-![Inbox deadlines and order exceptions for Demo Pilot and Demo Trader](docs/images/alt-deadlines.png)
+![Timers deadlines and order exceptions for Demo Pilot and Demo Trader](docs/images/alt-deadlines.png)
 
 ## Quick start
 
 1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases), extract it, and run `eve-board-computer.exe`. The tray icon opens the board. For a source checkout, see [Build](#build).
 2. **Sign in with EVE.** Choose **Connect EVE** on first run and complete EVE SSO in your browser. Add more characters under **Settings → Characters**.
-3. **Check a route.** On Home, choose **Check route**, enter an origin and destination, and compare the gate evidence. Use **Watch only** or **Set destination & watch** to follow the route.
-4. **Pair your phone.** Go to **Settings → Devices → Pair phone**. Open the shown address or scan the QR code on your phone, then enter the 4-digit PIN.
+3. **Check a route.** Open **Route**, enter an origin and destination, and compare the gate evidence. Use **Watch only** or **Set destination & watch** to follow the route.
+4. **Pair your phone.** Go to **Settings → Phone → Pair phone**. Open the shown address or scan the QR code on your phone, then enter the 4-digit PIN.
 
 <details>
 <summary><strong>Full feature list</strong></summary>
 
-- **Travel.** Compare shortest route and detour by jump count, worst observed gate, and coverage. Gate reports show side, source, age, and signs of camp dispersal. **Watch only** follows a route without setting waypoints. App-set routes can reroute around camps. Turn **Auto reroute** off under **Settings → Notifications**.
+- **Travel.** Compare shortest route and detour by jump count, worst observed gate, and coverage. Gate reports show side, source, age, and signs of camp dispersal. **Watch only** follows a route without setting waypoints. App-set routes can reroute around camps. Turn **Auto reroute** off under **Settings → Alerts**.
 - **Combat.** Get player contact and tackle attempt cues. Review your logged damage graph and timeline, then copy a fight summary with the fields you choose.
 - **Intel.** Paste Local to flag known pilots, compare d-scans for ship changes and combat probes, and match probe sigs across scans. Set intel channel name matches and aliases such as `TMA = Tama`, then test a pasted report.
 - **Trading.** Review orders across characters, price a relist, and track realized P&L. Compare hubs, plan hauls, and check item-exchange contracts against the estimated value of their parts.
-- **Alts.** Follow each character’s deadlines, contract watch matches, order exceptions, and recent events from Inbox.
-- **Phone.** Pair with a 4-digit PIN over LAN or Tailscale. **Now** shows the followed pilot, current cue, and next watched gate. **Intel** shows route evidence, threats, and scans. **Inbox** shows deadlines, order exceptions, and recent events.
-- **AI assistants.** Set up Claude, Codex, or another stdio MCP client under **Settings → AI assistants**. Clients can auto-approve read tools using their read-only hints. Mail, contact, fleet, and calendar writes require opt-in and EVE authorization.
+- **Alts.** Follow each character’s deadlines, contract watch matches, and order exceptions in **Timers**. Turn on **History** for past events.
+- **Phone.** Pair with a 4-digit PIN over LAN or Tailscale. See the live cue, watched route, and up to five upcoming timers and exceptions across characters. Tap either upcoming gate for its evidence.
+- **AI assistants.** Set up Claude, Codex, or another stdio MCP client under **Settings → Assistant**. Clients can auto-approve read tools using their read-only hints. Mail, contact, fleet, and calendar writes require opt-in and EVE authorization.
 
 </details>
 
 <details>
 <summary><strong>More screenshots</strong></summary>
 
-**Desktop and phone**
+**Ship**
 
-![Desktop Home and phone Intel for Demo Pilot](docs/images/desktop-home-phone-intel.png)
+![Demo Pilot’s ship, location, and gate camp alert](docs/images/desktop-ship.png)
 
 **Route evidence**
 
@@ -154,15 +154,15 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 
 **Phone dashboard**
 
-![Phone dashboard with Now, Intel, and Inbox side by side](docs/images/phone-dashboard.png)
+<img src="docs/images/phone-dashboard.png" width="400" alt="Phone board in flight showing the watched route, upcoming gates, and timers across pilots">
 
 **AI assistant setup**
 
 ![Claude Code, Claude Desktop, Codex CLI, and other MCP client setup](docs/images/ai-assistants.png)
 
-**Inbox history** — Recent combat, route, and character events.
+**Timers history** — Recent combat, route, and character events.
 
-![Desktop Inbox history with sample events](docs/images/inbox-history.png)
+![Desktop Timers history with sample events](docs/images/timers-history.png)
 
 **Settings** — Configure intel channels, aliases, and expiry, and test a report.
 
@@ -171,10 +171,6 @@ The Confessor’s best play is to stay out of tackle. Gate guns can change the f
 **Contract detail** — Compare the asking price with the estimated Jita value of the included items.
 
 ![Item-exchange contract with the assembled ship, parts estimate, and included items](docs/images/contract-detail.png)
-
-**Scans on your phone** — Review the last clipboard scans and choose what to include in a shared summary.
-
-<img src="docs/images/phone-scan-summary.png" width="380" alt="Phone Intel showing d-scan, Local and probe results with sharing controls">
 
 **Pairing** — Scan the QR code or open the address and enter the PIN.
 

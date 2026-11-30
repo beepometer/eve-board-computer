@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows.Forms;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,6 +11,83 @@ namespace EveBoardComputer.Tests.Tray;
 
 public sealed class MainWindowTests
 {
+    [Fact]
+    public async Task DesktopRailKeepsMissionAndAlertDetailsInTheirDestinations()
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ui = new Thread(() =>
+        {
+            try
+            {
+                using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: b => b.AddWebUi());
+                var computer = replay.Get<BoardComputer>();
+                computer.UseDemoData();
+                using var window = new MainWindow(replay.Services)
+                {
+                    ShowInTaskbar = false,
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new System.Drawing.Point(-20_000, -20_000)
+                };
+                window.Show();
+                var rail = window.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
+                Assert.Equal(["Ship", "Route", "Scans", "Fights", "Trading", "Timers", "Settings"], rail.Select(b => b.Text));
+                AssertSelected("Ship");
+                Assert.DoesNotContain(Labels(), l => l.Text is "Static data" or "Combat logs");
+
+                window.ShowPrepDemo("flight");
+                Children(window).OfType<Button>().Single(b => b.Text == "Mission").PerformClick();
+                AssertSelected("Route");
+                Assert.Contains(Labels(), l => l.Text == "Mission");
+                Assert.Contains(Children(window).OfType<Button>(), b => b.Text == "Mark triggered");
+
+                rail.Single(b => b.Name == "Timers").PerformClick();
+                AssertSelected("Timers");
+                Assert.Contains(Labels(), l => l.Text == "Deadlines");
+                Children(window).OfType<CheckBox>().Single(b => b.Text == "History").Checked = true;
+                Assert.DoesNotContain(Labels(), l => l.Text == "Deadlines");
+                window.OpenEvent(computer.Recent(1).Single());
+                AssertSelected("Timers");
+                Assert.Contains(Labels(), l => l.Text == "Scram attempt");
+
+                window.ShowLossDemo();
+                AssertSelected("Fights");
+                var encounters = Children(window).OfType<DataGridView>().Single();
+                Assert.Equal("Vexor", encounters.SelectedRows[0].Cells[2].Value);
+                Assert.Contains(Labels(), l => l.Text == "Ship lost");
+                encounters.Rows[0].Selected = true;
+                Assert.Contains(Labels(), l => l.Text == "Logged damage");
+
+                window.OpenEvent(new(DateTime.UtcNow, 1, "market", "Outbid", RuleId: "market.outbid",
+                    Payload: JsonSerializer.SerializeToElement(new { pilot_id = 2, order_id = 6 })));
+                AssertSelected("Trading");
+
+                window.ShowOpportunityDemo("haul");
+                Children(window).OfType<Button>().Single(b => b.Name == "opportunity-action").PerformClick();
+                AssertSelected("Route");
+                rail.Single(b => b.Name == "Route").PerformClick();
+                Assert.Contains(Children(window).OfType<TextBox>(), b => b.Visible && b.AccessibleName == "Origin");
+                finished.SetResult();
+
+                IEnumerable<Label> Labels() => Children(window).OfType<Label>().Where(l => l.Visible);
+                void AssertSelected(string destination) =>
+                    Assert.Equal($"{destination}, selected", Assert.Single(rail, b => b.AccessibleName!.EndsWith(", selected")).AccessibleName);
+            }
+            catch (Exception ex) { finished.TrySetException(ex); }
+        }) { IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        static IEnumerable<Control> Children(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                yield return child;
+                foreach (var descendant in Children(child)) yield return descendant;
+            }
+        }
+    }
+
     [Fact]
     public void RouteCoverageLabelsTheOldestCheckAcrossDifferentSystemWindows()
     {
@@ -86,7 +164,7 @@ public sealed class MainWindowTests
                             await handler.Started.Task.WaitAsync(timeout.Token);
                         }
 
-                        window.ShowPage("Home");
+                        window.ShowPage("Ship");
                         window.ShowPage("Route");
                         Assert.Equal(!fails, TextIs("0 observed gate kills"));
                         Assert.False(TextIs("Replace waypoints"));
@@ -193,9 +271,9 @@ public sealed class MainWindowTests
     {
         var changelog = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md"));
         var unreleased = changelog.Split("## Unreleased", 2)[1].Split("\n## ", 2)[0];
-        Assert.Contains("Inbox contains alert history, contract matches, and fight reviews", unreleased);
-        Assert.Contains("Track and Clear", unreleased);
-        Assert.Contains("Open Review from Inbox", unreleased);
+        Assert.Contains("Timers holds deadlines, order exceptions, and contract matches", unreleased);
+        Assert.Contains("Route → Mission", unreleased);
+        Assert.Contains("Fights lists encounters", unreleased);
         Assert.DoesNotContain("Alerts holds", unreleased);
         Assert.DoesNotContain("Contracts holds", unreleased);
         Assert.DoesNotContain("tank estimate", unreleased);

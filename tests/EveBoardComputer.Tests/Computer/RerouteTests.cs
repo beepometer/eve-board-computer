@@ -156,7 +156,7 @@ public sealed class RerouteTests
         await test.Dock();
         Assert.Equal(PilotSession.Where.Docked, test.Engine.GameLog.Session!.State);
         await test.Set(Next, Next);
-        await test.Set(Station, End, append: true, responses: 2);
+        await test.Set(Station, End, append: true, responses: 2, actor: "Codex");
         await test.CampAt(Camp, ArrivalGate);
         test.Accept(3);
         await test.Check();
@@ -165,6 +165,8 @@ public sealed class RerouteTests
         Assert.Equal("Rerouted", change.Title);
         Assert.Equal("Avoided 13 / 12 gate", change.Place);
         Assert.Equal("+1 jump", change.Detail);
+        Assert.Equal(1, change.ExtraJumps);
+        Assert.Equal("Codex", test.Route.PhoneRoute(test.Engine.Pilot.Now).SetBy);
         Assert.Equal(test.RouteId(), change.StopRouteId);
         Assert.Equal([Start, Next, Bypass, Rejoin, End], test.Route.Watch.Current!.Systems);
         Assert.Equal([Next, Next, Station, Next, Bypass, Station], test.Writes());
@@ -618,10 +620,11 @@ public sealed class RerouteTests
             for (var i = 0; i < count; i++) Handler.QueueResponse(HttpStatusCode.NoContent);
         }
 
-        internal Task Set(long id, long system, bool append = false, int responses = 1)
+        internal Task Set(long id, long system, bool append = false, int responses = 1, string actor = "You")
         {
             Accept(responses);
-            return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id), PilotId, default);
+            return Route.ApplyAsync(new RouteRequest(system, AddWaypoint: append, DestinationName: id.ToString(), WaypointId: id, Actor: actor),
+                PilotId, default);
         }
         internal Task Check() => Route.CheckRerouteAsync(default);
         internal RouteFeature.RerouteState? View() => Route.RerouteView(Engine.Pilot.Now);

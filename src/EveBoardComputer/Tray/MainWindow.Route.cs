@@ -1,9 +1,6 @@
 using System.Drawing;
-using System.Text.Json;
 using System.Windows.Forms;
-using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
-using EveBoardComputer.Logs;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -14,16 +11,6 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
-    private bool _demoFirstRun;
-    private bool _demoDataFailed;
-    private bool _demoDataReady;
-    private DateTime _nextLogProbe;
-    private long? _logPilot;
-    private Task<(EveLogService.GameLogState State, DateTime? LastWrite)>? _logProbe;
-    private (EveLogService.GameLogState State, DateTime? LastWrite) _logState;
-    private Task? _dataRetry;
-    private bool _history;
-    private Alert? _inboxEvent;
     private string? _routeOrigin;
     private string _routeDestination = "";
     private RouteService.Preview? _routeResult;
@@ -33,209 +20,18 @@ internal sealed partial class MainWindow
     private (long CharacterId, string Destination, string Issue)? _routeWarning;
     private RouteFeature.WatchedRoute? _demoRoute;
 
-    internal void ShowFirstRunDemo(bool failed, bool ready = false)
+    private bool _routeMission;
+
+    private void ShowRoute()
     {
-        _demoFirstRun = true;
-        _demoDataFailed = failed;
-        _demoDataReady = ready;
-        ShowPage("Home");
+        _routeMission = false;
+        ShowPage("Route");
     }
 
-    internal void ShowConnectedDemo()
+    private void ShowMission()
     {
-        _demoFirstRun = false;
-        ShowPage("Home");
-    }
-
-    private Control HomePage()
-    {
-        var page = Page();
-        var characters = Characters();
-        var pilot = Followed(characters);
-        page.Controls.Add(Heading(pilot is null ? "Get started" : "Home"));
-
-        if (pilot is not null)
-        {
-            var profile = Column(card: true);
-            var name = Theme.Label(pilot.Name, Theme.Title).Also(l => l.Margin = new Padding(0, 2, 0, 4));
-            var location = Caption("Locating pilot…");
-            if (characters.Count == 1)
-                profile.Controls.Add(name);
-            else
-            {
-                var picker = new ComboBox
-                {
-                    DropDownStyle = ComboBoxStyle.DropDownList, Width = 245,
-                    AccessibleName = "Followed pilot", Margin = new Padding(0, 8, 0, 4),
-                    DisplayMember = nameof(StoredCharacter.Name), DataSource = characters.ToArray()
-                };
-                picker.SelectedItem = pilot;
-                picker.SelectionChangeCommitted += (_, _) =>
-                {
-                    if (picker.SelectedItem is StoredCharacter selected && Set(c => c.Character = selected.Name))
-                    {
-                        _routeResult = _routeConfirmation = null;
-                        _routeOrigin = null;
-                        _routeDestination = "";
-                        _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
-                        ShowPage("Home");
-                    }
-                    else picker.SelectedItem = pilot;
-                };
-                profile.Controls.Add(picker);
-            }
-            profile.Controls.Add(location);
-            _refreshPage += () =>
-            {
-                var summary = _computer.Summary;
-                var matches = string.Equals(summary.Character, pilot.Name, StringComparison.OrdinalIgnoreCase);
-                location.Text = _computer.IsDemo && _demoReroute is not null ? "Vard"
-                    : !summary.Active ? "Inactive instance"
-                    : !matches ? "Locating pilot…"
-                    : summary.System is { } system ? (summary.Online ? system : $"{system} · Last known")
-                    : summary.Online ? "Online" : "Offline";
-            };
-            page.Controls.Add(profile);
-        }
-
-        if (pilot is not null) page.Controls.Add(RerouteCards(pilot.CharacterId));
-        var readiness = Column(card: true);
-
-        var dataStatus = Caption("Checking…").Also(l => l.Margin = new Padding(0, 12, 14, 0));
-        var retry = Action("Retry", RetryDataAsync);
-        var meter = new ProgressBar { Width = 245, Height = 7, Margin = new Padding(122, 0, 0, 8), MarqueeAnimationSpeed = 30 };
-        readiness.Controls.Add(Row(Field("Static data"), dataStatus, retry));
-        readiness.Controls.Add(meter);
-        var logStatus = Caption("Waiting for EVE").Also(l => l.Margin = new Padding(0, 12, 14, 0));
-        if (pilot is not null) readiness.Controls.Add(Row(Field("Combat logs"), logStatus));
-        page.Controls.Add(readiness);
-
-        var route = Action("Check route", () => { ClearHaulRoute(); ShowPage("Route"); }, primary: true);
-        if (pilot is null) page.Controls.Add(Row(route, Action("Follow pilot", LoginAsync)));
-        if (pilot is not null)
-        {
-            var warning = Column(card: true);
-            var cue = Section("No active warning");
-            var evidence = Caption("", color: Theme.Dim);
-            var warningAction = Action("View event", () =>
-            {
-                if (TopWarning(pilot) is { } current) ShowInboxEvent(current);
-            });
-            warning.Controls.AddRange([cue, evidence, warningAction]);
-            page.Controls.Add(warning);
-            page.Controls.Add(FlightMissionCard(pilot.CharacterId));
-            page.Controls.Add(Row(route, Action("Scans", () => ShowPage("Scans")), Action("Mission", () => ShowPage("Mission")),
-                Action("Inbox", () => ShowInbox()), Action("Review last fight", ReviewLastFight)));
-
-            _refreshPage += () =>
-            {
-                var alert = TopWarning(pilot);
-                var delivery = alert?.Delivery;
-                cue.Text = delivery?.Title ?? "No active warning";
-                cue.ForeColor = alert is null ? Theme.Dim : Theme.Warn;
-                evidence.Text = delivery is null ? "" : string.Join(" · ", new[] { delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow) }.OfType<string>());
-                evidence.Visible = warningAction.Visible = alert is not null;
-                warning.Visible = alert is not null || PilotReroute(pilot.CharacterId) is null;
-            };
-        }
-
-        _refreshPage += () =>
-        {
-            var demoDownload = _computer.IsDemo && _demoFirstRun && !_demoDataFailed && !_demoDataReady;
-            var progress = demoDownload ? "Downloading · 42%" : _setup.Progress;
-            var percent = demoDownload ? 42 : _setup.DownloadPercent;
-            var failed = _computer.IsDemo ? _demoFirstRun && _demoDataFailed : _setup.DownloadProblem is not null;
-            var sdeReady = _computer.IsDemo ? !_demoFirstRun || _demoDataReady : _setup.SdeInstalled;
-            var allDataReady = sdeReady && (_computer.IsDemo || _setup.StaticsInstalled);
-            var starting = !_computer.IsDemo && !_computer.WhenActive.IsCompleted;
-            dataStatus.Text = percent is { } percentDone && progress is not null ? $"Downloading · {percentDone}%"
-                : progress ?? (failed ? "Download failed" : allDataReady ? "Ready" : starting ? "Starting…" : "Waiting for download");
-            dataStatus.ForeColor = progress is not null ? Theme.Cyan : failed ? Theme.Bad : allDataReady ? Theme.Good : Theme.Dim;
-            retry.Visible = progress is null && failed;
-            meter.Visible = progress is not null;
-            if (progress is not null)
-            {
-                meter.Style = percent is null ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
-                if (percent is { } value) meter.Value = value;
-            }
-            route.Enabled = sdeReady;
-
-            if (pilot is null) return;
-            RefreshLogState(pilot);
-            var (state, lastWrite) = _logState;
-            logStatus.Text = state switch
-            {
-                EveLogService.GameLogState.Detected => $"Detected · {EveTime.Age(lastWrite!.Value, DateTime.UtcNow)}",
-                EveLogService.GameLogState.Unreadable => "Unreadable",
-                _ => "Waiting for EVE"
-            };
-            logStatus.ForeColor = state switch
-            {
-                EveLogService.GameLogState.Detected => Theme.Good,
-                EveLogService.GameLogState.Unreadable => Theme.Warn,
-                _ => Theme.Dim
-            };
-        };
-        return page;
-    }
-
-    private void RefreshLogState(StoredCharacter pilot)
-    {
-        if (_computer.IsDemo)
-        {
-            _logState = (EveLogService.GameLogState.Detected, DateTime.UtcNow.AddSeconds(-14));
-            return;
-        }
-
-        if (_logPilot != pilot.CharacterId)
-        {
-            _logPilot = pilot.CharacterId;
-            _logProbe = null;
-            _logState = default;
-            _nextLogProbe = DateTime.MinValue;
-        }
-        if (_logProbe is { IsCompleted: true } completed)
-        {
-            _logState = completed.IsCompletedSuccessfully ? completed.Result : (EveLogService.GameLogState.Unreadable, null);
-            _logProbe = null;
-        }
-        if (_logProbe is not null || DateTime.UtcNow < _nextLogProbe) return;
-        _nextLogProbe = DateTime.UtcNow.AddSeconds(12);
-        _logProbe = Task.Run(() => _logs.GameLogReadiness(pilot.CharacterId, pilot.Name));
-    }
-
-    private Task RetryDataAsync()
-    {
-        if (_computer.IsDemo) return Task.CompletedTask;
-        return _dataRetry is { IsCompleted: false } ? _dataRetry : (_dataRetry = RetryAsync());
-
-        async Task RetryAsync()
-        {
-            if (!_computer.Summary.Active)
-            {
-                Feedback("Open the active instance", Theme.Warn);
-                return;
-            }
-            try { await Task.Run(() => _setup.EnsureRequiredAsync(_lifetime.Token), _lifetime.Token); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or TimeoutException or OperationCanceledException)
-            {
-                // DataSetup retains the failure for the inline Retry state and diagnostics.
-            }
-            if (!IsDisposed) _refreshPage?.Invoke();
-        }
-    }
-
-    private Alert? TopWarning(StoredCharacter pilot)
-        => _computer.IsDemo ? _demoReroute is null ? DemoCamp() : null
-            : _computer.LiveAlert is { Delivery: { } cue } alert && cue.PilotId == pilot.CharacterId ? alert : null;
-
-    private static Alert DemoCamp()
-    {
-        var at = DateTime.UtcNow.AddMinutes(-2);
-        return new(at, 2, "intel", "Three ship losses at the Amamake gate in Auga.", RuleId: "route.camp_ahead",
-            SystemId: 30002537, Subject: "Amamake gate",
-            Delivery: new("demo-camp", 1, "Likely gate camp", 1, "Demo Pilot", "Amamake gate · Auga",
-                at, at.AddMinutes(3), at.AddMinutes(5)));
+        _routeMission = true;
+        ShowPage("Route");
     }
 
     private RouteFeature.WatchedRoute? WatchedRoute(long characterId)
@@ -265,10 +61,12 @@ internal sealed partial class MainWindow
         RouteFeature.WatchedRoute? armed = null;
         var checkOnOpen = _checkRouteOnOpen;
         _checkRouteOnOpen = false;
-        page.Controls.Add(Heading("Check route"));
+        page.Controls.Add(Row(Heading("Route"), Action("Mission", ShowMission)
+            .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
         var pilot = Followed(Characters());
         var liveFix = _computer.FollowedPilot;
         var from = pilot is not null && liveFix.Who?.CharacterId == pilot.CharacterId ? liveFix.SystemName : null;
+        if (pilot is not null) page.Controls.Add(RerouteCards(pilot.CharacterId));
         var launch = Column(card: true);
         var origin = Input("Origin", _routeOrigin ?? from, 340);
         var destination = Input("Destination", _routeDestination, 340);
@@ -331,7 +129,7 @@ internal sealed partial class MainWindow
                 e.SuppressKeyPress = true;
                 check.PerformClick();
             };
-        _refreshPage = Update;
+        _refreshPage += Update;
         if (checkOnOpen)
             page.HandleCreated += (_, _) => page.BeginInvoke(() =>
             {
@@ -401,6 +199,7 @@ internal sealed partial class MainWindow
             {
                 armed?.WatchOnly == true ? "Watch only" : "Destination set",
                 state == "watching" && armed?.WatchOnly == true ? null : WatchLabel(state), warning?.Item3 ?? armed?.Issue,
+                armed?.AutoRerouteStopped == true ? "Auto reroute stopped" : null,
                 state == "watching" && feed?.State == "gap" && reports.All(r => r.Coverage != "Feed gap") ? "Feed gap" : null
             }.OfType<string>().Distinct());
             watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
@@ -763,6 +562,7 @@ internal sealed partial class MainWindow
     internal void ShowRouteDemo(string state = "preview")
     {
         ClearHaulRoute();
+        _routeMission = false;
         _demoFirstRun = state == "public";
         _routeOrigin = "Amamake";
         _routeDestination = "Rens";
@@ -805,104 +605,4 @@ internal sealed partial class MainWindow
         ShowPage("Route", progress);
         _demoFirstRun = false;
     }
-
-    internal void ShowInbox(bool history = false)
-    {
-        _history = history;
-        _inboxEvent = null;
-        ShowPage("Inbox");
-    }
-
-    private void ShowInboxEvent(Alert item)
-    {
-        _inboxEvent = item;
-        ShowPage("Inbox");
-    }
-
-    private Control InboxPage()
-    {
-        var recent = !_history && _inboxEvent is null;
-        var page = Page();
-        page.Controls.Add(Heading("Inbox", utc: true));
-        page.Controls.Add(Row(Action("Recent", () => ShowInbox(), primary: recent),
-            Action("History", () => ShowInbox(history: true), primary: _history && _inboxEvent is null)));
-        var cover = Column();
-        page.Controls.Add(cover);
-        cover.Visible = recent;
-        var events = Column();
-        page.Controls.Add(events);
-        var coverageKey = "";
-        Alert? latest = null;
-        var initialized = false;
-        RefreshEvents();
-        if (_inboxEvent is null) _refreshPage += RefreshEvents;
-        return page;
-
-        void RefreshEvents()
-        {
-            if (recent) RefreshInboxCoverage(cover, ref coverageKey);
-            IEnumerable<Alert> source = _computer.Recent(100);
-            if (_computer.IsDemo) source = source.Append(DemoContractEvent()).Append(Demo<Alert>("loss-event") with { Priority = 1 })
-                .Append(DemoCamp()).OrderBy(a => a.Time);
-            var shown = _inboxEvent is { } selected ? [selected] : source.Reverse()
-                .Where(a => _history || a.Priority > 0 && !IsWatchedInboxEvent(a)).Take(_history ? 40 : 20).ToArray();
-            var first = shown.FirstOrDefault();
-            if (initialized && (first == latest || _computer.IsDemo)) return;
-            initialized = true;
-            latest = first;
-            events.SuspendLayout();
-            foreach (Control child in events.Controls.Cast<Control>().ToArray()) child.Dispose();
-            if (recent) events.Controls.Add(RecentInboxEvents(shown));
-            else
-            {
-                if (shown.Length == 0) events.Controls.Add(Caption("No events"));
-                foreach (var alert in shown)
-                {
-                    var card = Column(card: true);
-                    var color = alert.Priority >= 2 ? Theme.Warn : Theme.Dim;
-                    var delivery = _inboxEvent is not null ? alert.Delivery : null;
-                    var when = delivery?.Deadline ?? delivery?.Observed ?? alert.Time;
-                    card.Controls.Add(Caption($"{delivery?.Title ?? InboxEventKind(alert)}  ·  {EveTime.Stamp(when)}", color: color));
-                    if (delivery is not null)
-                        card.Controls.Add(Caption(string.Join(" · ", new[] { delivery.Pilot, delivery.Place }.OfType<string>()), color: Theme.Text));
-                    if (delivery?.Deadline is null)
-                    {
-                        var detail = alert.RuleId == "fight.tackle" && delivery?.Source is { } sourceName
-                            ? sourceName : TrustFeature.InboxText(alert);
-                        card.Controls.Add(Caption(detail, color: Theme.Text));
-                    }
-                    if (AlertActionFor(alert) is { } action)
-                        card.Controls.Add(Action(action.Label, () => Open(action.Target)));
-                    if (TradingTarget(alert) is { } target)
-                        card.Controls.Add(Action("Review order", () => OpenTradingOrder(target.Pilot, target.Order)));
-                    if (TrustFeature.ReviewId(alert) is not null)
-                        card.Controls.Add(Action("Review fight", () => OpenEvent(alert)));
-                    if (alert.RuleId is "contract.first" or "contract.find")
-                        card.Controls.Add(Action(alert.RuleId == "contract.first" ? "Watch matches" : "Review contract", () => OpenEvent(alert)));
-                    events.Controls.Add(card);
-                }
-            }
-            if (!_updating)
-            {
-                foreach (Control child in events.Controls) child.Scale(new SizeF(S, S));
-                Theme.Apply(events);
-            }
-            events.ResumeLayout();
-        }
-    }
-
-    internal void OpenEvent(Alert alert)
-    {
-        if (TradingTarget(alert) is { } target) OpenTradingOrder(target.Pilot, target.Order);
-        else if (ContractWatchFeature.FromAlert(alert) is { } match) ShowContract(match);
-        else if (alert.RuleId == "contract.first") ShowInbox();
-        else if (TrustFeature.ReviewId(alert) is { } review) ShowReview(review);
-        else ShowInboxEvent(alert);
-    }
-
-    private static (long Pilot, long Order)? TradingTarget(Alert alert)
-        => alert.RuleId is "market.outbid" or "market.undercut" && alert.Payload is { ValueKind: JsonValueKind.Object } payload
-            && payload.TryGetProperty("pilot_id", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var pilot)
-            && payload.TryGetProperty("order_id", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt64(out var order)
-            ? (pilot, order) : null;
 }

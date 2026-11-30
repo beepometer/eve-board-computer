@@ -45,7 +45,7 @@ public sealed partial class RouteFeature
     private sealed record DiversionWrite(Guid RouteId, RouteWatch.State Route, SdeLite Map, Signal Signal, RouteNotice Warning, Incident Incident,
         List<RouteService.Destination> Previous, RouteService.Diversion Detour);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
-        string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null);
+        string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null);
     internal sealed record RerouteState(RouteNotice? Warning, RouteNotice? Change, RouteNotice? AvoidedCamp = null);
 
     private void ForgetWaypoints()
@@ -166,7 +166,8 @@ public sealed partial class RouteFeature
             {
                 FollowMoves(Now, fix);
                 if (!request.AddWaypoint) ForgetWaypoints();
-                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints);
+                var actor = request.AddWaypoint && request.First ? Watch.Current?.SetBy : request.Actor;
+                SetPinnedWatch(fix, pinned.Path, pinned.Waypoints, actor);
                 if (Watch.Current is not null) _managedRouteId ??= Guid.NewGuid();
                 SaveRoute(characterId);
                 RecordWatch(request.Actor, characterId, waypoint, destination,
@@ -430,13 +431,14 @@ public sealed partial class RouteFeature
                     success ? $"Avoided {write.Warning.Place}" : write.Warning.Place,
                     success ? WithSecurity(JumpCost(write.Detour.ExtraJumps),
                         write.Detour.Security - write.Detour.PreviousSecurity, signed: true)
-                        : mayHaveChanged && !restored ? "Waypoints unconfirmed" : null);
+                        : mayHaveChanged && !restored ? "Waypoints unconfirmed" : null,
+                    ExtraJumps: success ? write.Detour.ExtraJumps : null);
                 if (fix.Who?.CharacterId == pilotId && _managedRouteId == write.RouteId)
                 {
                     if (success)
                     {
                         FollowMoves(Now, fix);
-                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints);
+                        SetPinnedWatch(fix, write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy);
                         if (_managedRouteId == write.RouteId)
                             _avoidedCamp = write.Warning with { Detail = write.Signal.Demo ? "Demo" : null };
                         _routeWarning = null;
@@ -476,7 +478,7 @@ public sealed partial class RouteFeature
         string Count(int count) => signed ? $"{count:+0;-0}" : count.ToString();
     }
 
-    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints)
+    private void SetPinnedWatch(PilotFix fix, List<long> path, List<RouteService.Destination> waypoints, string? actor)
     {
         var offset = path.IndexOf(fix.SystemId);
         var destination = waypoints[^1].Name;
@@ -507,7 +509,7 @@ public sealed partial class RouteFeature
 
         var now = Now;
         Watch.Restore(new(targets.Select(w => w.SystemId!.Value).ToList(), path.Skip(offset).ToList(),
-            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true));
+            Index: 0, Secure: false, Source: "set", Following: true, SetAt: now, LastMove: now, Pinned: true) { SetBy = actor });
         _waypoints = queueKnown ? targets : null;
         _evaluation = null;
         _hazardFeature?.Want(Watch.Ahead(10).Select(l => l.System));
