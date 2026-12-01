@@ -123,7 +123,7 @@ public static class ActionTools
             var who = me.ResolveCharacter(character);
             RequireScope(who, CharacterDataService.WaypointScope);
             var sde = await TrySde(sdeService, ct);
-            var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct, me, who);
+            var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: !waypointOnly, ct, me, who);
             var path = ValidateCheckedRoute(who.CharacterId, target.Id, checkedRoute, addWaypoint, waypointOnly);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first, path,
                 actor: McpAssistant.Actor(server), source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute,
@@ -430,17 +430,16 @@ public static class ActionTools
             {
                 case "invite" or "kick":
                 {
-                    var hits = await ResolveAsync(search, null, targets, ct);
-                    var done = new List<string>();
-                    foreach (var n in targets.Where(n => hits.TryGetValue(n, out var h) && h.Category == "character"))
+                    var names = targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    var hits = await ResolveAsync(search, null, names, ct);
+                    var results = await RunFleetBatchAsync(names, hits, async id =>
                     {
                         if (op == "invite")
-                            await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = hits[n].Id, role = "squad_member" }, Auth.SsoOptions.FleetWriteScope, ct);
+                            await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = id, role = "squad_member" }, Auth.SsoOptions.FleetWriteScope, ct);
                         else
-                            await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{hits[n].Id}", null, Auth.SsoOptions.FleetWriteScope, ct);
-                        done.Add(n);
-                    }
-                    return new { action = op, done, not_found = targets.Except(done).ToList() };
+                            await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{id}", null, Auth.SsoOptions.FleetWriteScope, ct);
+                    }, ct);
+                    return new { action = op, results };
                 }
                 default:
                     var motd = op == "clear_motd" ? "" : value!;
@@ -448,6 +447,43 @@ public static class ActionTools
                     return new { motd };
             }
         });
+
+    internal sealed record FleetResult(string Pilot, long? CharacterId, bool Attempted, string Status, string? Error = null);
+
+    internal static async Task<List<FleetResult>> RunFleetBatchAsync(
+        IEnumerable<string> names, IReadOnlyDictionary<string, (long Id, string Category)> hits,
+        Func<long, Task> write, CancellationToken ct)
+    {
+        var results = new List<FleetResult>();
+        var processed = new HashSet<long>();
+        var failed = false;
+        foreach (var name in names)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!hits.TryGetValue(name, out var hit) || hit.Category != "character")
+                results.Add(new(name, null, false, "not_found"));
+            else if (processed.Add(hit.Id))
+            {
+                if (failed)
+                {
+                    results.Add(new(name, hit.Id, false, "unattempted"));
+                    continue;
+                }
+                try
+                {
+                    await write(hit.Id);
+                    results.Add(new(name, hit.Id, true, "completed"));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ToolRunner.Describe(ex) is not null)
+                {
+                    failed = true;
+                    var status = WriteReceipts.Failed(ex) == "Outcome unconfirmed" ? "outcome_unconfirmed" : "failed";
+                    results.Add(new(name, hit.Id, true, status, ToolRunner.Describe(ex)));
+                }
+            }
+        }
+        return results;
+    }
 
     // ---- calendar ----
 

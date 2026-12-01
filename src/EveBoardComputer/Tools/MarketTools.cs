@@ -48,7 +48,7 @@ public static class MarketTools
         SearchService search,
         [Description("The region ID")] long regionId,
         [Description("Comma-separated item type IDs, max 20")] string typeIds,
-        [Description("Optional: only count orders at this station/structure (e.g. 60003760 = Jita IV - Moon 4 - Caldari Navy Assembly Plant, 60008494 = Amarr VIII (Oris) - Emperor Family Academy)")] long? locationId = null,
+        [Description("Optional: filter by order origin at this station/structure (e.g. 60003760 = Jita IV - Moon 4 - Caldari Navy Assembly Plant, 60008494 = Amarr VIII (Oris) - Emperor Family Academy)")] long? locationId = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -67,18 +67,17 @@ public static class MarketTools
                 return BuildSummary(id, orders, book.Partial);
             }).ToList();
 
-            var nameIds = ids.Concat(summaries.SelectMany(s => s.LocationIds)).Append(regionId);
+            var nameIds = ids.Concat(summaries.SelectMany(s => s.LocationIds))
+                .Concat(ids.Select(id => MarketService.RegionFor(id, regionId)));
             if (locationId is { } l)
                 nameIds = nameIds.Append(l);
             var names = await search.TryGetNamesAsync(nameIds, ct);
 
             return new
             {
-                region_id = regionId,
-                region = names.GetValueOrDefault(regionId),
-                location_id = locationId,
-                location = locationId is { } lid ? names.GetValueOrDefault(lid) : null,
-                items = summaries.Select(s => s.ToOutput(names)).ToList()
+                order_origin_location_id = locationId,
+                order_origin = locationId is { } lid ? names.GetValueOrDefault(lid) : null,
+                items = summaries.Select(s => s.ToOutput(names, MarketService.RegionFor(s.TypeId, regionId))).ToList()
             };
         });
 
@@ -90,7 +89,7 @@ public static class MarketTools
         [Description("Optional (strongly recommended): item type ID")] long? typeId = null,
         [Description("Page number (default: 1). ESI pages hold up to 1000 orders.")] int page = 1,
         [Description("Max orders to return (default 25, max 200)")] int limit = 25,
-        [Description("Optional: only orders at this station/structure ID")] long? locationId = null,
+        [Description("Optional: filter by order origin station/structure ID")] long? locationId = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
@@ -103,9 +102,12 @@ public static class MarketTools
             if (typeId is not null)
                 orders = orders.OrderBy(o => o.IsBuyOrder).ThenBy(o => o.IsBuyOrder ? -o.Price : o.Price);
             var list = orders.ToList();
+            var marketRegion = typeId is { } t ? MarketService.RegionFor(t, regionId) : regionId;
             return new
             {
-                region_id = regionId,
+                region_id = marketRegion,
+                market = MarketService.MarketScope(marketRegion),
+                order_origin_location_id = locationId,
                 page,
                 status = result.Data is null ? "unavailable" : list.Count == 0 ? "no_orders_on_page" : null,
                 total_pages = result.TotalPages,
@@ -177,9 +179,12 @@ public static class MarketTools
         public IEnumerable<long> LocationIds =>
             new[] { Sell?.BestLocationId, Buy?.BestLocationId }.OfType<long>();
 
-        public object ToOutput(Dictionary<long, string> names) => new
+        public object ToOutput(Dictionary<long, string> names, long marketRegion) => new
         {
             type_id = TypeId,
+            region_id = marketRegion,
+            market = MarketService.MarketScope(marketRegion),
+            region = names.GetValueOrDefault(marketRegion),
             name = names.GetValueOrDefault(TypeId),
             sell = Side(Sell, names),
             buy = Side(Buy, names),

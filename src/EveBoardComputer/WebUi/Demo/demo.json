@@ -305,11 +305,16 @@
       "FloorPrice": 40000, "MaxSpend": 100000000
     }
   },
+  "abyss-run": {
+    "ObservedAt": "@-1800", "Tier": 2, "Weather": "Electrical", "Outcome": "completed", "ElapsedS": 780,
+    "Rooms": [{ "Room": 1, "ElapsedS": 208 }, { "Room": 2, "ElapsedS": 306 }, { "Room": 3, "ElapsedS": 266 }]
+  },
   "scans": [
-      { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships copied", "Warning": true,
+      { "Kind": "D-scan", "At": "@-85", "System": "Amamake", "Summary": "8 ships", "Warning": true,
         "CaptureId": "7cb62b77-3e76-48c8-a461-184534ebe04e",
         "Previous": { "Id": "edc5b95d-441b-4829-b5cf-04d46fe1cfd7", "At": "@-140", "Lines": ["10 contacts copied", "5 × Svipul", "2 × Cynabal"] },
         "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Combat scanner probes", "Added · Stiletto"],
+        "HullCounts": ["5 × Svipul", "2 × Cynabal", "1 × Stiletto"],
         "ShareLines": ["11 contacts copied", "Combat scanner probes", "5 × Svipul", "2 × Cynabal", "1 × Stiletto"] },
       { "Kind": "Local", "At": "@-200", "System": "Amamake", "Summary": "21 copied · +2 / −1", "Warning": true,
         "Pilot": "Demo Pilot", "Ship": "Confessor", "Findings": ["Hostile Pilot · Red list · Svipul"],
@@ -344,7 +349,7 @@
     "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
     "Change": "Align when the first player joins.",
     "Estimate": { "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16 },
-    "Duels": [{ "At": "@-1063", "Rule": "fight.duel", "Said": "Win chance vs Hostile Pilot (Svipul) · 31% (22–40%)", "Outcome": "unresolved" }],
+    "Duels": [{ "At": "@-1063", "Rule": "fight.duel", "Said": "Svipul · 3 loss fits · 3 with tackle · 1 with neuts", "Outcome": "fact" }],
     "Evidence": {
       "Start": "@-1080", "End": "@-1037",
       "Damage": [

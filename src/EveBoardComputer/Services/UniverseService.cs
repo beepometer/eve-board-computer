@@ -110,15 +110,18 @@ public sealed class UniverseService
     }
 
     public Task<Station?> GetStationAsync(long stationId, CancellationToken ct = default)
+        => Done(GetStation(stationId));
+
+    internal Station? GetStation(long stationId)
     {
         if (Tables.Find("npcStations", stationId) is not { } s)
-            return Done<Station>(null);
+            return null;
         var operation = SdeTables.Long(s, "operationID") is { } op ? Tables.Find("stationOperations", op) : null;
         var services = operation is { } o
             ? SdeTables.Longs(o, "services").Select(id => Tables.Find("stationServices", id) is { } sv ? SdeTables.Text(sv, "serviceName") : null)
                 .OfType<string>().ToList()
             : null;
-        return Done(new Station
+        return new Station
         {
             StationId = stationId,
             Name = StationName(s, operation),
@@ -129,7 +132,7 @@ public sealed class UniverseService
             ReprocessingStationsTake = SdeTables.Double(s, "reprocessingStationsTake"),
             Services = services,
             Position = Pos(s)
-        });
+        };
     }
 
     public Task<Stargate?> GetStargateAsync(long stargateId, CancellationToken ct = default)
@@ -296,8 +299,19 @@ public sealed class UniverseService
 
     // ---- live (ESI) ----
 
-    public Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<SystemJumps>>("/universe/system_jumps/", ct);
+    public async Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
+        => (await GetSystemJumpsPageAsync(ct)).Data;
+
+    internal Task<EsiPage<List<SystemJumps>>> GetSystemJumpsPageAsync(CancellationToken ct)
+        => _client.GetPageAsync<List<SystemJumps>>("/universe/system_jumps/", ct);
+
+    internal static async Task<Dictionary<long, T>?> ActivityAsync<T>(Func<Task<EsiPage<List<T>>>> read,
+        Func<T, long> systemId, CancellationToken ct)
+    {
+        var page = await CharacterDataService.TryReadAsync(read, ct);
+        return page?.Data is { } rows && CharacterDataService.IsFresh(page)
+            ? rows.DistinctBy(systemId).ToDictionary(systemId) : null;
+    }
 
     public async Task<List<SystemKills>?> GetSystemKillsAsync(CancellationToken ct = default)
         => (await GetSystemKillsPageAsync(ct)).Data;

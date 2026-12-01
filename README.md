@@ -39,15 +39,15 @@ flowchart TD
 
 **Keep the Confessor.** Spend 3.56M ISK on Heat Sink II, 200mm Steel Plates II, Small Armor Repairer II and 1MN Afterburner II. Keep 50 of your 492 nanite paste aboard. Sharpshooter DPS goes from 449 to 439, Defense EHP from 11.1k to 10.9k, and cap is stable at 39%. Rep drops from 94 to 76 EHP/s and Propulsion speed from 943 to 835 m/s. Amarr buy orders quote 149.8M ISK before tax for the four takeoffs.
 
-### Take the VNI?
+### Compare VNI fits
 
-> There's a Vexor Navy Issue sitting on the outgate. Can I take it in my Confessor?
+> How does my Confessor compare with recent Vexor Navy Issue fits?
 
 - `eve_computer(action="status")` · Demo Pilot in Amarr.
 - `eve_fit_stats(fit="current", skills="mine")` · 11k EHP in Defense and 337 paper DPS with Conflag.
 - `eve_duel(ship="Vexor Navy Issue")` · Three recent VNI loss fits, each with a scram.
 
-**Pass.** Your Confessor has an 11% simulated win chance. The VNIs bring 26–30k EHP against your lasers and dictate range. One fit has neuts that can shut off your rep. In Amarr, aggressing without a legal PvP flag brings CONCORD.
+The three sampled fits have 26–30k EHP against the Confessor’s damage mix. One has a neutralizer. The tank-time estimates use constant repair rates. In Amarr, aggressing without a legal PvP flag brings CONCORD.
 
 ### Haul from Amarr to Jita
 
@@ -55,7 +55,7 @@ flowchart TD
 
 - `eve_me_market_fees(location_id=60003760)` · 7.5% sales tax at Jita 4-4.
 - `eve_haul_planner(from="amarr", to="jita", budget=100000000, cargo=5000)` · Four SARO Enforcement Boosters, 4 m³ (30 Nov 2026).
-- `eve_get_market_orders(typeId=98137, locationId=60003760, orderType="buy")` · Jita bid at 13.89M ISK for up to 14.
+- `eve_get_market_orders(regionId=10000002, typeId=98137, locationId=60003760, orderType="buy")` · Jita bid at 13.89M ISK for up to 14.
 - `eve_route_danger(character="Demo Pilot", origin="Amarr", destination="60003760", flag="shortest")` · 11 jumps via Ahbazon (0.4), with zero reported PvP kills there in three hours.
 - After you approve that path and its low-sec jumps, `eve_set_destination(character="Demo Pilot", destination="60003760", checkedRoute=<checked_route>, allowInsecureRoute=true)` sets the checked path.
 

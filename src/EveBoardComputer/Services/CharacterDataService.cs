@@ -40,6 +40,7 @@ public sealed class CharacterDataService
            ?? throw new NotLoggedInException("Pilot signed out.");
 
     internal const string WaypointScope = "esi-ui.write_waypoint.v1";
+    internal const string LocationScope = "esi-location.read_location.v1";
 
     internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct,
         Guid? expectedGrant = null, Action? validate = null)
@@ -124,46 +125,61 @@ public sealed class CharacterDataService
         return all;
     }
 
+    internal sealed record AssetInventory(IReadOnlyList<CharAsset> Rows, bool Complete, int PagesRead, int? TotalPages)
+    {
+        internal CharAsset[] Ships(Func<long, bool> isShip) => Rows.Where(a => isShip(a.TypeId)).ToArray();
+    }
+
+    internal async Task<AssetInventory> GetAssetsAsync(StoredCharacter who, CancellationToken ct)
+    {
+        var (page, complete, pagesRead) = await ReadPagesAsync<CharAsset>(who, "assets", 20, keepPartial: true, ct);
+        var rows = page?.Data ?? [];
+        if (HasUniqueIds(rows, a => a.ItemId))
+            return new(rows, complete, pagesRead, page?.TotalPages);
+        return new(rows.Where(a => a.ItemId > 0).DistinctBy(a => a.ItemId).ToArray(), false, pagesRead, page?.TotalPages);
+    }
+
     /// <summary>Read one consistent paged result. A truncated or changing result has no complete totals.</summary>
     internal async Task<EsiPage<List<T>>?> GetCompletePagesAsync<T>(StoredCharacter who, string suffix,
         Func<T, long> id, CancellationToken ct)
     {
-        var (result, complete) = await ReadPagesAsync<T>(who, suffix, 20, keepPartial: false, ct);
+        var (result, complete, _) = await ReadPagesAsync<T>(who, suffix, 20, keepPartial: false, ct);
         return complete && result?.Data is { } rows && HasUniqueIds(rows, id) ? result : null;
     }
 
     internal async Task<(List<T>? Items, bool Complete)> GetBoundedPagesAsync<T>(
         StoredCharacter who, string suffix, int maxPages, CancellationToken ct)
     {
-        var (result, complete) = await ReadPagesAsync<T>(who, suffix, maxPages, keepPartial: true, ct);
+        var (result, complete, _) = await ReadPagesAsync<T>(who, suffix, maxPages, keepPartial: true, ct);
         return (result?.Data, complete);
     }
 
-    private async Task<(EsiPage<List<T>>? Result, bool Complete)> ReadPagesAsync<T>(
+    private async Task<(EsiPage<List<T>>? Result, bool Complete, int PagesRead)> ReadPagesAsync<T>(
         StoredCharacter who, string suffix, int maxPages, bool keepPartial, CancellationToken ct)
     {
         var sep = suffix.Contains('?') ? '&' : '?';
         var first = await GetPageAsync<List<T>>(who, $"{suffix}{sep}page=1", ct);
-        if (first.Data is not { } initial || first.TotalPages < 1 || !IsFresh(first)) return (null, false);
+        if (first.Data is not { } initial || first.TotalPages < 1 || !IsFresh(first)) return (null, false, 0);
         var complete = first.TotalPages <= maxPages;
-        if (!complete && !keepPartial) return (null, false);
+        if (!complete && !keepPartial) return (null, false, 1);
 
         var rows = new List<T>(initial);
-        var modifiedAt = first.ModifiedAt;
+        if (suffix == "assets" && first.TotalPages > 1 && first.ModifiedAt is null)
+            return (keepPartial ? first with { Data = rows } : null, false, 1);
+        var expiry = first.FreshUntil ?? first.ExpiresAt;
+        var pagesRead = 1;
         for (var page = 2; page <= Math.Min(first.TotalPages, maxPages); page++)
         {
             var next = await TryReadAsync(() => GetPageAsync<List<T>>(who, $"{suffix}{sep}page={page}", ct), ct);
             if (next?.Data is not { Count: > 0 } items || next.TotalPages != first.TotalPages || !IsFresh(next)
-                || first.ModifiedAt is { } modified && next.ModifiedAt is { } other && modified != other)
-                return (keepPartial ? first with { Data = rows } : null, false);
-            if (next.ModifiedAt != first.ModifiedAt) modifiedAt = null;
+                || first.ModifiedAt != next.ModifiedAt)
+                return (keepPartial ? first with { Data = rows } : null, false, pagesRead);
+            if ((next.FreshUntil ?? next.ExpiresAt) is { } until && (expiry is null || until < expiry)) expiry = until;
+            pagesRead++;
             rows.AddRange(items);
         }
-        return (first with { Data = rows, ModifiedAt = modifiedAt }, complete);
+        return (first with { Data = rows, FreshUntil = expiry }, complete && (expiry is null || expiry > DateTimeOffset.UtcNow), pagesRead);
     }
-
-    internal async Task<List<CharOrder>?> GetOpenOrdersAsync(StoredCharacter who, CancellationToken ct)
-        => (await GetOpenOrdersPageAsync(who, ct))?.Data;
 
     internal async Task<EsiPage<List<CharOrder>>?> GetOpenOrdersPageAsync(StoredCharacter who, CancellationToken ct)
     {
@@ -293,7 +309,7 @@ public sealed class CharacterDataService
         {
             try
             {
-                var structure = await _client.GetAsync<StructureName>($"/universe/structures/{id}/", auth, ct);
+                var structure = await GetStructureAsync(id, auth, ct);
                 if (!string.IsNullOrWhiteSpace(structure?.Name))
                     names.Add(id, structure.Name, "structure");
                 else
@@ -326,7 +342,13 @@ public sealed class CharacterDataService
         return (null, "");
     }
 
-    private sealed record StructureName(string? Name);
+    internal async Task<StructureInfo?> GetStructureAsync(StoredCharacter who, long id, CancellationToken ct)
+        => await GetStructureAsync(id, await _sso.GetAuthAsync(who.CharacterId, ct), ct);
+
+    private Task<StructureInfo?> GetStructureAsync(long id, EsiAuth auth, CancellationToken ct)
+        => _client.GetAsync<StructureInfo>($"/universe/structures/{id}/", auth, ct);
+
+    internal sealed record StructureInfo(string? Name, [property: JsonPropertyName("solar_system_id")] long SystemId);
 
     /// <summary>CCP reference prices (average, else adjusted) — good enough for asset valuation.</summary>
     public Task<Dictionary<long, double>> GetReferencePricesAsync(CancellationToken ct)

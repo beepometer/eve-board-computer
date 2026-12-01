@@ -71,7 +71,17 @@ public sealed partial class RouteFeature
                     return;
                 }
 
-                _destination = saved.Destination;
+                var waypoints = QueueMatches(route, saved.Waypoints) ? saved.Waypoints!.Select(point => point with
+                {
+                    Name = RouteService.DestinationLabel(point.Id, point.SystemId, point.Name, sde, _owner._universe)
+                }).ToList() : null;
+                var finalSystem = route.Destinations[^1];
+                var finalWaypoint = waypoints?.LastOrDefault();
+                var finalId = long.TryParse(saved.Destination, out var legacyId) ? legacyId
+                    : finalWaypoint?.Id ?? finalSystem;
+                _destination = RouteService.DestinationLabel(finalId, finalSystem,
+                    RouteService.DisplayName(saved.Destination) ?? (finalWaypoint?.Id == finalId ? finalWaypoint.Name : null),
+                    sde, _owner._universe);
                 _watchOnly = route.WatchOnly;
                 Watch.Restore(route);
                 _managedRouteId = route.WatchOnly ? null : saved.Id;
@@ -79,7 +89,7 @@ public sealed partial class RouteFeature
                 _managedGrant = null;
                 _autoStopped = _stopSaved = saved.Stopped;
                 _avoidedCamp = saved.AvoidedCamp is { } camp && camp.PilotId == pilot.CharacterId && camp.Expires > now ? camp : null;
-                _waypoints = saved.Waypoints;
+                _waypoints = waypoints;
                 if (index != route.Index)
                 {
                     var change = Watch.Moved(fix.SystemId, Plan, now);

@@ -201,21 +201,33 @@ public sealed partial class RouteFeature
 
         private async Task<object> SetWaypointAsync(RouteRequest request, long characterId, long waypoint, CancellationToken ct)
         {
-            if (_owner._characters is null) throw new InvalidOperationException("Waypoints unavailable.");
-            var destination = request.DestinationName ?? waypoint.ToString();
-            void Record(string outcome) => _owner._receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome, request.AttributionSource);
-
-            var login = _owner._characters.RequireCharacter(characterId);
+            var characters = _owner._characters ?? throw new InvalidOperationException("Waypoints unavailable.");
+            var login = characters.RequireCharacter(characterId);
             var grant = login.GrantId;
             if (request.ExpectedGrant is { } expected && expected != grant)
                 throw new NotLoggedInException("Pilot login changed.");
             if (!login.Scopes.Contains(CharacterDataService.WaypointScope))
                 throw new NotLoggedInException($"{login.Name}'s login lacks {CharacterDataService.WaypointScope}.");
 
+            var fixBeforeLookup = Fix;
+            if (waypoint >= SearchService.FirstPlayerItemId
+                && (!request.WaypointOnly || RouteService.DisplayName(request.DestinationName) is null))
+            {
+                var target = await RouteService.ResolveStructureAsync(waypoint, systemId: null,
+                    fixBeforeLookup.Sde, characters.Search, ct, characters, login);
+                if (!request.WaypointOnly && request.DestinationSystemId > 0 && target.SystemId is { } system
+                    && system != request.DestinationSystemId)
+                    throw new ArgumentException("Waypoint system changed.");
+                request = request with { DestinationName = target.Name, DestinationSystemId = target.SystemId ?? 0 };
+            }
+            var destination = RouteService.DestinationLabel(waypoint, request.DestinationSystemId,
+                request.DestinationName, fixBeforeLookup.Sde, characters.Universe);
+            void Record(string outcome) => _owner._receipts?.Record(request.Actor, characterId, "destination", waypoint.ToString(), destination, outcome, request.AttributionSource);
+
             if (request.WaypointOnly)
             {
                 if (request.Systems is not null) throw new ArgumentException("Use a checked route or waypoint only.");
-                try { await _owner._characters.SetWaypointAsync(characterId, waypoint, request.AddWaypoint, request.First, ct, grant); }
+                try { await characters.SetWaypointAsync(characterId, waypoint, request.AddWaypoint, request.First, ct, grant); }
                 catch (Exception ex) when (WriteFailed(ex))
                 {
                     Record(WriteReceipts.Failed(ex));
@@ -240,7 +252,7 @@ public sealed partial class RouteFeature
                 if (request.RequireFollowed && _owner._pilot.Now.Who?.CharacterId != characterId)
                     throw new EngineCharacterMismatchException("Followed pilot changed.");
                 FollowMoves(Now, position);
-                pinned = PlanPinnedRoute(request, waypoint, position);
+                pinned = PlanPinnedRoute(request, waypoint, destination, position);
                 original = Watch.Current;
                 oldRouteId = _managedRouteId;
                 wasStopped = _autoStopped;
@@ -295,11 +307,12 @@ public sealed partial class RouteFeature
             }
         }
 
-        private PinnedPlan PlanPinnedRoute(RouteRequest request, long waypoint, PilotFix fix)
+        private PinnedPlan PlanPinnedRoute(RouteRequest request, long waypoint, string destination, PilotFix fix)
         {
             if (fix.Sde is not { } sde || !CanSetRoute(fix, Now) || request.DestinationSystemId == 0)
                 throw new InvalidOperationException("Route unavailable.");
-            if (waypoint != request.DestinationSystemId && sde.StationSystem.GetValueOrDefault(waypoint) != request.DestinationSystemId)
+            if (waypoint < SearchService.FirstPlayerItemId && waypoint != request.DestinationSystemId
+                && sde.StationSystem.GetValueOrDefault(waypoint) != request.DestinationSystemId)
                 throw new ArgumentException("Waypoint system changed.");
 
             var watch = Watch.Current;
@@ -307,8 +320,7 @@ public sealed partial class RouteFeature
                 && OwnsWaypoints(fix) && !Watch.WaypointVisitPending() ? _waypoints : null;
             if (request.AddWaypoint && previous is null)
                 throw new InvalidOperationException("Waypoint queue unavailable.");
-            var point = new RouteService.Destination(waypoint, request.DestinationSystemId,
-                request.DestinationName ?? SystemName(fix, request.DestinationSystemId));
+            var point = new RouteService.Destination(waypoint, request.DestinationSystemId, destination);
             List<RouteService.Destination> destinations = request.AddWaypoint ? [.. previous!] : [];
             destinations.Insert(request.AddWaypoint && request.First ? 0 : destinations.Count, point);
 

@@ -47,6 +47,8 @@ public class EngineChannelTests
             return Task.CompletedTask;
         }
         public Task<ComputerConfig> ConfigAsync(CancellationToken ct) => Task.FromResult(SettingsStore.Redacted(Settings.Current));
+        public Task<object> AssistantReadAsync(string action, long pilotId, string? kind, string? objectRef, string? id,
+            Guid? tripId, int count, CancellationToken ct) => throw new NotSupportedException();
         public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
@@ -450,6 +452,7 @@ public class EngineChannelTests
         const long pilot = 42;
         var now = new DateTime(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
         using var replay = new ReplayEngine(now, new());
+        replay.Pilot.SetWho(new(pilot, "Demo Pilot", "", [], now));
         var fight = DebriefBuilder.Build("encounter", now.AddMinutes(-1), now, "Vexor", "Rens", null, null,
             [], [], true, "Jumped out", now) with { Encounter = new(pilot, 30002543, now.AddMinutes(-1)) };
         replay.Trust.Debriefs.Put(fight);
@@ -469,6 +472,15 @@ public class EngineChannelTests
             Assert.Equal(id, answer.Result.Id);
             Assert.Equal("Codex", answer.Result.Actor);
             Assert.Equal("current", answer.State);
+
+            var secondSession = new RemoteBoardComputer(pipe, startEngine: null);
+            using var boardRead = JsonDocument.Parse(await ComputerTools.Computer(secondSession, "board",
+                id: id.ToString(), characterId: pilot, ct: stop.Token));
+            var item = Assert.Single(boardRead.RootElement.GetProperty("items").EnumerateArray());
+            Assert.Equal(id, item.GetProperty("Result").GetProperty("Id").GetGuid());
+            Assert.Equal("current", item.GetProperty("State").GetString());
+            var denied = await ComputerTools.Computer(secondSession, "board", id: id.ToString(), characterId: 99, ct: stop.Token);
+            Assert.Contains("not linked", denied);
         }
         finally
         {
@@ -502,6 +514,19 @@ public class EngineChannelTests
             Assert.Equal("proposed", watch.State);
             Assert.Equal("Assistant", watch.Actor);
             Assert.Equal("Okkamon", watch.Destination);
+            using var proposed = JsonDocument.Parse(await ComputerTools.Computer(client, "watches", characterId: pilot,
+                tripId: watch.TripId, ct: stop.Token));
+            Assert.Equal("proposed", proposed.RootElement.GetProperty("watches")[0].GetProperty("State").GetString());
+            Assert.False(proposed.RootElement.GetProperty("watches")[0].GetProperty("armed").GetBoolean());
+            replay.Get<AssistantWatches>().SetState(pilot, watch.Id, "proposed", "armed");
+            using var armed = JsonDocument.Parse(await ComputerTools.Computer(client, "watches", characterId: pilot,
+                id: watch.Id.ToString(), ct: stop.Token));
+            Assert.Equal("waiting", armed.RootElement.GetProperty("watches")[0].GetProperty("State").GetString());
+            Assert.True(armed.RootElement.GetProperty("watches")[0].GetProperty("armed").GetBoolean());
+            using var receipts = JsonDocument.Parse(await ComputerTools.Computer(client, "receipts", characterId: pilot,
+                id: watch.Id.ToString(), ct: stop.Token));
+            Assert.Contains(receipts.RootElement.GetProperty("receipts").EnumerateArray(),
+                r => r.GetProperty("Actor").GetString() == "Assistant" && r.GetProperty("Outcome").GetString() == "Proposed");
         }
         finally
         {

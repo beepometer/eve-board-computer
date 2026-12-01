@@ -12,18 +12,26 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, and fight review (by encounter ID, debriefs and loss autopsies).")]
+    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, fight review, and a linked pilot’s saved board items, write receipts and trip watches.")]
     public static Task<string> Computer(
         IBoardComputerView computer,
-        [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust")] string action = "status",
+        [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust | board | receipts | watches")] string action = "status",
         [Description("Number of alerts or review entries (default 20)")] int count = 20,
         CancellationToken ct = default,
-        [Description("fight: encounter ID; fight_share: share ID")] string? id = null,
-        [Description("route: character ID (defaults to the followed pilot)")] long? characterId = null)
+        [Description("Encounter ID, fight share ID, board item ID, receipt object ID, or watch ID")] string? id = null,
+        [Description("Character ID. Required for board, receipts and watches. Route defaults to the followed pilot.")] long? characterId = null,
+        [Description("Optional board item or receipt kind")] string? kind = null,
+        [Description("Optional board or receipt object reference")] string? objectRef = null,
+        [Description("Optional trip ID for watches")] Guid? tripId = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            return action.Trim().ToLowerInvariant() switch
+            var part = action.Trim().ToLowerInvariant();
+            return part switch
             {
+                "board" or "receipts" or "watches" => await computer.AssistantReadAsync(part,
+                    characterId is > 0 ? characterId.Value : throw new ArgumentException("Give the linked pilot’s ID.", nameof(characterId)),
+                    kind?.Trim(), objectRef?.Trim(),
+                    id?.Trim(), tripId, count, ct),
                 "status" => await computer.StatusAsync(ct),
                 "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
                     .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
@@ -36,7 +44,7 @@ public static class ComputerTools
                 "autopsy" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
                 "intel" => await computer.IntelAsync(ct),
                 "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
-                _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel or trust.", nameof(action))
+                _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel, trust, board, receipts or watches.", nameof(action))
             };
         });
 

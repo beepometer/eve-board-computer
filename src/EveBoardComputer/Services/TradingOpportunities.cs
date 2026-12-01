@@ -1,5 +1,6 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
@@ -9,8 +10,8 @@ using static EveBoardComputer.Tools.MarketAdvisorTools;
 
 namespace EveBoardComputer.Services;
 
-internal sealed class TradingOpportunities(SdeService staticData, MarketService market, CharacterDataService me,
-    TradingFeeService fees, InfrastructureService infrastructure, IHttpClientFactory http, HaulQuoteIds quoteIds)
+internal sealed class TradingOpportunities(SdeService staticData, MarketService market, TradingFeeService fees,
+    IHttpClientFactory http, HaulQuoteIds quoteIds)
 {
     internal sealed record Books(DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, string? Problem = null)
     {
@@ -19,9 +20,10 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         public static Books From(IEnumerable<Quote> quotes)
         {
             var books = quotes.ToArray();
+            var now = DateTimeOffset.UtcNow;
             return new(books.Min(q => q.ObservedAt), books.Min(q => q.FreshUntil),
-                books.Any(q => q.Coverage == "partial") ? "Partial book"
-                : books.Any(q => q.Coverage != "complete" || q.ObservedAt is null || q.FreshUntil is null) ? "Book unavailable" : null);
+                books.Any(q => q.At(now) == "partial") ? "Partial book"
+                : books.Any(q => q.At(now) == "unavailable") ? "Book unavailable" : null);
         }
 
         public Books With(string? state) => Problem is null && state is not null ? this with { Problem = state } : this;
@@ -39,8 +41,11 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         public double? PerCubicMetre => Profit / CubicMetres;
     }
 
-    internal sealed record LpOffer(string Item, long Units, long Lp, double? Cost, bool? Affordable, double? NetPerLp,
-        long? BidDepth, double? UnitsPerDay, Books Books);
+    internal sealed record LpInput(long TypeId, long Units, long? Fillable, string Status);
+    internal sealed record LpOffer(long TypeId, long Units, long Lp, long StoreIsk, long? AnalysisKredits,
+        double? Cost, bool? Affordable, bool? IskAffordable, double? GrossPerLp, double? NetPerLp, long? BidDepth,
+        IReadOnlyList<LpInput> Inputs, string SaleStatus, double? UnitsPerDay, Books Books);
+    internal sealed record LpReport(long? Points, decimal? Wallet, int Offers, IReadOnlyList<LpOffer> Rows);
 
     internal sealed record Batch(Line Item, double? Cost, double? SellNow, double? List, double? ListPrice, Books Books);
 
@@ -70,7 +75,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         var ids = items.Select(i => i.TypeId).ToArray();
         var asks = await QuoteAsync(market, origin, ids, ct);
         var bids = await QuoteAsync(market, destination, ids, ct);
-        var history = await DailyAsync(destination, ids, ct);
+        var history = await DailyAsync(market, destination, ids, ct);
         return items.Select(item =>
         {
             var a = asks[item.TypeId];
@@ -78,18 +83,18 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             var ask = Buy(a, item.Quantity) / item.Quantity;
             var bid = Sell(b, item.Quantity) / item.Quantity;
             return new Gap(item, origin, destination, ask, bid, history[item.TypeId],
-                Books.From([a, b]).With(ask is null || bid is null ? "Insufficient depth" : null));
+                Books.From([a with { BidRangeIncomplete = false }, b]).With(ask is null || bid is null ? "Insufficient depth" : null));
         }).OrderByDescending(row => row.Difference).ToList();
     }
 
     public async Task<(List<Haul> Rows, string? Coverage)> HaulAsync(string? item, TradeHub origin, TradeHub destination, double budget,
-        double cargo, double freight, StoredCharacter? pilot, CancellationToken ct)
+        double cargo, double freight, StoredCharacter? pilot, CancellationToken ct, HaulBoardRoute? saved = null)
     {
         if (origin == destination) throw new ArgumentException("Choose different hubs");
         var sde = await staticData.GetAsync(ct);
         var tax = await TaxAsync(pilot, ct);
-        var discover = string.IsNullOrWhiteSpace(item);
-        var ids = discover
+        var discover = saved is null && string.IsNullOrWhiteSpace(item);
+        var ids = saved is { } plan ? [plan.TypeId] : discover
             ? (await WorldTools.ShortlistHaulsAsync(sde, market, http, origin, destination, cargo, budget, tax ?? 0, 0, freight, 24, ct)).Ids
             : Items(item!, sde, 1).Select(i => i.TypeId).ToList();
         if (ids.Any(MarketService.TradesGlobally)) throw new ArgumentException("Global market · PLEX");
@@ -100,11 +105,11 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             var a = asks[id];
             var b = bids[id];
             var volume = WorldTools.CargoVolume(sde, id);
-            var books = Books.From([a, b]);
+            var books = Books.From([a with { BidRangeIncomplete = false }, b]);
             WorldTools.HaulFill? fill = null;
-            if (a.Fresh() && b.Fresh() && volume is { } size && tax is { } rate)
-                fill = WorldTools.VerifyHaul(a, b, WorldTools.UnitCapacity(cargo, size), budget, rate,
-                    double.NegativeInfinity, double.NegativeInfinity);
+            if (a.Fresh(requireBids: false) && b.Fresh() && volume is { } size && tax is { } rate)
+                fill = WorldTools.VerifyHaul(a, b, saved?.Units ?? WorldTools.UnitCapacity(cargo, size), budget, rate,
+                    double.NegativeInfinity, double.NegativeInfinity, saved?.Units);
             var route = fill is null ? null : new HaulBoardRoute(origin.Key, destination.Key, id, fill.Units);
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
                 fill?.Proceeds * (1 - tax), fill?.Profit - freight,
@@ -114,66 +119,76 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         return (rows, discover ? $"Shortlist · {ids.Count:N0} books" : null);
     }
 
-    public async Task<(List<LpOffer> Rows, string? Coverage)> LpAsync(string corporation, long redemptions, TradeHub hub,
-        StoredCharacter? pilot, CancellationToken ct)
+    internal static async Task<LpReport> LpAsync(long corpId, long redemptions, TradeHub hub, StoredCharacter? pilot,
+        MarketService market, CharacterDataService me, InfrastructureService infrastructure, int maxOffers, CancellationToken ct)
     {
-        var sde = await staticData.GetAsync(ct);
-        var corp = corporation.Trim();
-        var corpId = long.TryParse(corp, out var id) ? id
-            : sde.CorpNames.FirstOrDefault(c => c.Value.Equals(corp, StringComparison.OrdinalIgnoreCase)).Key;
-        if (corpId <= 0) throw new ArgumentException("Unknown corporation");
         var offers = await infrastructure.GetLoyaltyStoreOffersAsync(corpId, ct)
             ?? throw new ArgumentException("LP store unavailable");
-        if (offers.Count == 0) return ([], null);
+        if (offers.Count == 0) return new(null, null, 0, []);
 
-        var tax = await TaxAsync(pilot, ct);
-        long? lp = null;
-        decimal? wallet = null;
+        var tax = pilot is null ? null : (double?)(await new TradingFeeService(me).ForPilotAsync(pilot, ct))?.SalesTax;
+        EsiPage<List<LpBalance>>? points = null;
+        EsiPage<decimal?>? cash = null;
         if (pilot is not null)
         {
-            var points = await TryReadAsync(() => me.GetPageAsync<List<LpBalance>>(pilot, "loyalty/points", ct), ct);
-            if (points?.Data is { } balances && IsFresh(points))
-                lp = balances.FirstOrDefault(b => b.CorporationId == corpId)?.LoyaltyPoints ?? 0;
-            var cash = await TryReadAsync(() => me.GetPageAsync<decimal?>(pilot, "wallet", ct), ct);
-            if (cash is not null && IsFresh(cash)) wallet = cash.Data;
+            points = await TryReadAsync(() => me.GetPageAsync<List<LpBalance>>(pilot, "loyalty/points", ct), ct);
+            cash = await TryReadAsync(() => me.GetPageAsync<decimal?>(pilot, "wallet", ct), ct);
         }
 
         var prices = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
         double? DiscoveryScore(LoyaltyStoreOffer o)
         {
-            if (!prices.TryGetValue(o.TypeId, out var output) || o.RequiredItems.Any(r => !prices.ContainsKey(r.TypeId))) return null;
-            return (output * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => prices[r.TypeId] * r.Quantity)) / o.LpCost;
+            if (prices.GetValueOrDefault(o.TypeId) <= 0 || o.RequiredItems.Any(r => prices.GetValueOrDefault(r.TypeId) <= 0)) return null;
+            return (prices[o.TypeId] * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => prices[r.TypeId] * r.Quantity)) / o.LpCost;
         }
-        var candidates = offers.Where(o => o.LpCost > 0 && o.Quantity > 0 && o.IskCost >= 0
-                && o.RequiredItems.All(r => r.Quantity > 0) && !MarketService.TradesGlobally(o.TypeId)
-                && o.RequiredItems.All(r => !MarketService.TradesGlobally(r.TypeId)))
-            .OrderByDescending(o => lp is { } balance && o.LpCost * (decimal)redemptions <= balance && o.AkCost is null or 0)
-            .ThenByDescending(DiscoveryScore).Take(30).ToList();
+        var eligible = offers.Where(o => o.LpCost > 0 && o.Quantity > 0 && o.IskCost >= 0 && o.RequiredItems.All(r => r.Quantity > 0));
+        var ranked = eligible.OrderByDescending(DiscoveryScore).ToArray();
+        long? Points() => points?.Data is { } balances && IsFresh(points)
+            ? balances.FirstOrDefault(b => b.CorporationId == corpId)?.LoyaltyPoints ?? 0 : null;
+        var lp = Points();
+        var candidates = ranked.Take(maxOffers)
+            .Concat(ranked.Where(o => lp >= o.LpCost * (decimal)redemptions && o.AkCost is null or 0).Take(10))
+            .DistinctBy(o => o.OfferId).ToArray();
         var quotes = await QuoteAsync(market, hub,
             candidates.Select(o => o.TypeId).Concat(candidates.SelectMany(o => o.RequiredItems.Select(r => r.TypeId))), ct);
-        var daily = await DailyAsync(hub, candidates.Select(o => o.TypeId), ct);
-        var rows = candidates.Select(offer =>
+        var daily = await DailyAsync(market, hub, candidates.Select(o => o.TypeId), ct);
+        var now = DateTimeOffset.UtcNow;
+        lp = Points();
+        var wallet = cash is not null && IsFresh(cash) ? cash.Data : null;
+        var rows = candidates.Select(o => ValueLp(o, redemptions, quotes, daily[o.TypeId], lp, wallet, tax, now))
+            .OrderByDescending(r => r.NetPerLp ?? r.GrossPerLp).ToArray();
+        return new(lp, wallet, offers.Count, rows);
+    }
+
+    internal static LpOffer ValueLp(LoyaltyStoreOffer offer, long redemptions, IReadOnlyDictionary<long, Quote> quotes,
+        double? unitsPerDay, long? lpBalance, decimal? wallet, double? tax, DateTimeOffset now)
+    {
+        var units = checked(offer.Quantity * redemptions);
+        var lpCost = checked(offer.LpCost * redemptions);
+        var iskCost = checked(offer.IskCost * redemptions);
+        var akCost = offer.AkCost is > 0 ? checked(offer.AkCost * redemptions) : null;
+        var inputs = offer.RequiredItems.GroupBy(r => r.TypeId).Select(g =>
         {
-            var units = checked(offer.Quantity * redemptions);
-            var lpCost = checked(offer.LpCost * redemptions);
-            var inputs = offer.RequiredItems.GroupBy(r => r.TypeId)
-                .Select(g => (Id: g.Key, Quantity: checked(g.Sum(i => i.Quantity) * redemptions))).ToList();
-            var output = quotes[offer.TypeId];
-            var basket = inputs.Select(i => Buy(quotes[i.Id], i.Quantity)).ToList();
-            var cost = basket.All(v => v.HasValue) ? basket.Sum() + offer.IskCost * (double)redemptions : null;
-            var ak = offer.AkCost is > 0;
-            var affordable = lp < lpCost || wallet is { } available && cost > (double)available ? false
-                : !ak && lp.HasValue && cost.HasValue && wallet.HasValue ? true : (bool?)null;
-            var fill = output.InstantSell(units);
-            var proceeds = Sell(output, units);
-            var books = Books.From(inputs.Select(i => quotes[i.Id]).Append(output)).With(ak ? "Analysis Kredits"
-                : cost is null || proceeds is null ? "Insufficient depth" : tax is null ? TaxState(pilot)
-                : affordable is null ? "Balance unavailable" : null);
-            return new LpOffer(sde.TypeName(offer.TypeId), units, lpCost, cost, affordable,
-                ak ? null : (proceeds * (1 - tax) - cost) / lpCost, output.Fresh() ? fill.Quantity : null, daily[offer.TypeId], books);
-        }).OrderByDescending(r => r.Affordable == true && r.NetPerLp.HasValue)
-            .ThenByDescending(r => r.NetPerLp).ToList();
-        return (rows, candidates.Count == offers.Count ? null : $"Quoted {candidates.Count:N0} of {offers.Count:N0} offers");
+            var quantity = checked(g.Sum(i => i.Quantity) * redemptions);
+            var quote = quotes[g.Key];
+            var fill = quote.BuyNow(quantity);
+            var status = quote.SellStatus(quantity, fill, now);
+            return (Input: new LpInput(g.Key, quantity, quote.Fresh(now, requireBids: false) ? fill.Quantity : null, status),
+                Cost: status == "available" ? fill.Total : (double?)null);
+        }).ToArray();
+        var cost = inputs.All(v => v.Cost.HasValue) ? inputs.Sum(v => v.Cost) + iskCost : null;
+        var iskAffordable = wallet < iskCost || wallet.HasValue && cost > (double)wallet ? false
+            : wallet.HasValue && cost.HasValue ? true : (bool?)null;
+        var affordable = lpBalance < lpCost || iskAffordable == false ? false
+            : akCost is null && lpBalance.HasValue && iskAffordable == true ? true : (bool?)null;
+        var output = quotes[offer.TypeId];
+        var sale = output.InstantSell(units);
+        var saleStatus = output.BuyStatus(units, sale, now);
+        var gross = akCost is null && saleStatus == "available" ? (sale.Total - cost) / lpCost : null;
+        var net = gross - sale.Total * tax / lpCost;
+        var books = Books.From(inputs.Select(i => quotes[i.Input.TypeId] with { BidRangeIncomplete = false }).Append(output));
+        return new(offer.TypeId, units, lpCost, iskCost, akCost, cost, affordable, iskAffordable, gross, net,
+            output.Fresh(now) ? sale.Quantity : null, inputs.Select(i => i.Input).ToArray(), saleStatus, unitsPerDay, books);
     }
 
     public async Task<Batch> IndustryAsync(string input, TradeHub hub, double? cost, double freight,
@@ -185,7 +200,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         var venue = rates is null ? null : await rates.AtAsync(hub.StationId, null, ct);
         var quote = (await QuoteAsync(market, hub, [item.TypeId], ct))[item.TypeId];
         var bid = Sell(quote, item.Quantity);
-        var listPrice = quote.Fresh() ? quote.BestSell : null;
+        var listPrice = quote.Fresh(requireBids: false) ? quote.BestSell : null;
         var gross = listPrice * item.Quantity;
         var listing = gross is { } value && venue is not null
             ? value * (1 - (double)venue.SalesTax) - Math.Max(100, value * (double)venue.BrokerRate) - freight : (double?)null;
@@ -219,7 +234,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
 
     internal static double? Buy(Quote quote, long units)
     {
-        if (!quote.Fresh()) return null;
+        if (!quote.Fresh(requireBids: false)) return null;
         var fill = quote.BuyNow(units);
         return fill.Quantity == units ? fill.Total : null;
     }
@@ -231,7 +246,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         return fill.Quantity == units ? fill.Total : null;
     }
 
-    private async Task<Dictionary<long, double?>> DailyAsync(TradeHub hub, IEnumerable<long> ids, CancellationToken ct)
+    private static async Task<Dictionary<long, double?>> DailyAsync(MarketService market, TradeHub hub, IEnumerable<long> ids, CancellationToken ct)
     {
         using var gate = new SemaphoreSlim(6);
         var history = await Task.WhenAll(ids.Distinct().Select(async id =>

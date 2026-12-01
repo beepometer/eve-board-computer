@@ -137,9 +137,11 @@ public sealed partial class WatchersFeature : IBoardFeature
     {
         var followed = _pilot.Now;
         var fixes = _pilot is PilotTracker tracker ? tracker.Pilots() : [followed];
+        var traders = _position.TradingPilots().Select(p => p.CharacterId).ToHashSet();
         foreach (var fix in fixes)
         {
-            if (fix.Who is not { } who || !fix.Online && who.CharacterId != followed.Who?.CharacterId) continue;
+            if (fix.Who is not { } who || !fix.Online && who.CharacterId != followed.Who?.CharacterId
+                && !traders.Contains(who.CharacterId)) continue;
             try
             {
                 if (Cadence.ProfileWanted(fix.Online)) await _gamelog.RefreshShipProfileAsync(stop, character: who);

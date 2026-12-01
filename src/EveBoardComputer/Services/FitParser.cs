@@ -127,13 +127,10 @@ public static class FitParser
     }
 
     /// <summary>The ship the character is flying, from assets (modules, loaded charges, drones).</summary>
-    public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct, bool requireComplete = false)
+    public static async Task<ParsedFit> CurrentShipAsync(CharacterDataService me, Auth.StoredCharacter who, SdeLite sde, CancellationToken ct)
     {
         var shipPage = await me.GetPageAsync<CharShip>(who, "ship", ct);
         var ship = shipPage.Data ?? throw new ArgumentException("Could not read the current ship.");
-        if (!requireComplete)
-            return FromAssets(ship, await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct), sde);
-
         var assetPage = await me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct)
             ?? throw new InvalidDataException("Current ship inventory is incomplete.");
         var assets = assetPage.Data!;
