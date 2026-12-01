@@ -63,14 +63,14 @@ internal static partial class WebUiEndpoints
     {
         var cues = new List<Cue>();
         AddCombatCues(followed, showPilot: false);
-        if (cues.Count == 0 && RouteCue(reroute, route) is { } travel)
+        if ((cues.Count == 0 || reroute?.Warning?.Braked == true) && RouteCue(reroute, route) is { } travel)
             cues.Add(travel);
 
         if (computer.LiveAlert is { RuleId: GameLogFeature.UndockChargeWarning, Delivery: { } undock }
             && undock.PilotId == followed.Who?.CharacterId)
             cues.Add(new("fit-warning", undock.Title));
 
-        foreach (var alert in computer.LiveAlerts.Where(alert => alert.RuleId == RouteFeature.AutopilotStopped))
+        foreach (var alert in computer.LiveAlerts.Where(alert => alert.RuleId is RouteFeature.AutopilotStopped or RouteFeature.CampBrakeClear))
         {
             var cue = alert.Delivery!;
             var alt = cue.PilotId != followed.Who?.CharacterId;
@@ -83,8 +83,8 @@ internal static partial class WebUiEndpoints
         {
             if (fix.Who is not { } pilot) continue;
             AddCombatCues(fix, showPilot: true);
-            if (routes?.RerouteView(fix) is { Change: not null } state
-                && RouteCue(state with { Warning = null }, null) is { } change)
+            var state = routes?.RerouteView(fix);
+            if (state is not null && RouteCue(state, null) is { } change)
                 cues.Add(change with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
             AddWatchCue(watches?.CurrentAlert(pilot.CharacterId, phone: true), followed: false);
         }
@@ -112,6 +112,8 @@ internal static partial class WebUiEndpoints
 
     internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route)
     {
+        if (reroute?.Warning is { Braked: true } brake)
+            return new("waypoint-warning", brake.Title, brake.Place, Crossing: brake.Crossing);
         if (reroute?.Change is { Title: "Reroute failed" } failure)
         {
             var failureCrossing = GateAt(route, failure.Crossing) is { State: "camp" } gate && gate.System == failure.CampSystem

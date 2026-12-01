@@ -999,6 +999,141 @@ public sealed class RerouteTests(ITestOutputHelper output)
         Assert.DoesNotContain("Re-engage", stop.Text);
     }
 
+    [Fact]
+    public async Task CampBrakeReplaysTheQueueOnceAndReplacesTheReminderUntilClear()
+    {
+        using var test = new Flight();
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        test.Engine.Get<SettingsStore>().Update(config => config.Voice = true);
+        await test.Cover();
+        await test.Set(Camp, Camp);
+        await test.Set(Station, End, append: true, responses: 2);
+        var route = test.Route.Watch.Current;
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Next, ReverseCommittedGate);
+        test.Accept(2);
+
+        var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=true"));
+        var check = test.Check();
+        try
+        {
+            await entered.WaitAsync(TimeSpan.FromSeconds(5));
+            await test.Log("Autopilot disabled");
+            test.Route.Step();
+            Assert.Empty(test.Stops());
+        }
+        finally { release(); }
+        await check;
+
+        Assert.Same(route, test.Route.Watch.Current);
+        Assert.Equal([Camp, Camp, Station, Camp, Station], test.Writes());
+        Assert.Equal([true, true, false, true, false], test.Clears());
+        var brake = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+        Assert.Equal($"Autopilot stopped: camp in {Next}. Hold.", brake.Text);
+        Assert.True(brake.Spoken);
+        Assert.True(board.CanInterrupt(brake));
+        Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
+
+        await test.Log("Autopilot engaged");
+        await test.Check();
+        Assert.Equal(5, test.Writes().Length);
+        await test.Log("Autopilot disabled");
+        test.Engine.Time.Advance(TimeSpan.FromMinutes(1));
+        test.RefreshPosition();
+        test.Route.Step();
+        await test.Check();
+        Assert.Empty(test.Stops());
+        Assert.Equal(brake.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+
+        test.Engine.Time.Advance(TimeSpan.FromMinutes(5));
+        test.RefreshPosition();
+        test.Route.Step();
+        await test.Check();
+        await test.Check();
+        var clear = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeClear);
+        Assert.Equal($"{Next} clear. Re-engage autopilot.", clear.Text);
+        Assert.True(clear.Spoken);
+        Assert.True(board.CanInterrupt(clear));
+        Assert.False(board.CanInterrupt(brake));
+        Assert.Equal(clear.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        Assert.Empty(test.Stops());
+        await test.Log("Autopilot engaged");
+        Assert.False(board.CanInterrupt(clear));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("off")]
+    [InlineData("docked")]
+    [InlineData("setting")]
+    [InlineData("scope")]
+    [InlineData("watch only")]
+    public async Task IneligibleCampBrakeStillAlertsThePilotToHold(string condition)
+    {
+        using var test = new Flight();
+        if (condition == "watch only") await test.Route.ApplyAsync(new RouteRequest(End, WatchOnly: true), PilotId, default);
+        else await test.Set(Station, End);
+        if (condition != "unknown") await test.Log(condition == "off" ? "Autopilot disabled" : "Autopilot engaged");
+        if (condition == "docked") test.Engine.Pilot.MoveTo(Start, () => 5, docked: true);
+        if (condition == "setting") test.Engine.Get<SettingsStore>().Update(config => config.CampBrake = false);
+        if (condition == "scope") test.Engine.Pilot.SetWho(test.Engine.Pilot.Now.Who! with { Scopes = [] });
+
+        await test.CampAt(Start, CommittedGate);
+        await test.Check();
+
+        Assert.Equal(condition == "watch only" ? [] : [Station], test.Writes());
+        Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+        var hold = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
+        Assert.Equal($"Camp ahead in {Start}. Hold before jumping.", hold.Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AUsableNextGateDetourWritesOnlyTheDetour(bool retry)
+    {
+        var map = Map();
+        map.Gates[Start].Add(Spare);
+        map.Gates[Spare].Add(Start);
+        using var test = new Flight(map: map);
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot warping to gate");
+        await test.CampAt(Start, CommittedGate);
+        if (retry)
+        {
+            test.Handler.QueueResponse(HttpStatusCode.Forbidden);
+            await test.Check();
+            await test.Check();
+            Assert.Equal("Reroute failed", test.View()?.Change?.Title);
+            Assert.Equal(2, test.Writes().Length);
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        }
+        test.Accept(4);
+        await test.Check();
+        await test.Check();
+
+        Assert.Equal(Spare, test.Route.Watch.Current!.Systems[1]);
+        Assert.Equal("Rerouted", test.View()?.Change?.Title);
+        Assert.Equal(retry ? 3 : 2, test.Clears().Count(clear => clear));
+        Assert.DoesNotContain(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.CampBrakeStopped);
+    }
+
+    [Fact]
+    public async Task CampBrakeDefaultsOnAndCanBeConfiguredThroughMcp()
+    {
+        using var test = new Flight();
+        var settings = test.Engine.Get<SettingsStore>();
+        Assert.True(settings.Current.CampBrake);
+
+        await ComputerTools.ComputerWrite(test.Engine.Get<IBoardComputerView>(), test.Engine.Get<SdeService>(),
+            "configure", campBrake: false);
+
+        Assert.False(settings.Current.CampBrake);
+    }
+
     [Theory]
     [InlineData(Start, CommittedGate)]
     [InlineData(Next, ReverseCommittedGate)]

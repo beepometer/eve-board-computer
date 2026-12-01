@@ -143,7 +143,7 @@ public sealed class SettingsStore : IDisposable
     public static readonly string[] ClaudeKeys =
     [
         "Radius", "IntelChannels", "Killfeed", "ChatIntel", "CombatAlerts",
-        "SystemReports", "Watchers", "Character",
+        "SystemReports", "Watchers", "Character", "CampBrake",
         "ContractWatch", "ContractMinDiscount", "ContractMaxPrice", "RedList", "ReactionSeconds",
         "_events", "_redlistAdd", "_redlistRemove"
     ];

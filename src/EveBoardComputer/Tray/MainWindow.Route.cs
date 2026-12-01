@@ -176,7 +176,7 @@ internal sealed partial class MainWindow
         var heading = Row(Heading("Route"), Action("Mission", ShowMission)
             .Also(b => b.Margin = new Padding(16, 1, 0, 8)));
         if (haul is not null) heading.Controls.Add(Action("‹ Haul", BackToHaul));
-        CheckBox? autoReroute = null;
+        CheckBox? autoReroute = null, campBrake = null;
         if (pilot is not null)
         {
             autoReroute = Toggle("Auto reroute", _computer.Config.AutoReroute, value =>
@@ -187,6 +187,9 @@ internal sealed partial class MainWindow
             });
             autoReroute.Margin = new Padding(12, 6, 0, 4);
             heading.Controls.Add(autoReroute);
+            campBrake = Toggle("Camp brake", _computer.Config.CampBrake, value => Set(config => config.CampBrake = value));
+            campBrake.Margin = autoReroute.Margin;
+            heading.Controls.Add(campBrake);
         }
         page.Controls.Add(heading);
         var preference = _computer.IsDemo ? _demoRoutePreference : pilot is null ? _publicRoutePreference
@@ -311,6 +314,17 @@ internal sealed partial class MainWindow
             return null;
         }
 
+        void RefreshToggle(CheckBox? toggle, bool enabled)
+        {
+            if (toggle is null) return;
+            toggle.Enabled = !_routeSaving;
+            if (toggle.Checked == enabled) return;
+            var updating = _updating;
+            _updating = true;
+            toggle.Checked = enabled;
+            _updating = updating;
+        }
+
         void Update()
         {
             var current = CurrentFix();
@@ -334,17 +348,8 @@ internal sealed partial class MainWindow
             foreach (var (label, coveredOption) in previewCoverage) label.Text = RouteCoverageLabel(coveredOption, _computer.UtcNow);
             foreach (var row in previewReports) row.RefreshAge(_computer.UtcNow);
             var autoEnabled = _computer.Config.AutoReroute;
-            if (autoReroute is not null)
-            {
-                autoReroute.Enabled = !_routeSaving;
-                if (autoReroute.Checked != autoEnabled)
-                {
-                    var updating = _updating;
-                    _updating = true;
-                    autoReroute.Checked = autoEnabled;
-                    _updating = updating;
-                }
-            }
+            RefreshToggle(autoReroute, autoEnabled);
+            RefreshToggle(campBrake, _computer.Config.CampBrake);
             if (autoRerouteState is not null) autoRerouteState.Text = AutoRerouteLabel(autoEnabled);
 
             armed = pilot is null ? null : WatchedRoute(pilot.CharacterId);

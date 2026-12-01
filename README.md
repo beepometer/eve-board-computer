@@ -73,13 +73,15 @@ For userspace Tailscale, set `"WebUiTailscale": true` in `computer.json` and for
 ```mermaid
 flowchart TD
     A["Set destination & watch with Auto reroute on"] --> B["Fresh camp report on a gate ahead"]
-    B --> C{"Later crossing or pilot confirmed docked?<br/>Cleaner detour with comparable coverage?<br/>No extra low-sec or null-sec jumps?<br/>Reroute still eligible for this incident?"}
+    B --> C{"Crossing eligible for reroute?<br/>Cleaner detour with comparable coverage?<br/>No extra low-sec or null-sec jumps?<br/>Reroute still eligible for this incident?"}
     C -->|All pass| D["Pin ESI waypoints so EVE follows the watched detour"]
-    C -->|Any fail| E["Warn and keep the current route"]
+    C -->|Any fail| E["Warn and keep the current route. Brake at the next gate if eligible."]
     D --> F["Show the avoided gate, jump change and Stop on PC and phone"]
 ```
 
 **Stop** turns off further reroutes for that route and keeps the current waypoints.
+
+**Camp brake** is on by default. If there is no usable detour around a camp on the next gate, the board replays its current waypoint queue to disengage autopilot. This requires an app-set route, waypoint permission, and engaged autopilot. The board tells you to hold and cues you to re-engage when the camp clears. The Route page toggle, `CampBrake` in `computer.json`, and `campBrake` in `eve_computer_write` with `action="configure"` control it separately from Auto reroute.
 
 ## Your assistant, with your game state
 
