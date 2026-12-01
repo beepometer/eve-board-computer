@@ -13,7 +13,7 @@ public sealed partial class RouteFeature
     internal const string RerouteWarning = "route.reroute_warning";
     internal const string RerouteResult = "route.reroute_result";
     internal const string RerouteStopped = "route.reroute_stopped";
-    private static readonly TimeSpan CampFreshness = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan CampFreshness = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan CorroboratedGap = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan IncidentQuiet = TimeSpan.FromMinutes(20);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
@@ -40,14 +40,16 @@ public sealed partial class RouteFeature
         internal DateTime RetryAt;
     }
 
-    private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed);
+    private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed,
+        CynoAttribution? Attribution = null, bool CynoOnly = false);
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
         int Crossing, long? LockedExit, bool AllowNextGate, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
     private sealed record DiversionWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Signal Signal, RouteNotice Warning, Incident Incident,
         RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
         string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null,
-        string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null, bool Braked = false);
+        string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null, bool Braked = false,
+        CynoAttribution? Attribution = null, bool CynoOnly = false);
     internal sealed record RerouteState(RouteNotice? Warning, RouteNotice? Change, RouteNotice? AvoidedCamp = null);
 
     private static bool WriteUnconfirmed(Exception ex)
@@ -542,10 +544,11 @@ public sealed partial class RouteFeature
             if (fix.Who is not { } pilot || Watch.Current is not { } route
                 || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return default;
 
-            var signals = _owner._killfeed.Threats.Camps(now)
+            var legs = RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft);
+            var signals = _owner._killfeed.RouteCamps(legs, sde, now, forActions: true)
                 .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
                 .Select(camp => new Signal(camp.SystemId, sde.GateDestinations[camp.GateId], RouteService.CampRank(camp),
-                    camp.LastKill, camp.Received)).ToList();
+                    camp.LastKill, camp.Received, camp.Cyno, camp.CynoOnly)).ToList();
 #if DEBUG
             ReadDebugCamp(pilot.CharacterId, route, now);
             var simulated = _debugCamp is { } injected && injected.TripId == route.TripId && now - injected.Evidence.At < CampFreshness
@@ -575,11 +578,13 @@ public sealed partial class RouteFeature
             {
                 var from = path[crossing - 1];
                 var to = path[crossing];
-                var signal = bySide[(from, to)].Concat(bySide[(to, from)]).MaxBy(candidate => candidate.At);
+                var signal = bySide[(from, to)].Concat(bySide[(to, from)])
+                    .MaxBy(candidate => (!candidate.CynoOnly, candidate.At));
                 if (signal is null) continue;
 
                 var incident = incidents[signal];
                 var place = $"{SystemName(fix, signal.System)} / {SystemName(fix, signal.Other)} gate";
+                if (signal.Attribution is not null) place += " · EVE-CYNO";
 #if DEBUG
                 if (ReferenceEquals(signal, simulated)) place += " · Simulated";
 #endif
@@ -587,7 +592,8 @@ public sealed partial class RouteFeature
                 var warning = new RouteNotice(pilot.CharacterId, pilot.Name, "Likely camp", place,
                     ahead, Expires: signal.At + CampFreshness,
                     Crossing: crossing, CampSystem: SystemName(fix, to),
-                    CampSide: signal.System == from ? "departure" : "arrival");
+                    CampSide: signal.System == from ? "departure" : "arrival",
+                    Attribution: signal.Attribution, CynoOnly: signal.CynoOnly);
                 _warningRoute = route;
 
                 var atFork = pending == (route.TripId, signal.System, signal.Other, route.Here);
@@ -666,7 +672,7 @@ public sealed partial class RouteFeature
             {
                 var text = HoldText(warning, Fix);
                 var until = Now.AddSeconds(30);
-                _owner._alerts.Raise(2, "route", text, facts: new(HoldBeforeJump, CharacterId: warning.PilotId),
+                _owner._alerts.Raise(2, "route", text, facts: new(HoldBeforeJump, Payload: warning.Attribution, CharacterId: warning.PilotId),
                     delivery: new($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, decision.Title,
                         warning.PilotId, warning.Pilot, warning.Place, Now, until < expiry ? until : expiry, expiry,
                         AwayAlerts.Gate, FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: text));
@@ -730,6 +736,13 @@ public sealed partial class RouteFeature
                     ? [.. route.Systems.Skip(route.Index), .. plan.CandidateSystems]
                     : route.Systems.Skip(route.Index).ToArray();
             }
+        }
+
+        internal IEnumerable<RouteWatch.Leg> WatchedLegs()
+        {
+            lock (_routeGate)
+                return Watch.Current is { } route && State(Fix, route) == "watching"
+                    ? RouteWatch.TravelLegs(route.Systems, route.Index, route.JumpsLeft).ToArray() : [];
         }
 
         private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
@@ -807,6 +820,7 @@ public sealed partial class RouteFeature
             {
                 var now = Now;
                 if (!IsCurrent(write, fix) || write.Warning.Expires is not { } expires || expires <= now
+                    || write.Signal.CynoOnly && !_owner._killfeed.CynoFallbackAvailable
                     || Blocker(fix, write.Route, write.Warning.Crossing!.Value, now, write.AtPendingFork) is not null) return false;
                 if (HasCoverage(write.Signal, write.Route, write.Detour, now)
                     || HasHourlyActivity(hourly, write.Signal.System, now)

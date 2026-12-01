@@ -120,6 +120,7 @@ public sealed partial class RouteFeature
             {
                 var fix = Fix;
                 if (!SameQueueContext(fix)) return;
+                if (brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable) return;
                 if (!CanBrake(fix, Now) || brake.Warning.Expires <= Now)
                 {
                     MarkNotRerouted(brake.Warning, brake.Camp, brake.Reason);
@@ -178,7 +179,8 @@ public sealed partial class RouteFeature
                 lock (_routeGate)
                 {
                     var fix = Fix;
-                    if (!StillCurrent(fix) || !CanBrake(fix, Now) || brake.Warning.Expires <= Now)
+                    if (!StillCurrent(fix) || !CanBrake(fix, Now) || brake.Warning.Expires <= Now
+                        || brake.Warning.CynoOnly && !_owner._killfeed.CynoFallbackAvailable)
                         throw new WaypointContextChangedException();
                 }
             }
@@ -209,7 +211,8 @@ public sealed partial class RouteFeature
         {
             var text = cleared ? $"{brake.System} clear. Re-engage autopilot." : brake.HoldText;
             var warning = brake.Warning;
-            _owner._alerts.Raise(2, "route", text, facts: new(cleared ? CampBrakeClear : CampBrakeStopped, CharacterId: warning.PilotId),
+            _owner._alerts.Raise(2, "route", text, facts: new(cleared ? CampBrakeClear : CampBrakeStopped,
+                    Payload: warning.Attribution, CharacterId: warning.PilotId),
                 delivery: new(brake.IncidentId, cleared ? 2 : 1, text, warning.PilotId, warning.Pilot, warning.Place,
                     Now, expires, expires, cleared ? AwayAlerts.Autopilot : AwayAlerts.Autopilot | AwayAlerts.Gate,
                     FromSystem: brake.Position.SystemId, NextSystem: brake.Next));

@@ -6,7 +6,13 @@ namespace EveBoardComputer.Models;
 
 public sealed class LiveKill
 {
-    [JsonIgnore] public bool FromEveKill { get; init; }
+    [JsonIgnore] internal string FeedName { get; init; } = "zKillboard";
+    [JsonIgnore] internal string? Url => FeedName switch
+    {
+        "EVE-KILL" => $"https://eve-kill.com/kill/{KillmailId}",
+        "zKillboard" => $"https://zkillboard.com/kill/{KillmailId}/",
+        _ => null
+    };
     [JsonPropertyName("killmail_id")] public long KillmailId { get; set; }
     [JsonPropertyName("esi")] public LiveKillEsi? Esi { get; set; }
     [JsonPropertyName("zkb")] public ZkillMeta? Zkb { get; set; }

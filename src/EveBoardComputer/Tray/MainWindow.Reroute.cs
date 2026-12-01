@@ -33,7 +33,17 @@ internal sealed partial class MainWindow
             var card = Column(card: true);
             var title = Section(cue.Title).Also(l => l.ForeColor = color);
             card.Controls.Add(Row(title, Caption(cue.Pilot).Also(l => l.Margin = new Padding(8, 7, 0, 0))));
-            if (cue.Place is { } place) card.Controls.Add(Caption(place, color: Theme.Text));
+            if (cue.Place is { } place)
+            {
+                var location = Caption(place, color: Theme.Text);
+                card.Controls.Add(location);
+                if (cue.Attribution is { } credit)
+                {
+                    var tooltip = new ToolTip();
+                    tooltip.SetToolTip(location, credit.Credit);
+                    card.Disposed += (_, _) => tooltip.Dispose();
+                }
+            }
             if (cue.Reason is { } reason) card.Controls.Add(Caption(reason));
             if (cue.Detail is { } detail) card.Controls.Add(Caption(detail));
             if (cue.StopRouteId is not null)

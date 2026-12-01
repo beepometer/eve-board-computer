@@ -10,13 +10,18 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
     internal const int KillWindowMinutes = 60;
     internal int? Kills { get; init; }
     internal int? SpanMinutes { get; init; }
+    public Services.CynoAttribution? Attribution { get; init; }
 
     internal static GateReport FromCamp(ThreatField.Camp camp, RouteWatch.Leg leg, SdeLite sde)
         => new(sde.Systems[leg.System].Name, sde.GateName(camp.GateId)!, leg.Jumps,
             leg.Side(sde, camp.GateId)!, CampKind(camp),
-            camp.LastKill, camp.Received, "Killmails", camp.Reasons,
+            camp.LastKill, camp.Received, CampSource(camp), camp.Reasons,
             camp.Elsewhere is { } id ? sde.Systems.GetValueOrDefault(id)?.Name : null, camp.ElsewhereAt)
-            { Kills = camp.ObservedKills, SpanMinutes = camp.ObservedKills > 1 ? camp.SpanMinutes : null };
+            { Kills = camp.ObservedKills, SpanMinutes = !camp.CynoOnly && camp.ObservedKills > 1 ? camp.SpanMinutes : null,
+                Attribution = camp.Cyno };
+
+    internal static string CampSource(ThreatField.Camp camp) => camp.CynoOnly ? "EVE-CYNO"
+        : camp.Cyno is not null ? "Killmails + EVE-CYNO" : "Killmails";
 
     internal static string CampKind(ThreatField.Camp camp) => camp.Probability >= 0.7 ? "likely_camp" :
         camp.Probability >= 0.5 ? "possible_camp" : "gate_kill";

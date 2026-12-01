@@ -222,6 +222,7 @@ public sealed class BoardComputer : BackgroundService
             radius = fix.Radius,
             voice = config.Voice,
             killfeed = config.Killfeed ? $"on ({_killfeed.KillsSeen} kills processed)" : "off",
+            killfeed_sources = _killfeed.Diagnostics(),
             chat_intel = config.ChatIntel ? string.Join(", ", config.IntelChannels) : "off",
             combat_alerts = config.CombatAlerts,
             watchers = config.Watchers,

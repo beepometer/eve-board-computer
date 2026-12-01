@@ -22,13 +22,11 @@ public sealed partial class KillfeedFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly ThreatField _threats;
     private readonly object _receiptsGate = new();
-    private readonly HashSet<long> _seenKillIds = [];
-    private readonly Queue<(long Id, DateTime SeenAt)> _killReceipts = new();
     private int _killsSeen;
 
     internal List<GateReport> GateReports(IEnumerable<RouteWatch.Leg> legs, SdeLite sde, DateTime now)
     {
-        var camps = Threats.Camps(now);
+        var camps = RouteCamps(legs, sde, now);
         var reports = new List<GateReport>();
         foreach (var leg in legs)
         {
@@ -51,13 +49,18 @@ public sealed partial class KillfeedFeature : IBoardFeature
 
     /// <param name="reporters">Intel reporters whose open reports a kill confirms.</param>
     public KillfeedFeature(IKillFeed feed, SettingsStore settings, AlertBus alerts, IPilotContext pilot, ILogger<KillfeedFeature> logger, TimeProvider? time = null,
-        HazardPriorStore? hazard = null, ReporterReliability? reporters = null, ComputerOptions? options = null, IEveKillFeed? eveKill = null, IKillHistory? history = null, AbyssHistory? abyss = null)
+        HazardPriorStore? hazard = null, ReporterReliability? reporters = null, ComputerOptions? options = null,
+        IEveKillFeed? eveKill = null, IKillHistory? history = null, AbyssHistory? abyss = null,
+        IEveKillStream? eveKillStream = null, IKillmailStream? killmailStream = null, IEveCynoCamps? eveCyno = null)
     {
         _reporters = reporters;
         _time = time ?? TimeProvider.System;
         _threats = new ThreatField(hazard is null ? null : hazard.LogitShift);
         _feed = feed;
         _eveKill = eveKill;
+        _eveKillStream = eveKillStream;
+        _killmailStream = killmailStream;
+        _eveCyno = eveCyno;
         _history = history;
         _abyss = abyss;
         _settings = settings;
@@ -185,25 +188,13 @@ public sealed partial class KillfeedFeature : IBoardFeature
 
     private bool Fresh(LiveKillEsi esi) => Now - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
 
-    private bool FirstReceipt(long id, DateTime now)
-    {
-        while (_killReceipts.TryPeek(out var old) && now - old.SeenAt > ThreatField.Memory)
-        {
-            _killReceipts.Dequeue();
-            _seenKillIds.Remove(old.Id);
-        }
-        if (!_seenKillIds.Add(id)) return false;
-        _killReceipts.Enqueue((id, now));
-        return true;
-    }
-
-    internal void ProcessKill(LiveKill kill, bool notify = true)
+    internal void ProcessKill(LiveKill kill, bool notify = true, ArrivalSource source = ArrivalSource.Unknown)
     {
         lock (_receiptsGate)
         {
             var observed = Now;
             if (!Valid(kill)) return;
-            if (!FirstReceipt(kill.KillmailId, observed))
+            if (!FirstReceipt(kill.KillmailId, observed, source))
             {
                 var fix = _pilot.Now;
                 if (fix.Sde is { } sde && _threats.Enrich(kill.KillmailId, GateReport.GateId(sde, kill),
@@ -253,7 +244,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         var speech = $"{(onGate ? "Gate kill" : "Kill")} {where}, {system}. {victim}, {attackers} attackers.";
         // One spoken alert per system per 3 minutes; the rest are logged
         _alerts.Raise(priority, "kill", text, speech, key: $"kill:{esi.SolarSystemId}", cooldown: TimeSpan.FromMinutes(3),
-            url: kill.FromEveKill ? $"https://eve-kill.com/kill/{kill.KillmailId}" : $"https://zkillboard.com/kill/{kill.KillmailId}/",
+            url: kill.Url,
             facts: new AlertFacts("killfeed.kill", null, esi.SolarSystemId, victim,
                 new { killmail_id = kill.KillmailId, jumps, value_isk = value is { } amount ? Math.Round(amount) : (double?)null, attackers, main_ship = mainShip, on_gate = onGate }, fix.Who?.CharacterId));
     }

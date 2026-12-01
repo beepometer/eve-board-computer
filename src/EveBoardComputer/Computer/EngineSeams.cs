@@ -37,6 +37,17 @@ public interface IEveKillFeed
     Task<EveKillPage> PollAsync(long after, CancellationToken ct);
 }
 
+public interface IEveKillStream
+{
+    IAsyncEnumerable<EveKillEntry> ReadAsync(long after, Action connected, CancellationToken ct);
+    Task<long?> HeadAsync(CancellationToken ct);
+}
+
+public interface IKillmailStream
+{
+    Task<IReadOnlyList<LiveKill>> PollAsync(string queueId, CancellationToken ct);
+}
+
 public sealed record KillFeedHead(long Sequence, DateTime? CompleteThrough = null);
 public sealed record EveKillEntry(long Sequence, LiveKill? Kill);
 public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries, DateTime? CompleteThrough = null)

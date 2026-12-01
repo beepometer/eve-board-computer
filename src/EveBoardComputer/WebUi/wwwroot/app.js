@@ -246,6 +246,13 @@ function render() {
 const signedJumps = jumps => jumps == null ? null : (jumps >= 0 ? "+" : "") + jumps;
 const crossingName = place => place?.replace(/ gate$/i, "");
 
+function cynoCredit(attribution) {
+  if (!attribution) return null;
+  return h("details", { class: "camp-credit" }, h("summary", {}, "EVE-CYNO"),
+    attribution.Sources.map(source => h("p", {}, join(source.Name, source.Url, source.License))),
+    h("p", {}, attribution.Notice));
+}
+
 function cueSlab(cue, current, stop) {
   const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps } = cue;
   const delta = signedJumps(ExtraJumps);
@@ -269,7 +276,7 @@ function cueSlab(cue, current, stop) {
       h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot && !watch ? h("p", { class: "cue-pilot" }, Pilot) : null),
       Pilot && watch ? h("span", { class: "watch-pilot", title: Pilot }, Pilot) : null,
       delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS"))),
-    foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
+    foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null, cynoCredit(cue.Attribution));
 }
 
 function smallCue(cue, stop) {
@@ -278,7 +285,7 @@ function smallCue(cue, stop) {
     h("b", { class: "receipt" }, join(cue.Title, cue.Pilot)), h("div", { class: "cue-foot" }, watchEvidence(cue)));
   return h("div", { class: "small-cue " + (combatCue(cue.Tone) ? "combat" : cue.Tone) },
     h("span", {}, h("b", {}, join(cue.Title, cue.Pilot)), delta == null ? null : " · " + delta + " jumps"),
-    stop ? stopButton(stop) : null);
+    stop ? stopButton(stop) : null, cynoCredit(cue.Attribution));
 }
 
 function watchEvidence(cue) {
@@ -366,7 +373,8 @@ function gateRow(gate, jump) {
       reported ? h("b", { class: "report-channel" }, Source)
         : [metric(Kills, "KILLS"), metric(SpanMinutes == null ? null : SpanMinutes ? SpanMinutes + "m" : "<1m", "SPAN")],
       metric(observed, "AGO"),
-      metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")));
+      metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")),
+    cynoCredit(evidence.Attribution));
 }
 
 const routeControls = status => [status?.RouteControl, ...(status?.OtherRouteControls ?? [])].filter(Boolean);

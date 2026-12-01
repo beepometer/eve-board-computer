@@ -36,6 +36,8 @@ public sealed partial class ThreatField
     {
         public int Interceptions { get; init; }
         internal int SpanMinutes { get; init; }
+        internal Services.CynoAttribution? Cyno { get; init; }
+        internal bool CynoOnly { get; init; }
     }
 
     /// <param name="Probability">That this is a live roaming gang still hunting (pilots, kills, trail, recency, the hour's prior).</param>

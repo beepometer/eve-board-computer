@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -70,6 +71,9 @@ internal sealed class ReplayEngine : IDisposable
         }
         b.Services.Replace(ServiceDescriptor.Singleton<IKillFeed>(Feed));
         b.Services.Replace(ServiceDescriptor.Singleton<IEveKillFeed>(EveKill));
+        b.Services.RemoveAll<IEveKillStream>();
+        b.Services.RemoveAll<IKillmailStream>();
+        b.Services.RemoveAll<IEveCynoCamps>();
         b.Services.Replace(ServiceDescriptor.Singleton<IKillHistory>(History));
         b.Services.Replace(ServiceDescriptor.Singleton<ISpeechOutput>(Speech));
         b.Services.AddSingleton<IAlertSink>(Alerts);

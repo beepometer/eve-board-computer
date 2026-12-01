@@ -9,7 +9,8 @@ public sealed partial class KillfeedFeature
     private sealed record SourceCursor(long Cursor, DateTime? From, DateTime? Through, SequenceProgress? Progress,
         DateTime? SequenceThrough);
     private sealed record Checkpoint(SourceCursor R2z2, SourceCursor EveKill, DateTime? Started,
-        List<Window> Live, List<Window>? Sequences, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings, GateCampHistory.Snapshot History);
+        List<Window> Live, List<Window>? Sequences, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings,
+        GateCampHistory.Snapshot History, string? KillmailQueue);
 
     private const string CheckpointFile = "killfeed-checkpoint.json";
 
@@ -56,6 +57,7 @@ public sealed partial class KillfeedFeature
                 if (saved.History is { Groups: not null, Hours: not null }) _threats.RestoreHistory(saved.History, now);
                 Restore(_r2z2, saved.R2z2);
                 Restore(_eveKillSource, saved.EveKill);
+                if (Guid.TryParseExact(saved.KillmailQueue, "N", out _)) _killmailQueue = saved.KillmailQueue;
                 _coverageStarted = saved.Started;
                 _liveWindows = saved.Live.Where(Recent).ToList();
                 _sequenceWindows = saved.Sequences?.Where(Recent).ToList() ?? [];
@@ -122,7 +124,7 @@ public sealed partial class KillfeedFeature
                     _liveWindows.Where(window => window.Through >= cutoff).ToList(),
                     _sequenceWindows.Where(window => window.Through >= cutoff).ToList(),
                     _systemWindows.ToDictionary(pair => pair.Key, pair => pair.Value.ToList()),
-                    evidence.Sightings, evidence.History);
+                    evidence.Sightings, evidence.History, _killmailQueue);
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -328,7 +328,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         if (kill.Esi is not { Victim: { } victim } mail) return;
         ObserveKill(kill.KillmailId, mail.KillmailTime, mail.SolarSystemId, victim.ShipTypeId, victim.CharacterId,
             mail.Attackers.Select(a => (a.CharacterId, a.ShipTypeId)), victim.Items, sde, followed,
-            kill.FromEveKill ? "CCP / Eve-Kill" : "CCP / zKillboard");
+            $"CCP / {kill.FeedName}");
     }
 
     internal void ObserveKill(Killmail mail, SdeLite? sde, long pilot)
