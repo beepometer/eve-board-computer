@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -16,7 +17,7 @@ public static class FitTools
         SdeService sdeService,
         CharacterDataService me,
         [Description("EFT fit text, or 'current' for the ship being flown")] string fit,
-        [Description("'mine' (default when logged in), 'trained', or 'all5'")] string skills = "mine",
+        [Description("'mine', 'trained', or 'all5'. If omitted, use active skills with a login, or all V for EFT without a login.")] string? skills = null,
         [Description("Optional: enemy faction for EHP (e.g. 'Guristas', 'Blood Raiders') or weights 'em,th,kin,exp' like '0,0.4,0.6,0'")] string? enemy = null,
         [Description("Optional: a second EFT fit to compare against")] string? compareWith = null,
         [Description("Tactical destroyers: 'defense', 'sharpshooter' or 'propulsion'. Default: full stats in Defense plus a per-mode summary.")] string? tacticalMode = null,
@@ -88,16 +89,27 @@ public static class FitTools
     internal static double[]? ParseProfile(string? enemy)
     {
         if (string.IsNullOrWhiteSpace(enemy)) return null;
+        const string invalidWeights = "Provide four finite nonnegative weights (em,th,kin,exp) with a finite positive sum.";
         var parts = enemy.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length == 4 && parts.All(p => double.TryParse(p, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)))
-            return parts.Select(p => double.Parse(p, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        var deals = AdvisorTools.DamageDealtBy(enemy);
-        if (deals is null) throw new ArgumentException($"Unknown enemy '{enemy}'. Use a faction name or weights 'em,th,kin,exp'.");
+        if (parts.Length > 1)
+        {
+            var weights = new double[4];
+            if (parts.Length != weights.Length) throw new ArgumentException(invalidWeights, nameof(enemy));
+            for (var i = 0; i < parts.Length; i++)
+                if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out weights[i]) ||
+                    !double.IsFinite(weights[i]) || weights[i] < 0)
+                    throw new ArgumentException(invalidWeights, nameof(enemy));
+            var sum = weights.Sum();
+            if (!double.IsFinite(sum) || sum <= 0) throw new ArgumentException(invalidWeights, nameof(enemy));
+            return weights.Select(weight => weight / sum).ToArray();
+        }
+        var deals = AdvisorTools.DamageDealtBy(enemy.Trim());
+        if (deals is null) throw new ArgumentException($"Unknown enemy '{enemy}'. Use a faction name or weights 'em,th,kin,exp'.", nameof(enemy));
         // "Kinetic > Thermal" → 60% / 40%
         var names = deals.Split('>', StringSplitOptions.TrimEntries);
         var w = new double[4];
         int Index(string n) => n.ToLowerInvariant() switch { "em" => 0, "thermal" => 1, "kinetic" => 2, _ => 3 };
-        w[Index(names[0])] += 0.6;
+        w[Index(names[0])] += names.Length > 1 ? 0.6 : 1;
         if (names.Length > 1) w[Index(names[1])] += 0.4;
         return w;
     }

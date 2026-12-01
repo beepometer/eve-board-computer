@@ -165,29 +165,31 @@ public static class NavTools
         {
             var sde = await sdeService.GetAsync(ct);
             var baseline = dangerBaseline.Current;
-            var live = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
+            var live = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var hour = DateTime.UtcNow.Hour;
             var names = systems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();
             if (names.Count == 0) throw new ArgumentException("Give at least one system name.");
             return new
             {
                 baseline_month = baseline?.Month,
+                kill_feed = live is null ? "unavailable" : "available",
                 hour_utc = hour,
                 systems = names.Select(n =>
                 {
                     if (sde.TryResolveSystem(n) is not { } id)
                         return (object)new { system = n, error = "unknown system" };
                     var sys = sde.Systems[id];
-                    var kills = live.TryGetValue(id, out var k) ? k.ShipKills : 0;
+                    var k = live?.GetValueOrDefault(id);
+                    long? kills = live is null ? null : k?.ShipKills ?? 0;
                     var hours = baseline?.Hours(id);
                     return new
                     {
                         system = sys.Name,
                         security = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
                         ship_kills_last_hour = kills,
-                        pod_kills_last_hour = live.TryGetValue(id, out var pk) ? pk.PodKills : 0,
+                        pod_kills_last_hour = live is null ? (long?)null : k?.PodKills ?? 0,
                         usual_for_this_hour = baseline is null ? (double?)null : Math.Round(baseline.Expected(id, hour), 2),
-                        verdict = baseline?.Compare(id, kills, hour) ?? (kills >= 3 ? "active" : "normal"),
+                        verdict = kills is { } observed ? baseline?.Compare(id, observed, hour) ?? (observed >= 3 ? "active" : "normal") : null,
                         losses_last_month = baseline?.MonthTotal(id),
                         quietest_hours_utc = hours is { } h ? $"{h.Quietest:00}:00-{(h.Quietest + 2) % 24:00}:00" : null,
                         busiest_hours_utc = hours is { } b ? $"{b.Busiest:00}:00-{(b.Busiest + 2) % 24:00}:00" : null
@@ -369,15 +371,19 @@ public static class NavTools
             else
                 centre = (await me.GetAsync<CharLocation>(me.ResolveCharacter(character), "location", ct))?.SolarSystemId
                          ?? throw new ArgumentException("Give a centre system.");
+            if (!sde.Systems.ContainsKey(centre)) throw new ArgumentException("Unknown centre system.");
             var dist = Galaxy.Distances(sde, centre, Math.Clamp(radius, 1, 30), false);
-            var kills = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
-            var jumps = (await universe.GetSystemJumpsAsync(ct) ?? []).ToDictionary(j => j.SystemId, j => j.ShipJumps);
-            Func<long, long> key = metric.Trim().ToLowerInvariant() switch
+            var kills = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
+            var jumps = await UniverseService.ActivityAsync(() => universe.GetSystemJumpsPageAsync(ct), j => j.SystemId, ct);
+            long? KillCount(long system, Func<Models.SystemKills, long> get) => kills is null ? null
+                : kills.TryGetValue(system, out var row) ? get(row) : 0;
+            long? Jumps(long system) => jumps is null ? null : jumps.GetValueOrDefault(system)?.ShipJumps ?? 0;
+            Func<long, long?> key = metric.Trim().ToLowerInvariant() switch
             {
-                "pod" => s => kills.GetValueOrDefault(s)?.PodKills ?? 0,
-                "npc" => s => kills.GetValueOrDefault(s)?.NpcKills ?? 0,
-                "jumps" => s => jumps.GetValueOrDefault(s),
-                "ship" => s => kills.GetValueOrDefault(s)?.ShipKills ?? 0,
+                "pod" => s => KillCount(s, k => k.PodKills),
+                "npc" => s => KillCount(s, k => k.NpcKills),
+                "jumps" => Jumps,
+                "ship" => s => KillCount(s, k => k.ShipKills),
                 _ => throw new ArgumentException("metric must be ship, pod, npc or jumps.", nameof(metric))
             };
             var rows = dist.Keys.Where(s => key(s) > 0).OrderByDescending(key).ThenBy(s => dist[s]).Take(Math.Clamp(top, 1, 50))
@@ -386,10 +392,10 @@ public static class NavTools
                     system = sde.Systems[s].Name,
                     jumps_away = dist[s],
                     security = Math.Round(sde.Systems[s].Security, 1, MidpointRounding.AwayFromZero),
-                    ship_kills = kills.GetValueOrDefault(s)?.ShipKills ?? 0,
-                    pod_kills = kills.GetValueOrDefault(s)?.PodKills ?? 0,
-                    npc_kills = kills.GetValueOrDefault(s)?.NpcKills ?? 0,
-                    jumps_last_hour = jumps.GetValueOrDefault(s)
+                    ship_kills = KillCount(s, k => k.ShipKills),
+                    pod_kills = KillCount(s, k => k.PodKills),
+                    npc_kills = KillCount(s, k => k.NpcKills),
+                    jumps_last_hour = Jumps(s)
                 }).ToList();
             return new
             {
@@ -397,6 +403,8 @@ public static class NavTools
                 radius,
                 metric,
                 systems_in_range = dist.Count,
+                kill_feed = kills is null ? "unavailable" : "available",
+                jump_feed = jumps is null ? "unavailable" : "available",
                 hottest = rows,
                 note = "ESI hourly statistics (updated about once an hour). For live kills use eve_computer or eve_route_danger."
             };

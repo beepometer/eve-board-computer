@@ -10,7 +10,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class HistoryTools
 {
-    [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet, buy escrow, assets and listed sell stock) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. Takes a fresh snapshot first if the last is over an hour old. History grows while the board computer runs.")]
+    [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet, buy escrow, assets and listed sell stock) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. History grows while the board computer runs.")]
     public static Task<string> History(
         HistoryStore store,
         CharacterDataService me,
@@ -21,8 +21,6 @@ public static class HistoryTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            if (store.LastSnapshot(who.CharacterId) is not { } last || last < DateTime.UtcNow.AddHours(-1))
-                await HistoryStore.CaptureAsync(store, me, who, ct);
 
             var since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 3650));
             var snaps = store.Snapshots(who.CharacterId, since);
@@ -42,6 +40,7 @@ public static class HistoryTools
                 character = who.Name,
                 snapshots = snaps.Count,
                 history_since = snaps.FirstOrDefault()?.Time,
+                snapshot_at = latest?.Time,
                 journal_entries = journal.Count,
                 net_worth = latest is null ? null : new
                 {
@@ -77,7 +76,7 @@ public static class HistoryTools
                     wallet = Format.IskAmount(d.Wallet), assets = Format.IskAmount(d.AssetValue), buy_escrow = Format.IskAmount(d.BuyEscrow),
                     sell_stock = Format.IskAmount(d.SellStock), sp = d.TotalSp
                 }).ToList(),
-                note = "Net worth marks inventory and listed stock at CCP average prices, with adjusted prices as a fallback. Snapshots are taken hourly while the board computer runs (and whenever this tool is called)."
+                note = "Net worth marks inventory and listed stock at CCP average prices, with adjusted prices as a fallback. Snapshots are recorded by the board computer."
             };
         });
 

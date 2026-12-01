@@ -203,17 +203,24 @@ public sealed class MainWindowTests
             AssertSelected("Fights");
             var encounters = Descendants(view).OfType<DataGridView>().Single();
             Assert.Equal("Vexor", encounters.SelectedRows[0].Cells[2].Value);
-            Assert.Contains(Labels(), l => l.Text == "Ship lost");
+            Assert.Equal("Ship lost", encounters.SelectedRows[0].Cells[4].Value);
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Killmail only", StringComparison.Ordinal));
+            Assert.DoesNotContain(Labels(), l => l.Text == "EVE Board Computer" || l.Text == "Ship lost");
             encounters.Rows[0].Selected = true;
             Assert.Contains(Labels(), l => l.Text == "Logged damage");
+            var firstMoment = Assert.Single(Labels(), l => l.Text == "Player contact · Svipul");
+            var bottom = firstMoment.Bottom;
+            for (var parent = firstMoment.Parent; parent is not null && parent != view; parent = parent.Parent)
+                bottom += parent.Top;
+            Assert.InRange(bottom, 1, view.ClientSize.Height);
             Assert.DoesNotContain(Labels(), l => l.Text == "Debrief");
             window.DemoAssistant = MainWindow.AssistantDemo.Connected;
             window.OpenFights();
-            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Copy question for a debrief");
             window.DemoAssistant = MainWindow.AssistantDemo.Saved;
             window.OpenFights();
             Assert.Contains(Labels(), l => l.Text.StartsWith("Claude · ", StringComparison.Ordinal));
-            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Ask for a debrief");
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Visible && b.AccessibleName == "Copy question for a debrief");
 
             window.ShowConnectedDemo(quiet: true);
             Assert.Contains(Labels(), l => l.Text == "Vexor · Saved to fittings by Claude");
@@ -245,15 +252,57 @@ public sealed class MainWindowTests
             window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
             window.ShowOpportunityDemo("haul");
             Assert.Contains(Labels(), l => l.Text == "Below your floor");
-            var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
-            Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
+            Assert.DoesNotContain(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-refresh");
             Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
             AssertSelected("Route");
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Saved quote", StringComparison.Ordinal));
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
 
             IEnumerable<Label> Labels() => Descendants(view).OfType<Label>().Where(l => l.Visible);
             void AssertSelected(string destination) =>
                 Assert.Equal($"{destination}, selected", Assert.Single(rail, b => b.AccessibleName!.EndsWith(", selected")).AccessibleName);
 
+            return Task.CompletedTask;
+        });
+        Assert.Empty(http.Requests);
+    });
+
+    [Fact]
+    public Task ScansAndReviewExposeEvidenceAndContractOpensInOneStep() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.DemoAssistant = MainWindow.AssistantDemo.Connected;
+            window.ShowPrepDemo("scans");
+            var scan = view.Controls.Find("scan-D-scan", true).Single();
+            var labels = Descendants(scan).OfType<Label>().Select(l => l.Text).ToArray();
+            Assert.Contains(labels, l => l.EndsWith("8 ships", StringComparison.Ordinal));
+            Assert.Contains("Combat scanner probes", labels);
+            Assert.Contains("Added · Stiletto", labels);
+            Assert.Contains(labels, l => l.Contains("5 × Svipul", StringComparison.Ordinal));
+            var copy = Assert.Single(Descendants(scan).OfType<Button>(), b => b.Text == "Copy question");
+            Assert.Equal("Copy question about these scans", copy.AccessibleName);
+            Assert.Contains(Descendants(scan).OfType<Button>(), b => b.AccessibleName == "Question options");
+            Assert.DoesNotContain(Descendants(scan).OfType<Button>(), b => b.Text == "Ask" || b.Text == "Preview");
+            using var preview = window.CreateScanPreviewDemo();
+            Assert.Equal("Question", preview.Text);
+            Assert.Equal("Copy question", Assert.IsType<Button>(preview.AcceptButton).Text);
+
+            window.OpenFights();
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Last Abyss run").PerformClick();
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Elapsed · 13:00");
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Room 2 · 5:06");
+
+            window.ShowContractDemo(expired: false);
+            var open = Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Open contract in EVE");
+            open.PerformClick();
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Text.StartsWith("Confirm open", StringComparison.Ordinal));
+            window.ShowContractDemo(expired: true);
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Text == "Open contract in EVE");
             return Task.CompletedTask;
         });
         Assert.Empty(http.Requests);
@@ -270,7 +319,21 @@ public sealed class MainWindowTests
             window.ShowTradingDemo("review");
             var grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
             Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => Equals(row.Cells[0].Value, "Large Skill Injector"));
+            Assert.Equal("Station", grid.Columns[1].HeaderText);
+            Assert.DoesNotContain("Demo Pilot", grid.Rows[0].Cells[1].ToolTipText);
             Assert.False(grid.IsHandleCreated);
+            window.ShowTradingDemo("unchecked");
+            grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Equal("Unchecked", grid.Rows[0].Cells[2].Value);
+            Assert.Equal("", grid.Rows[0].Cells[5].Value);
+            window.ShowTradingDemo("all");
+            grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Equal("Station / pilot", grid.Columns[1].HeaderText);
+            Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => row.Cells[1].ToolTipText.Contains("Demo Pilot"));
+            window.ShowSetting("Characters");
+            var orderAccess = Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Order access");
+            Assert.True(orderAccess.Enabled);
+            Assert.Contains(orderAccess.Parent!.Controls.OfType<Label>(), l => l.Text == "Demo Scout");
             return Task.CompletedTask;
         });
         Assert.Empty(http.Requests);

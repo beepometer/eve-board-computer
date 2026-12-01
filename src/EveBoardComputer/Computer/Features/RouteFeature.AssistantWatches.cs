@@ -32,8 +32,7 @@ public sealed partial class RouteFeature
                 if (Watch.Current is not { JumpsLeft: > 0 } route || route.TripId == Guid.Empty)
                     return action(fix, null);
                 var tracking = _failure is null && route.Following && route.Here == fix.SystemId && fix.Sde is not null;
-                return action(fix, new(route.TripId,
-                    _destination ?? SystemName(fix, route.Destinations[^1]), route, tracking));
+                return action(fix, new(route.TripId, WatchedDestination(fix, route), route, tracking));
             }
         }
     }

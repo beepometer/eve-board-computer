@@ -43,7 +43,10 @@ public sealed class EconomyToolsTests
     {
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
-        sde.TypeMaterials[587] = [new(34, 100)];
+        sde.Groups[999] = new("Ore", 25);
+        sde.Types[1230] = new("Veldspar", 999, true, 1);
+        sde.TypeMaterials[1230] = [new(34, 100)];
+        sde.Index();
         var (esi, handler) = TestEsiClientFactory.Create();
         var market = new MarketService(esi);
         var opts = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
@@ -53,14 +56,61 @@ public sealed class EconomyToolsTests
         handler.QueueJsonResponse(new[] { new { price = 1_000, location_id = 60003760, volume_remain = 200, is_buy_order = true } })
             .QueueJsonResponse(Array.Empty<object>());
 
-        using var result = JsonDocument.Parse(oreValues ? await EconomyTools.OreValues(data.Service, market, me, "Rifter")
-            : await EconomyTools.Reprocess(data.Service, market, me, "Rifter", yield: 1));
+        using var result = JsonDocument.Parse(oreValues ? await EconomyTools.OreValues(data.Service, market, me, "Veldspar")
+            : await EconomyTools.Reprocess(data.Service, market, me, "Veldspar", yield: 1));
         var row = Assert.Single(result.RootElement.GetProperty(oreValues ? "ores" : "items").EnumerateArray());
         Assert.Equal("missing_buy_prices", row.GetProperty("status").GetString());
         Assert.True(row.TryGetProperty(oreValues ? "isk_per_m3_raw" : "sell_as_is", out _));
         Assert.False(row.TryGetProperty(oreValues ? "isk_per_m3_reprocessed" : "reprocessed_value", out _));
         Assert.False(row.TryGetProperty(oreValues ? "best" : "better", out _));
         Assert.False(result.RootElement.TryGetProperty("total_best", out _));
+    }
+
+    [Theory]
+    [InlineData("Tritanium x0")]
+    [InlineData("Tritanium x-2")]
+    [InlineData("-2x Tritanium")]
+    [InlineData("Tritanium\t0")]
+    [InlineData("[Rifter, Demo]\nTritanium x0")]
+    public async Task ReprocessRejectsExplicitNonpositiveQuantities(string items)
+    {
+        using var data = new FakeSde();
+        var error = await EconomyTools.Reprocess(data.Service, null!, null!, items, yield: 0.5);
+        Assert.Contains("quantity", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("items", error);
+    }
+
+    [Fact]
+    public async Task OreValuesReportsNonOreAndMissesAndRefiningReportsIncompletePortions()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Groups[999] = new("Ore", 25);
+        sde.Types[1230] = new("Veldspar", 999, true, 1);
+        sde.TypeMaterials[1230] = [new(34, 100)];
+        sde.PortionSizes[1230] = 100;
+        sde.Index();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        using var rejected = JsonDocument.Parse(await EconomyTools.OreValues(data.Service, market, me, "Tritanium,Veldsapr"));
+        Assert.Empty(rejected.RootElement.GetProperty("ores").EnumerateArray());
+        Assert.Equal("Tritanium", rejected.RootElement.GetProperty("non_ore")[0].GetString());
+        Assert.Equal("Veldsapr", rejected.RootElement.GetProperty("unresolved")[0].GetString());
+        Assert.Empty(handler.Requests);
+
+        object Bid() => new { price = 10, location_id = 60003760, volume_remain = 200, is_buy_order = true };
+        handler.QueueJsonResponse(new[] { Bid() }).QueueJsonResponse(new[] { Bid() });
+        using var result = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, me, "Veldspar,Tritanium,Veldsapr", yield: 0.5));
+        var rows = result.RootElement.GetProperty("items").EnumerateArray().ToDictionary(r => r.GetProperty("item").GetString()!);
+        Assert.Equal("insufficient_quantity", rows["Veldspar"].GetProperty("refining_status").GetString());
+        Assert.Equal(100, rows["Veldspar"].GetProperty("portion_size").GetInt64());
+        Assert.Equal(1, rows["Veldspar"].GetProperty("leftover").GetInt64());
+        Assert.Equal("no_recipe", rows["Tritanium"].GetProperty("refining_status").GetString());
+        Assert.Equal("Veldsapr", result.RootElement.GetProperty("unknown")[0].GetString());
     }
 
     [Theory]

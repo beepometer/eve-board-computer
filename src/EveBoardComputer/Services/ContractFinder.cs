@@ -17,8 +17,11 @@ public static class ContractFinder
     public sealed record Deal(long ContractId, long SystemId, string Location, int? Jumps, double Security, ContractAppraiser.Appraisal Appraisal,
         PublicContract Contract);
 
-    public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool Complete,
-        List<Deal> Deals, List<Deal> NeedsItems);
+    public sealed record Result(string From, List<string> Searched, int Listed, int Known, bool ListingsComplete, int CappedRegions, int RetryableContents,
+        List<Deal> Deals, List<Deal> NeedsItems)
+    {
+        public bool Complete => ListingsComplete && Known == Listed;
+    }
 
     public static async Task<Result> FindAsync(ContractService contracts, SdeLite sde, UniverseService universe, CharacterDataService me,
         IHttpClientFactory httpFactory, Options o, string? character, CancellationToken ct)
@@ -99,7 +102,7 @@ public static class ContractFinder
         var searched = regions.Select(r => sde.RegionNames.GetValueOrDefault(r) ?? r.ToString()).ToList();
         var from = origin != 0 ? $"{sde.Systems.GetValueOrDefault(origin)?.Name}, within {o.Jumps} jumps" : "trade hubs only (not logged in)";
         if (hubKeys.Count > 0) from += $" + {string.Join(", ", hubKeys.Select(h => h.Key))}";
-        return new Result(from, searched, scan.Listed, scan.Known, scan.Complete, deals, needsItems);
+        return new Result(from, searched, scan.Listed, scan.Known, scan.ListingsComplete, scan.CappedRegions, scan.RetryableContents, deals, needsItems);
     }
 
     internal sealed record Opportunity(long Id, string Contents, string Pickup, double Price, double? Parts,

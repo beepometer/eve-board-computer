@@ -15,7 +15,6 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     private ContractMatch? _contract;
-    private bool _confirmContract;
 
     private static string Price(double value) => $"{ContractAppraiser.Isk(value)} ISK";
 
@@ -23,7 +22,6 @@ internal sealed partial class MainWindow
     {
         _timerEvent = null;
         _contract = match;
-        _confirmContract = false;
         ShowPage("Timers");
     }
 
@@ -63,13 +61,9 @@ internal sealed partial class MainWindow
             DataField(EveTime.Stamp(match.Expires), 170)));
         if (!expired && pilot is not null)
         {
-            if (_confirmContract)
-            {
-                var confirm = ActionButton("Confirm open in EVE", primary: true);
-                BindAction(confirm, () => OpenContractAsync(match, pilot, confirm));
-                card.Controls.Add(Row(confirm, Action("Cancel", () => { _confirmContract = false; ShowPage("Timers"); })));
-            }
-            else card.Controls.Add(Action("Open in EVE", () => { _confirmContract = true; ShowPage("Timers"); }, primary: true));
+            var open = ActionButton("Open contract in EVE", primary: true);
+            BindAction(open, () => OpenContractAsync(match, pilot, open));
+            card.Controls.Add(open);
         }
 
         var contents = Column(card: true);
@@ -80,7 +74,6 @@ internal sealed partial class MainWindow
         if (!expired) _refreshPage = () =>
         {
             if (match.Expires > _computer.UtcNow) return;
-            _confirmContract = false;
             ShowPage("Timers");
         };
         return page;
@@ -104,7 +97,6 @@ internal sealed partial class MainWindow
             await ActionTools.OpenContractAsync(me, _sso, me.RequireCharacter(pilot.CharacterId), match.ContractId, _lifetime.Token);
             if (!button.IsDisposed)
             {
-                _confirmContract = false;
                 ShowPage("Timers");
                 Feedback("Request sent", Theme.Good);
             }
@@ -131,7 +123,6 @@ internal sealed partial class MainWindow
     {
         _contract = Demo<ContractMatch>("contract");
         if (expired) _contract = _contract with { Expires = _computer.UtcNow.AddMinutes(-3) };
-        _confirmContract = !expired;
         ShowPage("Timers");
     }
 

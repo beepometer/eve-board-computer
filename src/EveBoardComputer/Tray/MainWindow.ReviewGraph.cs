@@ -21,7 +21,7 @@ internal sealed partial class MainWindow
 
         var graph = new Panel
         {
-            Size = new Size(PageWidth - 34, 174), Margin = new Padding(0, 0, 0, 3),
+            Size = new Size(PageWidth - 34, 116), Margin = new Padding(0, 0, 0, 3),
             AccessibleName = "Logged damage by seconds since first contact", AccessibleRole = AccessibleRole.Chart
         };
         graph.Paint += (_, args) => PaintEvidence(graph, args.Graphics, evidence);

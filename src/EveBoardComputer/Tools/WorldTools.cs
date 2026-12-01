@@ -178,7 +178,7 @@ public static class WorldTools
                 {
                     var origin = asks[id];
                     var destination = bids[id];
-                    if (!origin.Fresh(now) || !destination.Fresh(now))
+                    if (!origin.Fresh(now, requireBids: false) || !destination.Fresh(now))
                     {
                         Reject("books_unavailable");
                         continue;
@@ -281,7 +281,7 @@ public static class WorldTools
         var (origin, destination) = await MarketQuotes.PairAsync(market, TradeHubs.Resolve(route.From),
             TradeHubs.Resolve(route.To), route.TypeId, ct);
         var now = DateTimeOffset.UtcNow;
-        var buy = origin.Fresh(now) ? origin.BuyNow(route.Units) : default;
+        var buy = origin.Fresh(now, requireBids: false) ? origin.BuyNow(route.Units) : default;
         var sell = destination.Fresh(now) ? destination.InstantSell(route.Units) : default;
         var executable = buy.Quantity == route.Units && sell.Quantity == route.Units;
         return new
@@ -292,8 +292,8 @@ public static class WorldTools
             haul_route = route,
             origin_at = origin.ObservedAt,
             destination_at = destination.ObservedAt,
-            origin_coverage = origin.Fresh(now) ? QuoteStatus(origin.SellStatus(route.Units, buy)) : "unavailable",
-            destination_coverage = destination.Fresh(now) ? QuoteStatus(destination.BuyStatus(route.Units, sell)) : "unavailable",
+            origin_coverage = QuoteStatus(origin.SellStatus(route.Units, buy, now)),
+            destination_coverage = QuoteStatus(destination.BuyStatus(route.Units, sell, now)),
             cost = buy.Quantity == route.Units ? Format.IskAmount(buy.Total) : (double?)null,
             gross_proceeds = sell.Quantity == route.Units ? Format.IskAmount(sell.Total) : (double?)null
         };
@@ -371,18 +371,33 @@ public static class WorldTools
         => fill.Margin < minMargin ? fill.Profit < minProfit ? "below_margin_and_profit" : "below_margin" : "below_profit";
 
     internal static HaulFill? VerifyHaul(MarketQuotes.Quote origin, MarketQuotes.Quote destination,
-        long capacity, double budget, double tax, double minMargin, double minProfit)
-        => EvaluateHaul(origin, destination, capacity, budget, tax, minMargin, minProfit).Deal;
+        long capacity, double budget, double tax, double minMargin, double minProfit, long? exactUnits = null)
+        => EvaluateHaul(origin, destination, capacity, budget, tax, minMargin, minProfit, exactUnits).Deal;
 
     private static HaulEvaluation EvaluateHaul(MarketQuotes.Quote origin, MarketQuotes.Quote destination,
-        long capacity, double budget, double tax, double minMargin, double minProfit)
+        long capacity, double budget, double tax, double minMargin, double minProfit, long? exactUnits = null)
     {
-        if (origin.Coverage != "complete" || destination.Coverage != "complete") return new(null, null, "books_unavailable");
+        if (origin.Coverage != "complete" || destination.Coverage != "complete" || destination.BidRangeIncomplete)
+            return new(null, null, "books_unavailable");
         if (capacity <= 0) return new(null, null, "over_cargo");
         if (origin.Asks.Count == 0 || destination.Bids.Count == 0) return new(null, null, "insufficient_depth");
         var max = origin.BuyNow(capacity, budget).Quantity;
         if (max == 0)
             return new(null, null, origin.BuyNow(capacity).Quantity > 0 ? "over_budget" : "insufficient_depth");
+
+        if (exactUnits is { } requested)
+        {
+            if (requested > max) return new(null, null, "insufficient_depth");
+            var exactBuy = origin.BuyNow(requested, budget);
+            var exactSell = destination.InstantSell(requested);
+            if (exactBuy.Quantity != requested || exactSell.Quantity != requested)
+                return new(null, null, "insufficient_depth");
+            var profit = exactSell.Total * (1 - tax) - exactBuy.Total;
+            var margin = profit / exactBuy.Total * 100;
+            var exact = new HaulFill(requested, exactBuy.Total, exactSell.Total, profit, margin, max,
+                destination.InstantSell(max).Quantity);
+            return new(margin >= minMargin && profit >= minProfit ? exact : null, exact);
+        }
 
         var quantities = new HashSet<long> { max };
         // Try depth tiers as smaller alternatives when a full hold would erode the margin.

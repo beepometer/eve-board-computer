@@ -25,23 +25,28 @@ internal sealed partial class MainWindow
 
     private Control AskActions(Func<string?> question, string accessibleName)
     {
-        var ask = Action("Ask", () =>
+        var copy = Action("Copy question", () =>
         {
-            if (question() is { } text) CopyAssistantText(text);
+            if (question() is { } text) CopyAssistantText(text, "Question copied to clipboard");
         });
-        ask.AccessibleName = accessibleName;
-        var preview = Action("Preview", () =>
+        copy.AccessibleName = accessibleName;
+        copy.Margin = new Padding(0, 4, 1, 4);
+        var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text };
+        menu.Items.Add("Preview question", null, (_, _) =>
         {
             if (question() is { } text) ShowAskPreview(text);
         });
-        preview.AccessibleName = "Preview question";
-        return Row(ask, preview);
+        var more = ActionButton("▾");
+        more.AccessibleName = "Question options";
+        more.Click += (_, _) => menu.Show(more, new Point(0, more.Height));
+        more.Disposed += (_, _) => menu.Dispose();
+        return Row(copy, more);
     }
 
-    private void CopyAssistantText(string text)
+    private void CopyAssistantText(string text, string feedback = "Copied")
     {
         Clipboard.SetText(text);
-        Feedback("Copied", Theme.Good);
+        Feedback(feedback, Theme.Good);
     }
 
     private void ShowAskPreview(string question)
@@ -54,7 +59,7 @@ internal sealed partial class MainWindow
     {
         var dialog = new Form
         {
-            Text = "Ask",
+            Text = "Question",
             ClientSize = Px(new Size(560, 243)),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -68,7 +73,7 @@ internal sealed partial class MainWindow
             Dock = DockStyle.Fill, Text = question.ReplaceLineEndings("\r\n"), ReadOnly = true, Multiline = true,
             ScrollBars = ScrollBars.Vertical, AccessibleName = "Question"
         };
-        var copy = Action("Copy", () => { CopyAssistantText(question); dialog.Close(); });
+        var copy = Action("Copy question", () => { CopyAssistantText(question, "Question copied to clipboard"); dialog.Close(); });
         var close = ActionButton("Close");
         close.DialogResult = DialogResult.Cancel;
         var buttons = Row(copy, close);

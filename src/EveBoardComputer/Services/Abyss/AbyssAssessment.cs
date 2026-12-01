@@ -41,12 +41,12 @@ internal static class AbyssAssessment
     {
         var cases = scenarios.ToLookup(s => (s.Plan, Key(s)));
         return WorstFirst(scenarios.Where(s => s.Run.Outcome != "cleared"))
-            .DistinctBy(s => (s.Plan, Key(s), s.Run.Rooms[^1].Encounter.Room.Id, s.Run.Rooms.Count))
+            .DistinctBy(s => (s.Plan, Key(s), s.Run.Rooms[^1].Encounter.Room.Id, s.Run.Rooms.Count, s.Run.Rooms[^1].Outcome))
             .Select(s =>
             {
                 var group = cases[(s.Plan, Key(s))];
                 return new AbyssWarning(s, group.Count(c => c.Run.Outcome != "cleared" &&
-                    c.Run.Rooms.Count == s.Run.Rooms.Count &&
+                    c.Run.Rooms.Count == s.Run.Rooms.Count && c.Run.Rooms[^1].Outcome == s.Run.Rooms[^1].Outcome &&
                     c.Run.Rooms[^1].Encounter.Room.Id == s.Run.Rooms[^1].Encounter.Room.Id), group.Count());
             });
 

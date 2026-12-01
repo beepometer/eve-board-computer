@@ -70,7 +70,17 @@ public sealed partial class RouteFeature
                     return;
                 }
 
-                _destination = saved.Destination;
+                var waypoints = QueueMatches(route, saved.Waypoints) ? saved.Waypoints!.Select(point => point with
+                {
+                    Name = RouteService.DestinationLabel(point.Id, point.SystemId, point.Name, sde, _owner._universe)
+                }).ToList() : null;
+                var finalSystem = route.Destinations[^1];
+                var finalWaypoint = waypoints?.LastOrDefault();
+                var finalId = long.TryParse(saved.Destination, out var legacyId) ? legacyId
+                    : finalWaypoint?.Id ?? finalSystem;
+                _destination = RouteService.DestinationLabel(finalId, finalSystem,
+                    RouteService.DisplayName(saved.Destination) ?? (finalWaypoint?.Id == finalId ? finalWaypoint.Name : null),
+                    sde, _owner._universe);
                 _watchOnly = route.WatchOnly;
                 if (index == route.Systems.Count - 1)
                 {
@@ -100,7 +110,7 @@ public sealed partial class RouteFeature
                 _avoidedCamp = saved.AvoidedCamp is { } camp && camp.PilotId == pilot.CharacterId && camp.Expires > now ? camp : null;
                 _routeChange = !_autoStopped && saved.Change is { } change && change.StopRouteId == saved.Id
                     && change.PilotId == pilot.CharacterId ? change : null;
-                _waypoints = saved.Waypoints is { } waypoints && QueueMatches(route, waypoints) && stops[reached] >= index
+                _waypoints = waypoints is not null && stops[reached] >= index
                     && waypoints.Take(reached).All(point => point.Id == point.SystemId)
                     ? waypoints.Skip(reached).ToList() : null;
                 SaveRoute(pilot.CharacterId);

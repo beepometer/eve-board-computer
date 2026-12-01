@@ -194,17 +194,21 @@ public static class MeTools
 
     // ---- assets ----
 
-    [McpServerTool(Name = "eve_me_assets"), Description("Where the character's stuff is and what it is worth (CCP reference prices). Without locationId: every location with item count, ships and estimated value. With locationId: the items there, biggest value first, with container/ship contents rolled up.")]
+    [McpServerTool(Name = "eve_me_assets"), Description("Where the character's stuff is and what it is worth (CCP reference prices). Without locationId: paged locations with item count, ships and estimated value. With locationId: the items there, biggest value first, with container/ship contents rolled up.")]
     public static Task<string> Assets(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
         [Description("Optional: station/structure/system ID to list items in")] long? locationId = null,
-        [Description("With locationId: max items (default 60, max 300)")] int limit = 60,
-        CancellationToken ct = default)
+        [Description("Max items or locations per response (default 60, max 300)")] int limit = 60,
+        CancellationToken ct = default,
+        [Description("Number of rows to skip")] int offset = 0)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            var inventory = await me.GetAssetsAsync(who, ct);
+            var assets = inventory.Rows;
+            var take = Math.Clamp(limit, 1, 300);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             var byItem = assets.ToDictionary(a => a.ItemId);
             var prices = await me.GetReferencePricesAsync(ct);
             double Value(CharAsset a) => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity);
@@ -224,21 +228,26 @@ public static class MeTools
             var groups = assets.GroupBy(RootOf).ToList();
             if (locationId is null)
             {
-                var listedGroups = groups.OrderByDescending(g => Math.Round(g.Sum(Value))).Take(50).ToList();
+                var listedGroups = groups.OrderByDescending(g => g.Sum(Value)).ThenBy(g => g.Key).Skip(offset).Take(take).ToList();
                 var names = await me.LookupNamesAsync(who, listedGroups.Select(g => g.Key), ct);
                 return new
                 {
                     character = who.Name,
-                    total_items = assets.Count,
-                    estimated_total_isk = Math.Round(assets.Sum(Value)),
+                    inventory_complete = inventory.Complete,
+                    pages_read = inventory.PagesRead,
+                    total_pages = inventory.TotalPages,
+                    total_items = inventory.Complete ? assets.Count : (int?)null,
+                    estimated_total_isk = inventory.Complete ? Math.Round(assets.Sum(Value)) : (double?)null,
+                    observed_locations = groups.Count,
+                    next_offset = (long)offset + listedGroups.Count < groups.Count ? offset + listedGroups.Count : (int?)null,
                     locations = listedGroups
                         .Select(g => new
                         {
                             location_id = g.Key,
                             location = names.DisplayName(g.Key),
-                            items = g.Count(),
-                            ships = g.Count(IsShip),
-                            estimated_isk = Math.Round(g.Sum(Value))
+                            items = inventory.Complete ? g.Count() : (int?)null,
+                            ships = inventory.Complete ? g.Where(IsShip).Sum(a => a.Quantity) : (long?)null,
+                            estimated_isk = inventory.Complete ? Math.Round(g.Sum(Value)) : (double?)null
                         })
                         .ToList(),
                     unavailable = names.Unavailable,
@@ -255,7 +264,6 @@ public static class MeTools
             List<CharAsset> Contents(long itemId) => here.Where(a => a.LocationId == itemId)
                 .SelectMany(a => new[] { a }.Concat(Contents(a.ItemId))).ToList();
 
-            var take = Math.Clamp(limit, 1, 300);
             var rows = top.Select(a =>
                 {
                     var inside = a.IsSingleton ? Contents(a.ItemId) : [];
@@ -267,51 +275,65 @@ public static class MeTools
                         quantity = a.Quantity,
                         flag = a.LocationFlag == "Hangar" ? null : a.LocationFlag,
                         bpc = a.IsBlueprintCopy == true ? true : (bool?)null,
-                        estimated_isk = Math.Round(Value(a) + inside.Sum(Value)),
-                        contains_items = inside.Count > 0 ? inside.Count : (int?)null
+                        estimated_isk = inventory.Complete ? Math.Round(Value(a) + inside.Sum(Value)) : (double?)null,
+                        contains_items = inventory.Complete && inside.Count > 0 ? inside.Count : (int?)null
                     };
                 })
-                .OrderByDescending(r => r.estimated_isk)
+                .OrderByDescending(r => r.estimated_isk).ThenBy(r => r.item_id)
                 .ToList();
             var locationNames = await me.LookupNamesAsync(who, [locationId.Value], ct);
             return new
             {
                 location = locationNames.DisplayName(locationId.Value),
-                items = rows.Count,
-                returned = Math.Min(take, rows.Count),
-                estimated_isk = Math.Round(here.Sum(Value)),
-                list = rows.Take(take).ToList(),
+                inventory_complete = inventory.Complete,
+                pages_read = inventory.PagesRead,
+                total_pages = inventory.TotalPages,
+                items = inventory.Complete ? rows.Count : (int?)null,
+                returned = Math.Min(take, Math.Max(0, rows.Count - offset)),
+                next_offset = (long)offset + take < rows.Count ? offset + take : (int?)null,
+                estimated_isk = inventory.Complete ? Math.Round(here.Sum(Value)) : (double?)null,
+                list = rows.Skip(offset).Take(take).ToList(),
                 unavailable = locationNames.Unavailable
             };
         });
 
     // ---- ships & fits ----
 
-    [McpServerTool(Name = "eve_me_ships"), Description("Every ship the character owns, where it is, its estimated value, and its current fit as EFT text (importable in game and in Pyfa). Marks the ship currently flown.")]
+    [McpServerTool(Name = "eve_me_ships"), Description("Ship inventory, where it is, its estimated value, and its current fit as EFT text (importable in game and in Pyfa). Marks the ship currently flown.")]
     public static Task<string> Ships(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("Number of rows to skip")] int offset = 0,
+        [Description("Max stacks (default 60, max 300)")] int limit = 60)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            var inventory = await me.GetAssetsAsync(who, ct);
+            var assets = inventory.Rows;
+            var take = Math.Clamp(limit, 1, 300);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
             CharShip? active = null;
             try { active = await me.GetAsync<CharShip>(who, "ship", ct); } catch (EsiApiException) { /* scope missing */ }
 
-            var singletons = await me.GetTypeMetaAsync(assets.Select(a => a.TypeId), ct);
-            var ships = assets.Where(a => singletons.TryGetValue(a.TypeId, out var t) && t.CategoryId == 6).ToList();
-            var fitted = assets.Where(a => ships.Any(s => s.ItemId == a.LocationId) && Eft.IsFitFlag(a.LocationFlag)).ToList();
-            var meta = await me.GetTypeMetaAsync(ships.Select(s => s.TypeId).Concat(fitted.Select(f => f.TypeId)), ct);
+            var meta = await me.GetTypeMetaAsync(assets.Select(a => a.TypeId), ct);
+            var ships = inventory.Ships(id => meta.GetValueOrDefault(id)?.CategoryId == 6)
+                .OrderByDescending(s => s.ItemId == active?.ShipItemId).ThenBy(s => s.ItemId).ToArray();
+            var listed = ships.Skip(offset).Take(take).ToArray();
+            var fitItems = assets.Where(a => Eft.IsFitFlag(a.LocationFlag)).ToLookup(a => a.LocationId);
             var prices = await me.GetReferencePricesAsync(ct);
-            var locations = await me.LookupNamesAsync(who, ships.Select(s => s.LocationId), ct);
+            var locations = await me.LookupNamesAsync(who, listed.Select(s => s.LocationId), ct);
 
             return new
             {
                 character = who.Name,
-                ships = ships.Select(s =>
+                inventory_complete = inventory.Complete,
+                pages_read = inventory.PagesRead,
+                total_pages = inventory.TotalPages,
+                next_offset = (long)offset + listed.Length < ships.Length ? offset + listed.Length : (int?)null,
+                ships = listed.Select(s =>
                 {
-                    var items = fitted.Where(f => f.LocationId == s.ItemId).ToList();
+                    var items = fitItems[s.ItemId].ToList();
                     var typeName = meta.TryGetValue(s.TypeId, out var t) ? t.Name : s.TypeId.ToString();
                     var isActive = active?.ShipItemId == s.ItemId;
                     return new
@@ -319,16 +341,17 @@ public static class MeTools
                         item_id = s.ItemId,
                         type = typeName,
                         group = t?.GroupName,
+                        quantity = s.Quantity,
                         packaged = !s.IsSingleton ? true : (bool?)null,
                         name = isActive ? active!.ShipName : null,
                         active = isActive ? true : (bool?)null,
                         location = locations.DisplayName(s.LocationId),
-                        estimated_isk = Math.Round(prices.GetValueOrDefault(s.TypeId)
-                            + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * Math.Max(1, i.Quantity))),
-                        eft = items.Count == 0 ? null : Eft.Format(typeName, isActive ? active!.ShipName : typeName,
+                        estimated_isk = inventory.Complete || !s.IsSingleton ? Math.Round(prices.GetValueOrDefault(s.TypeId) * s.Quantity
+                            + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * i.Quantity)) : (double?)null,
+                        eft = !inventory.Complete || items.Count == 0 ? null : Eft.Format(typeName, isActive ? active!.ShipName : typeName,
                             items.Select(i => new Eft.FitItem(i.TypeId, i.LocationFlag, i.Quantity)), meta)
                     };
-                }).OrderByDescending(s => s.active == true).ThenByDescending(s => s.estimated_isk).ToList(),
+                }).ToList(),
                 unavailable = locations.Unavailable
             };
         });
@@ -412,7 +435,7 @@ public static class MeTools
             };
         });
 
-    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, observed resting-order fill pace and a Reprice, Wait or Hold verdict. Excludes linked pilots' orders as rivals.")]
+    [McpServerTool(Name = "eve_me_orders"), Description("Review open market orders at their stations, including units ahead, observed resting-order fill pace and a Reprice, Wait, Hold or Unchecked verdict. Excludes owned orders from rival prices.")]
     public static Task<string> Orders(
         CharacterDataService me, TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
@@ -453,6 +476,7 @@ public static class MeTools
                         book_at = o.BookAt,
                         price = Format.IskAmount(o.Price),
                         rival_price = Format.IskAmount(o.RivalPrice),
+                        public_station_price = Format.IskAmount(o.PublicPrice),
                         units_ahead = o.UnitsAhead,
                         filled_units_7d = o.RecentFills?.Units,
                         fills_through = o.RecentFills?.Through,

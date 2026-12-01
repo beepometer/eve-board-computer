@@ -26,6 +26,7 @@ public static class AdvisorTools
         CharacterDataService me,
         GameplayService gameplay,
         SdeService sdeService,
+        TradingOrderService trading,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -58,7 +59,8 @@ public static class AdvisorTools
             var skills = await Try("skills", () => me.GetAsync<CharSkills>(who, "skills", ct));
             var queue = (await Try("queue", () => me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct)))?.OrderBy(q => q.QueuePosition).ToList();
             var jobs = await Try("industry", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs", ct)) ?? [];
-            var orders = await Try("orders", () => me.GetAsync<List<CharOrder>>(who, "orders", ct)) ?? [];
+            var review = await trading.ReviewAsync([who], ct, includePricing: false);
+            if (review.UnavailablePilots.Count > 0) problems.Add("orders");
             var contracts = await Try("contracts", () => me.GetAsync<List<ContractRow>>(who, "contracts", ct)) ?? [];
             var notes = await Try("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct)) ?? [];
 
@@ -76,24 +78,9 @@ public static class AdvisorTools
             var ready = jobs.Where(j => j.Status == "active" && j.EndDate <= DateTime.UtcNow).ToList();
             if (ready.Count > 0) attention.Add(new("industry_ready", $"{ready.Count} industry jobs ready."));
 
-            // Orders: cheap undercut check on the first 10 distinct items
-            var undercut = 0;
-            foreach (var g in orders.GroupBy(o => (o.RegionId, o.TypeId)).Take(10))
-            {
-                try
-                {
-                    var book = (await me.Market.GetAllOrdersForTypeAsync(g.Key.RegionId, g.Key.TypeId, 2, ct)).Orders;
-                    foreach (var o in g)
-                    {
-                        var isBuy = o.IsBuyOrder == true;
-                        var rivals = book.Where(r => r.OrderId != o.OrderId && r.IsBuyOrder == isBuy && r.LocationId == o.LocationId).ToList();
-                        if (rivals.Count > 0 && (isBuy ? rivals.Max(r => r.Price) > o.Price : rivals.Min(r => r.Price) < o.Price))
-                            undercut++;
-                    }
-                }
-                catch (EsiApiException) { /* skip */ }
-            }
-            if (undercut > 0) attention.Add(new("orders_beaten", $"{undercut} orders undercut or outbid."));
+            var market = BriefingMarket.From(review, DateTimeOffset.UtcNow);
+            if (market?.ConfirmedExceptions > 0)
+                attention.Add(new("orders_beaten", $"{market.ConfirmedExceptions} orders undercut or outbid."));
 
             var waiting = contracts.Where(c => c.Status is "outstanding" or "in_progress").ToList();
             var assignedToMe = waiting.Count(c => c.AssigneeId == who.CharacterId && c.IssuerId != who.CharacterId);
@@ -140,7 +127,13 @@ public static class AdvisorTools
                     ready = ready.Count,
                     next_done = jobs.Where(j => j.Status == "active" && j.EndDate > DateTime.UtcNow).Select(j => (DateTime?)j.EndDate).DefaultIfEmpty(null).Min()
                 },
-                market = orders.Count == 0 ? null : new { open_orders = orders.Count, undercut_or_outbid = undercut },
+                market = market is null ? null : new
+                {
+                    open_orders = market.Open,
+                    eligible_orders = market.Eligible,
+                    checked_orders = market.Checked,
+                    confirmed_undercut_or_outbid = market.ConfirmedExceptions
+                },
                 contracts = waiting.Count == 0 ? null : new { open = waiting.Count, assigned_to_you = assignedToMe },
                 important_notifications = important.Count == 0 ? null : important.Select(n => n.Type).Distinct().Take(5).ToList(),
                 notifications_24h = recentNotes.Count == 0 ? null : recentNotes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).Take(8).ToDictionary(g => g.Key, g => g.Count()),
@@ -153,6 +146,18 @@ public static class AdvisorTools
            || type.Contains("Kill", StringComparison.Ordinal) || type.Contains("Insurance", StringComparison.Ordinal)
            || type.Contains("Structure", StringComparison.Ordinal) || type.Contains("Sov", StringComparison.Ordinal)
            || type.Contains("CorpApp", StringComparison.Ordinal) || type.Contains("Locator", StringComparison.Ordinal);
+
+    internal sealed record BriefingMarket(int Open, int Eligible, int Checked, int ConfirmedExceptions)
+    {
+        internal static BriefingMarket? From(TradingReview review, DateTimeOffset now)
+        {
+            if (review.UnavailablePilots.Count > 0) return null;
+            var rows = review.Orders.Where(o => o.ExpiresAt > now).Select(o => o.At(now)).ToArray();
+            var checkedOrders = rows.Where(o => o is { OwnershipComplete: true, Coverage: TradingBookCoverage.Complete }
+                && o.Status != TradingOrderStatus.Unknown).ToArray();
+            return new(rows.Length, rows.Count(o => o.Comparable), checkedOrders.Length, checkedOrders.Count(o => o.Beaten));
+        }
+    }
 
     private sealed record BriefingAttention(string kind, string text);
 

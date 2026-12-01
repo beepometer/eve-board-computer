@@ -31,7 +31,7 @@ public static class InfrastructureTools
             var avoidIds = ToolRunner.ParseIds(avoid, nameof(avoid), 100);
             var route = await svc.GetRouteAsync(originId, destinationId, flag, avoidIds, ct);
             if (route is null)
-                return null;
+                throw new ToolUserException("Could not calculate route. Check both system IDs and try a different route preference or avoid list.");
 
             // Names and security from the static data on disk (no ESI calls per hop)
             var systems = await Task.WhenAll(route.Select(id => universe.GetSystemAsync(id, ct, details: false)));
@@ -55,7 +55,7 @@ public static class InfrastructureTools
                 nullsec_systems = hops.Count(h => h.band == "null"),
                 route = hops
             };
-        }, "Could not calculate route (no path, or a system ID is wrong).");
+        });
 
     [McpServerTool(Name = "eve_get_industry_facilities"), Description("Public (NPC station) industry facilities in a region or in given solar systems.")]
     public static Task<string> GetIndustryFacilities(
