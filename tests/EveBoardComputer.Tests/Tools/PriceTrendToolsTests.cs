@@ -100,4 +100,70 @@ public sealed class PriceTrendToolsTests
             Assert.False(history.GetProperty("comparison").TryGetProperty("verdict", out _));
         }
     }
+
+    [Fact]
+    public async Task ConcurrentTrendsShareIdenticalReadsAndHonorAdvertisedFreshness()
+    {
+        using var data = new FakeSde();
+        var handler = new HeldQuoteHandler();
+        using var http = new HttpClient(handler);
+        var factory = new Factory(http);
+        var first = PriceTrendTools.PriceTrend(data.Service, factory, "Tritanium");
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = PriceTrendTools.PriceTrend(data.Service, factory, "Tritanium");
+        handler.Release.TrySetResult();
+
+        Assert.Equal(await first, await second);
+        Assert.Equal(await first, await PriceTrendTools.PriceTrend(data.Service, factory, "Tritanium"));
+        Assert.Equal(1, handler.HistoryCalls);
+        Assert.Equal(1, handler.LiveCalls);
+    }
+
+    [Fact]
+    public async Task AThrottledTycoonReadStopsTheRestOfTheBatchAndTheNextCallRespectsCooldown()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[35] = new("Demo item", 1, true, 1);
+        sde.Index();
+        var handler = new MockHttpMessageHandler();
+        handler.QueueJsonResponse(new { }).Queue429(TimeSpan.FromSeconds(20));
+        using var http = new HttpClient(new ThirdPartyPacing(handler));
+        var factory = new Factory(http);
+        for (var i = 0; i < 2; i++)
+        {
+            using var response = JsonDocument.Parse(await PriceTrendTools.PriceTrend(data.Service, factory, "Tritanium, Demo item"));
+            Assert.All(response.RootElement.GetProperty("items").EnumerateArray(),
+                item => Assert.Equal("unavailable", item.GetProperty("live_status").GetString()));
+        }
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("evetycoon.com", handler.LastRequest.RequestUri!.Host);
+    }
+
+    private sealed class HeldQuoteHandler : HttpMessageHandler
+    {
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int HistoryCalls;
+        internal int LiveCalls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var history = request.RequestUri!.Host == "mokaam.dk";
+            if (history) Interlocked.Increment(ref HistoryCalls);
+            else
+            {
+                Interlocked.Increment(ref LiveCalls);
+                Started.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(history ? "{}" : """{"minSell":5,"maxBuy":4}""")
+            };
+            response.Headers.CacheControl = new() { MaxAge = TimeSpan.FromMinutes(5) };
+            return response;
+        }
+    }
+
 }

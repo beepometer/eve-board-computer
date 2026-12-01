@@ -97,15 +97,23 @@ public sealed class CharacterDataService
 
     public async Task<EsiPage<T>> GetPageAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
     {
-        var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        var auth = await ReadAuthAsync(who, ct);
         return await _client.GetPageAsync<T>($"/characters/{who.CharacterId}/{suffix.TrimStart('/')}", auth, ct);
     }
 
     /// <summary>GET any path with the character's token (path already expanded).</summary>
     public async Task<EsiPage<JsonElement>> GetRawAsync(StoredCharacter who, string path, CancellationToken ct)
     {
-        var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        var auth = await ReadAuthAsync(who, ct);
         return await _client.GetPageAsync<JsonElement>(path, auth, ct);
+    }
+
+    private async Task<EsiAuth> ReadAuthAsync(StoredCharacter who, CancellationToken ct)
+    {
+        var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+        if (auth.GrantId != who.GrantId || auth.ScopeKey != EsiAuth.ScopePartition(who.Scopes))
+            throw new SsoException("The EVE login changed.");
+        return auth;
     }
 
     /// <summary>All pages of a paginated character route (bounded).</summary>

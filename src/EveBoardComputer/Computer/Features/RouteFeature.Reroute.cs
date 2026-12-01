@@ -72,6 +72,11 @@ public sealed partial class RouteFeature
     internal RerouteState StopReroute(long pilotId, Guid routeId, string actor = "You", WriteSource source = WriteSource.Manual)
         => _pilot.ForPilot(pilotId, fix => RouteFor(fix).StopReroute(fix, routeId, actor, source));
 
+    internal bool HasFeedCoverage(IEnumerable<long> systems, long system, DateTime killedAt, DateTime observed, DateTime now)
+        => observed >= killedAt
+            && _killfeed.RouteCoveredThrough(system, killedAt) >= observed
+            && _killfeed.CoversRoute(systems, now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+
     internal RerouteState? RerouteView(PilotFix fix) => RouteFor(fix).RerouteView(fix);
 
     internal Task CheckRerouteAsync(CancellationToken ct)
@@ -391,6 +396,9 @@ public sealed partial class RouteFeature
                             return;
                         }
                     }
+                    // The archive can change while the position feature still has the previous graph.
+                    if (_owner._sde is { } sde && write.Map.Source is { } source && source != sde.ZipStamp)
+                        return;
                     ct.ThrowIfCancellationRequested();
                     pending = ApplyDiversionAsync(write);
                 }
@@ -508,9 +516,8 @@ public sealed partial class RouteFeature
         }
 
         private bool HasCoverage(Signal signal, RouteWatch.State route, RouteService.Diversion detour, DateTime now)
-            => signal.Demo || signal.Observed is { } observed && observed >= signal.At
-                && _owner._killfeed.CoveredThrough(signal.System, signal.At) >= observed
-                && _owner._killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+            => signal.Demo || signal.Observed is { } observed
+                && _owner.HasFeedCoverage(RerouteSystems(route, detour), signal.System, signal.At, observed, now);
 
         private static IEnumerable<long> RerouteSystems(RouteWatch.State route, RouteService.Diversion detour)
             => route.Systems.Skip(route.Index).Concat(detour.Path).Distinct();
@@ -521,7 +528,7 @@ public sealed partial class RouteFeature
             List<ChatIntelFeature.GateIntel> chat, DateTime now)
             => signal.Observed is { } observed && signal.At <= observed && observed <= now
                 && chat.Any(report => report.System == signal.System && report.Other == signal.Other && now - report.At < CampFreshness)
-                && _owner._killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
+                && _owner._killfeed.CoversRoute(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
 
         private static bool HasHourlyActivity(EsiPage<List<SystemKills>>? hourly, long system, DateTime now)
             => hourly is { FreshUntil: { } until, ModifiedAt: { } asOf, Data: { } kills }

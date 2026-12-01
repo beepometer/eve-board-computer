@@ -24,6 +24,7 @@ public sealed partial class RouteFeature : IBoardFeature
     private readonly AlertBus _alerts;
     private readonly PilotTracker _pilot;
     private readonly KillfeedFeature _killfeed;
+    private readonly SdeService? _sde;
     private readonly HazardPriorFeature? _hazardFeature;
     private readonly HazardPriorStore? _hazard;
     private readonly TimeProvider _time;
@@ -41,7 +42,7 @@ public sealed partial class RouteFeature : IBoardFeature
         HazardPriorFeature? hazardFeature = null, HazardPriorStore? hazard = null, TimeProvider? time = null,
         ChatIntelFeature? chat = null, ComputerOptions? options = null, CharacterDataService? characters = null,
         Microsoft.Extensions.Logging.ILogger<RouteFeature>? logger = null, WriteReceipts? receipts = null,
-        UniverseService? universe = null)
+        UniverseService? universe = null, SdeService? sde = null)
     {
         _settings = settings;
         _receipts = receipts;
@@ -49,6 +50,7 @@ public sealed partial class RouteFeature : IBoardFeature
         _pilot = pilot;
         _moves = pilot.ObserveMoves().Reader;
         _killfeed = killfeed;
+        _sde = sde;
         _hazardFeature = hazardFeature;
         _hazard = hazard;
         _time = time ?? TimeProvider.System;
@@ -158,6 +160,7 @@ public sealed partial class RouteFeature : IBoardFeature
         private string? _ended;
 
         internal RouteWatch Watch { get; } = new();
+        private SdeLite? _watchMap;
 
         private List<long>? Plan(long from, long to, bool secure)
         {
@@ -308,6 +311,7 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
+                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(Now, fix);
                 int? crossing = null;
                 if (match is not null && Watch.Current is { } route)
                     for (var i = route.Index; i < route.Systems.Count - 1; i++)
@@ -326,6 +330,7 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
+                if (!ReferenceEquals(_watchMap, fix.Sde)) FollowMoves(Now, fix);
                 var route = Watch.Current;
                 var state = State(fix, route);
                 if (route is null)
@@ -343,7 +348,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : 3)
                         .Select(l => SystemName(fix, l.System)).ToList() : [],
                     watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : 3) : [],
-                    null, route.WatchOnly, DestinationId(route))
+                    _failure, route.WatchOnly, DestinationId(route))
                 {
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
@@ -359,10 +364,10 @@ public sealed partial class RouteFeature : IBoardFeature
             var systems = route.Systems.Skip(route.Index).Take(horizon + 1).ToArray();
             var from = now.AddMinutes(-45);
             var through = now - KillfeedFeature.Freshness;
-            if (_owner._killfeed.Covers(systems, from, through))
+            if (_owner._killfeed.CoversRoute(systems, from, through))
                 return Enumerable.Repeat(true, systems.Length - 1).ToArray();
 
-            return systems.Zip(systems.Skip(1), (start, end) => _owner._killfeed.Covers([start, end], from, through)).ToArray();
+            return systems.Zip(systems.Skip(1), (start, end) => _owner._killfeed.CoversRoute([start, end], from, through)).ToArray();
         }
 
         private List<GateReport> Evidence(RouteWatch.State route, PilotFix fix, SdeLite sde, DateTime now, int horizon)
@@ -478,6 +483,7 @@ public sealed partial class RouteFeature : IBoardFeature
                         LeadTime?.RouteCompleted(move with { From = previous.Systems[^2] });
                 }
             }
+            RefreshWatchMap(fix);
             RestoreRoute(fix, now);
             if (!_owner._settings.Current.WarningLeadTime) LeadTime?.Reset();
             else LeadTime?.Prune(now, Watch.Current);
@@ -487,6 +493,34 @@ public sealed partial class RouteFeature : IBoardFeature
                 LeadTime?.Prune(now, Watch.Current);
             }
             if (saved && original != Watch.Current) SaveRoute(fix.Who?.CharacterId);
+        }
+
+        private void RefreshWatchMap(PilotFix fix)
+        {
+            if (fix.Sde is not { } map || ReferenceEquals(_watchMap, map) || !ReferenceEquals(Fix.Sde, map)) return;
+            var previous = _watchMap;
+            _watchMap = map;
+            if (previous is null || Watch.Current is not { } route || fix.SystemId == 0) return;
+            var exit = fix.ZarzakhLock?.ExitSystem;
+            var preference = RouteService.Preference(_owner._settings.Current, fix.Who?.CharacterId);
+            var path = RouteWatch.Build(fix.SystemId, route.Destinations, route.Secure, (from, to, secure) =>
+                route.Pinned
+                    ? Galaxy.Route(map, from, to, preference, zarzakhExitSystem: from == fix.SystemId ? exit : null)
+                    : Galaxy.Route(map, from, to, secure, from == fix.SystemId ? exit : null));
+            if (path is null)
+            {
+                _failure = "No stargate route";
+                Watch.Restore(route with { Systems = [], Index = 0, Following = false });
+            }
+            else
+            {
+                _failure = null;
+                Watch.Restore(route with { Systems = path, Index = 0, Following = route.Following || route.Systems.Count == 0 });
+            }
+            if (route.Pinned && path is not null && !RouteService.WaypointsForcePath(map, path, route.Destinations, exit))
+                _waypoints = null;
+            LeadTime?.Prune(Now, Watch.Current);
+            if (route.Pinned || route.WatchOnly) SaveRoute(fix.Who?.CharacterId);
         }
 
         internal bool WarnCampOnRoute(ThreatField.Camp camp, PilotFix fix)

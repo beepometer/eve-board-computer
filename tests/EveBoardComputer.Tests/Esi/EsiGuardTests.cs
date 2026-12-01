@@ -1,5 +1,6 @@
 using EveBoardComputer.Esi;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Esi;
 
@@ -26,6 +27,43 @@ public sealed class EsiGuardTests
         Assert.Equal(140, budget.Remaining);
         Assert.Equal(150, budget.Limit);
         Assert.Equal("15m", budget.Window);
+    }
+
+    [Fact]
+    public async Task SharedRateLimitHoldsOtherClientsAndPacesDifferentQueuedReads()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "evebc-esi-" + Guid.NewGuid().ToString("N"));
+        var time = new FakeTimeProvider();
+        var options = new EsiClientOptions { CheckRouteHealth = false };
+        var firstHttp = new MockHttpMessageHandler();
+        var secondHttp = new MockHttpMessageHandler();
+        using var first = new EsiClient(new HttpClient(firstHttp), options, NullLogger<EsiClient>.Instance, time, folder);
+        using var second = new EsiClient(new HttpClient(secondHttp), options, NullLogger<EsiClient>.Instance, time, folder);
+        try
+        {
+            firstHttp.Queue429(TimeSpan.FromSeconds(70));
+            await Assert.ThrowsAsync<EsiApiException>(() => first.GetAsync<int[]>("/test/1"));
+            Assert.Empty(secondHttp.Requests);
+            await Assert.ThrowsAsync<EsiApiException>(() => second.GetAsync<int[]>("/test/2"));
+            Assert.Empty(secondHttp.Requests);
+
+            time.Advance(TimeSpan.FromSeconds(69));
+            firstHttp.QueueJsonResponse(new[] { 1 });
+            secondHttp.QueueJsonResponse(new[] { 2 });
+            var read1 = first.GetAsync<int[]>("/test/1");
+            var read2 = second.GetAsync<int[]>("/test/2");
+            time.Advance(TimeSpan.FromSeconds(1));
+            await Task.WhenAny(read1, read2).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, firstHttp.Requests.Count + secondHttp.Requests.Count);
+            time.Advance(TimeSpan.FromMilliseconds(250));
+            await Task.WhenAll(read1, read2).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(new[] { 1 }, await read1);
+            Assert.Equal(new[] { 2 }, await read2);
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
     }
 
     [Fact]

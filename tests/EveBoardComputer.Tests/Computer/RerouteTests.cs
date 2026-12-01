@@ -1,9 +1,11 @@
 using System.Net;
+using Xunit.Abstractions;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
+using LiveKill = EveBoardComputer.Models.LiveKill;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -15,7 +17,7 @@ using SystemKills = EveBoardComputer.Models.SystemKills;
 
 namespace EveBoardComputer.Tests.Computer;
 
-public sealed class RerouteTests
+public sealed class RerouteTests(ITestOutputHelper output)
 {
     private const long Start = 11, Next = 12, Camp = 13, End = 14, Bypass = 15, Rejoin = 16, Spare = 17;
     private const long ArrivalGate = 50_000_001, DepartureGate = 50_000_002, CommittedGate = 50_000_003, BypassGate = 50_000_004, ReverseCommittedGate = 50_000_005;
@@ -37,6 +39,124 @@ public sealed class RerouteTests
         };
         map.Index();
         return map;
+    }
+
+    [Fact]
+    public async Task HealthyLiveDayKeepsWatchedGatesCheckedAndReroutesAroundAPublishedCamp()
+    {
+        var begin = Now.AddHours(-1);
+        var end = Now.AddDays(1);
+        using var flight = new Flight(start: begin);
+        var engine = flight.Engine;
+        var feature = engine.Killfeed;
+        engine.Feed.HasWatermark = engine.EveKill.HasWatermark = false;
+        engine.Feed.HeadBatchSize = 51;
+        engine.EveKill.PageLimit = 100;
+        engine.History.Kills = _ => [];
+        await flight.Set(Station, End);
+        var systems = flight.Route.Watch.Current!.Systems.Concat([Bypass, Rejoin]).Distinct().ToArray();
+
+        var random = new Random(253);
+        var r2z2 = new PriorityQueue<LiveKill, DateTime>();
+        var eveKill = new PriorityQueue<LiveKill, DateTime>();
+        long id = 0;
+        for (var at = begin; at < end;)
+        {
+            // Regional traffic affects the global cadence. Publication is independent of kill time and source order.
+            var meanSeconds = at.Hour is >= 6 and < 12 ? 9 : 5;
+            at = at.AddSeconds(Math.Max(1, (int)Math.Ceiling(-Math.Log(1 - random.NextDouble()) * meanSeconds)));
+            var kill = new LiveKill
+            {
+                KillmailId = ++id,
+                Esi = new() { KillmailTime = at, SolarSystemId = 1000 },
+                Zkb = new() { Npc = true }
+            };
+            var late = id % 53 == 0 ? TimeSpan.FromMinutes(8) : TimeSpan.Zero;
+            r2z2.Enqueue(kill, at.AddSeconds(random.Next(12, 110)) + late);
+            eveKill.Enqueue(kill, at.AddSeconds(random.Next(5, 75)) + late);
+        }
+
+        var nextR2z2 = begin;
+        var nextEveKill = begin;
+        var nextHistory = begin;
+        var nextSample = Now;
+        var nextWatch = begin.AddHours(2);
+        var eligible = 0;
+        var samples = 0;
+        var checkedSamples = 0;
+        var ages = new List<double>();
+        while (true)
+        {
+            var at = new[] { nextR2z2, nextEveKill, nextHistory, nextSample }.Min();
+            if (at >= end) break;
+            engine.Time.SetUtcNow(at);
+            Drain(r2z2, engine.Feed.Publish, at);
+            Drain(eveKill, engine.EveKill.Publish, at);
+            if (nextR2z2 == at)
+            {
+                var wait = await feature.StepAsync(default);
+                nextR2z2 = at + (wait == TimeSpan.Zero ? TimeSpan.FromMilliseconds(100) : wait);
+            }
+            if (nextEveKill == at) nextEveKill = at + await feature.StepEveKillAsync(default);
+            if (nextHistory == at) nextHistory = at + await feature.StepBackfillAsync(default);
+            if (nextSample != at) continue;
+            // Repeated trips keep the watch active across the engine's idle timeout.
+            if (at >= nextWatch)
+            {
+                await flight.Set(Station, End);
+                nextWatch = nextWatch.AddHours(2);
+            }
+            flight.Route.Step();
+
+            // Evaluate the production coverage prerequisite with a camp received 15 seconds before each route tick.
+            var observed = at.AddSeconds(-15);
+            if (flight.Route.HasFeedCoverage(systems, Camp, observed.AddMinutes(-1), observed, at)) eligible++;
+            if (RouteBoundary(at) is { } through) ages.Add((at - through).TotalSeconds);
+            if (flight.Route.View(engine.Pilot.Now, phoneHorizon: 4)?.Checked is [true, true, true]) checkedSamples++;
+            samples++;
+            nextSample = at.AddSeconds(2);
+        }
+
+        ages.Sort();
+        output.WriteLine($"Replay metrics: eligibility {eligible}/{samples}, checked {checkedSamples}/{samples}, "
+            + $"boundary samples {ages.Count}/{samples}, age p50={ages[ages.Count / 2]:0.0}s p95={ages[ages.Count * 95 / 100]:0.0}s, "
+            + $"distinct processed kills={feature.KillsSeen}");
+
+        Assert.Equal(samples, ages.Count);
+        Assert.True(eligible >= samples * 0.99);
+        Assert.Equal(samples, checkedSamples);
+        Assert.True(ages[ages.Count * 95 / 100] <= 15);
+
+        // Both kills are published after their event times. The actual reroute uses mock waypoint responses.
+        engine.Time.SetUtcNow(end);
+        engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-100)));
+        engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-60)));
+        await feature.StepEveKillAsync(default);
+        Assert.Equal(2, feature.Threats.Camps(end).Single(camp => camp.GateId == ArrivalGate).ObservedKills);
+        Assert.Contains(flight.Route.View(engine.Pilot.Now)!.Reports, report => report.Kind == "likely_camp");
+        var writesBeforeDiversion = flight.Writes().Length;
+        flight.Accept(2);
+        await flight.Check();
+        Assert.Equal([Bypass, Station], flight.Writes().Skip(writesBeforeDiversion));
+        Assert.Equal("Rerouted", flight.View()?.Change?.Title);
+
+        static LiveKill CampKill(long id, DateTime at) => new()
+        {
+            KillmailId = id,
+            Esi = new() { KillmailTime = at, SolarSystemId = Camp, Attackers = [new() { CharacterId = 99 }] },
+            Zkb = new() { LocationId = ArrivalGate }
+        };
+
+        DateTime? RouteBoundary(DateTime at)
+        {
+            var boundaries = systems.Select(system => feature.RouteCoveredThrough(system, at.AddMinutes(-45))).ToArray();
+            return boundaries.All(boundary => boundary is not null) ? boundaries.Min() : null;
+        }
+
+        static void Drain(PriorityQueue<LiveKill, DateTime> feed, Action<LiveKill> publish, DateTime at)
+        {
+            while (feed.TryPeek(out _, out var published) && published <= at) publish(feed.Dequeue());
+        }
     }
 
     [Theory]
@@ -226,6 +346,23 @@ public sealed class RerouteTests
 
         Assert.Equal([Bypass, Station], test.Writes().Skip(previous));
         Assert.Equal(detail, test.View()?.Change?.Detail);
+    }
+
+    [Fact]
+    public async Task AnArchiveChangeBlocksRerouteUntilTheEnginePublishesItsMap()
+    {
+        using var test = new Flight();
+        var sde = test.Engine.Get<SdeService>();
+        Directory.CreateDirectory(Path.GetDirectoryName(sde.ZipPath)!);
+        File.WriteAllText(sde.ZipPath, "old archive");
+        test.Engine.Pilot.Now.Sde!.Source = sde.ZipStamp;
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.CampAt(Camp, ArrivalGate);
+
+        File.WriteAllText(sde.ZipPath, "replacement archive");
+        await test.Check();
+        Assert.Equal([Station], test.Writes());
     }
 
     [Fact]
@@ -883,7 +1020,7 @@ public sealed class RerouteTests
         Assert.Equal([origin, sarum, alkabsi], path.Take(3));
         Assert.Equal(14, path.Count - 1);
 
-        using var test = new Flight(position: origin, map: map, shortest: !fromRouteCheck);
+        using var test = new Flight(position: origin, map: map, shortest: !fromRouteCheck, sde: sdeService);
         test.Accept(path.Count);
         var view = test.Engine.Get<IBoardComputerView>();
         var characters = test.Engine.Get<CharacterDataService>();
@@ -944,7 +1081,7 @@ public sealed class RerouteTests
         internal MockHttpMessageHandler Handler { get; }
         internal RouteFeature Route { get; }
         internal Flight(bool? auto = null, string? folder = null, DateTime? start = null, long position = Start,
-            long pilotId = PilotId, SdeLite? map = null, bool shortest = false)
+            long pilotId = PilotId, SdeLite? map = null, bool shortest = false, SdeService? sde = null)
         {
             Handler = new MockHttpMessageHandler();
             var config = new ComputerConfig();
@@ -956,6 +1093,7 @@ public sealed class RerouteTests
                     NullLogger<EsiClient>.Instance, sp.GetRequiredService<TimeProvider>()));
                 b.Services.AddSingleton(new SsoOptions { ClientId = "test", TokenFile = b.Configuration["EveSso:TokenFile"] });
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
+                if (sde is not null) b.Services.AddSingleton(sde);
             });
             var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
             Engine.Get<TokenStore>().Upsert(pilot);
