@@ -233,23 +233,26 @@ public static class Composition
         return builder;
     }
 
-    /// <summary>The MCP server over stdio: tools (with their safety from <see cref="ToolSafetyAttribute"/>), prompts and resources.</summary>
+    /// <summary>The MCP server over stdio with a fixed tool profile, prompts and resources.</summary>
     public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)
     {
+        bool compact = builder.Configuration["EVEBC_MCP_CATALOGUE"]?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "compact" => true,
+            "native" => false,
+            _ => throw new InvalidOperationException("EVEBC_MCP_CATALOGUE must be compact or native.")
+        };
+        builder.Services.AddSingleton<ToolCatalogue>();
+        builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
+            .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
+
         builder.Services
             .AddMcpServer()
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpAssistant.TrackUse))
             .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
-            .WithToolsFromAssembly()
             .WithPromptsFromAssembly()
             .WithResourcesFromAssembly();
-
-        // Tool hints (read-only, destructive) come from [ToolSafety], the same source as the web page's rules
-        var services = builder.Services;
-        for (var i = 0; i < services.Count; i++)
-            if (services[i] is { ServiceType: var type, ImplementationFactory: { } create } d && type == typeof(ModelContextProtocol.Server.McpServerTool))
-                services[i] = new ServiceDescriptor(type, sp => ToolSafetyAttribute.Annotate((ModelContextProtocol.Server.McpServerTool)create(sp)), d.Lifetime);
         return builder;
     }
 

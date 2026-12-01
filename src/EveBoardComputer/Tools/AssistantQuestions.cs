@@ -30,7 +30,8 @@ internal static class AssistantQuestions
     internal static AskQuestion Fight(Guid shareId) => new("Debrief",
         EvePrompts.PostFight("").TrimEnd()
         + $"\nRead eve_computer (action=fight_share, id={shareId:D}). Follow next_cursor and use summary.evidence_at when saving."
-        + $" If the evidence supports a conclusion, save a short fight_debrief with eve_board_save (objectRef={shareId:D}). Use the share ID as the evidence reference.");
+        + $" If the evidence supports a conclusion, save a short fight_debrief with eve_board_save (objectRef={shareId:D}). Use the share ID as the evidence reference. "
+        + CatalogueTools.DiscoveryHint);
 
     internal static AskQuestion Scan(ScanMemory.ScanResult scan) => scan.Previous is { } previous
         ? new("Explain", $"Explain what changed between these two EVE Online {scan.Kind} captures. "
@@ -40,8 +41,10 @@ internal static class AssistantQuestions
         : new("Copy prompt", $"Review this EVE Online scan. Summarize the copied evidence and flag missing context.\nCapture ID: {scan.CaptureId}");
 
     internal static AskQuestion Order(long pilotId, long orderId) => new("Check relist", FormattableString.Invariant(
-        $"Should I relist EVE order {orderId} for pilot {pilotId}? Use eve_me_orders with view=open, character={pilotId} and orderId={orderId}. Compare depth, observed fills, relist fees and available cost basis. Give one action supported by the evidence."));
+        $"Should I relist EVE order {orderId} for pilot {pilotId}? Use eve_me_orders with view=open, character={pilotId} and orderId={orderId}. Compare depth, observed fills, relist fees and available cost basis. Give one action supported by the evidence.")
+        + " " + CatalogueTools.DiscoveryHint);
 
     internal static AskQuestion Haul(long pilotId, string quoteId, HaulBoardRoute route) => new("Plan", FormattableString.Invariant(
-        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger (view=risk). If the evidence supports the trip, save a haul_plan with eve_board_save using the refreshed quote_id, evidence_at and haul_route. Ask for my floor price and max spend if needed."));
+        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger (view=risk). If the evidence supports the trip, save a haul_plan with eve_board_save using the refreshed quote_id, evidence_at and haul_route. Ask for my floor price and max spend if needed.")
+        + " " + CatalogueTools.DiscoveryHint);
 }

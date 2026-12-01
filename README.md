@@ -102,8 +102,11 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 ## Assistant on the board
 
 - Use **Ask** on a fight, scan, order or haul, then paste the copied question into your assistant.
+- The default MCP profile lists flight tools and actions. Use `eve_tool_index` to find other tools and get their call syntax.
 - Read saved debriefs in **Fights** and haul plans in **Trading**. Receipts show who set a destination or changed a watch and what happened.
 - Arm an assistant’s camp watch in **Route**. The board sends matches to the PC, phone, or both while your assistant is closed.
+
+Set `EVEBC_MCP_CATALOGUE=native` in the MCP server environment at startup to list all 87 schemas. Both profiles accept comma-separated canonical names in `EVEBC_MCP_ALLOW` and `EVEBC_MCP_DENY` to restrict discovery and calls. Use native if your client applies per-read-tool rules by name.
 
 ## Is it allowed?
 

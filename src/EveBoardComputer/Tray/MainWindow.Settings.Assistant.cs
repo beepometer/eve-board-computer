@@ -33,6 +33,7 @@ internal sealed partial class MainWindow
         List<AssistantClient>? displayed = null;
         RefreshClients();
         _refreshPage = RefreshClients;
+        card.Controls.Add(Caption("Find more tools with eve_tool_index."));
         body.Controls.Add(AssistantPrompts());
         return body;
 

@@ -23,12 +23,13 @@ public sealed class EngineChannelCollection { }
 public class EngineChannelTests
 {
     /// <summary>An engine host stand-in: records calls, keeps real settings (a store without a file).</summary>
-    private sealed class FakeEngine : IBoardComputerView
+    internal sealed class FakeEngine : IBoardComputerView
     {
         public readonly SettingsStore Settings = new(null);
         public readonly List<(string Text, int Priority, DateTime At)> Said = [];
         public Func<JsonObject, ComputerConfig>? Configure { get; init; }
         public Func<RouteRequest?, CancellationToken, long?, Task<object>>? OnRoute { get; set; }
+        public Func<BoardResultDraft, string, CancellationToken, Task<Guid>>? OnBoardSave { get; init; }
         public PilotNow? Pilot { get; init; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
@@ -50,7 +51,7 @@ public class EngineChannelTests
         public Task<object> AssistantReadAsync(string action, long pilotId, string? kind, string? objectRef, string? id,
             Guid? tripId, int count, CancellationToken ct) => throw new NotSupportedException();
         public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
-            => throw new NotSupportedException();
+            => OnBoardSave?.Invoke(draft, actor, ct) ?? throw new NotSupportedException();
         public Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct)
             => throw new NotSupportedException();
 

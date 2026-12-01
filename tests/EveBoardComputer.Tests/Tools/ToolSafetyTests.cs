@@ -6,6 +6,7 @@ using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -55,10 +56,11 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
     public void McpHints_FollowTheAttribute()
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true });
+        b.Configuration["EVEBC_MCP_CATALOGUE"] = "native";
         b.Services.AddDataServices(new DataPathOptions(Path.GetTempPath()));
         b.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
         using var sp = b.Services.BuildServiceProvider();
-        var tools = sp.GetServices<McpServerTool>().ToDictionary(t => t.ProtocolTool.Name);
+        var tools = sp.GetRequiredService<IOptions<McpServerOptions>>().Value.ToolCollection!.ToDictionary(t => t.ProtocolTool.Name);
         Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Order(), tools.Keys.Order());
         foreach (var (name, tool) in tools)
         {
@@ -137,7 +139,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         void CheckToolReferences(string text)
         {
             foreach (Match reference in Regex.Matches(text, @"\beve_[a-z0-9_]+\b"))
-                Assert.Contains(reference.Value, tools.Keys);
+                Assert.Contains(reference.Value, tools.Keys.Append(CatalogueTools.IndexName));
         }
     }
 }
