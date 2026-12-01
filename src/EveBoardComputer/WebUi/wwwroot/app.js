@@ -124,11 +124,11 @@ const marks = {
   scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
   point: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9M18 9v18M9 18h18" }]],
   fire: [["path", { d: "m2 5 8 8M2 18h9M2 31l8-8m11-9 4-9 2 9 8-3-5 7 5 7-8-3-2 9-4-9-7 3 4-7-4-7z" }]],
-  web: [["path", { d: "M18 3 31 10.5v15L18 33 5 25.5v-15L18 3v30M5 10.5l26 15M5 25.5l26-15" }]],
-  neut: [["path", { d: "M3 9h27v18H3zm27 6h3v6h-3m-20-3h13" }]]
+  hull: [["path", { d: "M18 3 6 14v14l12 5 12-5V14zM18 10v10m0 5v1" }]],
+  cap: [["path", { d: "M3 9h27v18H3zm27 6h3v6h-3m-22-3h7" }]]
 };
 
-const combatCue = tone => tone === "scram" || tone === "point" || tone === "fire";
+const combatCue = tone => ["scram", "point", "fire", "hull", "cap"].includes(tone);
 
 function mark(kind, label) {
   if (!marks[kind]) return null;
@@ -217,7 +217,7 @@ function render() {
       retry?.addEventListener("click", () => void openLinkedEvent(true));
       return [
         h("div", { class: "summary" }, h("strong", {}, title), close),
-        detail?.Text ? h("p", {}, detail.Text) : null,
+        detail?.Text && detail.Text !== title ? h("p", {}, detail.Text) : null,
         detail ? h("p", { class: "muted" }, join(detail.Pilot, detail.Place, detail.Source),
           detail.At ? [" · ", h("time", { datetime: detail.At, "data-age": detail.At, "data-ago": true })] : null) : null,
         retry ? h("p", {}, retry) : null
@@ -247,16 +247,12 @@ const signedJumps = jumps => jumps == null ? null : (jumps >= 0 ? "+" : "") + ju
 const crossingName = place => place?.replace(/ gate$/i, "");
 
 function cueSlab(cue, current, stop) {
-  const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
+  const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps } = cue;
   const delta = signedJumps(ExtraJumps);
   const combat = combatCue(Tone);
   const fitWarning = Tone === "fit-warning";
-  const critical = combat && (Tone !== "fire" || HullSeconds != null);
-  const foot = combat ? [
-    Source ? h("span", { class: "source" }, Source) : null,
-    Webbed || Neuted ? h("span", { class: "combat-marks" },
-      Webbed ? mark("web", "Webbed") : null, Neuted ? mark("neut", "Neuted") : null) : null
-  ] : {
+  const critical = combat && Tone !== "fire";
+  const foot = combat ? [Source ? h("span", { class: "source" }, Source) : null] : {
     "fit-warning": [],
     dock: [current?.System],
     no_kills: [join(current?.System, "In space")],
@@ -272,9 +268,7 @@ function cueSlab(cue, current, stop) {
     h("div", { class: "cue-head" }, mark(fitWarning || compactWarning ? "warning" : Tone),
       h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot && !watch ? h("p", { class: "cue-pilot" }, Pilot) : null),
       Pilot && watch ? h("span", { class: "watch-pilot", title: Pilot }, Pilot) : null,
-      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
-      HullSeconds == null ? null : h("span", { class: "hull-seconds", role: "img",
-        "aria-label": `About ${HullSeconds} seconds to hull` }, h("small", {}, "HULL"), "~" + HullSeconds + "s")),
+      delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS"))),
     foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
 }
 

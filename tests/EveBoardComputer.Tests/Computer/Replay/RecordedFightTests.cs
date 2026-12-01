@@ -49,10 +49,8 @@ public sealed class RecordedFightTests
         replay.At(At(19, 40, 58), () => { });
         await replay.RunAsync(At(20, 36, 0));
 
-        Assert.Collection(replay.Alerts.All.Where(a => a.Kind == "combat"),
-            a => CheckCall(a, At(19, 36, 13), Simbeloud, "Centii Servant"),
-            a => CheckCall(a, At(19, 40, 4), Simbeloud, "Centii Servant"),
-            a => CheckCall(a, At(20, 34, 29), Amarr, "Rogue Drone"));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Kind == "combat");
+        Assert.Empty(replay.Speech.All);
         Assert.Collection(replay.Trust.Debriefs.All(),
             d => CheckDebrief(d, At(19, 36, 10), At(19, 37, 45), "Simbeloud", 5, 220),
             d => CheckDebrief(d, At(19, 39, 47), At(19, 40, 13), "Simbeloud", 0, 275),
@@ -84,16 +82,11 @@ public sealed class RecordedFightTests
         Assert.Equal(new FightState.Tackle(kind, "Hostile Pilot", at), Assert.Single(replay.GameLog.Fight.TacklesOn(at)));
         var attacker = Assert.Single(replay.GameLog.Fight.Attackers(at));
         Assert.Equal(("Hostile Pilot", hull, true), (attacker.Name, attacker.Ship, attacker.Player));
-        if (signedIn) Assert.Equal(kind, replay.GameLog.Fight.ReadPlayerPressure(replay.Pilot.Now, at)?.Kind);
-        Assert.Collection(replay.Alerts.All.Where(a => a.Kind == "combat"),
-            a => Assert.Equal("fight.player", a.RuleId),
-            a =>
-            {
-                Assert.Equal(("fight.tackle", at), (a.RuleId, a.Time));
-                var label = kind == "scram" ? "Scram attempt" : "Warp disruption attempt";
-                Assert.Equal($"{label} from Hostile Pilot ({hull}).", a.Text);
-                if (signedIn) Assert.Equal("Pointed", a.Delivery?.Title);
-            });
+        if (signedIn) Assert.Equal(kind, Assert.Single(replay.GameLog.Fight.ReadCombatCues(replay.Pilot.Now, at)).Kind);
+        var alert = Assert.Single(replay.Alerts.All, a => a.Kind == "combat");
+        Assert.Equal(("fight.tackle", at), (alert.RuleId, alert.Time));
+        Assert.Equal(kind == "scram" ? "Scrambled" : "Pointed", alert.Text);
+        if (signedIn) Assert.Equal("Hostile Pilot · " + hull, alert.Delivery?.Source);
 
         if (signedIn)
         {
@@ -109,20 +102,14 @@ public sealed class RecordedFightTests
         await replay.GameLog.StepAsync(true, default);
         await replay.Trust.StepAsync(default);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
-        Assert.Equal(new[] { "fight.player", "fight.tackle" }, debrief.Calls.Select(c => c.Rule));
-    }
-
-    private static void CheckCall(Alert alert, DateTime at, long system, string npc)
-    {
-        Assert.Equal(("fight.wave", at, system), (alert.RuleId, alert.Time, alert.SystemId!.Value));
-        Assert.StartsWith($"Contact: {npc}.", alert.Text);
+        Assert.Equal("fight.tackle", Assert.Single(debrief.Calls).Rule);
     }
 
     private static void CheckDebrief(Debrief debrief, DateTime start, DateTime end, string system, long taken, long dealt)
     {
         Assert.Equal((start, end, system, taken, dealt), (debrief.Start, debrief.End, debrief.System, debrief.DamageIn!.Value, debrief.DamageOut!.Value));
         Assert.Equal("combat ended", debrief.Ending);
-        Assert.Equal("fight.wave", Assert.Single(debrief.Calls).Rule);
+        Assert.Empty(debrief.Calls);
         Assert.DoesNotContain(debrief.Evidence!.Markers, m => m.Kind == FightMarker.Tackle);
     }
 }

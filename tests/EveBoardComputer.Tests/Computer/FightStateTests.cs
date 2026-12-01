@@ -38,34 +38,26 @@ public sealed class FightStateTests
         var calls = Feed(f, 0, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes");
         var call = Assert.Single(calls);
         Assert.Equal(2, call.Priority);
-        Assert.Equal("Player. Comet.", call.Speech);
+        Assert.Equal("Under fire.", call.Speech);
         Assert.Empty(Feed(f, 1, "30 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Hits"));
         Assert.Equal(("Hostile Pilot", "Comet", true), FightState.Who("Hostile Pilot [ABC] (Comet)"));
     }
 
     [Fact]
-    public void Scram_IsUrgentAndMakesYouTackled()
+    public void OnlyPlayerTackleIsCalledAndRepeatedAttemptsStayQuiet()
     {
         var f = New();
-        var calls = Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
-        Assert.Contains(calls, c => c.Priority == 2 && c.Speech == "Scram attempt. Corpii Herald.");
-        Feed(f, 1, "40 from Corpii Herald - Hits");
+        Assert.Empty(Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!"));
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
-        // Repeated scram lines within the hold time are not announced again
-        Assert.DoesNotContain(Feed(f, 5, "Warp scramble attempt from Corpii Herald to you!"), c => c.Speech.StartsWith("Scram attempt"));
-    }
 
-    [Fact]
-    public void CombatEvidence_UsesLogTimeAndQualifiesContactAndTackle()
-    {
-        var f = New();
-        var scram = Assert.Single(Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!"), c => c.Cue is not null).Cue!;
-        Assert.Equal(("scram", "Corpii Herald", T0, T0.AddSeconds(20), false),
-            (scram.Kind, scram.Source, scram.At, scram.Expires, scram.Player));
-
-        var contact = Assert.Single(Feed(f, 10, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes"), c => c.Cue is not null).Cue!;
-        Assert.Equal(("contact", "Hostile Pilot", "Comet", true), (contact.Kind, contact.Source, contact.Ship, contact.Player));
-        Assert.DoesNotContain(Feed(f, 11, "34 from Hostile Pilot[ABC](Comet) - Light Ion Blaster II - Smashes"), c => c.Cue is not null);
+        var pointed = Assert.Single(Feed(f, 1, "Warp disruption attempt from Hostile Pilot[ABC](Comet) to you!"));
+        Assert.Equal("Pointed.", pointed.Speech);
+        var scrambled = Assert.Single(Feed(f, 2, "Warp scramble attempt from Hostile Pilot[ABC](Comet) to you!"));
+        Assert.Equal("Scrambled.", scrambled.Speech);
+        Assert.NotNull(scrambled.Cue);
+        Assert.Equal(("Hostile Pilot · Comet", T0.AddSeconds(2), T0.AddSeconds(22)),
+            (scrambled.Cue.Source, scrambled.Cue.At, scrambled.Cue.Expires));
+        Assert.Empty(Feed(f, 5, "Warp scramble attempt from Hostile Pilot[ABC](Comet) to you!"));
     }
 
     [Fact]
@@ -83,15 +75,13 @@ public sealed class FightStateTests
     public void TankRemainsUnknownUntilFitArrives_AndKeepsEarlierDamage()
     {
         var f = new FightState();
-        Assert.DoesNotContain(Feed(f, 0, "30 from Corpii Herald - Hits"), c => c.Rule is "fight.hull_soon" or "fight.tank_thinning");
+        Assert.Empty(Feed(f, 0, "30 from Corpii Herald - Hits"));
         Assert.Equal(FightState.Verdict.Unknown, f.Current);
         Assert.Null(f.TimeToHull(T0));
-        Assert.Contains("Tank unknown", f.Spoken(T0));
         f.Ship = New().Ship! with { Shield = 0, Armor = 0, Hull = 0 };
         Assert.Null(f.TimeToHull(T0));
-        f.Repairer(T0.AddSeconds(1), true);
         Assert.Null(f.TimeToHull(T0.AddSeconds(1)));
-        Assert.Contains(Feed(f, 2, "Warp scramble attempt from Corpii Herald to you!"), c => c.Rule == "fight.tackle");
+        Assert.Empty(Feed(f, 2, "Warp scramble attempt from Corpii Herald to you!"));
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
 
         f.Ship = New().Ship;
@@ -100,24 +90,23 @@ public sealed class FightStateTests
         Assert.Equal(470, hp.ShieldLow);
         Assert.Equal(1000, hp.ArmorHigh);
         Assert.Equal("Assumed full at start", hp.Source);
-        Assert.DoesNotContain(Feed(f, 3, "30 from Corpii Herald - Hits"), c => c.Rule == "fight.tank_fading_tackled");
+        Assert.Empty(Feed(f, 3, "30 from Corpii Herald - Hits"));
         Assert.Equal(440, f.Estimate(T0.AddSeconds(3)).ShieldLow);
     }
 
     [Fact]
-    public void LateFitKeepsRepairUncertaintyBeforePilotTurnedRepOff()
+    public void LateFitKeepsRepairUncertainty()
     {
         var f = new FightState();
         Feed(f, 0, "650 from Raider - Hits");
-        f.Repairer(T0.AddSeconds(4), false);
         f.Ship = New().Ship;
 
         var hp = f.Estimate(T0.AddSeconds(5));
-        Assert.Equal((850d, 910d, 970d), (hp.ArmorLow, hp.ArmorMid, hp.ArmorHigh));
+        Assert.Equal((850d, 925d, 1000d), (hp.ArmorLow, hp.ArmorMid, hp.ArmorHigh));
     }
 
     [Fact]
-    public void KillOrderGroupsSimultaneousEffectsFromOneAttacker()
+    public void CombatEvidenceKeepsSimultaneousEffectsFromOneAttacker()
     {
         var f = New();
         Feed(f, 0, "100 from Other Raider - Hits");
@@ -126,12 +115,8 @@ public sealed class FightStateTests
         Feed(f, 2, "40 from Corpii Herald - Hits");
 
         var now = T0.AddSeconds(2);
-        var top = f.KillOrder(now)[0];
-        Assert.Equal("Corpii Herald", top.Name);
-        Assert.Equal("it scrams you and webs", top.Reason);
         var snapshot = System.Text.Json.JsonSerializer.SerializeToElement(f.Snapshot(now));
         Assert.Equal(2, snapshot.GetProperty("tackle").GetArrayLength());
-        Assert.Equal(top.Reason, snapshot.GetProperty("kill_order")[0].GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -148,31 +133,27 @@ public sealed class FightStateTests
     }
 
     [Fact]
-    public void Pilot_PinsArmor_AndTheBandCollapses()
+    public void Pilot_PinsArmor_BeforeTheNextHit()
     {
         var f = New();
         Feed(f, 0, "600 from Centum Loyalist - Hits");
         f.Anchor(T0.AddSeconds(5), null, 0.6, null, "pilot said armor 60");
         Feed(f, 6, "100 from Centum Loyalist - Hits");
-        f.Repairer(T0.AddSeconds(6), false);
         var e = f.Estimate(T0.AddSeconds(6));
-        Assert.InRange(e.ArmorLow, 500, 530);   // 600 pinned, 100 since, up to 1 s of possible repairs
-        Assert.Equal(e.ArmorLow, e.ArmorHigh);  // repairer off: nothing unknown left
+        Assert.Equal((500d, 530d), (e.ArmorLow, e.ArmorHigh));
     }
 
     [Fact]
     public void HeavyIncoming_WithoutTackle_ReportsTimeToHull()
     {
         var f = New();
-        f.Repairer(T0, false);
         List<FightState.Call> calls = [];
         // 300/s against 1,500 HP of shield+armor: about 5 s of tank, exit takes ~10 s
         for (var s = 0; s <= 4; s++)
             calls.AddRange(Feed(f, s, "300 from Centum Loyalist - Wrecks"));
         var urgent = Assert.Single(calls, c => c.Rule == "fight.hull_soon");
         Assert.Matches(@"^Hull \d+ seconds\.$", urgent.Speech);
-        Assert.StartsWith("Estimated time to hull: ", urgent.Text);
-        Assert.StartsWith("Hull ", f.Spoken(T0.AddSeconds(4)));
+        Assert.Matches(@"^Hull \d+ s$", urgent.Text);
         Assert.Equal(FightState.Verdict.Leave, f.Current);
         Assert.NotNull(f.LastWhy);
     }
@@ -182,38 +163,32 @@ public sealed class FightStateTests
     {
         var f = New();
         for (var s = 0; s <= 6; s++)
-            Assert.DoesNotContain(Feed(f, s, "20 from Pithi Arrogator - Hits"), c => c.Priority >= 1 && !c.Text.StartsWith("Contact"));
+            Assert.Empty(Feed(f, s, "20 from Pithi Arrogator - Hits"));
         Assert.Equal(FightState.Verdict.Holding, f.Current);
         Assert.Null(f.TimeToHull(T0.AddSeconds(6)));
-        Assert.StartsWith("Tank holding.", f.Spoken(T0.AddSeconds(6)));
     }
 
     [Fact]
-    public void Tackled_WithTheTankRunningOut_ReportsFadingOnce()
+    public void HullThresholdDoesNotDependOnTackleOrAlign()
     {
         var f = New();
-        f.Repairer(T0, false);
-        Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
-        List<FightState.Call> calls = [];
-        for (var s = 1; s <= 6; s++)
-            calls.AddRange(Feed(f, s, "250 from Corpii Herald - Wrecks"));
-        var call = Assert.Single(calls, c => c.Speech.StartsWith("Tank fading"));
-        Assert.Equal("Tank fading.", call.Speech);
-        Assert.Equal("Tank fading after a tackle attempt from Corpii Herald.", call.Text);
-    }
-
-    [Fact]
-    public void ExpiredTackle_ReportsHullOnce_WhenTankIsStillRunningOut()
-    {
-        var f = New();
-        Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
-        for (var s = 1; s < 20; s++)
-            Assert.DoesNotContain(Feed(f, s, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.hull_soon");
-
+        f.Ship = f.Ship! with { AlignSeconds = 30, ArmorRepPerSecond = 0 };
+        Assert.Empty(Feed(f, 0, "100 from Corpii Herald - Hits"));
+        Assert.Empty(Feed(f, 1, "Warp scramble attempt from Corpii Herald to you!"));
+        var hull = Assert.Single(Feed(f, 2, "44 from Corpii Herald - Hits"));
+        Assert.Equal("Hull 29 s", hull.Text);
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
-        Assert.Single(f.Tick(T0.AddSeconds(20)), c => c.Rule == "fight.hull_soon");
-        Assert.Equal(FightState.Verdict.Leave, f.Current);
-        Assert.DoesNotContain(Feed(f, 21, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.hull_soon");
+        Assert.Empty(Feed(f, 3, "300 from Corpii Herald - Hits"));
+    }
+
+    [Fact]
+    public void AProfileArrivingBetweenLogLinesCanTriggerTheHullCall()
+    {
+        var f = new FightState();
+        Assert.Empty(Feed(f, 0, "300 from Corpii Herald - Hits"));
+        f.Ship = New().Ship;
+        Assert.Equal("fight.hull_soon", Assert.Single(f.Tick(T0.AddSeconds(1))).Rule);
+        Assert.Empty(f.Tick(T0.AddSeconds(2)));
     }
 
     [Fact]

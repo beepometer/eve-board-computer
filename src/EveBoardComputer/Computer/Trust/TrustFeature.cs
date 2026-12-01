@@ -222,7 +222,7 @@ public sealed partial class TrustFeature : IBoardFeature
             recording = fight.Recording;
             view = fight.Read(now);
             eventView = view.Active && recording.LastCombat != _tracks.GetValueOrDefault(key)?.SampledEvent
-                ? fight.Read(recording.LastCombat) : null;
+                ? fight.Read(recording.LastCombat, review: true) : null;
         }
         foreach (var previous in completed)
             Observe(previous, null, null, completed: true);

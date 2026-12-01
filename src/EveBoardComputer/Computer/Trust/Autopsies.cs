@@ -57,7 +57,7 @@ public static class AutopsyBuilder
 
         var warnings = calls.Where(c => FightCallText.IsTankWarning(c.RuleId) && c.Time <= at).ToList();
         if (warnings.Count > 0)
-            verdict.Add(string.Join(", ", warnings.Select(c => $"“{FightCallText.ForDisplay(c.RuleId, c.Speech ?? c.Text)}” came {(at - c.Time).TotalSeconds:0} s before the loss")) + ".");
+            verdict.Add(string.Join(", ", warnings.Select(c => $"“{FightCallText.ReviewText(c)}” came {(at - c.Time).TotalSeconds:0} s before the loss")) + ".");
         else if (fight.Count > 0)
             verdict.Add("No tank warning came before the loss.");
 
@@ -101,7 +101,7 @@ public static class AutopsyBuilder
             var rule = a.RuleId ?? a.Kind;
             if (rule == "fight.duel" || FightCallText.Retired(rule)) continue;
             var isCall = rule.StartsWith("fight.", StringComparison.Ordinal);
-            var text = isCall ? $"Call: {FightCallText.ForDisplay(rule, a.Speech ?? a.Text)}"
+            var text = isCall ? $"Call: {FightCallText.ReviewText(a)}"
                 : rule.StartsWith("debrief.", StringComparison.Ordinal) ? null
                 : $"{char.ToUpperInvariant(a.Kind[0])}{a.Kind[1..]}: {a.Text}";
             if (text is not null) events.Add(new AutopsyEvent(a.Time, text) { Context = !isCall });
@@ -131,7 +131,7 @@ public static class AutopsyBuilder
         if (atCall?.Tank is null) return (null, finalTackle?.At);
         var exit = atCall.Exit;
         var lead = (loss - call.Time).TotalSeconds;
-        var name = FightCallText.ForDisplay(call.RuleId, call.Speech ?? call.Text);
+        var name = FightCallText.ReviewText(call);
         var nextTackle = fight.FirstOrDefault(s => s.Tackled && s.At > call.Time && s.At < call.Time.AddSeconds(exit));
         string verdict;
         if (atCall is { Tackled: true } held)

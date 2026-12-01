@@ -105,12 +105,12 @@ public sealed partial class GameLogFeature
     public FightState Fight => LiveFor(_pilot.Now).Fight;
     internal FightState FightFor(long characterId) => LiveFor(FixFor(characterId)).Fight;
 
-    internal FightState.PlayerPressure? PlayerPressure(PilotFix fix, DateTime now)
+    internal FightState.CombatCue[] CombatCues(PilotFix fix, DateTime now)
     {
         if (fix.Who is not { } who || !_fights.TryGetValue(who.CharacterId, out var live) || live.Grant != who.GrantId
             || !live.LogAvailable || fix.ConfirmedDocked(now) || SessionFor(who.CharacterId)?.State == PilotSession.Where.Docked)
-            return null;
-        return live.Fight.ReadPlayerPressure(fix, now);
+            return [];
+        return live.Fight.ReadCombatCues(fix, now);
     }
 
     internal event Action<Alert>? DuelEstimated;
@@ -217,39 +217,41 @@ public sealed partial class GameLogFeature
     /// <summary>Calls that become due between lines (see <see cref="FightState.Tick"/>).</summary>
     private void TickFight(LivePilot live)
     {
+        if (!live.LogAvailable || SessionFor(live.Id)?.State == PilotSession.Where.Docked) return;
         List<FightState.Call> calls;
-        long system;
+        FightRecording recording;
         lock (live.Fight)
         {
             calls = live.Fight.Tick(Now);
-            system = live.Fight.Recording.Site?.SystemId ?? 0;
+            recording = live.Fight.Recording;
         }
-        RaiseFightCalls(calls, system: system, characterId: live.Id);
+        var site = recording.Site;
+        var session = SessionFor(live.Id);
+        RaiseFightCalls(calls, site?.Who, recording.Start, site?.SystemId ?? 0, session?.System ?? site?.SystemName, live.Id);
     }
 
-    private void RaiseFightCalls(List<FightState.Call> calls, Auth.StoredCharacter? pilot = null, DateTime? started = null,
-        long system = 0, string? place = null, long? characterId = null)
+    private void RaiseFightCalls(List<FightState.Call> calls, StoredCharacter? pilot, DateTime? started,
+        long system, string? place, long? characterId)
     {
         foreach (var c in calls)
         {
             AlertDelivery? delivery = null;
             if (c.Cue is { } cue && pilot is not null && started is { } fight)
             {
-                var stage = cue.Kind switch { "scram" => 3, "point" => 2, _ => 1 };
-                delivery = new($"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Source}", stage,
-                    FightState.CueTitle(cue.Kind), pilot.CharacterId, pilot.Name,
-                    place, cue.At, cue.Expires, cue.At.AddHours(24), cue.Player && stage > 1 ? AwayAlerts.Tackle : AwayAlerts.None,
-                    FromSystem: system, Source: cue.Ship is null ? cue.Source : $"{cue.Source} · {cue.Ship}");
+                var incident = $"fight:{pilot.CharacterId}:{system}:{fight.Ticks}:{cue.Kind}:{cue.At.Ticks}";
+                delivery = new(incident, cue.Stage, cue.Title, pilot.CharacterId, pilot.Name, place,
+                    cue.At, cue.Expires, cue.Expires, cue.Kind is "scram" or "point" ? AwayAlerts.Tackle : AwayAlerts.None,
+                    FromSystem: system, Source: cue.Source);
             }
             var alt = pilot is not null && pilot.CharacterId != _pilot.Now.Who?.CharacterId;
-            _alerts.Raise(c.Priority, "combat", alt ? $"{pilot!.Name} · {c.Text}" : c.Text,
-                alt && c.Speech is not null ? $"{pilot!.Name}. {c.Speech}" : c.Speech, key: $"fight:{c.Speech}", cooldown: TimeSpan.FromSeconds(c.Priority >= 2 ? 15 : 30),
-                facts: new AlertFacts(c.Rule, SystemId: system == 0 ? null : system, Subject: c.Speech, Payload: new { why = c.Why }, CharacterId: characterId),
+            _alerts.Raise(c.Priority, "combat", c.Text, alt ? $"{pilot!.Name}. {c.Speech}" : c.Speech,
+                facts: new AlertFacts(c.Rule, SystemId: system == 0 ? null : system, Subject: c.Cue?.Source,
+                    Payload: new { why = c.Why }, CharacterId: characterId),
                 delivery: delivery, useFollowedPilot: false);
         }
     }
 
-    /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
+    /// <summary>Pilot input ("armor sixty") or a measured reading pins the HP estimate.</summary>
     public void FightAnchor(double? shield, double? armor, double? hull, string source)
     {
         var fight = Fight;
@@ -264,12 +266,6 @@ public sealed partial class GameLogFeature
     }
 
     public void FightMission(string title, List<FightState.MissionWave>? waves) => Fight.SetMission(title, waves);
-
-    public void FightRepairer(bool running)
-    {
-        var fight = Fight;
-        lock (fight) fight.Repairer(Now, running);
-    }
 
     public object FightSnapshot()
     {
@@ -292,6 +288,17 @@ public sealed partial class GameLogFeature
             now - undockedAt < TimeSpan.FromMinutes(2) && fit.HasChargeDataAfter(undockedAt, now)
             ? FitCharges.Missing(engine, fit, fit.Cargo) : [];
 
+    internal static FightState.ShipProfile BuildShipProfile(FitEngine engine, FitParser.ParsedFit fit)
+    {
+        var s = FitStats.Compute(engine, null, simulateCap: false);
+        return new(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,
+            s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
+            TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank))
+        {
+            Capacitor = FightCapacitorFit.Read(engine, fit)
+        };
+    }
+
     /// <summary>The flown ship through the fitting engine, refreshed every 15 minutes.</summary>
     public async Task RefreshShipProfileAsync(CancellationToken stop, bool force = false, StoredCharacter? character = null,
         DateTime? undockedAt = null)
@@ -309,13 +316,7 @@ public sealed partial class GameLogFeature
             var fit = context.Fit;
             if (fit.Unknown.Count != 0) return;
             var engine = context.BuildChosen(fit);
-            var s = FitStats.Compute(engine, null);
-            // The main weapon (most damage) and its loaded charge, for the ammunition advice
-            var main = s.Damage.Weapons.MaxBy(w => w.Dps);
-            var profile = new FightState.ShipProfile(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,
-                s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
-                s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares(),
-                TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank), main?.Weapon, main?.Charge);
+            var profile = BuildShipProfile(engine, fit);
             if (FixFor(who.CharacterId).Who?.GrantId != who.GrantId || !live.PublishProfile(request, fit, profile, Now)) return;
             if (undockedAt is { } at && IsFollowed(who.CharacterId) && _pilot.Now.Who?.GrantId == who.GrantId)
             {

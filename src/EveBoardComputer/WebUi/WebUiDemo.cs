@@ -53,9 +53,10 @@ internal static class WebUiDemo
         new("web-alt-reroute", "alt-reroute"),
         new("web-alt-watch", "alt-watch"),
         new("web-pointed", "pointed"),
-        new("web-scrambled-fading", "scrambled-fading"),
+        new("web-scrambled-hull", "scrambled-hull"),
+        new("web-hull", "hull"),
         new("web-under-fire", "under-fire"),
-        new("web-under-fire-critical", "under-fire-critical"),
+        new("web-cap", "cap"),
         new("web-reroute-failed", "failed"),
         new("web-reroute-restored", "restored"),
         new("web-reroute-stopped", "reroute-stopped"),
@@ -102,7 +103,7 @@ internal static class WebUiDemo
             else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
             {
                 Overlay(states["tackle"]!.AsObject());
-                sample["Cue"] = cue.DeepClone();
+                Overlay(cue);
             }
             if (stopped) Overlay(states["stopped"]!.AsObject());
             if (reported) sample["Route"]!["Gates"]![1] = demo["phone-reported-gate"]!.DeepClone();

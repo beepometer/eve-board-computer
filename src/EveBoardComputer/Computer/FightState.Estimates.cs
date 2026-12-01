@@ -5,8 +5,7 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The phase C estimators on top of the fight state: enemy counts from fire cadence, the "shield gone"
-/// anchor from hit sizes, range from hit quality, and the crystal choice from the targets' resists.
-/// Every number here is an estimate; it is shown or spoken only when its confidence says so.
+/// anchor from hit sizes, and range from hit quality.
 /// </summary>
 public sealed partial class FightState
 {
@@ -52,21 +51,21 @@ public sealed partial class FightState
 
     /// <summary>
     /// An NPC's shot at you, before its damage is booked: kept for the cadence, and its size for the
-    /// layer fingerprint. Returns the "shield gone" call when the sizes say so.
+    /// layer fingerprint.
     /// </summary>
-    private Call? RecordIncoming(DateTime time, string who, bool player, string weapon, string quality, long amount, bool miss)
+    private void RecordIncoming(DateTime time, string who, bool player, string weapon, string quality, long amount, bool miss)
     {
         if (player)
         {
             NotePlayerFire(who, weapon, amount, miss);
-            return null;
+            return;
         }
         _fire.Add((time, who, weapon));
-        if (miss || amount <= 0 || _shieldPinned || quality.Equals("Wrecks", StringComparison.OrdinalIgnoreCase)) return null;
-        if (Ship is not { Resonance: { Length: 3 } reso } ship || ship.Shield <= 0 || Npcs?.Invoke(who) is not { } npc) return null;
+        if (miss || amount <= 0 || _shieldPinned || quality.Equals("Wrecks", StringComparison.OrdinalIgnoreCase)) return;
+        if (Ship is not { Resonance: { Length: 3 } reso } ship || ship.Shield <= 0 || Npcs?.Invoke(who) is not { } npc) return;
         var mix = npc.StreamDamage(npc.IsMissile(weapon));
         if (mix.Sum() <= 0) mix = npc.Damage;
-        if (mix.Sum() <= 0) return null;
+        if (mix.Sum() <= 0) return;
 
         var key = $"{who}|{weapon}";
         var est = Estimate(time);
@@ -75,14 +74,14 @@ public sealed partial class FightState
         {
             // The first hits of this weapon while the estimate has the shield surely up (no repairs at all): the reference
             reference.Add(amount);
-            return null;
+            return;
         }
         // The estimate already has the shield gone even at its optimistic edge: nothing to learn
-        if (est.ShieldHigh <= 0) return null;
+        if (est.ShieldHigh <= 0) return;
         var later = _laterHits.TryGetValue(key, out var lh) ? lh : _laterHits[key] = [];
         later.Add((time, amount));
         if (later.Count > 5) later.RemoveAt(0);
-        if (LayerFingerprint.ShieldGone(reference, later.Select(x => x.Amount).ToList(), mix, reso[0], reso[1]) is not { } result) return null;
+        if (LayerFingerprint.ShieldGone(reference, later.Select(x => x.Amount).ToList(), mix, reso[0], reso[1]) is not { } result) return;
 
         // Pin: shield 0, armor less what landed since the first armor-sized hit
         var baseline = LayerFingerprint.Median(reference);
@@ -96,7 +95,7 @@ public sealed partial class FightState
         ResetHpAnchor(time, "Shield loss estimated from hits");
         _shieldPinned = true;
         ShieldGoneAt = time;
-        return new Call(0, "Shield likely depleted.", "Shield likely depleted.", "Hit sizes changed.") { Rule = "fight.shield_gone" };
+        Recording.Mark(time, FightMarker.ShieldDepleted);
     }
 
     /// <summary>One of your shots (quality null = a miss), for the range estimate.</summary>
@@ -122,9 +121,6 @@ public sealed partial class FightState
             .Select(g => npc.CycleFor(g.Key) is { } cycle ? EnemyCounter.Count(name, g.Select(x => x.Time).ToList(), cycle, now) : null));
     }
 
-    /// <summary>A confident count of this name (1 when unknown or unsure).</summary>
-    private int CountOrOne(string name, DateTime now) => EnemyCountOf(name, now) is { Confident: true } c ? c.Count : 1;
-
     /// <summary>The distance to what you are shooting, from your hit quality (null: no turret data or too few shots).</summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
     public RangeInverter.RangeEstimate? RangeEstimate(DateTime now)
@@ -134,36 +130,5 @@ public sealed partial class FightState
                                                                || turret.Weapon.Contains(s.Weapon, StringComparison.OrdinalIgnoreCase)))
             .TakeLast(20).Select(s => s.Quality).ToList();
         return RangeInverter.Estimate(shots, turret, Npcs?.Invoke(target));
-    }
-
-    /// <summary>The crystal family for the NPCs on you (lasers only; null when the difference does not matter).</summary>
-    [MethodImpl(MethodImplOptions.Synchronized)]
-    public CrystalAdvisor.Advice? CrystalChoice(DateTime now)
-    {
-        var targets = Attackers(now).Where(a => !a.Player).Select(a => (Info: Npcs?.Invoke(a.Name), Count: CountOrOne(a.Name, now)))
-            .Where(x => x.Info is not null).Select(x => (x.Info!, x.Count)).ToList();
-        return CrystalAdvisor.Advise(Ship?.DamageMix, targets);
-    }
-
-    /// <summary>
-    /// The ammunition for the NPCs on you with projectiles, hybrids or missiles (from the loaded charge of your
-    /// main weapon; null for lasers, an unknown charge, or when no other charge kills them clearly faster).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.Synchronized)]
-    public AmmoAdvisor.Advice? AmmoChoice(DateTime now)
-    {
-        if (Ship is not { Charge: { } charge } ship) return null;
-        var targets = Attackers(now).Where(a => !a.Player).Select(a => (Info: Npcs?.Invoke(a.Name), Count: CountOrOne(a.Name, now)))
-            .Where(x => x.Info is not null).Select(x => (x.Info!, x.Count)).ToList();
-        return AmmoAdvisor.Advise(charge, ship.Weapon, targets);
-    }
-
-    /// <summary>The grazing call's range part: only a confident estimate is spoken.</summary>
-    private static (string Text, string Speech) RangeWords(RangeInverter.RangeEstimate? estimate)
-    {
-        if (estimate is not { Confident: true, Km: { } km } r) return ("", "");
-        var where = r.Regime == "falloff" ? "in your falloff" : r.Regime == "tracking" ? "close, a tracking problem" : "inside optimal";
-        return ($" Estimated range about {km:0} km{(r.LowKm is { } lo && r.HighKm is { } hi ? $" ({lo:0}–{hi:0})" : "")}, {where}.",
-            $" About {km:0} kilometres, estimated.");
     }
 }

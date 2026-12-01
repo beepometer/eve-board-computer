@@ -155,7 +155,7 @@ public sealed class FightEvidenceTests
         var source = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Equal((ReplayEngine.Tama, "Tama", 250L, T0.AddSeconds(3), "jumped out"),
             (source.Encounter!.SystemId, source.System, source.DamageIn, source.LeftAt!.Value, source.Ending));
-        Assert.Contains(source.Calls, call => call.Rule == "fight.player");
+        Assert.Contains(source.Calls, call => call.Rule == "fight.under_fire");
         Assert.Contains(source.Evidence!.Markers, m => m.Kind == FightMarker.Exit && m.At == T0.AddSeconds(3));
 
         await At(replay, 50);

@@ -110,10 +110,7 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
                 string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
             {
                 Pocket = w.Pocket,
-                TriggerEffect = trigger?.Trigger,
-                Counts = w.Rows.Where(r => r.Expected.HasValue && r.CountQualifier is null)
-                    .SelectMany(r => MissionPlan.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
-                    .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
+                TriggerEffect = trigger?.Trigger
             };
         }).ToList();
 

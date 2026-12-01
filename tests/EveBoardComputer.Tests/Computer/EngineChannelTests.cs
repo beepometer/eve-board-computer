@@ -57,7 +57,6 @@ public class EngineChannelTests
         public Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant")
             => Task.FromResult(SettingsStore.Redacted(Configure?.Invoke(patch) ?? Settings.Apply(patch, SettingsScope.Claude, strict: true)));
         public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct) => Task.CompletedTask;
-        public Task FightRepairerAsync(bool running, CancellationToken ct) => Task.CompletedTask;
         public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null) => Task.CompletedTask;
         public readonly List<RouteRequest?> Routes = [];
         public Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null)

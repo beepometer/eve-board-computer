@@ -9,6 +9,12 @@ public sealed record FightSample(DateTime At, double? TankPct, string? Tank, dou
 {
     public double? OutgoingDps { get; init; }
     public string? Player { get; init; }
+    internal RangeInverter.RangeEstimate? Range { get; init; }
+    internal FightState.HitMix? Shots { get; init; }
+    internal IReadOnlyList<EnemyCounter.EnemyCount>? EnemyCounts { get; init; }
+    internal FightState.CapEstimate? Capacitor { get; init; }
+    internal double NeutralizedGj { get; init; }
+    internal string? NpcDamage { get; init; }
 
     public static FightSample From(DateTime at, FightState.View v)
     {
@@ -18,7 +24,13 @@ public sealed record FightSample(DateTime At, double? TankPct, string? Tank, dou
             v.Verdict, tackle is not null, tackle?.Source, v.Target)
         {
             OutgoingDps = v.OutgoingDps,
-            Player = v.Attackers.FirstOrDefault(a => a.Player)?.Name
+            Player = v.Attackers.FirstOrDefault(a => a.Player)?.Name,
+            Range = v.Range,
+            Shots = v.Shots,
+            EnemyCounts = v.EnemyCounts,
+            Capacitor = v.Capacitor,
+            NeutralizedGj = v.NeutralizedGj,
+            NpcDamage = v.NpcDamage
         };
     }
 
@@ -67,7 +79,7 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
 public static class DebriefBuilder
 {
     /// <summary>Calls that state what the log shows.</summary>
-    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.duel"];
+    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.under_fire", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.duel"];
 
     /// <param name="calls">The fight's alerts (rule IDs starting with "fight."), oldest first.</param>
     /// <param name="leftAt">When a jump or dock was observed, if any.</param>
@@ -87,7 +99,7 @@ public static class DebriefBuilder
     private static DebriefCall Call(Alert a, bool left, string how, DateTime? leftAt)
     {
         var rule = a.RuleId ?? a.Kind;
-        var said = FightCallText.ForDisplay(rule, a.Speech ?? a.Text);
+        var said = FightCallText.ReviewText(a);
         if (PredictionRules.ImpliedConfidence.ContainsKey(rule))
         {
             var why = left && leftAt is { } at && at > a.Time
@@ -116,7 +128,7 @@ public static class DebriefBuilder
         }
         if (closest is { TankPct: < 0.25, Tank: { } tank } && pressure is null && fading is null)
             findings.Add($"Lowest tank estimate: {tank}.");
-        foreach (var call in calls.Where(c => c.RuleId is "fight.range" or "fight.tracking" or "fight.capacitor"))
+        foreach (var call in calls.Where(c => c.RuleId is "fight.range" or "fight.tracking"))
             findings.Add(FightCallText.ForDisplay(call.RuleId, call.Text));
         return findings.Take(3).ToList();
     }
@@ -136,20 +148,4 @@ public static class DebriefBuilder
         return $"Debrief: {Duration(d.Duration)}{(d.Ship is null ? "" : $" in the {d.Ship}")}{(d.System is null ? "" : $" in {d.System}")}{damage}; {d.Ending}."
                + (pending > 0 ? $" {pending} call{(pending == 1 ? "" : "s")} to score." : "");
     }
-
-    /// <summary>Short, for the voice: duration and logged damage.</summary>
-    public static string Spoken(Debrief d)
-    {
-        var secs = (int)Math.Round(d.Duration.TotalSeconds);
-        var parts = new List<string>
-        {
-            $"Debrief. {(secs < 90 ? $"{secs} seconds" : $"{secs / 60} minutes")}"
-        };
-        if (d.DamageIn is { } incoming && d.DamageOut is { } outgoing)
-            parts.Add($"Logged damage. Took {Round(incoming)}, dealt {Round(outgoing)}");
-        return string.Join(". ", parts) + ".";
-    }
-
-    /// <summary>Numbers rounded to tens for speech.</summary>
-    private static string Round(long n) => n >= 1000 ? $"{Math.Round(n / 100.0) * 100:N0}" : $"{Math.Round(n / 10.0) * 10:0}";
 }

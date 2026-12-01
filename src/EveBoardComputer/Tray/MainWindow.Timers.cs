@@ -87,8 +87,10 @@ internal sealed partial class MainWindow
         card.Controls.Add(Section(delivery?.Title ?? InboxEventKind(alert)));
         card.Controls.Add(Caption(string.Join(" · ", new[] { delivery?.Pilot, delivery?.Place, EveTime.Stamp(time) }.OfType<string>())));
         if (delivery?.Deadline is null)
-            card.Controls.Add(Caption(alert.RuleId == "fight.tackle" && delivery?.Source is { } source
-                ? source : TrustFeature.InboxText(alert), color: Theme.Text));
+        {
+            var text = (FightCallText.Live(alert.RuleId) ? delivery?.Source : null) ?? TrustFeature.InboxText(alert);
+            if (text != delivery?.Title) card.Controls.Add(Caption(text, color: Theme.Text));
+        }
         if (AlertActionFor(alert) is { } action)
             card.Controls.Add(Action(action.Label, () => Open(action.Target)));
         if (alert.RuleId?.StartsWith("route.", StringComparison.Ordinal) == true)

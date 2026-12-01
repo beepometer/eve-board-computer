@@ -38,7 +38,6 @@ public sealed class DebriefTests
         Assert.Equal("You jumped out 22 s after the first tank warning.", Assert.Single(d.Change));
         Assert.Equal("52 s", DebriefBuilder.Duration(d.Duration));
         Assert.Equal("2 min 12 s", DebriefBuilder.Duration(TimeSpan.FromSeconds(132)));
-        Assert.DoesNotContain("armor", DebriefBuilder.Spoken(d));
     }
 
     [Fact]

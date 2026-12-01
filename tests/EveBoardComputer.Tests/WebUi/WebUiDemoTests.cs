@@ -21,12 +21,12 @@ public sealed class WebUiDemoTests
         Assert.Equal("Scrambled", (string?)states["tackle"]!["Cue"]!["Title"]);
         Assert.Null(states["tackle"]!["Cue"]!["Detail"]);
         var combat = Demo["phone-combat-cues"]!;
-        Assert.Equal("Pointed", (string?)combat["pointed"]!["Title"]);
-        Assert.Equal(28, (int?)combat["scrambled-fading"]!["HullSeconds"]);
-        Assert.Null(combat["under-fire"]!["HullSeconds"]);
-        Assert.Equal(8, (int?)combat["under-fire-critical"]!["HullSeconds"]);
-        Assert.True((bool?)combat["under-fire-critical"]!["Webbed"]);
-        Assert.True((bool?)combat["under-fire-critical"]!["Neuted"]);
+        Assert.Equal("Pointed", (string?)combat["pointed"]!["Cue"]!["Title"]);
+        Assert.Equal("Under fire", (string?)combat["under-fire"]!["Cue"]!["Title"]);
+        Assert.Equal("Hull 8 s", (string?)combat["hull"]!["Cue"]!["Title"]);
+        Assert.Equal("Cap 36 s", (string?)combat["cap"]!["Cue"]!["Title"]);
+        Assert.Equal(["Hull 28 s", "Cap 36 s"], combat["scrambled-hull"]!["OtherCues"]!.AsArray()
+            .Select(cue => (string?)cue!["Title"]));
         Assert.Equal(5, (int?)states["reroute"]!["Cue"]!["ExtraJumps"]);
         Assert.NotNull(states["reroute"]!["RouteControl"]!["StopRouteId"]);
         Assert.Equal(5, (int?)states["reroute"]!["RouteControl"]!["ExtraJumps"]);
@@ -43,8 +43,8 @@ public sealed class WebUiDemoTests
     public void Shots_CoverRouteStatesAndPairing()
     {
         Assert.Equal(["web-docked", "web-position-unknown", "web-flight", "web-muted", "web-undock-no-charges", "web-reroute", "web-reroute-tackle", "web-camp", "web-reported",
-            "web-tackle", "web-tackle-gate-kill", "web-alt-tackle", "web-alt-reroute", "web-alt-watch", "web-pointed", "web-scrambled-fading",
-            "web-under-fire", "web-under-fire-critical", "web-reroute-failed", "web-reroute-restored",
+            "web-tackle", "web-tackle-gate-kill", "web-alt-tackle", "web-alt-reroute", "web-alt-watch", "web-pointed", "web-scrambled-hull",
+            "web-hull", "web-under-fire", "web-cap", "web-reroute-failed", "web-reroute-restored",
             "web-reroute-stopped", "web-event", "web-event-tackle", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);
     }

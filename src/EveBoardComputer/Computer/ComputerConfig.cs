@@ -19,7 +19,6 @@ public sealed class EventRule
         ("system", "Jump reports"),
         ("notification", "Wars and notifications"),
         ("session", "Session reports"),
-        ("debrief", "Fight reviews"),
         ("briefing", "Undock briefing"),
         ("skills", "Skill queue"),
         ("industry", "Industry jobs"),

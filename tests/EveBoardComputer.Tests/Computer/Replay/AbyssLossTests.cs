@@ -1,11 +1,44 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Logs;
+using EveBoardComputer.Tests.Services;
+using Xunit.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
 
-public sealed class AbyssLossTests
+public sealed class AbyssLossTests(ITestOutputHelper output)
 {
+    [SdeFact]
+    public async Task CombatReplayCallsCapBeforeTheFirstChargeFailure()
+    {
+        const string fixture = "abyss-devoted-knight.txt";
+        const long pilot = 90000001;
+        var start = new DateTime(2026, 11, 30, 22, 32, 49, DateTimeKind.Utc);
+        const string failureText = "requires 40.0 units of charge";
+        var firstFailure = File.ReadLines(ReplayEngine.Fixture(fixture)).Select(EveLogService.ParseGameLine)
+            .First(line => line?.Category == "notify" && line.Text.Contains(failureText, StringComparison.Ordinal))!.Time;
+        using var replay = new ReplayEngine(start, new ComputerConfig { SystemReports = false, Voice = true });
+        replay.Pilot.SetWho(new StoredCharacter(pilot, "Demo Pilot", "", [], start));
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var (engine, fit) = AbyssTests.ConfessorLossFit();
+        var profile = GameLogFeature.BuildShipProfile(engine, fit);
+        Assert.Equal(2, Assert.Single(profile.Capacitor!.Boosters).LoadedCount);
+        Assert.Equal(200, Assert.Single(profile.Capacitor.Boosters).Loaded?.Gj);
+        replay.GameLog.Fight.Ship = profile;
+        replay.GameLogFile(fixture, $"20261130_165728_{pilot}.txt");
+
+        await replay.RunAsync(start.AddSeconds(170));
+
+        var call = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.capacitor");
+        output.WriteLine($"{call.Text} at {call.Time:HH:mm:ss} UTC, first insufficient-charge notice at {firstFailure:HH:mm:ss} UTC, lead {(firstFailure - call.Time).TotalSeconds:0} s.");
+        Assert.InRange((firstFailure - call.Time).TotalSeconds, 1, (firstFailure - start).TotalSeconds);
+        Assert.NotEqual("Cap 0 s", call.Text);
+        Assert.True(call.Spoken);
+        Assert.Single(replay.Speech.All, s => s.Text.StartsWith("Cap ", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void KillmailJoinsAbyssCombatToTheDebriefFiledUnderAStaleSystem()
     {

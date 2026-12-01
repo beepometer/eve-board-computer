@@ -62,20 +62,20 @@ public sealed class ReplayTests(ITestOutputHelper output)
         File.AppendAllLines(alt,
         [
             "[ 2026.11.28 20:58:01 ] (None) Jumping from Tama to Nourvukaiken",
-            "[ 2026.11.28 20:58:03 ] (combat) Warp scramble attempt from Alt Hostile to you!"
+            "[ 2026.11.28 20:58:03 ] (combat) Warp scramble attempt from Alt Hostile[TEST](Demo Ship) to you!"
         ]);
         File.AppendAllLines(primary,
         [
             "[ 2026.11.28 20:58:02 ] (None) Jumping from Tama to Kedama",
-            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Primary Hostile to you!"
+            "[ 2026.11.28 20:58:04 ] (combat) Warp scramble attempt from Primary Hostile[TEST](Demo Ship) to you!"
         ]);
         replay.Time.Advance(TimeSpan.FromSeconds(5));
         await replay.GameLog.StepAsync(true, CancellationToken.None);
 
         Assert.Equal(ReplayEngine.Kedama, replay.Pilot.Now.SystemId);
         Assert.Equal("Nourvukaiken", replay.GameLog.SessionFor(90000002)?.System);
-        Assert.Contains(replay.Alerts.All, a => a.Text.Contains("Primary Hostile"));
-        Assert.DoesNotContain(replay.Alerts.All, a => a.Text.Contains("Alt Hostile"));
+        Assert.Contains(replay.Alerts.All, a => a.Subject?.Contains("Primary Hostile") == true);
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Subject?.Contains("Alt Hostile") == true);
         Assert.True(replay.GameLog.Fight.Active(Start.AddSeconds(5)));
         replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(90000002, "Demo Alt", "", [], DateTimeOffset.UtcNow));
         Assert.False(replay.GameLog.Fight.Active(Start.AddSeconds(5)));
@@ -126,10 +126,10 @@ public sealed class ReplayTests(ITestOutputHelper output)
             cue => Assert.Equal(("Pointed", "Primary Hostile · Demo Ship"), (cue.Title, cue.Source)));
         Assert.Contains(replay.Alerts.All, a => a.Delivery is { PilotId: 2, Title: "Scrambled", Place: "Nourvukaiken" });
 
-        var contact = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.player" && a.CharacterId == scout.CharacterId);
+        var contact = Assert.Single(replay.Alerts.All, a => a.RuleId == "fight.under_fire" && a.CharacterId == scout.CharacterId);
         Assert.Equal("Under fire", contact.Delivery?.Title);
         Assert.Equal(Start.AddSeconds(2), contact.Delivery?.Observed);
-        Assert.DoesNotContain(replay.Alerts.All, a => a.Text.Contains("Bystander Pilot"));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Subject?.Contains("Bystander Pilot") == true);
 
         replay.Pilot.SetRoster(pilots, scout);
         Assert.Equal("Scout mission", replay.GameLog.Fight.TrackedMission()?.Title);
@@ -143,7 +143,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         await replay.GameLog.StepAsync(true, default);
         await replay.Trust.StepAsync(default);
 
-        Assert.Null(board.CombatPressure(board.FollowedPilot));
+        Assert.Empty(board.CombatCues(board.FollowedPilot));
         var reviews = replay.Trust.Debriefs.All().OrderBy(d => d.Encounter?.CharacterId).ToArray();
         Assert.Collection(reviews,
             review => Assert.Equal((1L, "Tama", 350L, "jumped out"), (review.Encounter?.CharacterId, review.System, review.DamageIn, review.Ending)),
@@ -197,29 +197,74 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal(second, trust.Ledger.Pending().Single(p => p.Id == "second").PassedAt);
     }
 
-    [Fact]
-    public void CombatEstimates_AreLoggedWithoutSpeech()
+    [Theory]
+    [InlineData(true, "fight.capacitor", "Cap")]
+    [InlineData(false, "fight.hull_soon", "Hull")]
+    public async Task CombatCountdownIsTheOnlyAlertAndSpokenLine(bool repair, string rule, string prefix)
     {
         using var replay = new ReplayEngine(Start, new ComputerConfig { Voice = true });
-        replay.GameLog.Fight.Ship = new FightState.ShipProfile("Confessor", 500, 1000, 900, 0, 0, 5);
-        var arbiter = new SpeechArbiter();
-        var spoken = new List<string>();
-        var queued = 0;
-        for (var s = 0; s <= 9; s++)
+        var pilot = new StoredCharacter(90000001, "Demo Pilot", "", [], Start);
+        replay.Pilot.SetWho(pilot);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        replay.Pilot.SetOnline(true);
+        var fight = replay.GameLog.Fight;
+        fight.Ship = repair
+            ? new FightState.ShipProfile("Confessor", 5000, 5000, 900, 30, 0, 5)
+            {
+                Capacitor = new(100, 300, 6, 0, [], [], new Dictionary<long, long>())
+            }
+            : new("Confessor", 500, 1000, 900, 0, 0, 5);
+        var alerts = new List<Alert>();
+        replay.Get<AlertBus>().Interrupt += alerts.Add;
+
+        var log = Path.Combine(replay.GameLogs, "20261128_205800_90000001.txt");
+        await File.WriteAllTextAsync(log, "Listener: Demo Pilot\r\n");
+        await replay.GameLog.StepAsync(true, default);
+
+        for (var s = 1; s <= 26; s++)
         {
             var at = Start.AddSeconds(s);
-            replay.Time.SetUtcNow(new DateTimeOffset(at));
-            replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {(s < 8 ? 40 : 500)} from Raider - Hits");
-            foreach (var item in replay.Speech.All.Skip(queued))
+            replay.Time.SetUtcNow(at);
+            var incoming = repair || s < 8 ? 20 : 500;
+            var incomingLine = repair && s < 5 ? "Raider misses you completely" : $"{incoming} from Raider - Hits";
+            var shot = s % 3 == 0 ? "30 to Raider - Pulse Laser - Grazes" : "Your Pulse Laser misses Raider completely";
+            await File.AppendAllLinesAsync(log,
+            [
+                $"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {incomingLine}",
+                $"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) {shot}",
+                $"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) 1 GJ energy neutralized Raider - Small Energy Neutralizer"
+            ]);
+            await replay.GameLog.StepAsync(true, default);
+            await replay.Trust.StepAsync(default);
+
+            if (repair && s < 5) Assert.Empty(replay.Speech.All);
+            if (s == (repair ? 5 : 8))
             {
-                arbiter.Add(item, -1);
-                queued++;
+                var board = replay.Get<BoardComputer>();
+                var cue = Assert.Single(WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null, []));
+                Assert.StartsWith(prefix + " ", cue.Title);
+                Assert.EndsWith(" s", cue.Title);
+                Assert.Equal(cue.Title, board.LiveAlert?.Delivery?.Title);
             }
-            spoken.AddRange(arbiter.Take(at.AddMilliseconds(100), inCombat: true).Select(item => item.Text));
         }
 
-        Assert.Empty(spoken);
-        Assert.Contains(replay.Alerts.All, a => a.RuleId == "fight.hull_soon");
+        if (repair) Assert.Equal(0, fight.Cap(Start.AddSeconds(26))!.Pct);
+        var alert = Assert.Single(replay.Alerts.All, a => a.Kind == "combat");
+        Assert.Equal(rule, alert.RuleId);
+        Assert.Equal(alert, Assert.Single(alerts));
+        var queued = Assert.Single(replay.Speech.All);
+        var arbiter = new SpeechArbiter();
+        arbiter.Add(queued, -1);
+        Assert.Matches($@"^{prefix} \d+ seconds\.$", Assert.Single(arbiter.Take(queued.At.AddMilliseconds(100), inCombat: true)).Text);
+        Assert.Matches($@"^{prefix} \d+ s$", alert.Delivery!.Title);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(46));
+        await replay.Trust.StepAsync(default);
+        var review = replay.Trust.Review(Assert.Single(replay.Trust.Debriefs.All()).Id);
+        Assert.Equal(100, review?.Estimate?.GrazedPercent);
+        Assert.True(review?.Estimate?.MissedPercent > 50);
+        Assert.Equal(26, review?.Estimate?.NeutralizedGj);
+        Assert.Single(replay.Speech.All);
     }
 
     [Fact]
@@ -245,10 +290,9 @@ public sealed class ReplayTests(ITestOutputHelper output)
             (At(21, 4, 31), 1, "killfeed.kill", "Kill 2 jumps out in Okkamon: Rifter (3.3M ISK) by 3 pilots in Atron."),
             // Game log: the jump moves the pilot at once, then the fight on the other side
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
-            (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
-            (At(21, 6, 32), 2, "fight.hull_soon", "Estimated time to hull"),
-            (At(21, 6, 32), 2, "fight.tackle", "Scram attempt from Hostile Pilot (Sabre)."),
-            (At(21, 6, 32), 2, "fight.tank_fading_tackled", "Tank fading after a tackle attempt"),
+            (At(21, 6, 32), 2, "fight.under_fire", "Under fire"),
+            (At(21, 6, 32), 2, "fight.hull_soon", "Hull "),
+            (At(21, 6, 32), 2, "fight.tackle", "Scrambled"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)
@@ -274,7 +318,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         Assert.Equal("https://zkillboard.com/kill/131000101/", kill.Url);
         Assert.Equal(ReplayEngine.Okkamon, alerts.Single(a => a.RuleId == "intel.clear").SystemId);
 
-        Assert.Equal(["fight.player", "fight.tackle"], alerts.Where(a => a.Spoken).Select(a => a.RuleId));
+        Assert.Equal(["fight.under_fire", "fight.hull_soon", "fight.tackle"], alerts.Where(a => a.Spoken).Select(a => a.RuleId));
         Assert.Equal(alerts.Where(a => a.Spoken).Select(a => a.Speech ?? a.Text), replay.Speech.All.Select(s => s.Text));
 
         // The pilot followed the game log into Nourvukaiken, with the near systems counted from there

@@ -25,7 +25,6 @@ public interface IBoardComputerView
     /// <summary>Apply an MCP settings patch (<see cref="SettingsScope.Claude"/>, strict): all of it or nothing.</summary>
     Task<ComputerConfig> ConfigureAsync(JsonObject patch, CancellationToken ct, string actor = "Assistant");
     Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct);
-    Task FightRepairerAsync(bool running, CancellationToken ct);
     Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null);
     /// <summary>The route the board computer watches ahead (null request: just read it); see <see cref="RouteFeature"/>.</summary>
     Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null);
@@ -102,12 +101,6 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
     {
         computer.FightAnchor(shield, armor, hull, source);
-        return Task.CompletedTask;
-    }
-
-    public Task FightRepairerAsync(bool running, CancellationToken ct)
-    {
-        computer.FightRepairer(running);
         return Task.CompletedTask;
     }
 
