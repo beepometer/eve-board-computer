@@ -41,7 +41,7 @@ public sealed class WebUiDemoTests
     [Fact]
     public void Shots_CoverRouteStatesAndPairing()
     {
-        Assert.Equal(["web-docked", "web-flight", "web-undock-no-charges", "web-reroute", "web-camp", "web-tackle", "web-alt-tackle", "web-alt-reroute", "web-pointed", "web-scrambled-fading",
+        Assert.Equal(["web-docked", "web-position-unknown", "web-flight", "web-undock-no-charges", "web-reroute", "web-camp", "web-tackle", "web-alt-tackle", "web-alt-reroute", "web-pointed", "web-scrambled-fading",
             "web-under-fire", "web-under-fire-critical", "web-reroute-failed",
             "web-reroute-stopped", "web-event", "web-offline", "web-pair"], WebUiDemo.Shots.Select(s => s.Name));
         Assert.True(WebUiDemo.Width < 500);

@@ -40,7 +40,7 @@ public static class ComputerTools
             };
         });
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,

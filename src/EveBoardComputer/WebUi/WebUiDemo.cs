@@ -39,6 +39,7 @@ internal static class WebUiDemo
     internal static readonly Shot[] Shots =
     [
         new("web-docked", "docked"),
+        new("web-position-unknown", "position-unknown"),
         new("web-flight"),
         new("web-undock-no-charges", "undock-no-charges"),
         new("web-reroute", "reroute"),

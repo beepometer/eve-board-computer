@@ -30,24 +30,23 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
 - `eve-board-computer.exe --tray --render-web <folder>` renders the phone board, gate evidence and pairing at 400×860 with sample data from `src/EveBoardComputer/WebUi/Demo/demo.json`. It uses headless Chrome or Edge. Set `EVEBC_BROWSER` to select a browser. `--tray --serve-web [minutes]` serves the same demo and prints its address.
 - Add sample states and render cases for new screens. Check every affected PNG and save README images as optimized PNGs with a palette of up to 256 colors.
 
-## Live reroute check
+## Reroute checks
 
-1. Restart the tray from PowerShell with the hidden demo input enabled.
+Run the reroute replay tests with fake ESI and timed killfeed coverage.
 
-   ```powershell
-   $env:EVEBC_ROUTE_CAMP_FILE = Join-Path $env:TEMP 'evebc-route-camp.txt'
-   Start-Process .\eve-board-computer.exe -ArgumentList '--tray'
-   ```
+```powershell
+dotnet test EveBoardComputer.sln --filter FullyQualifiedName~RerouteTests
+dotnet test EveBoardComputer.sln -c Release --filter FullyQualifiedName~ReleaseBuildHasNoCampFileHook
+```
 
-2. Follow an online pilot. The pilot can be docked. Check **Settings → Alerts → Auto reroute**, then set a destination through **Route → Set destination & watch** or `eve_set_destination`. Pick a route with a bypass after the next hop and check the initial path and jump count in EVE.
-3. From the same PowerShell session, substitute the followed pilot's character ID and write the jump count (2 or 3).
+For a live check, set `EVEBC_ROUTE_CAMP_FILE` before starting the Debug tray. With a managed route, write the pilot ID and crossing number (1–3) into that file. Use crossing 1 while docked. The engine consumes the file and checks the simulated camp against the usual coverage and waypoint guards.
 
-   ```powershell
-   '90000001 2' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
-   ```
-
-4. The engine consumes the file and reroutes around the injected camp. Check the avoided gate and jump cost on Ship or Route, in the tray notification, or on the paired phone. Check that EVE and the watch show the same path and jumps with **Shorter**, **Safer**, and **Less secure**.
-5. Tap **Stop**. Confirm the camp warning remains visible until it expires and the waypoints stay in place. Restart the tray and check that `eve_computer route` shows the same watch with `stopped: true`.
+```powershell
+$env:EVEBC_ROUTE_CAMP_FILE = Join-Path $env:TEMP 'evebc-route-camp.txt'
+Start-Process .\src\EveBoardComputer\bin\Debug\net10.0-windows\eve-board-computer.exe -ArgumentList '--tray'
+# Substitute the pilot's character ID.
+'90000001 1' | Set-Content -Encoding ascii $env:EVEBC_ROUTE_CAMP_FILE
+```
 
 ## Code
 

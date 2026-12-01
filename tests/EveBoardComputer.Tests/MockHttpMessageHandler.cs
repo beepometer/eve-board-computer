@@ -18,6 +18,7 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
 
     public IReadOnlyList<HttpRequestMessage> Requests => _requests;
     public HttpRequestMessage LastRequest => _requests[^1];
+    internal Func<HttpRequestMessage, CancellationToken, Task>? BeforeResponse { get; set; }
 
     /// <summary>Request bodies captured at send time (the client disposes requests afterwards).</summary>
     public IReadOnlyList<string?> RequestBodies => _bodies;
@@ -119,10 +120,11 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
         return this;
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var contentLength = request.Content?.Headers.ContentLength;
-        var body = request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+        var body = request.Content is { } content ? await content.ReadAsStringAsync(cancellationToken) : null;
+        HttpResponseMessage response;
         lock (_requests)
         {
             _requests.Add(request);
@@ -130,7 +132,9 @@ public sealed class MockHttpMessageHandler : DelegatingHandler
             _contentLengths.Add(contentLength);
             if (_responses.Count == 0)
                 throw new InvalidOperationException($"No queued response for {request.Method} {request.RequestUri}");
-            return Task.FromResult(_responses.Dequeue());
+            response = _responses.Dequeue();
         }
+        if (BeforeResponse is { } before) await before(request, cancellationToken);
+        return response;
     }
 }

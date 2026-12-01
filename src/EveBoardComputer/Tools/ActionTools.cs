@@ -101,7 +101,12 @@ public static class ActionTools
 
     // ---- autopilot & windows ----
 
-    [McpServerTool(Name = "eve_set_destination"), Description("Set or add an in-game waypoint for the named character. Confirm the pilot and destination before calling. The character must be logged in to EVE. The board computer watches the next gates while the followed pilot flies the planned route. Check route_watch for the watch result.")]
+    public sealed record CheckedRoute(
+        [property: JsonPropertyName("character_id")] long CharacterId,
+        [property: JsonPropertyName("destination_id")] long DestinationId,
+        [property: JsonPropertyName("systems")] List<long> Systems);
+
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set and watch the route returned by eve_route_danger, or add a waypoint to a managed route. Confirm the pilot and route before calling. The pilot must be online.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -109,18 +114,36 @@ public static class ActionTools
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
         [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
+        [Description("Copy checked_route from eve_route_danger. Required to replace a route unless waypointOnly is true.")] CheckedRoute? checkedRoute = null,
+        [Description("Write one waypoint with no path verification or watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
         Computer.IBoardComputerView? computer = null,
-        CancellationToken ct = default, McpServer? server = null, WriteReceipts? receipts = null)
+        CancellationToken ct = default, McpServer? server = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
+            RequireScope(who, CharacterDataService.WaypointScope);
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, nameRequired: false, ct, me, who);
-            var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first,
-                actor: McpAssistant.Actor(server), receipts: receipts, source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute);
+            var path = ValidateCheckedRoute(who.CharacterId, target.Id, checkedRoute, addWaypoint, waypointOnly);
+            var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first, path,
+                actor: McpAssistant.Actor(server), source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute,
+                waypointOnly: waypointOnly, expectedGrant: who.GrantId);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
                 character = who.Name, character_id = who.CharacterId, route_watch = watch };
         });
+
+    internal static List<long>? ValidateCheckedRoute(long characterId, long destinationId, CheckedRoute? route, bool append, bool waypointOnly)
+    {
+        if (route is null)
+        {
+            if (append || waypointOnly) return null;
+            throw new ArgumentException("A checked route from eve_route_danger is required.");
+        }
+        if (waypointOnly || append || route.CharacterId != characterId || route.DestinationId != destinationId
+            || route.Systems is not { Count: > 0 })
+            throw new ArgumentException("Checked route does not match the waypoint request.");
+        return route.Systems;
+    }
 
     [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
     public static Task<string> OpenWindow(

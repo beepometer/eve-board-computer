@@ -205,7 +205,8 @@ public sealed partial class EsiClient : IDisposable
     /// Authenticated write (POST/PUT/DELETE) for in-game actions. Never cached.
     /// Returns the raw response body ("" for 204 No Content).
     /// </summary>
-    public async Task<string> WriteAsync(HttpMethod method, string path, object? content, EsiAuth auth, CancellationToken ct = default)
+    public async Task<string> WriteAsync(HttpMethod method, string path, object? content, EsiAuth auth, CancellationToken ct = default,
+        Action? beforeSend = null)
     {
         var url = AppendDatasource(path);
         var route = new RateRoute(method.Method, Template(path));
@@ -217,6 +218,8 @@ public sealed partial class EsiClient : IDisposable
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
             await SetJsonContentAsync(request, content, ct);
+            beforeSend?.Invoke();
+            ct.ThrowIfCancellationRequested();
 
             using var response = await SendAsync(request, url, ct);
             TrackErrorLimits(response);

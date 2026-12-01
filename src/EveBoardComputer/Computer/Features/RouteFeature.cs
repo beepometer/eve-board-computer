@@ -12,7 +12,7 @@ namespace EveBoardComputer.Computer;
 public sealed record RouteRequest(long DestinationSystemId, bool AddWaypoint = false, bool First = false, List<long>? Systems = null,
     bool Clear = false, string? DestinationName = null, bool WatchOnly = false, long? WaypointId = null,
     Guid? StopRerouteId = null, bool RequireFollowed = false, string Actor = "You", WriteSource AttributionSource = WriteSource.Manual,
-    bool AllowInsecureRoute = false);
+    bool AllowInsecureRoute = false, bool WaypointOnly = false, Guid? ExpectedGrant = null);
 
 /// <summary>
 /// Checks upcoming gates on watched routes and reroutes app-set waypoints around likely camps.
@@ -105,11 +105,19 @@ public sealed partial class RouteFeature : IBoardFeature
 
     public async Task RunAsync(CancellationToken stop)
     {
-        while (!stop.IsCancellationRequested)
+        try
         {
-            await Task.Delay(TimeSpan.FromSeconds(2), _time, stop);
-            Step();
-            await CheckRerouteAsync(stop);
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), _time, stop);
+                Step();
+                foreach (var route in ActiveRoutes()) route.StartRerouteCheck(stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally
+        {
+            await Task.WhenAll(_routes.Values.Append(_local).Select(route => route.RerouteWorker));
         }
     }
 
@@ -259,7 +267,7 @@ public sealed partial class RouteFeature : IBoardFeature
             if (route.Systems.Count == 0 || fix.SystemId == 0 || fix.Sde is null) return "pending";
             if (!route.Following) return "off_route";
             if (route.Here != fix.SystemId) return Watch.PositionPending(fix.SystemId) ? "pending" : "off_route";
-            return route.JumpsLeft == 0 ? "arrived" : "watching";
+            return route.JumpsLeft == 0 ? route.WaypointLocations is null ? "arrived" : "pending" : "watching";
         }
 
         /// <summary>The remembered route for the tools.</summary>
@@ -285,7 +293,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     issue = _failure,
                     auto_reroute = _managedRouteId is { } id ? new
                     {
-                        route_id = id, enabled = _owner._settings.Current.AutoReroute && !_autoStopped, stopped = _autoStopped
+                        route_id = id, enabled = _owner._settings.Current.AutoReroute && !_autoStopped && OwnsWaypoints(fix), stopped = _autoStopped
                     } : null,
                     reroute = RerouteViewLocked(fix),
                     route = s is null ? null : new
@@ -293,9 +301,10 @@ public sealed partial class RouteFeature : IBoardFeature
                         destination = _destination ?? Sys(s.Destinations[^1]),
                         waypoints = s.Destinations.Count > 1 ? s.Destinations.SkipLast(1).Select(Sys).ToList() : null,
                         jumps_left = s.Following && s.Here == fix.SystemId && s.Systems.Count > 0 ? (int?)s.JumpsLeft : null,
+                        system_ids = s.Systems.Skip(s.Index).ToArray(),
                         following = s.Following,
                         planned = s.Source,
-                        watch_only = s.WatchOnly,
+                        watch_only = IsWatchOnly(s),
                         preference = s.Secure ? "safer" : "shorter",
                         set_at = s.SetAt,
                         ahead = Watch.Ahead(5).Select(l => new { jumps = l.Jumps, system = Sys(l.System), usually = _owner._hazard?.Get(l.System)?.Usually(now) }).ToList()
@@ -308,6 +317,7 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             lock (_routeGate)
             {
+                if (!fix.HasPositionEvidence(Now)) fix = fix with { SystemId = 0 };
                 int? crossing = null;
                 if (match is not null && Watch.Current is { } route)
                     for (var i = route.Index; i < route.Systems.Count - 1; i++)
@@ -343,7 +353,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : 3)
                         .Select(l => SystemName(fix, l.System)).ToList() : [],
                     watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : 3) : [],
-                    null, route.WatchOnly, DestinationId(route))
+                    null, IsWatchOnly(route), DestinationId(route))
                 {
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
@@ -454,13 +464,18 @@ public sealed partial class RouteFeature : IBoardFeature
 
         private void FollowMoves(DateTime now, PilotFix fix)
         {
+            if (_managedGrant is not null && !OwnsWaypoints(fix))
+            {
+                _managedGrant = null;
+                _routeChange = null;
+            }
             var original = Watch.Current;
             var saved = _managedRouteId is not null || original is { WatchOnly: true };
             if (original is { } old && now - old.LastMove > RouteWatch.Idle) Reset();
             _owner.DistributeMoves();
             while (Moves.TryDequeue(out var move))
             {
-                if (move.CharacterId != fix.Who?.CharacterId || fix.Sde is null) continue;
+                if (move.CharacterId != fix.Who?.CharacterId || move.Grant != fix.Who?.GrantId || fix.Sde is null) continue;
                 if (move.GateCrossing)
                 {
                     _lastCrossing = move;
@@ -479,6 +494,13 @@ public sealed partial class RouteFeature : IBoardFeature
                 }
             }
             RestoreRoute(fix, now);
+            if (fix.HasPositionEvidence(now))
+            {
+                var previous = Watch.Current;
+                var change = Watch.Visit(fix.SystemId, fix.ConfirmedDocked(now) ? fix.DockedLocationId : null, now);
+                if (change != RouteWatch.Change.None) AlignWaypoints(previous, Watch.Current);
+                if (change == RouteWatch.Change.Arrived) _ended = "arrived";
+            }
             if (!_owner._settings.Current.WarningLeadTime) LeadTime?.Reset();
             else LeadTime?.Prune(now, Watch.Current);
             if (fix.ZarzakhLock is { } gate && Watch.RestrictZarzakhDeparture(gate.ExitSystem, Plan))
