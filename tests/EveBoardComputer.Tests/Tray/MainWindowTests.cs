@@ -15,6 +15,84 @@ namespace EveBoardComputer.Tests.Tray;
 public sealed class MainWindowTests
 {
     [Fact]
+    public Task QuietShipShowsFlightStateAndActiveMute() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowConnectedDemo(quiet: true, docked: true);
+            Assert.Contains(Labels(), text => text == "Docked");
+            Assert.DoesNotContain("No active alerts", Labels());
+            window.ShowConnectedDemo(quiet: true);
+            Assert.Contains("In space", Labels());
+            computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
+            window.RefreshView();
+            Assert.Contains($"Muted until {EveTime.Clock(computer.UtcNow.AddMinutes(30))} UTC", Labels());
+            computer.ResumeAlerts();
+            window.RefreshView();
+            Assert.DoesNotContain(Labels(), text => text.StartsWith("Muted until", StringComparison.Ordinal));
+            return Task.CompletedTask;
+
+            IEnumerable<string> Labels() => Descendants(view).OfType<Label>().Where(label => label.Visible).Select(label => label.Text);
+        });
+    });
+
+    [Fact]
+    public Task TimersSortAcrossPilotsAndCanResumeTheBoardOrEnableChecks() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowTimers();
+            var rows = Descendants(view).Where(control => control.AccessibleName?.Contains(" UTC", StringComparison.Ordinal) == true)
+                .Select(control => control.AccessibleName!).ToArray();
+            Assert.StartsWith("War starts, Demo Trader", rows[0]);
+            Assert.EndsWith("in 17m", rows[0]);
+            Assert.Contains(rows, row => row.StartsWith("2 extractors idle, Demo Pilot · Siseide III", StringComparison.Ordinal));
+            computer.Configure(c => { c.Enabled = false; c.Watchers = false; });
+            window.RefreshView();
+            Assert.DoesNotContain(Descendants(view), control => control is Label { Text: "Order exceptions" });
+            Click("Resume board");
+            Assert.True(computer.Config.Enabled);
+            Assert.False(computer.Config.Watchers);
+            Assert.DoesNotContain(Descendants(view), control => control is Label { Text: "Order exceptions" });
+            Click("Enable checks");
+            Assert.True(computer.Config.Watchers);
+            Assert.Contains(Descendants(view), control => control.AccessibleName?.StartsWith("War starts, Demo Trader", StringComparison.Ordinal) == true);
+            return Task.CompletedTask;
+
+            void Click(string title) => Descendants(view).OfType<Button>().Single(button => button.Text == title).PerformClick();
+        });
+    });
+
+    [Fact]
+    public Task FightTimesDistinguishEventsInsideOneUtcMinute() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowPartialReviewDemo();
+            var controls = Descendants(view).ToArray();
+            var labels = controls.OfType<Label>().Select(label => label.Text).ToArray();
+            Assert.Contains("+5s", labels);
+            Assert.Contains("+13s", labels);
+            Assert.Contains("+43s", labels);
+            Assert.Contains(labels, label => label.Contains(EveTime.PreciseStamp(computer.UtcNow.AddMinutes(-36)), StringComparison.Ordinal));
+            Assert.Contains(controls, control => control.AccessibleName == "Logged damage by seconds since first contact");
+            return Task.CompletedTask;
+        });
+    });
+
+    [Fact]
     public Task ShipShowsTheNamedHullFromEsiWhenThePilotStartsOffline() => RunOnSta(async stop =>
     {
         var now = DateTime.UtcNow;

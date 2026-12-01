@@ -111,11 +111,11 @@ internal sealed partial class MainWindow
         var pending = false;
         _refreshPage += () =>
         {
-            var alert = TopWarning();
+            var muted = _computer.AlertsMutedUntil;
+            var alert = muted is null ? TopWarning() : null;
             var delivery = alert?.Delivery;
-            warning.Visible = delivery is not null || characters.All(character => PilotReroute(character.CharacterId) is null);
-            cue.Text = delivery?.Title ?? "No active alerts";
-            cue.ForeColor = delivery is null ? Theme.Dim : Theme.Warn;
+            warning.Visible = delivery is not null || muted is not null;
+            cue.Text = muted is { } until ? $"Muted until {EveTime.Clock(until)} UTC" : delivery?.Title ?? "";
             evidence.Text = delivery is null ? "" : string.Join(" · ", new[]
             {
                 delivery.Pilot, delivery.Source, delivery.Place, EveTime.Age(delivery.Observed, _computer.UtcNow)
@@ -127,7 +127,7 @@ internal sealed partial class MainWindow
             var matches = demo || fix.Who?.CharacterId == pilot.CharacterId;
             var active = _computer.Summary.Active;
             var online = active && matches && (demo || fix.Online);
-            status.Text = !active ? "Inactive" : !matches ? "Locating…" : online ? "●  Online" : "Offline";
+            status.Text = ShipPosition(fix, _computer.UtcNow, active, matches, demo ? _demoDockedShip : null);
             status.ForeColor = online ? Theme.Good : Theme.Dim;
             var system = demo ? (_demoDockedShip ? "Amarr" : _demoReroute is null ? "Amamake" : "Vard") : matches ? fix.SystemName : null;
             var security = demo ? (_demoDockedShip ? 0.9 : 0.4) : fix.Sde?.Systems.GetValueOrDefault(fix.SystemId)?.Security;
@@ -181,6 +181,12 @@ internal sealed partial class MainWindow
             l.Margin = new Padding(0, 9, 8, 4);
         });
     }
+
+    internal static string ShipPosition(PilotFix fix, DateTime now, bool active, bool matches, bool? demoDocked = null)
+        => !active ? "Inactive" : !matches ? "Locating…" : demoDocked is { } demo
+            ? demo ? "Docked" : "In space"
+            : !fix.Online ? "Offline" : fix.ConfirmedDocked(now) ? "Docked"
+            : fix.HasCurrentPosition(now) && fix.Docked == false ? "In space" : "Position unknown";
 
     private static Alert DemoTackle()
     {

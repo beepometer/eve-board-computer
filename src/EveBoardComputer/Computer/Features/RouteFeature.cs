@@ -506,7 +506,8 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var now = Now;
             var end = camp.LastKill.AddMinutes(5);
-            if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || fix.Who is not { } pilot)
+            if (camp.Probability < 0.7 || camp.LastKill > now || end <= now || !fix.HasCurrentPosition(now)
+                || fix.Who is not { } pilot || route.JumpsLeft == 0)
                 return null;
 
             var next = route.Systems[route.Index + 1];

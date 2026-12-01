@@ -1,6 +1,7 @@
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
@@ -30,6 +31,42 @@ public sealed class FightEvidenceTests
         await replay.Trust.StepAsync(CancellationToken.None);
     }
 
+    [Fact]
+    public async Task DockAndUndockInvalidateOldTankBeforeTheNextCombatLineInTheSameRead()
+    {
+        using var replay = Create();
+        var live = replay.GameLog.FightPilots().Single(p => p.Id == Pilot);
+        var oldRequest = live.BeginProfileRefresh(T0, force: true)!.Value;
+        var log = Path.Combine(replay.GameLogs, $"20261129_200000_{Pilot}.txt");
+        File.WriteAllText(log, "Gamelog" + Environment.NewLine);
+        await replay.GameLog.StepAsync(true, default);
+        replay.Time.SetUtcNow(T0.AddSeconds(15));
+        File.AppendAllLines(log,
+        [
+            "[ 2026.11.29 20:00:05 ] (notify) Docked at Tama Station.",
+            "[ 2026.11.29 20:00:08 ] (notify) Undocking from Tama Station to Tama solar system.",
+            "[ 2026.11.29 20:00:11 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits"
+        ]);
+        await replay.GameLog.StepAsync(true, default);
+        Assert.Null(live.Fight.Ship);
+        Assert.Null(live.Fight.TimeToHull(T0.AddSeconds(15)));
+        Assert.Equal(100, live.Fight.Recording.At(T0, T0.AddSeconds(15)).DamageIn);
+
+        var profile = new FightState.ShipProfile("Demo Ship", 600, 300, 400, 1, 0, 5);
+        var fit = new FitParser.ParsedFit(2, "Demo Ship", [], [], [])
+        {
+            ShipItemId = 123, ChargeSnapshotAt = T0.AddSeconds(10)
+        };
+        var overlapping = live.BeginProfileRefresh(T0.AddSeconds(15), force: true)!.Value;
+        var latest = live.BeginProfileRefresh(T0.AddSeconds(15), force: true)!.Value;
+        Assert.False(live.PublishProfile(oldRequest, fit, profile, T0.AddSeconds(15)));
+        Assert.False(live.PublishProfile(latest, fit with { ChargeSnapshotAt = T0.AddSeconds(7) }, profile, T0.AddSeconds(15)));
+        Assert.True(live.PublishProfile(latest, fit, profile, T0.AddSeconds(15)));
+        Assert.False(live.PublishProfile(overlapping, fit, profile with { Shield = 9000 }, T0.AddSeconds(15)));
+        Assert.Equal(500, live.Fight.Estimate(T0.AddSeconds(11)).ShieldLow);
+        Assert.Equal("Demo Ship", live.Fight.Recording.Ship);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -47,6 +84,24 @@ public sealed class FightEvidenceTests
         Assert.NotNull(replay.Trust.Review(previous.Id));
         Assert.Equal(attributed ? owned.Id : null, replay.Trust.LatestReview(Pilot)?.Id);
         Assert.Null(replay.Trust.LatestReview(Pilot + 1));
+    }
+
+    [Fact]
+    public async Task FightReviewRequiresAnEncounterAndReadsOnlyItsPilotAndEvidence()
+    {
+        using var replay = Create();
+        var trust = replay.Trust;
+        foreach (var pilot in new[] { Pilot, Pilot + 1 })
+        {
+            var fight = DebriefBuilder.Build($"fight-{pilot}", T0, T0.AddSeconds(20), "Demo Ship", "Tama",
+                null, null, [], [], false, "quiet", null);
+            trust.Debriefs.Put(fight with { Encounter = new(pilot, ReplayEngine.Tama, T0) });
+        }
+        var view = replay.Get<IBoardComputerView>();
+        Assert.Contains("An encounter ID is required", await LogTools.FightReview(view, ""));
+        using var result = System.Text.Json.JsonDocument.Parse(await LogTools.FightReview(view, $"fight-{Pilot + 1}"));
+        Assert.Equal(Pilot + 1, result.RootElement.GetProperty("PilotId").GetInt64());
+        Assert.Equal($"fight-{Pilot + 1}", result.RootElement.GetProperty("Id").GetString());
     }
 
     private static void Hit(ReplayEngine replay, int second)

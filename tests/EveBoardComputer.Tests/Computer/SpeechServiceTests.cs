@@ -114,10 +114,10 @@ public sealed class SpeechServiceTests
         arbiter.Add(new("Skill done.", 1, "skills", now), -1);
         var played = new List<string>();
 
-        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddSeconds(1), inCombat: true), Play);
+        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now.AddSeconds(1), inCombat: true), Play);
         Assert.Equal(1, arbiter.Pending);
 
-        await SpeechService.PlayBatchAsync(arbiter.Take(now.AddMinutes(3), inCombat: true), Play);
+        await SpeechService.PlayBatchAsync(arbiter.TakeForPlayback(now.AddMinutes(3), inCombat: true), Play);
         Assert.Equal(0, arbiter.Pending);
         Assert.Equal(["Tackled."], played);
 

@@ -85,19 +85,21 @@ public sealed partial class KillfeedFeature : IBoardFeature
     public object ThreatSnapshot()
     {
         var now = Now;
-        var sde = _pilot.Now.Sde;
+        var fix = _pilot.Now;
+        var sde = fix.Sde;
+        int? Jumps(long id) => JumpsTo(fix, id);
         string Sys(long id) => sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
-        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && _pilot.JumpsTo(c.SystemId) is <= 10)
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.4 && Jumps(c.SystemId) is <= 10)
             .Select(c => new
             {
-                system = Sys(c.SystemId), gate = GateName(c.GateId), jumps = _pilot.JumpsTo(c.SystemId), probability = c.Probability,
+                system = Sys(c.SystemId), gate = sde?.GateName(c.GateId) ?? "a stargate", jumps = Jumps(c.SystemId), probability = c.Probability,
                 verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
                 kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
                 minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), last_seen = c.LastKill, observed = c.Received, why = c.Reasons,
                 elsewhere = c.Elsewhere is { } id ? Sys(id) : null, elsewhere_at = c.ElsewhereAt
             }).ToList();
         var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2)
-            .Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
+            .Select(g => (g, ap: ThreatField.Approach(g, Jumps, now)))
             .Where(x => x.ap is { Jumps: <= 10 })
             .OrderBy(x => x.ap!.Value.Jumps)
             .Select(x => new
@@ -113,13 +115,15 @@ public sealed partial class KillfeedFeature : IBoardFeature
     public string ThreatSpoken()
     {
         var now = Now;
-        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && _pilot.JumpsTo(c.SystemId) is <= 5).ToList();
-        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, _pilot.JumpsTo, now)))
+        var fix = _pilot.Now;
+        int? Jumps(long id) => JumpsTo(fix, id);
+        var camps = _threats.Camps(now).Where(c => c.Probability >= 0.7 && Jumps(c.SystemId) is <= 5).ToList();
+        var gangs = _threats.Gangs(now).Where(g => g.Pilots >= 2).Select(g => (g, ap: ThreatField.Approach(g, Jumps, now)))
             .Where(x => x.ap is { Jumps: <= 5 }).OrderBy(x => x.ap!.Value.Jumps).ToList();
         if (camps.Count == 0 && gangs.Count == 0) return "No camps or gangs within five jumps.";
         var parts = new List<string>();
         if (camps.FirstOrDefault() is { } c)
-            parts.Add($"Camp on {GateName(c.GateId)} in {_pilot.Now.Sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {_pilot.JumpsTo(c.SystemId)} jumps");
+            parts.Add($"Camp on {fix.Sde?.GateName(c.GateId)} in {fix.Sde?.Systems.GetValueOrDefault(c.SystemId)?.Name}, {Jumps(c.SystemId)} jumps");
         if (gangs.FirstOrDefault() is { } g)
             parts.Add($"{g.g.Pilots} man gang {g.ap!.Value.Jumps} jumps out{(g.ap.Value.Closing ? ", closing" : "")}");
         return string.Join(". ", parts) + ".";
@@ -127,6 +131,9 @@ public sealed partial class KillfeedFeature : IBoardFeature
 
     /// <summary>"the Amamake gate" from a stargate's ID.</summary>
     public string GateName(long gateId) => _pilot.Now.Sde?.GateName(gateId) ?? "a stargate";
+
+    private int? JumpsTo(PilotFix fix, long system) => _pilot is PilotTracker tracker
+        ? tracker.JumpsTo(fix, system) : _pilot.JumpsTo(system);
 
     private void TrackThreats(PilotFix fix, LiveKill kill, LiveKillEsi esi, int? jumps, DateTime observed, bool notify)
     {
@@ -138,7 +145,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
             a.ShipTypeId, a.WeaponTypeId)).ToList();
         var gate = GateReport.GateId(sde, kill);
         var sighting = new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victim?.GroupId ?? 0,
-            victim?.Name ?? "ship", victim?.GroupId == ThreatField.CapsuleGroup, attackers, observed, Nearby: jumps is <= 10)
+            victim?.Name ?? "ship", victim?.GroupId == ThreatField.CapsuleGroup, attackers, observed)
         {
             KillmailId = kill.KillmailId
         };
@@ -162,7 +169,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         // Gangs on this kill heading the pilot's way
         foreach (var gang in _threats.Gangs(now).Where(g => ReferenceEquals(g.LastKill, sighting) && g.Pilots >= 2))
         {
-            if (ThreatField.Approach(gang, _pilot.JumpsTo, now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
+            if (ThreatField.Approach(gang, id => JumpsTo(fix, id), now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
             var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
             var eta = ap.Earliest.TotalMinutes < 1 ? "under a minute" : $"about {Math.Ceiling(ap.Earliest.TotalMinutes):0} minutes";
             _alerts.Raise(ap.Jumps <= 2 ? 2 : 1, "intel",
@@ -220,7 +227,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         if (kill.Zkb?.Npc != true)
             _reporters?.Kill(esi.SolarSystemId, esi.KillmailTime.ToUniversalTime(), Now);
         // Follow both the gates and campers' later sightings, including kills outside the alert radius.
-        TrackThreats(fix, kill, esi, _pilot.JumpsTo(esi.SolarSystemId), observed, notify);
+        TrackThreats(fix, kill, esi, JumpsTo(fix, esi.SolarSystemId), observed, notify);
         // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on;
         // nor about old kills (zKillboard sometimes receives killmails hours late)
         if (!notify || !fix.Online || !Fresh(esi) || !fix.Near.TryGetValue(esi.SolarSystemId, out var jumps))

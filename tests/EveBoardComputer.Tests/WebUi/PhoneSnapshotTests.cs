@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Tests.Computer.Replay;
 using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Tests.WebUi;
@@ -8,6 +9,19 @@ public sealed class PhoneSnapshotTests
 {
     private static readonly DateTime Now = new(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
     private static readonly PilotFix Site = new(new(1, "Pilot", "", [], Now), 10, true, new Dictionary<long, int>(), null);
+
+    [Fact]
+    public void PhoneReceivesOnlyTheActiveAlertMuteDeadline()
+    {
+        using var replay = new ReplayEngine(Now, new ComputerConfig());
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        Assert.Null(WebUiEndpoints.StatusForPage(computer).MutedUntil);
+        computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
+        Assert.Equal(Now.AddMinutes(30), WebUiEndpoints.StatusForPage(computer).MutedUntil);
+        replay.Time.Advance(TimeSpan.FromMinutes(30));
+        Assert.Null(WebUiEndpoints.StatusForPage(computer).MutedUntil);
+    }
 
     [Fact]
     public void CrossingsCarryProgressAndCampEvidenceFromEitherSide()

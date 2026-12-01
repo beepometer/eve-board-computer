@@ -40,6 +40,7 @@ internal static class WebUiDemo
     [
         new("web-docked", "docked"),
         new("web-flight"),
+        new("web-muted", "muted"),
         new("web-undock-no-charges", "undock-no-charges"),
         new("web-reroute", "reroute"),
         new("web-camp", "camp"),
@@ -53,6 +54,7 @@ internal static class WebUiDemo
         new("web-reroute-failed", "failed"),
         new("web-reroute-stopped", "reroute-stopped"),
         new("web-event", "event"),
+        new("web-event-tackle", "event-tackle"),
         new("web-offline", "offline"),
         new("web-pair", "pair"),
     ];
@@ -82,6 +84,8 @@ internal static class WebUiDemo
             var sample = demo["phone"]!.DeepClone();
             var states = demo["phone-states"]!.AsObject();
             if (scenario == "reroute-stopped") scenario = "reroute";
+            if (scenario == "event-tackle") scenario = "tackle";
+            if (scenario == "muted") sample["MutedUntil"] = "@900";
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
             else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
@@ -132,7 +136,7 @@ internal static class WebUiDemo
                         control.click();
                       }
                     });
-                    reveal.observe(document.getElementById("board"), { childList: true, subtree: true });
+                    reveal.observe(document.getElementById("flight"), { childList: true, subtree: true });
                     </script>
                     </body>
                     """, StringComparison.Ordinal);
@@ -147,7 +151,7 @@ internal static class WebUiDemo
         });
         app.MapGet("/demo-frame", (string? scenario) => Results.Content(
             "<!doctype html><html><body style=\"margin:0;background:#000\">" +
-            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario == "event" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
+            $"<iframe src=\"/?nolive&amp;scenario={WebUtility.UrlEncode(scenario)}{(scenario is "event" or "event-tackle" ? $"#event={DemoEventId:N}" : "")}\" width=\"{Width}\" height=\"{Height}\" style=\"border:0;display:block\"></iframe>" +
             "</body></html>", "text/html; charset=utf-8"));
         WebUiServer.MapPage(app);
     }

@@ -101,6 +101,10 @@ public static class TrayApp
             Capture("ship-undock-no-charges");
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-quiet");
+            computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
+            window.RefreshView();
+            Capture("ship-muted");
+            computer.ResumeAlerts();
             window.DemoAssistant = MainWindow.AssistantDemo.Saved;
             window.ShowConnectedDemo(quiet: true);
             Capture("ship-assistant");
@@ -248,6 +252,14 @@ public static class TrayApp
             window.ShowRerouteDemo(null);
             window.ShowTimers();
             Capture("timers");
+            computer.Settings.Freeze(new ComputerConfig { Watchers = false });
+            window.ShowTimers();
+            Capture("timers-checks-off");
+            computer.Settings.Freeze(new ComputerConfig { Enabled = false });
+            window.ShowTimers();
+            Capture("timers-board-paused");
+            computer.Settings.Freeze(new ComputerConfig());
+            window.ShowTimers();
             ClickRow("inbox-order-1-1");
             Capture("timers-order");
             window.ShowTimers();
@@ -494,10 +506,10 @@ public static class TrayApp
             if (_disposed || !_computer.Summary.Active || !_computer.Config.Notifications
                 || _computer.AlertsMutedUntil is not null || alert.CharacterId is not { } pilotId
                 || alert.Payload is not { } payload || !payload.TryGetProperty("watch_id", out var value)
-                || !value.TryGetGuid(out var ruleId) || !payload.TryGetProperty("fired_at", out var fired)
-                || !fired.TryGetDateTime(out var firedAt)) return;
-            if (_computer.Feature<AssistantWatches>()?.CurrentAlert(pilotId, phone: false, ruleId) is not { LastMatch: { } hit } rule
-                || hit.FiredAt != firedAt || hit.Place != alert.Subject) return;
+                || !value.TryGetGuid(out var ruleId) || !payload.TryGetProperty("evidence_at", out var evidence)
+                || !evidence.TryGetDateTime(out var at)) return;
+            if (_computer.Feature<AssistantWatches>()?.DesktopAlert(pilotId, ruleId, alert.Subject, at)
+                is not { LastMatch: { } hit } rule) return;
             Balloon(hit.Title, $"{rule.Pilot} · {hit.Place} · {hit.Source} · {rule.Actor} watch", ToolTipIcon.Warning);
         }
 
@@ -549,7 +561,7 @@ public static class TrayApp
         foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         menu.Items.Clear();
         menu.Items.AddRange([Item("Open", open), Item("Analyze clipboard", analyze), Item("Fights", review),
-            Item(muted ? "Resume" : "Mute 30 min", mute), Item("Pair phone", pair), Item("Quit", quit)]);
+            Item(muted ? "Resume alerts" : "Mute 30 min", mute), Item("Pair phone", pair), Item("Quit", quit)]);
 
         static ToolStripMenuItem Item(string text, Action click)
         {

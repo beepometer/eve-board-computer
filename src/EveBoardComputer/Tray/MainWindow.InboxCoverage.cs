@@ -11,6 +11,7 @@ internal sealed partial class MainWindow
     private WatchersFeature.TradingInboxPilot[] InboxTradingChecks()
     {
         if (!_computer.IsDemo) return _computer.Feature<WatchersFeature>()?.TradingChecks() ?? [];
+        if (_computer.Config is not { Enabled: true, Watchers: true }) return [];
         var now = new DateTimeOffset(_computer.UtcNow);
         return
         [
@@ -27,15 +28,18 @@ internal sealed partial class MainWindow
     {
         var watchers = _computer.Feature<WatchersFeature>();
         var now = _computer.UtcNow;
+        var config = _computer.Config;
+        var active = _computer.Summary.Active;
         var deadlines = watchers?.Deadlines() ?? [];
         var orders = InboxTradingChecks();
         var matches = _computer.Feature<ContractWatchFeature>()?.Matches() ?? [];
-        if (_computer.IsDemo)
+        if (_computer.IsDemo && config is { Enabled: true, Watchers: true })
         {
             deadlines =
             [
                 new(1, "Demo Pilot", [new("Skills", now, now, "ready", [new("training", now.AddHours(6))]),
-                    new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide")])]),
+                    new("PI", now, now, "ready", [new("extractor", now.AddMinutes(32), Subject: "Siseide IV"),
+                        new("extractor_idle", now.AddMinutes(-8), Count: 2, Subject: "Siseide III")])]),
                 new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
                     new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
                     new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
@@ -50,35 +54,57 @@ internal sealed partial class MainWindow
             ];
         }
 
-        var key = _computer.IsDemo ? "demo" : JsonSerializer.Serialize(new { deadlines, orders, matches, Minute = now.Ticks / TimeSpan.TicksPerMinute });
+        var hasPilots = Characters().Count > 0;
+        var minute = now.Ticks / TimeSpan.TicksPerMinute;
+        var key = _computer.IsDemo ? $"demo:{config.Enabled}:{config.Watchers}:{minute}"
+            : JsonSerializer.Serialize(new { deadlines, orders, matches, active, config.Enabled, config.Watchers, hasPilots, minute });
         if (key == previous) return;
         previous = key;
         var focused = into.ContainsFocus ? FindFocusedRow(into)?.Name : null;
         into.SuspendLayout();
         foreach (Control child in into.Controls.Cast<Control>().ToArray()) child.Dispose();
-        if (deadlines.Any(g => g.Checks.Count > 0))
+        var deadlineCard = InboxSection("Deadlines");
+        into.Controls.Add(deadlineCard);
+        var checks = deadlines.SelectMany(g => g.Checks).ToArray();
+        if (!active)
+            deadlineCard.Controls.Add(Caption("PC inactive"));
+        else if (!hasPilots)
+            deadlineCard.Controls.Add(Caption("No pilots"));
+        else if (!config.Enabled)
+            Recovery("Board paused", "Resume board", c => c.Enabled = true);
+        else if (!config.Watchers)
+            Recovery("Checks off", "Enable checks", c => c.Watchers = true);
+        else if (checks.Length == 0)
+            deadlineCard.Controls.Add(Caption("Awaiting checks"));
+        else
         {
-            var card = InboxSection("Deadlines");
-            foreach (var group in deadlines.Where(g => g.Checks.Count > 0))
+            var rows = DeadlineRows(deadlines, now);
+            foreach (var (pilot, item, state) in rows)
             {
-                var checks = group.Checks.Where(c => c.State != "ready").ToArray();
-                var pending = checks.Length == group.Checks.Count && checks.All(c => c.State == "pending");
-                card.Controls.Add(InboxPilot(group.Pilot, pending ? "pending" : "ready", null, now));
-                if (pending) continue;
-                var items = group.Checks
-                    .SelectMany(c => c.Items.Select(item => (Item: item, Complete: c.State == "ready")))
-                    .OrderBy(d => d.Item.At).ToArray();
-                foreach (var (item, complete) in items)
-                    card.Controls.Add(InboxRow(DeadlineLabel(item, complete), item.Subject, InboxTime(item.At)));
-                foreach (var check in checks)
+                var meta = string.Join(" · ", new[] { pilot, item.Subject,
+                    item.At is { } at ? $"{EveTime.Stamp(at)} UTC" : null }.OfType<string>());
+                deadlineCard.Controls.Add(InboxRow(DeadlineLabel(item, state == "ready"), meta,
+                    item.At is { } due ? EveTime.RelativeDeadline(due, now) : null,
+                    item.PlanetId is not null && state != "ready" ? InboxCheck(state, null, now).Status : null));
+            }
+            foreach (var group in deadlines)
+            {
+                var incomplete = group.Checks.Where(c => c.State != "ready").ToArray();
+                if (incomplete.Length == 0) continue;
+                if (incomplete.All(c => c.State == "pending") && incomplete.Length == group.Checks.Count)
+                {
+                    deadlineCard.Controls.Add(InboxPilot(group.Pilot, "pending", null, now));
+                    continue;
+                }
+                deadlineCard.Controls.Add(InboxPilot(group.Pilot, "ready", null, now));
+                foreach (var check in incomplete)
                 {
                     var (status, time) = InboxCheck(check.State, check.LastSuccess, now);
-                    card.Controls.Add(InboxRow(check.Source, time: time, status: status));
+                    deadlineCard.Controls.Add(InboxRow(check.Source, time: time, status: status));
                 }
-                if (items.Length == 0 && checks.Length == 0)
-                    card.Controls.Add(InboxRow("No deadlines", color: Theme.Dim));
             }
-            into.Controls.Add(card);
+            if (rows.Length == 0 && checks.All(c => c.State == "ready"))
+                deadlineCard.Controls.Add(InboxRow("No deadlines", color: Theme.Dim));
         }
 
         if (orders.Length > 0)
@@ -121,12 +147,6 @@ internal sealed partial class MainWindow
             }
             into.Controls.Add(card);
         }
-        if (into.Controls.Count == 0)
-        {
-            var state = Characters().Count == 0 ? "No pilots" : _computer.Config is { Enabled: true, Watchers: true }
-                ? "Awaiting checks" : "Checks off";
-            into.Controls.Add(InboxSection("Deadlines").Also(c => c.Controls.Add(Caption(state))));
-        }
         if (!_updating)
         {
             foreach (Control child in into.Controls) child.Scale(new SizeF(S, S));
@@ -134,7 +154,22 @@ internal sealed partial class MainWindow
         }
         into.ResumeLayout();
         if (focused is not null) into.Controls.Find(focused, true).FirstOrDefault()?.Focus();
+
+        void Recovery(string status, string label, Action<ComputerConfig> change)
+        {
+            deadlineCard.Controls.Add(Row(Caption(status), Action(label, () =>
+            {
+                if (Set(change)) RefreshView();
+            }, primary: true)));
+        }
     }
+
+    private static (string Pilot, WatchersFeature.Deadline Item, string State)[] DeadlineRows(
+        IEnumerable<WatchersFeature.PilotDeadlines> groups, DateTime now)
+        => groups.SelectMany(g => g.Checks.SelectMany(c => c.Items.Select(item =>
+                (Pilot: g.Pilot, Item: item, c.State))))
+            .OrderBy(row => row.Item.At is null ? 2 : row.Item.At < now ? 1 : 0)
+            .ThenBy(row => row.Item.At).ToArray();
 
     private static Control? FindFocusedRow(Control parent)
     {
@@ -153,6 +188,7 @@ internal sealed partial class MainWindow
         "job_due" => "Industry job due",
         "jobs_paused" => "Jobs paused",
         "extractor" => "Extractor expires",
+        "extractor_idle" => item.Count is > 1 ? $"{item.Count:N0} extractors idle" : "Extractor idle",
         "contract_expires" => "Contract expires",
         "contract_due" => "Courier due",
         "courier_overdue" => "Courier overdue",

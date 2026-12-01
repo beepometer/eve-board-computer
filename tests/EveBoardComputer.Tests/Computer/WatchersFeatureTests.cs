@@ -7,6 +7,8 @@ using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -15,6 +17,156 @@ namespace EveBoardComputer.Tests.Computer;
 public sealed class WatchersFeatureTests
 {
     private static readonly DateTime Start = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task DeadlineAndOrderWorkersRecoverIndependentlyAfterTokenFileUnlocks()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var logger = new PollLogger();
+        var requests = new ConcurrentQueue<string>();
+        using var esi = Client(clock, request =>
+        {
+            requests.Enqueue(request.RequestUri!.AbsolutePath.TrimEnd('/'));
+            return Json(Array.Empty<object>());
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi,
+            configure: b => b.Services.AddSingleton<ILogger<WatchersFeature>>(logger));
+        Login(replay, 1);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var polling = replay.Get<WatchersFeature>().RunAsync(stop.Token);
+        try
+        {
+            using (File.Open(replay.Get<TokenStore>().FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                replay.Time.Advance(TimeSpan.FromSeconds(20));
+                await logger.BothFailed.Task.WaitAsync(stop.Token);
+                Assert.DoesNotContain("/characters/1/skillqueue", requests);
+                Assert.DoesNotContain("/characters/1/orders", requests);
+            }
+            while (!requests.Contains("/characters/1/skillqueue") || !requests.Contains("/characters/1/orders"))
+            {
+                replay.Time.Advance(Cadence.PilotPollSpacing);
+                await Task.Delay(10, stop.Token);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await polling; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+    [Fact]
+    public async Task LoginWakesAnIdleDeadlineRoundWithoutSkippingEndpointIntervals()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var requests = new ConcurrentQueue<string>();
+        var firstRound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var esi = Client(clock, request =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/').Split('/')[^1];
+            requests.Enqueue(path);
+            if (path == "notifications") firstRound.TrySetResult();
+            if (path == "skillqueue" && requests.Count(item => item == path) == 2) refreshed.TrySetResult();
+            return path switch
+            {
+                "online" => Json(new { online = true }),
+                "location" => Json(new { solar_system_id = ReplayEngine.Tama }),
+                _ => Json(Array.Empty<object>())
+            };
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig { SystemReports = false }, esi,
+            configure: b => b.Services.AddSingleton(new EveClientProbe(() => false)));
+        Login(replay, 1);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var polling = replay.Get<WatchersFeature>().RunAsync(stop.Token);
+        try
+        {
+            Advance(TimeSpan.FromSeconds(20));
+            await firstRound.Task.WaitAsync(stop.Token);
+            Advance(TimeSpan.FromMinutes(6));
+            Assert.Single(requests, path => path == "skillqueue");
+            await replay.Get<PositionFeature>().PollPositionsAsync(false, false, stop.Token);
+            await refreshed.Task.WaitAsync(stop.Token);
+            Assert.Single(requests, path => path == "planets");
+            Assert.Single(requests, path => path == "contracts");
+            Assert.Single(requests, path => path == "notifications");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await polling; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+
+        void Advance(TimeSpan duration) { clock.Advance(duration); replay.Time.Advance(duration); }
+    }
+
+    [Fact]
+    public async Task ExpiredExtractorsStayGroupedByNamedPlanetUntilRestartedOrRemoved()
+    {
+        const long planet = 40009077;
+        using var sde = new FakeSde();
+        var clock = new FakeTimeProvider(Start);
+        var expiry = Start.AddMinutes(1);
+        var restarted = false;
+        var unavailable = false;
+        using var esi = Client(clock, request => request.RequestUri!.AbsolutePath.TrimEnd('/') switch
+        {
+            "/characters/1/planets" => Json(new[] { new { planet_id = planet, solar_system_id = ReplayEngine.Jita } }),
+            "/characters/1/planets/40009077" when unavailable => new(HttpStatusCode.Forbidden),
+            "/characters/1/planets/40009077" => Json(new { pins = restarted
+                ? [new { pin_id = 1, expiry_time = clock.GetUtcNow().UtcDateTime.AddMinutes(10) }]
+                : new[] { new { pin_id = 1, expiry_time = expiry }, new { pin_id = 2, expiry_time = expiry } } }),
+            _ => Json(Array.Empty<object>())
+        });
+        using var replay = new ReplayEngine(Start, new ComputerConfig(), esi,
+            configure: b => b.Services.AddSingleton(new UniverseService(esi, sde.Tables, sde.Service)));
+        var pilot = Login(replay, 1);
+        var watchers = replay.Get<WatchersFeature>();
+        await watchers.CheckDeadlinesAsync(pilot, default);
+        Assert.Equal(2, Pi().Count);
+        Advance(1);
+        AssertIdle();
+        Advance(29);
+        await watchers.CheckDeadlinesAsync(pilot, default);
+        AssertIdle();
+        unavailable = true;
+        Advance(30);
+        await watchers.CheckDeadlinesAsync(pilot, default);
+        AssertIdle();
+        Assert.Equal("partial", Assert.Single(watchers.Deadlines()).Checks.Single(c => c.Source == "PI").State);
+        unavailable = false;
+        restarted = true;
+        Advance(30);
+        await watchers.CheckDeadlinesAsync(pilot, default);
+        Assert.Equal("extractor", Assert.Single(Pi()).Kind);
+
+        IReadOnlyList<WatchersFeature.Deadline> Pi() => Assert.Single(watchers.Deadlines()).Checks.Single(c => c.Source == "PI").Items;
+        void AssertIdle()
+        {
+            var idle = Assert.Single(Pi());
+            Assert.Equal(new WatchersFeature.Deadline("extractor_idle", expiry, 2, "Jita IV", planet), idle);
+        }
+        void Advance(int minutes)
+        {
+            clock.Advance(TimeSpan.FromMinutes(minutes));
+            replay.Time.Advance(TimeSpan.FromMinutes(minutes));
+        }
+    }
+
+    private sealed class PollLogger : ILogger<WatchersFeature>
+    {
+        private int _failures;
+        internal TaskCompletionSource BothFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> format)
+        {
+            if (level == LogLevel.Warning && exception is IOException && Interlocked.Increment(ref _failures) == 2)
+                BothFailed.TrySetResult();
+        }
+    }
 
     [Fact]
     public async Task DeadlinesRetainSeparateCoverageForEachPilotAndSource()
