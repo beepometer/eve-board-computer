@@ -188,9 +188,11 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var fix = Fix;
                 FollowMoves(Now, fix);
-                var destination = request.Clear ? _destination : request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
+                var labelId = long.TryParse(request.DestinationName, out var id) ? id : request.DestinationSystemId;
+                var destination = request.Clear ? _destination : RouteService.DestinationLabel(labelId,
+                    request.DestinationSystemId, request.DestinationName, fix.Sde, _owner._universe);
                 var destinationId = request.Clear ? DestinationId(Watch.Current) : request.DestinationSystemId;
-                try { ApplyWatch(request, fix); }
+                try { ApplyWatch(request, fix, destination); }
                 catch (ArgumentException)
                 {
                     RecordWatch(request.Actor, request.AttributionSource, fix.Who?.CharacterId, destinationId, destination, "Failed");
@@ -206,13 +208,12 @@ public sealed partial class RouteFeature : IBoardFeature
             }
         }
 
-        private void ApplyWatch(RouteRequest request, PilotFix fix)
+        private void ApplyWatch(RouteRequest request, PilotFix fix, string? destination)
         {
             var now = Now;
             if (request.Clear) Reset();
             else if (request.DestinationSystemId != 0 || request.DestinationName is not null)
             {
-                var name = request.DestinationName ?? SystemName(fix, request.DestinationSystemId);
                 var path = request.Systems;
                 if (path is { Count: > 1 } && (path.Skip(1).SkipLast(1).Contains(Galaxy.Zarzakh)
                     || (path[0] == Galaxy.Zarzakh && fix.ZarzakhLock is { } gate && path[1] != gate.ExitSystem)))
@@ -236,10 +237,10 @@ public sealed partial class RouteFeature : IBoardFeature
                 if (issue is not null)
                 {
                     Watch.Clear();
-                    _destination = name;
+                    _destination = destination;
                 }
                 else if (!request.AddWaypoint || !request.First || previous is null or { WatchOnly: true })
-                    _destination = name;
+                    _destination = destination;
                 _failure = issue;
                 _ended = null;
             }
@@ -249,6 +250,9 @@ public sealed partial class RouteFeature : IBoardFeature
             => _waypoints?.LastOrDefault()?.Id ?? route?.Destinations.LastOrDefault() ?? _unwatchedDestination?.Id;
 
         private static string SystemName(PilotFix fix, long id) => fix.Sde?.Systems.GetValueOrDefault(id)?.Name ?? id.ToString();
+
+        private string WatchedDestination(PilotFix fix, RouteWatch.State route)
+            => _destination ?? RouteService.DestinationLabel(route.Destinations[^1], route.Destinations[^1], null, fix.Sde);
 
         private string State(PilotFix fix, RouteWatch.State? route)
         {
@@ -273,6 +277,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 string Sys(long id) => SystemName(fix, id);
                 var s = Watch.Current;
                 var state = State(fix, s);
+                var destination = s is null ? _destination : WatchedDestination(fix, s);
                 return new
                 {
                     watching = state == "watching",
@@ -280,7 +285,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     pilot_id = fix.Who?.CharacterId,
                     pilot = fix.Who?.Name,
                     trip_id = s is { JumpsLeft: > 0, Following: true } && s.TripId != Guid.Empty && s.Here == fix.SystemId ? s.TripId : (Guid?)null,
-                    destination = _destination,
+                    destination,
                     destination_id = DestinationId(s),
                     issue = _failure,
                     auto_reroute = _managedRouteId is { } id ? new
@@ -290,8 +295,10 @@ public sealed partial class RouteFeature : IBoardFeature
                     reroute = RerouteViewLocked(fix),
                     route = s is null ? null : new
                     {
-                        destination = _destination ?? Sys(s.Destinations[^1]),
-                        waypoints = s.Destinations.Count > 1 ? s.Destinations.SkipLast(1).Select(Sys).ToList() : null,
+                        destination,
+                        waypoints = s.Destinations.Count <= 1 ? null : QueueMatches(s, _waypoints)
+                            ? _waypoints!.SkipLast(1).Select(point => point.Name).ToList()
+                            : s.Destinations.SkipLast(1).Select(Sys).ToList(),
                         jumps_left = s.Following && s.Here == fix.SystemId && s.Systems.Count > 0 ? (int?)s.JumpsLeft : null,
                         following = s.Following,
                         planned = s.Source,
@@ -338,7 +345,7 @@ public sealed partial class RouteFeature : IBoardFeature
                 var watching = state == "watching" && sde is not null;
                 var now = Now;
                 var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
-                return new(_destination ?? SystemName(fix, route.Destinations[^1]), state,
+                return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
                     watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : 3)
                         .Select(l => SystemName(fix, l.System)).ToList() : [],

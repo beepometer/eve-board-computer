@@ -9,6 +9,7 @@ using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -511,6 +512,85 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
         Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
         Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
+    }
+
+    [Theory]
+    [InlineData(60003760L, "station", "Jita IV - Moon 4 - Caldari Navy Assembly Plant")]
+    [InlineData(1000000000042L, "accessible", "Trade Post")]
+    [InlineData(1000000000042L, "unnamed", "Jita structure")]
+    [InlineData(1000000000042L, "docked", "Jita structure")]
+    [InlineData(1000000000042L, "denied", "Structure")]
+    public async Task NumericDestinationUsesTheSameLabelAcrossRouteSurfaces(long id, string lookup, string name)
+    {
+        const long pilotId = 90000001, from = 30002813, jita = 30000142;
+        using var data = new FakeSde();
+        var map = await data.Service.GetAsync();
+        map.Gates[from] = [jita];
+        var universe = new UniverseService(_me.Client, data.Tables, data.Service);
+        var me = new CharacterDataService(_me.Client, _sso, universe, _search, _me.Market);
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: b =>
+        {
+            b.Services.AddSingleton(me);
+            b.Services.AddSingleton(universe);
+        });
+        replay.Pilot.SetWho(me.RequireCharacter(pilotId));
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(from, 5);
+        var computer = replay.Get<IBoardComputerView>();
+
+        if (lookup is "accessible" or "unnamed")
+            _handler.QueueJsonResponse(new { name = lookup == "accessible" ? "Trade Post" : "", solar_system_id = jita });
+        else if (lookup is "docked" or "denied")
+        {
+            _handler.QueueResponse(HttpStatusCode.Forbidden);
+            _handler.QueueJsonResponse(new { solar_system_id = jita, structure_id = lookup == "docked" ? id : id + 1 });
+        }
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+
+        using var written = JsonDocument.Parse(await ActionTools.SetDestination(me, _search, data.Service, id.ToString(), computer: computer));
+        Assert.Equal(name, written.RootElement.GetProperty("destination").GetString());
+        Assert.Equal(id, written.RootElement.GetProperty("id").GetInt64());
+        Assert.Equal(lookup != "denied", written.RootElement.GetProperty("route_watch").GetProperty("watching").GetBoolean());
+        var waypoint = Assert.Single(_handler.Requests, request => request.Method == HttpMethod.Post);
+        Assert.Contains($"destination_id={id}", waypoint.RequestUri!.Query);
+        if (lookup != "station")
+        {
+            Assert.Equal($"/universe/structures/{id}/", _handler.Requests[0].RequestUri!.AbsolutePath);
+            Assert.Equal("access-token", _handler.Requests[0].Headers.Authorization?.Parameter);
+        }
+
+        using var status = JsonDocument.Parse(await ComputerTools.Computer(computer, "route"));
+        Assert.Equal(name, status.RootElement.GetProperty("destination").GetString());
+        Assert.Equal(id, status.RootElement.GetProperty("destination_id").GetInt64());
+        Assert.Equal(name, replay.Get<RouteFeature>().View(replay.Pilot.Now)?.Destination);
+        Assert.Equal(name, WebUiEndpoints.StatusForPage(replay.Get<BoardComputer>()).Route?.Destination);
+        var receipts = replay.Get<WriteReceipts>().For(pilotId, objectId: id.ToString());
+        Assert.Equal(2, receipts.Count);
+        Assert.All(receipts, receipt => Assert.Equal(name, receipt.ObjectName));
+        if (lookup != "denied")
+        {
+            Assert.Equal(name, status.RootElement.GetProperty("route").GetProperty("destination").GetString());
+            var trip = status.RootElement.GetProperty("trip_id").GetGuid();
+            var watch = replay.Get<AssistantWatches>().Propose(new(pilotId, trip, AssistantWatches.FreshCamp, 3, "desktop", null), "Assistant");
+            Assert.Equal(name, watch.Destination);
+        }
+    }
+
+    [Fact]
+    public async Task LegacyRouteReceiptsDisplayReadableDestinationNames()
+    {
+        const long pilotId = 90000001;
+        using var data = new FakeSde();
+        await data.Service.GetAsync();
+        var universe = new UniverseService(_me.Client, data.Tables, data.Service);
+        var receipts = new WriteReceipts(new ComputerOptions { DataPath = data.Folder }, NullLogger<WriteReceipts>.Instance,
+            sde: data.Service, universe: universe);
+        receipts.Record("You", pilotId, "destination", "60003760", "60003760", "Set");
+        receipts.Record("You", pilotId, "route_watch", "30000142", "1000000000042", "Watch set");
+
+        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", Assert.Single(receipts.For(pilotId, "destination")).ObjectName);
+        Assert.Equal("Jita structure", Assert.Single(receipts.For(pilotId, "route_watch")).ObjectName);
+        Assert.Empty(_handler.Requests);
     }
 
     [Fact]
