@@ -48,7 +48,7 @@ public static class OpportunityService
         var pilot = await EligibilityAsync(esi, characterId, ct);
         var campaigns = await CampaignsAsync(esi, tables, "solo PvE", pilot.EmpireFaction, ct);
         var freelance = await FreelanceAsync(esi, "solo PvE", pilot.AgeDays, ct);
-        return campaigns.Concat(freelance).OrderByDescending(r => r.Value).Select(r => r.Brief).FirstOrDefault();
+        return campaigns.Concat(freelance.Rows).OrderByDescending(r => r.Value).Select(r => r.Brief).FirstOrDefault();
     }
 
     /// <summary>The pilot's age (freelance age limits) and home empire (campaigns of their own empire first).</summary>
@@ -176,35 +176,65 @@ public static class OpportunityService
         ["DefendFWComplex"] = "PvP / faction warfare", ["BoostShield"] = "fleet support", ["RepairArmor"] = "fleet support"
     };
 
-    internal static async Task<List<(double Value, object Row, Opportunity Brief)>> FreelanceAsync(EsiClient esi, string? fit, int? ageDays, CancellationToken ct)
+    internal static string? ParseFit(string? fit)
+    {
+        if (fit is null) return null;
+        return new[] { "solo PvE", "exploration", "mining", "industry/trade", "PvP / faction warfare", "fleet support" }
+            .FirstOrDefault(value => value.Equals(fit.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException("Unknown fit filter.", nameof(fit));
+    }
+
+    internal sealed record FreelanceScan(List<(double Value, object Row, Opportunity Brief)> Rows,
+        int PagesRead, bool ListingsComplete, int Observed, int Candidates, int Checked, int Failed);
+
+    internal static async Task<FreelanceScan> FreelanceAsync(EsiClient esi, string? fit, int? ageDays, CancellationToken ct)
     {
         var jobs = new List<JsonElement>();
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
         string? after = null;
+        var pagesRead = 0;
+        var listingsComplete = false;
         for (var page = 0; page < 5; page++)
         {
             var path = after is null ? "/freelance-jobs" : $"/freelance-jobs?after={Uri.EscapeDataString(after)}";
-            var list = await esi.GetAsync<JsonElement>(path, ct);
-            if (list.ValueKind != JsonValueKind.Object || !list.TryGetProperty("freelance_jobs", out var js)) break;
+            var list = await CharacterDataService.TryReadAsync(() => esi.GetAsync<JsonElement>(path, ct), ct);
+            if (list.ValueKind != JsonValueKind.Object || !list.TryGetProperty("freelance_jobs", out var js)
+                || js.ValueKind != JsonValueKind.Array) break;
             var batch = js.EnumerateArray().ToList();
+            pagesRead++;
             jobs.AddRange(batch);
-            var next = list.TryGetProperty("cursor", out var c) && c.TryGetProperty("after", out var a) ? a.GetString() : null;
-            if (batch.Count == 0 || next is null || next == after) break;
+            var next = list.TryGetProperty("cursor", out var c) && c.ValueKind == JsonValueKind.Object
+                && c.TryGetProperty("after", out var a) ? a.GetString() : null;
+            if (batch.Count == 0 || next is null)
+            {
+                listingsComplete = true;
+                break;
+            }
+            if (!cursors.Add(next)) break;
             after = next;
         }
 
-        jobs = jobs.GroupBy(j => j.GetProperty("id").GetString()).Select(g => g.First()).ToList(); // pages can overlap
+        jobs = jobs.DistinctBy(j => j.GetProperty("id").GetString()).ToList();
         static double Remaining(JsonElement j) => j.TryGetProperty("reward", out var r) ? SdeTables.Double(r, "remaining") ?? 0 : 0;
         var candidates = jobs.Where(j => j.GetProperty("state").GetString() == "Active" && Remaining(j) > 0)
-            .OrderByDescending(Remaining).Take(40).ToList();
+            .OrderByDescending(Remaining).ToList();
+        var checkedJobs = 0;
+        var failures = 0;
 
         var rows = new List<(double, object, Opportunity)>();
-        foreach (var j in candidates)
+        foreach (var j in candidates.Take(40))
         {
-            JsonElement d;
-            try { d = await esi.GetAsync<JsonElement>($"/freelance-jobs/{j.GetProperty("id").GetString()}", ct); }
-            catch (EsiApiException) { continue; }
-            if (d.ValueKind != JsonValueKind.Object) continue;
-            var method = d.TryGetProperty("configuration", out var cfg) && cfg.TryGetProperty("method", out var m) ? m.GetString() ?? "" : "";
+            var jobId = j.GetProperty("id").GetString();
+            var d = await CharacterDataService.TryReadAsync(() => esi.GetAsync<JsonElement>($"/freelance-jobs/{jobId}", ct), ct);
+            if (d.ValueKind != JsonValueKind.Object || !d.TryGetProperty("configuration", out var cfg)
+                || cfg.ValueKind != JsonValueKind.Object || !cfg.TryGetProperty("method", out var methodValue)
+                || methodValue.GetString() is not { Length: > 0 } method)
+            {
+                failures++;
+                continue;
+            }
+            checkedJobs++;
+            if (d.TryGetProperty("state", out var state) && state.GetString() != "Active") continue;
             var fits = JobMethodFit.GetValueOrDefault(method, "other");
             if (fit is not null && !fits.Equals(fit, StringComparison.OrdinalIgnoreCase)) continue;
 
@@ -239,6 +269,6 @@ public static class OpportunityService
                 creator = hasDetails && det.TryGetProperty("creator", out var cr) && cr.TryGetProperty("corporation", out var corp) ? corp.GetProperty("name").GetString() : null
             }, new Opportunity("freelance", name, fits, pilotMax, $"freelance job {name}, up to {PilotIsk(pilotMax)}")));
         }
-        return rows;
+        return new(rows, pagesRead, listingsComplete, jobs.Count, candidates.Count, checkedJobs, failures);
     }
 }

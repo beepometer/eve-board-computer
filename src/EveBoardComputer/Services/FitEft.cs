@@ -20,9 +20,9 @@ internal sealed record FitInput(FitItemResolver.Match? Hull, string HullName, st
 internal static partial class FitEft
 {
     internal static bool HasHeader(string text)
-        => Header().IsMatch(text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "");
+        => Header().IsMatch(text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.TrimStart('\uFEFF') ?? "");
 
-    internal static FitInput Parse(string eft, SdeLite sde)
+    internal static FitInput Parse(string eft, SdeLite sde, bool requirePositiveQuantity = false)
     {
         var lines = eft.Split('\n').Select(line => line.Trim().TrimStart('\uFEFF')).ToList();
         var headerIndex = lines.FindIndex(line => Header().IsMatch(line));
@@ -80,6 +80,9 @@ internal static partial class FitEft
             var qty = wholeItem is null ? Quantity().Match(text) : Match.Empty;
             long quantity = 1;
             var stack = false;
+            if (requirePositiveQuantity && qty.Success &&
+                (!long.TryParse(qty.Groups["amount"].Value.Replace(",", ""), out var count) || count <= 0))
+                throw new ArgumentException($"Invalid quantity in '{line}'.", "items");
             if (qty.Success && long.TryParse(qty.Groups["amount"].Value.Replace(",", ""), out var amount))
             {
                 text = qty.Groups["item"].Value.Trim();
@@ -131,7 +134,7 @@ internal static partial class FitEft
     [GeneratedRegex(@"^\[(\d+)\]")]
     private static partial Regex MutationDetail();
 
-    [GeneratedRegex(@"^(?:(?<prefix>(?<amount>\d[\d,]*)\s*[x×])\s+(?<item>.+)|(?<item>.+?)\s*[x×]\s*(?<amount>\d[\d,]*))$",
+    [GeneratedRegex(@"^(?:(?<prefix>(?<amount>[+-]?\d[\d,]*)\s*[x×])\s+(?<item>.+)|(?<item>.+?)\s*[x×]\s*(?<amount>[+-]?\d[\d,]*))$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Quantity();
 }

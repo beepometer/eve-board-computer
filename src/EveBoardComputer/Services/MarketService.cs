@@ -12,7 +12,15 @@ public sealed class MarketService
 {
     private readonly EsiClient _client;
 
-    public MarketService(EsiClient client) => _client = client;
+    public MarketService(EsiClient client, UniverseService? universe = null)
+    {
+        _client = client;
+        Universe = universe;
+    }
+
+    internal UniverseService? Universe { get; }
+
+    internal static string MarketScope(long regionId) => regionId == GlobalPlexRegion ? "global" : "regional";
 
     /// <summary>Average and adjusted prices for every item type.</summary>
     public Task<List<MarketPrice>?> GetPricesAsync(CancellationToken ct = default)
@@ -76,7 +84,7 @@ public sealed class MarketService
             {
                 var next = await GetOrdersPageAsync(regionId, "all", typeId, page, ct);
                 if (next.Data is null || next.TotalPages != first.TotalPages
-                    || first.ModifiedAt is { } generation && next.ModifiedAt is { } modified && generation != modified)
+                    || first.ModifiedAt != next.ModifiedAt)
                 {
                     partial = true;
                     break;
@@ -87,7 +95,8 @@ public sealed class MarketService
                 if ((next.ModifiedAt ?? next.ObservedAt) is { } at && (observed is null || at < observed))
                     observed = at;
             }
-            catch (Exception ex) when (keepPartial && ex is (EsiApiException or JsonException))
+            catch (Exception ex) when (keepPartial && (ex is EsiApiException or JsonException or HttpRequestException or IOException
+                || ex is OperationCanceledException && !ct.IsCancellationRequested))
             {
                 partial = true;
                 break;

@@ -5,7 +5,7 @@ using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Tests.Computer;
 
-/// <summary>History store reads only what it needs: remembered last snapshot, known journal IDs, file tails (#22).</summary>
+/// <summary>History store reads only what it needs: remembered last snapshot, indexed wallet rows, file tails (#22).</summary>
 public sealed class HistoryStoreTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "eve-history-tail-" + Guid.NewGuid().ToString("N"));
@@ -36,7 +36,7 @@ public sealed class HistoryStoreTests : IDisposable
         var tasks = new[] { Merge(first), Merge(second) };
         start.SetResult();
         Assert.Equal(1, (await Task.WhenAll(tasks)).Sum());
-        Assert.Single(File.ReadLines(FileOf("1-journal.jsonl")));
+        Assert.Single(first.Journal(1));
     }
 
     [Fact]
@@ -46,8 +46,7 @@ public sealed class HistoryStoreTests : IDisposable
         var bounty = Entry(1);
         bounty.Amount = 10_000_000;
         store.MergeJournal(1, [bounty]);
-        var path = FileOf("1-journal.jsonl");
-        File.AppendAllText(path, File.ReadAllText(path));
+        Assert.Equal(0, NewStore().MergeJournal(1, [bounty]));
 
         Assert.Equal(10_000_000d, store.Journal(1).Sum(j => j.Amount ?? 0));
     }
@@ -81,27 +80,6 @@ public sealed class HistoryStoreTests : IDisposable
         var lines = HistoryStore.ReadLinesBackward(path, chunk).ToList();
 
         Assert.Equal(["delta-without-newline", "gamma", "beta ✓ Ærø", "alpha"], lines);
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(64 * 1024)]
-    public void ReadLinesFrom_StopsBeforeALineStillBeingWritten(int chunk)
-    {
-        Directory.CreateDirectory(_dir);
-        var path = Path.Combine(_dir, "lines.txt");
-        File.WriteAllText(path, "one\r\ntwo ✓\nthr", new UTF8Encoding(false));
-
-        var seen = new List<string>();
-        var offset = HistoryStore.ReadLinesFrom(path, 0, seen.Add, chunk);
-        Assert.Equal(["one", "two ✓"], seen);
-        Assert.Equal(Encoding.UTF8.GetByteCount("one\r\ntwo ✓\n"), offset);
-
-        File.AppendAllText(path, "ee\nfour\n");
-        seen.Clear();
-        var end = HistoryStore.ReadLinesFrom(path, offset, seen.Add, chunk);
-        Assert.Equal(["three", "four"], seen);
-        Assert.Equal(new FileInfo(path).Length, end);
     }
 
     [Fact]
@@ -151,7 +129,7 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
-    public void MergeJournal_RemembersIds_AndSeesForeignAppends()
+    public void MergeJournal_DeduplicatesAcrossIndependentStores()
     {
         var store = NewStore();
         Assert.Equal(2, store.MergeJournal(1, [Entry(1), Entry(2)]));
@@ -165,17 +143,42 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
-    public void MergeJournal_SkipsDamagedLines_AndRebuildsWhenTheFileIsReplaced()
+    public void FillAndJournalEvidenceRollsBackAsOneTransaction()
     {
         var store = NewStore();
-        store.MergeJournal(1, [Entry(1)]);
-        var file = FileOf("1-journal.jsonl");
-        File.AppendAllText(file, "{\"id\":2,\"da\0\0\n");
-        Assert.Equal(1, store.MergeJournal(1, [Entry(1), Entry(2)])); // the damaged ID 2 was never stored
+        var now = DateTime.UtcNow;
+        var wallet = store.Wallet(1);
+        IEnumerable<WalletJournalEntry> Interrupted()
+        {
+            yield return Entry(1);
+            throw new InvalidOperationException("Interrupted capture");
+        }
 
-        File.WriteAllText(file, "");
-        Assert.Equal(2, store.MergeJournal(1, [Entry(1), Entry(2)]));
-        Assert.Equal(2, store.Journal(1).Count);
+        Assert.Throws<InvalidOperationException>(() => wallet.Merge(
+            [new WalletTransaction { Id = 1, Date = now }], new(now.AddDays(-1), now),
+            Interrupted(), new(now.AddDays(-1), now)));
+        var report = NewStore().Wallet(1).Report(now.AddDays(-1), now.AddDays(1));
+        Assert.Empty(report.Archive.Transactions);
+        Assert.Empty(report.Archive.Fills);
+        Assert.Empty(report.Journal);
+    }
+
+    [Fact]
+    public void Journal_SeeksDateRangeAfterLateBackfill()
+    {
+        var store = NewStore();
+        var now = DateTime.UtcNow;
+        var current = Entry(1);
+        current.Date = now;
+        var older = Entry(2);
+        older.Date = now.AddDays(-300);
+        var future = Entry(3);
+        future.Date = now.AddDays(1);
+        store.MergeJournal(1, [current, future]);
+        NewStore().MergeJournal(1, [older]);
+
+        Assert.Equal([2L, 1L, 3L], store.Journal(1).Select(j => j.Id));
+        Assert.Equal(1L, Assert.Single(store.Wallet(1).Journal(now, now.AddDays(1))).Id);
     }
 
     [Fact]

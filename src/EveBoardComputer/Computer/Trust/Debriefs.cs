@@ -69,10 +69,10 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
 public static partial class DebriefBuilder
 {
     /// <summary>Calls whose claim the ledger scores (their outcome follows later).</summary>
-    public static readonly HashSet<string> Scored = ["fight.leave", "fight.losing", "fight.tackled_fading", "fight.duel"];
+    public static readonly HashSet<string> Scored = ["fight.leave", "fight.losing", "fight.tackled_fading"];
 
     /// <summary>Calls that state what the log shows.</summary>
-    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.shield_gone"];
+    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.shield_gone", "fight.duel"];
 
     /// <param name="calls">The fight's alerts (rule IDs starting with "fight."), oldest first.</param>
     /// <param name="leftAt">When a jump or dock was observed, if any.</param>
@@ -95,7 +95,7 @@ public static partial class DebriefBuilder
         var said = a.Speech ?? a.Text;
         if (Scored.Contains(rule))
         {
-            var why = rule != "fight.duel" && left && leftAt is { } at && at > a.Time
+            var why = left && leftAt is { } at && at > a.Time
                 ? $"you {how} {(at - a.Time).TotalSeconds:0} s after it" : "Checking loss evidence";
             return new DebriefCall(a.Time, rule, said, "pending", why, PredictionRules.Open(a)?.Id);
         }

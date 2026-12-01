@@ -121,12 +121,23 @@ public static class UniverseTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
-            var all = await svc.GetSystemJumpsAsync(ct) ?? [];
-            var rows = ids.Count > 0
-                ? ids.Select(id => all.FirstOrDefault(j => j.SystemId == id) ?? new Models.SystemJumps { SystemId = id }).ToList()
-                : all.OrderByDescending(j => j.ShipJumps).Take(Math.Clamp(top, 1, 100)).ToList();
-            var names = await search.TryGetNamesAsync(rows.Select(r => r.SystemId), ct);
-            return rows.Select(r => new { system_id = r.SystemId, name = names.GetValueOrDefault(r.SystemId), ship_jumps = r.ShipJumps }).ToList();
+            var map = ids.Count == 0 ? null : await svc.LiteAsync(ct) ?? throw new ArgumentException("Static system map unavailable.");
+            var all = await UniverseService.ActivityAsync(() => svc.GetSystemJumpsPageAsync(ct), j => j.SystemId, ct);
+            var selected = ids.Count > 0 ? ids : all?.Values.OrderByDescending(j => j.ShipJumps)
+                .Take(Math.Clamp(top, 1, 100)).Select(j => j.SystemId).ToList() ?? [];
+            var names = await search.TryGetNamesAsync(selected.Where(id => map is null), ct);
+            return new
+            {
+                feed = all is null ? "unavailable" : "available",
+                systems = selected.Select(id => new
+                {
+                    system_id = id,
+                    name = map is null ? names.GetValueOrDefault(id) : map.Systems.GetValueOrDefault(id)?.Name,
+                    status = map is not null && !map.Systems.ContainsKey(id) ? "unknown_system" : null,
+                    ship_jumps = all is null || map is not null && !map.Systems.ContainsKey(id)
+                        ? (long?)null : all.GetValueOrDefault(id)?.ShipJumps ?? 0
+                })
+            };
         });
 
     [McpServerTool(Name = "eve_get_system_kills"), Description("Ship, pod and NPC kills in the last hour, for given solar systems or (without systemIds) the systems with the most player ship kills. Systems with no kills are absent from ESI's data.")]
@@ -147,18 +158,29 @@ public static class UniverseTools
                 "npc" => k => k.NpcKills,
                 _ => throw new ArgumentException("sortBy must be 'ship', 'pod' or 'npc'.", nameof(sortBy))
             };
-            var all = await svc.GetSystemKillsAsync(ct) ?? [];
-            var rows = ids.Count > 0
-                ? ids.Select(id => all.FirstOrDefault(k => k.SystemId == id) ?? new Models.SystemKills { SystemId = id }).ToList()
-                : all.OrderByDescending(key).Take(Math.Clamp(top, 1, 100)).ToList();
-            var names = await search.TryGetNamesAsync(rows.Select(r => r.SystemId), ct);
-            return rows.Select(r => new
+            var map = ids.Count == 0 ? null : await svc.LiteAsync(ct) ?? throw new ArgumentException("Static system map unavailable.");
+            var all = await UniverseService.ActivityAsync(() => svc.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
+            var selected = ids.Count > 0 ? ids : all?.Values.OrderByDescending(key)
+                .Take(Math.Clamp(top, 1, 100)).Select(k => k.SystemId).ToList() ?? [];
+            var names = await search.TryGetNamesAsync(selected.Where(id => map is null), ct);
+            return new
             {
-                system_id = r.SystemId,
-                name = names.GetValueOrDefault(r.SystemId),
-                ship_kills = r.ShipKills,
-                pod_kills = r.PodKills,
-                npc_kills = r.NpcKills
-            }).ToList();
+                feed = all is null ? "unavailable" : "available",
+                systems = selected.Select(id =>
+                {
+                    var known = map is null || map.Systems.ContainsKey(id);
+                    var kills = all?.GetValueOrDefault(id);
+                    var covered = known && all is not null;
+                    return new
+                    {
+                        system_id = id,
+                        name = map is null ? names.GetValueOrDefault(id) : map.Systems.GetValueOrDefault(id)?.Name,
+                        status = known ? null : "unknown_system",
+                        ship_kills = covered ? kills?.ShipKills ?? 0 : (long?)null,
+                        pod_kills = covered ? kills?.PodKills ?? 0 : (long?)null,
+                        npc_kills = covered ? kills?.NpcKills ?? 0 : (long?)null
+                    };
+                })
+            };
         });
 }

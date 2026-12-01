@@ -10,23 +10,24 @@ internal static partial class ItemList
     internal sealed record ParsedItems(List<Line> Lines, List<string> Unknown, string? ShipName)
     {
         internal bool IsFit => ShipName is not null;
+        internal bool HasHull { get; init; }
         internal List<FitItemResolution> Resolutions { get; init; } = [];
     }
 
     /// <summary>Parse EFT fits, inventory copy-paste, quantities or comma-separated item names.</summary>
-    internal static ParsedItems ParseItems(string text, SdeLite sde, bool fuzzy = true)
+    internal static ParsedItems ParseItems(string text, SdeLite sde, bool fuzzy = true, bool requirePositiveQuantity = false)
     {
         var lines = new List<Line>();
         if (FitEft.HasHeader(text))
         {
-            var fit = FitEft.Parse(text, sde);
+            var fit = FitEft.Parse(text, sde, requirePositiveQuantity);
             if (fit.Hull is { } hull) lines.Add(new(hull.Id, hull.Name, 1, false));
             foreach (var line in fit.Lines)
             {
                 if (line.Item is { } item) lines.Add(new(item.Id, item.Name, line.Quantity, false));
                 if (line.Charge is { } charge) lines.Add(new(charge.Id, charge.Name, line.Quantity, true));
             }
-            return new(lines, fit.Unknown, fit.Hull?.Name ?? fit.HullName) { Resolutions = fit.Resolutions };
+            return new(lines, fit.Unknown, fit.Hull?.Name ?? fit.HullName) { HasHull = fit.Hull is not null, Resolutions = fit.Resolutions };
         }
 
         var unknown = new List<string>();
@@ -39,9 +40,10 @@ internal static partial class ItemList
 
         void Add(string name, long qty)
         {
+            if ((!fuzzy || requirePositiveQuantity) && qty <= 0)
+                throw new ArgumentException($"Quantity for '{name}' must be positive.", "items");
             var hit = sde.TryResolveType(name, fuzzy);
             if (hit is null) { unknown.Add(name); return; }
-            if (!fuzzy && qty <= 0) throw new ArgumentException("Quantity must be positive");
             lines.Add(new(hit.Value.Id, hit.Value.Name, Math.Max(1, qty), false));
         }
 
@@ -51,9 +53,11 @@ internal static partial class ItemList
             var tab = l.Split('\t');
             if (tab.Length >= 2 && long.TryParse(tab[1].Replace(",", "").Replace(".", "").Replace(" ", ""), out var tq))
                 Add(tab[0].Trim(), tq);
+            else if (requirePositiveQuantity && tab.Length >= 2 && !string.IsNullOrWhiteSpace(tab[1]))
+                throw new ArgumentException($"Invalid quantity for '{tab[0].Trim()}'.", "items");
             else
             {
-                var (name, quantity) = ItemQuantity(l, sde);
+                var (name, quantity) = ItemQuantity(l, sde, requirePositiveQuantity);
                 Add(name.Replace("/offline", "").Trim(), quantity);
             }
         }
@@ -79,24 +83,27 @@ internal static partial class ItemList
         }
     }
 
-    private static (string Name, long Quantity) ItemQuantity(string entry, SdeLite sde)
+    private static (string Name, long Quantity) ItemQuantity(string entry, SdeLite sde, bool strict = false)
     {
         if (sde.TypeByName.ContainsKey(entry)) return (entry, 1);
         var suffix = QtySuffix().Match(entry);
-        if (suffix.Success && long.TryParse(suffix.Groups[2].Value.Replace(",", ""), out var amount))
-            return (suffix.Groups[1].Value.Trim(), amount);
+        if (suffix.Success)
+            return (suffix.Groups[1].Value.Trim(), ReadQuantity(suffix.Groups[2].Value));
         var prefix = QtyPrefix().Match(entry);
-        if (prefix.Success && long.TryParse(prefix.Groups[1].Value.Replace(",", ""), out amount))
-            return (prefix.Groups[2].Value.Trim(), amount);
+        if (prefix.Success)
+            return (prefix.Groups[2].Value.Trim(), ReadQuantity(prefix.Groups[1].Value));
         return (entry, 1);
+
+        long ReadQuantity(string amount) => long.TryParse(amount.Replace(",", ""), out var count) ? count
+            : strict ? throw new ArgumentException($"Invalid quantity in '{entry}'.", "items") : 1;
     }
 
     [GeneratedRegex(@",(?!(?<=\d,)\d{3}(?!\d))")]
     private static partial Regex ItemSeparator();
 
-    [GeneratedRegex(@"^(.+?)\s+x\s?([\d,]+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(.+?)\s+x\s?([+-]?[\d,]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QtySuffix();
 
-    [GeneratedRegex(@"^([\d,]+)\s?x\s+(.+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([+-]?[\d,]+)\s?x\s+(.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QtyPrefix();
 }

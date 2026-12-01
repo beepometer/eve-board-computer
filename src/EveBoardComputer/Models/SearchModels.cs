@@ -33,6 +33,9 @@ public sealed class UniverseIdsResult
 
     [JsonPropertyName("systems")]
     public List<IdNamePair>? Systems { get; set; }
+
+    [JsonPropertyName("unresolved")]
+    public string[]? Unresolved { get; set; }
 }
 
 public sealed class IdNamePair

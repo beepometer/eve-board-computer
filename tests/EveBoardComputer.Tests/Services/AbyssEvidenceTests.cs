@@ -78,6 +78,20 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Equal(72, run.Rooms[1].MinArmorPct);
         Assert.Equal("pilot_anchor", run.Rooms[1].HpSource);
         Assert.Empty(history.Runs(Other));
+        Assert.Null(history.LastRun(Other));
+        var last = Assert.IsType<AbyssRunReview>(history.LastRun(Pilot));
+        Assert.Equal("completed", last.Outcome);
+        Assert.Equal(318, last.ElapsedS);
+        Assert.Equal([118d, 120d, 80d], last.Rooms.Select(r => r.ElapsedS!.Value));
+        var missingConduits = AbyssRunReview.From(run with { Rooms = [run.Rooms[0] with { End = run.End }] });
+        Assert.Equal(318, missingConduits.ElapsedS);
+        Assert.Null(Assert.Single(missingConduits.Rooms).ElapsedS);
+        var unmarked = AbyssRunReview.From(run with { EntryMarked = false, Outcome = "unfinished",
+            Rooms = [run.Rooms[0] with { Index = 0 }, run.Rooms[1]] });
+        Assert.Equal("end_unobserved", unmarked.Outcome);
+        Assert.Null(unmarked.ElapsedS);
+        Assert.Null(unmarked.Rooms[0].Room);
+        Assert.All(unmarked.Rooms, room => Assert.Null(room.ElapsedS));
 
         var local = AbyssHistory.Summarize([run], 2, "firestorm", Loadout, AbyssData.Family);
         Assert.Equal(0, local.Comparable);

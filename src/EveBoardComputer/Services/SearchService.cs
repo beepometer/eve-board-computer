@@ -69,12 +69,32 @@ public sealed class SearchService(EsiClient client, ILogger<SearchService>? logg
     }
 
     /// <summary>
-    /// Resolve a set of names to IDs. Only exact matches are returned.
+    /// Resolve exact names to IDs and report any unmatched inputs.
     /// Supported categories: agents, alliances, characters, constellations,
     /// corporations, factions, inventory_types, regions, stations, systems.
     /// </summary>
-    public Task<UniverseIdsResult?> ResolveNamesToIdsAsync(List<string> names, CancellationToken ct = default)
-        => client.PostAsync<UniverseIdsResult>("/universe/ids/", names, ct);
+    public async Task<UniverseIdsResult?> ResolveNamesToIdsAsync(List<string> names, CancellationToken ct = default)
+    {
+        var matches = await client.PostAsync<UniverseIdsResult>("/universe/ids/", names, ct);
+        if (matches is null) return null;
+        var requested = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<IdNamePair>? Exact(List<IdNamePair>? pairs)
+        {
+            var exact = pairs?.Where(p => requested.Contains(p.Name.Trim())).ToList();
+            if (exact is not { Count: > 0 }) return null;
+            matched.UnionWith(exact.Select(p => p.Name.Trim()));
+            return exact;
+        }
+        return new UniverseIdsResult
+        {
+            Agents = Exact(matches.Agents), Alliances = Exact(matches.Alliances), Characters = Exact(matches.Characters),
+            Constellations = Exact(matches.Constellations), Corporations = Exact(matches.Corporations),
+            Factions = Exact(matches.Factions), InventoryTypes = Exact(matches.InventoryTypes),
+            Regions = Exact(matches.Regions), Stations = Exact(matches.Stations), Systems = Exact(matches.Systems),
+            Unresolved = names.Where(n => !matched.Contains(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+        };
+    }
 
     /// <summary>
     /// Resolve a set of IDs to names and categories.

@@ -15,7 +15,7 @@ public static class ContractTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
 
-    [McpServerTool(Name = "eve_contract_deals"), Description("Find public contracts worth taking near the character and at trade hubs: fitted ships and items priced below what their parts cost at a hub (Jita by default), or, with 'want', every contract holding those ships/items with its price against the parts. Each result: location and jumps, price, parts value, discount, instant-resale value, the main contents and warnings for the usual catches (items you must also hand over, blueprint copies sold as ships, titles naming something not inside, auctions, mutated modules, low-sec pickup). Contents are fetched once per contract and cached; a busy region's first scan covers the newest contracts and fills in over later calls. Open one in game with eve_open_window('contract', id).")]
+    [McpServerTool(Name = "eve_contract_deals"), Description("Find public contracts worth taking near the character and at trade hubs: fitted ships and items priced below what their parts cost at a hub (Jita by default), or, with 'want', every contract holding those ships/items with its price against the parts. Each result: location and jumps, price, parts value, discount, instant-resale value, the main contents and warnings for the usual catches (items you must also hand over, blueprint copies sold as ships, titles naming something not inside, auctions, mutated modules, low-sec pickup). Listing and content coverage are reported separately. Open one in game with eve_open_window('contract', id).")]
     public static Task<string> ContractDeals(
         ContractService contracts,
         SdeService sdeService,
@@ -43,9 +43,9 @@ public static class ContractTools
             {
                 from = r.From,
                 searched = r.Searched,
-                coverage = r.Complete
-                    ? $"contents known for all {r.Listed} contracts in range"
-                    : $"contents known for {r.Known} of {r.Listed} contracts in range (newest first); call again to cover more",
+                listing_coverage = new { complete = r.ListingsComplete, regions_capped_at_60_pages = r.CappedRegions },
+                content_coverage = new { complete_for_observed = r.Known == r.Listed, known = r.Known, observed = r.Listed,
+                    retryable = r.RetryableContents },
                 prices = $"parts valued at {TradeHubs.Resolve(priceHub).Name} sell prices (5th percentile, Fuzzwork); resale = its buy orders, before tax",
                 results = r.Deals.Select(Describe).ToList(),
                 needs_items = r.NeedsItems.Select(Describe).ToList(),

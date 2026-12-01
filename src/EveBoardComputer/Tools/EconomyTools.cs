@@ -41,7 +41,7 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var input = ItemList.ParseItems(items, sde);
+            var input = ItemList.ParseItems(items, sde, fuzzy: false, requirePositiveQuantity: true);
             var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
@@ -54,9 +54,12 @@ public static class EconomyTools
 
             var rows = merged.Select(m =>
             {
-                var isOre = sde.Types.TryGetValue(m.Id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 25;
-                var y = isOre ? oreYield : scrapYield;
-                var (leftover, mats) = Reprocessing.Refine(sde, m.Id, m.Qty, y);
+                var y = IsOre(sde, m.Id) ? oreYield : scrapYield;
+                var hasRecipe = sde.TypeMaterials.GetValueOrDefault(m.Id) is { Count: > 0 };
+                var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(m.Id, 1));
+                var (leftover, mats) = hasRecipe ? Reprocessing.Refine(sde, m.Id, m.Qty, y) : (0L, []);
+                var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
+                    : mats.Count == 0 ? "no_material_yield" : null;
                 var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
                 var rawPrice = quotes[m.Id].BestBuy;
                 var asIs = rawPrice * m.Qty;
@@ -70,7 +73,9 @@ public static class EconomyTools
                     status = priced ? null : "missing_buy_prices",
                     sell_as_is = RoundValue(asIs),
                     reprocessed_value = RoundValue(reprocessed),
-                    better = !priced ? null : mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
+                    refining_status = refiningStatus,
+                    portion_size = hasRecipe ? portion : (long?)null,
+                    better = !priced ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
                     leftover = leftover > 0 ? leftover : (long?)null,
                     leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
@@ -107,7 +112,10 @@ public static class EconomyTools
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var ids = names.Select(n => sde.TryResolveType(n)?.Id ?? 0).Where(i => i > 0).ToList();
+            var resolved = names.Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(name => (Name: name, Type: sde.TryResolveType(name, fuzzy: false))).ToArray();
+            var ids = resolved.Where(x => x.Type is { } type && IsOre(sde, type.Id))
+                .Select(x => x.Type!.Value.Id).Distinct().ToArray();
             var skills = await SkillsOrNull(me, character, ct);
             var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(ReprocessingSkill) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
             var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
@@ -129,8 +137,17 @@ public static class EconomyTools
                     best = raw is null || refined is null ? null : refined > raw ? "reprocess" : "sell raw"
                 };
             }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw ?? 0, r.isk_per_m3_reprocessed ?? 0)).ToList();
-            return new { hub = h.Name, yield_used = Math.Round(y, 3), ores = rows, note = "ISK per m³ mined; multiply by your m³/hour. Instant-sell prices." };
+            return new
+            {
+                hub = h.Name, yield_used = Math.Round(y, 3), ores = rows,
+                unresolved = resolved.Where(x => x.Type is null).Select(x => x.Name).ToArray(),
+                non_ore = resolved.Where(x => x.Type is { } type && !IsOre(sde, type.Id)).Select(x => x.Name).ToArray(),
+                note = "Instant-sell prices."
+            };
         });
+
+    private static bool IsOre(SdeLite sde, long id)
+        => sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 25;
 
     private static double? RoundValue(double? value, int digits = 0) => value is { } price ? Math.Round(price, digits) : null;
 
@@ -203,9 +220,13 @@ public static class EconomyTools
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
             var quotes = await MarketQuotes.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
-            var adjusted = await market.ReferencePricesAsync(PriceBasis.Adjusted, ct);
-            var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
-                .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
+            var adjusted = (await CharacterDataService.TryReadAsync(() => market.GetPricesAsync(ct), ct) ?? [])
+                .Where(p => p.AdjustedPrice is >= 0).GroupBy(p => p.TypeId).ToDictionary(g => g.Key, g => g.Last().AdjustedPrice!.Value);
+            var index = (await CharacterDataService.TryReadAsync(() => infra.GetIndustrySystemsAsync(ct), ct) ?? [])
+                .FirstOrDefault(s => s.SolarSystemId == systemId)?.CostIndices
+                .FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue;
+            if (index < 0) index = null;
+            var now = DateTimeOffset.UtcNow;
 
             var materials = mats.Select(m =>
             {
@@ -216,19 +237,20 @@ public static class EconomyTools
                     item = sde.TypeName(m.TypeId),
                     qty = m.Qty,
                     fillable = fill.Quantity,
-                    status = quote.SellStatus(m.Qty, fill),
+                    status = quote.SellStatus(m.Qty, fill, now),
                     cost = fill.QuotedTotal
                 };
             }).OrderByDescending(m => m.cost).ToList();
             var missingMaterials = materials.Where(m => m.status != "available").Select(m => m.item).ToList();
             double? materialCost = missingMaterials.Count == 0 ? materials.Sum(m => m.cost) : null;
-            var eiv = bp.Materials.Sum(m => adjusted.GetValueOrDefault(m.TypeId) * m.Quantity) * runs;
+            var missingAdjusted = bp.Materials.Select(m => m.TypeId).Distinct().Where(id => !adjusted.ContainsKey(id)).ToArray();
+            var eiv = missingAdjusted.Length == 0 ? bp.Materials.Sum(m => adjusted[m.TypeId] * m.Quantity) * runs : (double?)null;
             var jobCost = eiv * (index + 0.04 + facilityTax / 100);
             var units = bp.ProductQuantity * runs;
             var productQuote = quotes[product.Id];
-            var sellOrder = productQuote.Coverage == "complete" ? productQuote.BestSell * units : null;
+            var sellOrder = productQuote.Fresh(now, requireBids: false) ? productQuote.BestSell * units : null;
             var sale = productQuote.InstantSell(units);
-            var instant = productQuote.Coverage == "complete" && sale.Quantity == units ? sale.QuotedTotal : null;
+            var instant = productQuote.Fresh(now) && sale.Quantity == units ? sale.QuotedTotal : null;
             var seconds = bp.Seconds * runs * (1 - teLevel / 100.0) * (1 - 0.04 * (skills?.Active.GetValueOrDefault(Industry) ?? 0))
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
@@ -248,9 +270,12 @@ public static class EconomyTools
                 me = meLevel,
                 te = teLevel,
                 build_system = sde.Systems[systemId].Name,
-                cost_index = Math.Round(index, 4),
+                cost_index = Round(index, 4),
+                cost_index_status = index is null ? "unavailable" : "available",
+                estimated_item_value = Round(eiv),
+                missing_adjusted_prices = missingAdjusted.Select(sde.TypeName).ToArray(),
                 material_cost = Round(materialCost),
-                job_cost = Math.Round(jobCost),
+                job_cost = Round(jobCost),
                 total_cost = Round(total),
                 cost_per_unit = Round(total / units, 2),
                 sell_order_value = Round(sellOrder),

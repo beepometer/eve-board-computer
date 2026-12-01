@@ -76,7 +76,7 @@ public sealed partial class WatchersFeature
     {
         var started = Now;
         var previous = _tradingPolls.GetValueOrDefault(who.GrantId);
-        var own = await _trading.ReadOrdersAsync(who, stop);
+        var own = await _trading.ObserveOrdersAsync(who, stop);
         var active = own.Orders?.Select(o => o.OrderId).ToHashSet();
         var pending = previous?.Items.Where(o => active is null || active.Contains(o.OrderId)).ToArray() ?? [];
         _tradingPolls[who.GrantId] = new(started, own.Orders is not null ? Now : previous?.LastSuccess,

@@ -34,7 +34,8 @@ internal sealed record LedgerSpan(DateTime From, DateTime Until)
 }
 
 internal sealed record TradingArchive(Dictionary<long, WalletTransaction> Transactions,
-    List<LedgerSpan> Fills, List<LedgerSpan> Journal, List<TradingBasisLot> BasisLots);
+    List<LedgerSpan> Fills, List<LedgerSpan> Journal, List<TradingBasisLot> BasisLots,
+    DateTime? OldestPersonalFill = null, bool? FillAnchor = null, List<WalletTransaction>? FeeFills = null);
 
 internal sealed record RestingFill(DateTimeOffset From, DateTimeOffset Until, long Units);
 internal sealed record RestingOrder(DateTime Issued, double Price, long Remaining, DateTimeOffset FirstSeen, List<RestingFill> Fills);
@@ -43,10 +44,7 @@ internal sealed record RestingOrderHistory(DateTimeOffset At, Dictionary<long, R
 /// <summary>
 /// Long-term memory: hourly snapshots (wallet, SP, net worth, location, ship)
 /// and every wallet journal entry ever seen, kept beyond ESI's ~30 days.
-/// Stored as JSON lines under the data folder, one file pair per character.
-/// The files grow forever, so timers never re-read them whole: the last snapshot time and the
-/// known journal IDs stay in memory after the first read, and recent records come from the file tail.
-/// If another process appends to a file, only the new part is read.
+/// Session and snapshot history use separate append-only files. Wallet history has its own database per pilot.
 /// </summary>
 public sealed class HistoryStore
 {
@@ -56,27 +54,20 @@ public sealed class HistoryStore
     // Per character: last snapshot time, and the file length it was read at.
     private readonly Dictionary<long, (DateTime? Time, long Length)> _lastSnapshot = [];
 
-    // Per character: every journal ID in the file, and the byte offset read up to (end of the last full line).
-    private sealed class KnownJournal
-    {
-        public readonly HashSet<long> Ids = [];
-        public long Offset;
-    }
-    private readonly Dictionary<long, KnownJournal> _journalIds = [];
-
     public HistoryStore(ComputerOptions options) => _options = options;
 
     private string Dir => Path.Combine(_options.Folder, "history");
     private string SnapshotPath(long id) => Path.Combine(Dir, $"{id}-snapshots.jsonl");
-    private string JournalPath(long id) => Path.Combine(Dir, $"{id}-journal.jsonl");
-    private string TradePath(long id) => Path.Combine(Dir, $"{id}-trades.json");
+    private string RestingPath(long id) => Path.Combine(Dir, $"{id}-resting-orders.json");
+    internal TradingHistoryStorage Wallet(long id) => new(Path.Combine(Dir, $"{id}-wallet.db"));
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, SemaphoreSlim> _tradeSync = new();
     internal SemaphoreSlim TradeSync(long id) => _tradeSync.GetOrAdd(id, _ => new(1));
 
-    internal TradingArchive ReadTradingArchive(long id) => WithFileLock(TradePath(id), ReadTradingArchive);
+    internal RestingOrderHistory? ReadRestingOrders(long id)
+        => WithFileLock(RestingPath(id), ReadLedger<RestingOrderHistory>);
 
     internal RestingOrderHistory ObserveRestingOrders(long id, IReadOnlyList<CharOrder> orders, DateTimeOffset at)
-        => WithFileLock(Path.Combine(Dir, $"{id}-resting-orders.json"), path =>
+        => WithFileLock(RestingPath(id), path =>
         {
             var history = ReadLedger<RestingOrderHistory>(path) ?? new(default, []);
             if (at <= history.At) return history;
@@ -100,32 +91,7 @@ public sealed class HistoryStore
             return observed;
         });
 
-    internal TradingArchive MergeTradingArchive(long id, IEnumerable<WalletTransaction> trades,
-        LedgerSpan? fills, LedgerSpan? journal) => WithFileLock(TradePath(id), path =>
-    {
-        var archive = ReadTradingArchive(path);
-        var changed = false;
-        foreach (var trade in trades)
-            changed |= archive.Transactions.TryAdd(trade.Id, trade);
-        var mergedFills = LedgerSpan.Add(archive.Fills, fills);
-        var mergedJournal = LedgerSpan.Add(archive.Journal, journal);
-        if (!changed && mergedFills.SequenceEqual(archive.Fills) && mergedJournal.SequenceEqual(archive.Journal))
-            return archive;
-
-        archive = archive with { Fills = mergedFills, Journal = mergedJournal };
-        WriteLedger(path, archive);
-        return archive;
-    });
-
-    internal void AddTradingBasis(TradingBasisGap gap, TradingBasisLot lot) => WithFileLock(TradePath(gap.PilotId), path =>
-    {
-        var archive = ReadTradingArchive(path);
-        if (archive.BasisLots.Where(gap.Matches).Sum(l => l.Quantity) != gap.RecordedUnits)
-            throw new InvalidOperationException("Lot changed. Refresh trading.");
-        archive.BasisLots.Add(lot);
-        WriteLedger(path, archive);
-        return true;
-    });
+    internal void AddTradingBasis(TradingBasisGap gap, TradingBasisLot lot) => Wallet(gap.PilotId).AddBasis(gap, lot);
 
     private void WriteLedger<T>(string path, T value)
     {
@@ -141,12 +107,6 @@ public sealed class HistoryStore
             File.Move(temp, path, overwrite: true);
         }
         finally { File.Delete(temp); }
-    }
-
-    private static TradingArchive ReadTradingArchive(string path)
-    {
-        var archive = ReadLedger<TradingArchive>(path) ?? new([], [], [], []);
-        return archive.BasisLots is null ? archive with { BasisLots = [] } : archive;
     }
 
     private static T? ReadLedger<T>(string path) where T : class
@@ -246,74 +206,24 @@ public sealed class HistoryStore
         }
     }
 
-    /// <summary>Append journal entries not seen before (by ID). Returns how many were new.</summary>
-    public int MergeJournal(long characterId, IEnumerable<WalletJournalEntry> entries)
-    {
-        return WithJournalLock(characterId, path =>
-        {
-            Directory.CreateDirectory(Dir);
-            var known = KnownJournalIds(characterId, path);
-            var batch = new HashSet<long>();
-            var fresh = entries.Where(e => !known.Ids.Contains(e.Id) && batch.Add(e.Id)).OrderBy(e => e.Date).ToList();
-            if (fresh.Count > 0)
-            {
-                var serialized = fresh.Select(e => JsonSerializer.Serialize(e)).ToList();
-                using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write);
-                // A previous writer may have stopped in the middle of its last line.
-                file.SetLength(known.Offset);
-                file.Position = known.Offset;
-                using (var writer = new StreamWriter(file, leaveOpen: true))
-                    foreach (var line in serialized)
-                        writer.WriteLine(line);
-                file.Flush(flushToDisk: true);
-                known.Ids.UnionWith(batch);
-                known.Offset = file.Position;
-            }
-            return fresh.Count;
-        });
-    }
+    /// <summary>Store journal entries by ID. Returns how many were new.</summary>
+    public int MergeJournal(long characterId, IEnumerable<WalletJournalEntry> entries) => Wallet(characterId).MergeJournal(entries);
 
-    /// <summary>The IDs in the journal file: read whole once, then only what was appended since.</summary>
-    private KnownJournal KnownJournalIds(long characterId, string path)
-    {
-        var length = File.Exists(path) ? new FileInfo(path).Length : 0;
-        if (!_journalIds.TryGetValue(characterId, out var known) || length < known.Offset)
-            _journalIds[characterId] = known = new KnownJournal(); // first use, or the file was replaced
-        if (length > known.Offset)
-            known.Offset = ReadLinesFrom(path, known.Offset, line => AddJournalId(known, line));
-        return known;
-    }
-
-    private static void AddJournalId(KnownJournal known, string line)
-    {
-        if (Parse<WalletJournalEntry>(line) is { } j) known.Ids.Add(j.Id);
-    }
-
-    public List<WalletJournalEntry> Journal(long characterId, DateTime? since = null)
-        => WithJournalLock<List<WalletJournalEntry>>(characterId, path => !File.Exists(path) ? [] :
-            ReadLines<WalletJournalEntry>(path)
-                .Where(j => since is null || j.Date >= since)
-                .DistinctBy(j => j.Id).ToList());
-
-    private T WithJournalLock<T>(long characterId, Func<string, T> action)
-        => WithFileLock(JournalPath(characterId), action);
+    public List<WalletJournalEntry> Journal(long characterId, DateTime? since = null) => Wallet(characterId).Journal(since);
 
     private T WithFileLock<T>(string path, Func<string, T> action)
     {
         path = Path.GetFullPath(path);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
-        lock (_lock)
+        using var mutex = new Mutex(false, $"EveBoardComputerHistory-{key}");
+        try
         {
-            using var mutex = new Mutex(false, $"EveBoardComputerHistory-{key}");
-            try
-            {
-                if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
-                    throw new IOException("Wallet history is busy.");
-            }
-            catch (AbandonedMutexException) { }
-            try { return action(path); }
-            finally { mutex.ReleaseMutex(); }
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
+                throw new IOException("Wallet history is busy.");
         }
+        catch (AbandonedMutexException) { }
+        try { return action(path); }
+        finally { mutex.ReleaseMutex(); }
     }
 
     /// <summary>One record per line; a damaged line (power loss mid-write) is skipped, not fatal.</summary>
@@ -375,35 +285,6 @@ public sealed class HistoryStore
         if (carry.Length > 0 && Decode(carry, 0, carry.Length) is { Length: > 0 } first) yield return first;
     }
 
-    /// <summary>
-    /// Calls <paramref name="onLine"/> for each complete line from <paramref name="offset"/> on and
-    /// returns the offset just past the last complete line (a line still being written is left for later).
-    /// </summary>
-    internal static long ReadLinesFrom(string path, long offset, Action<string> onLine, int chunkSize = 64 * 1024)
-    {
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        fs.Position = offset;
-        var pending = new MemoryStream();
-        var buf = new byte[chunkSize];
-        int n;
-        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
-        {
-            var start = 0;
-            for (var i = 0; i < n; i++)
-            {
-                if (buf[i] != (byte)'\n') continue;
-                pending.Write(buf, start, i - start);
-                var len = (int)pending.Length;
-                offset += len + 1;
-                if (Decode(pending.GetBuffer(), 0, len) is { Length: > 0 } line) onLine(line);
-                pending.SetLength(0);
-                start = i + 1;
-            }
-            pending.Write(buf, start, n - start);
-        }
-        return offset;
-    }
-
     private static string Decode(byte[] data, int start, int length)
     {
         if (length > 0 && data[start + length - 1] == (byte)'\r') length--;
@@ -418,7 +299,11 @@ public sealed class HistoryStore
         var location = await TryReadAsync(() => me.GetAsync<CharLocation>(who, "location", ct), ct);
         var ship = await TryReadAsync(() => me.GetAsync<CharShip>(who, "ship", ct), ct);
         var assets = await TryReadAsync(() => me.GetCompletePagesAsync<CharAsset>(who, "assets", a => a.ItemId, ct), ct);
-        var active = await TryReadAsync(() => me.GetOpenOrdersAsync(who, ct), ct);
+        var orders = who.Scopes.Contains(TradingOrderService.OrdersScope)
+            ? await TryReadAsync(() => me.GetOpenOrdersPageAsync(who, ct), ct) : null;
+        var active = orders?.Data;
+        if (active is not null && orders?.ObservedAt is { } at)
+            await TryReadAsync(() => Task.FromResult(store.ObserveRestingOrders(who.CharacterId, active, at)), ct);
         var holdings = assets?.Data?.Where(a => a.IsBlueprintCopy != true).ToArray();
         var sellOrders = active?.Where(o => o.IsBuyOrder != true && !o.IsCorporation && o.VolumeRemain > 0).ToArray();
         var buys = active?.Where(o => o.IsBuyOrder == true && !o.IsCorporation && o.VolumeRemain > 0).ToArray();
@@ -433,7 +318,7 @@ public sealed class HistoryStore
             skills?.TotalSp, skills?.UnallocatedSp, assetValue, location?.SolarSystemId, ship?.ShipTypeId,
             BuyEscrow: escrow, SellStock: sellStock);
         store.Add(snapshot);
-        await TryReadAsync(() => new TradingLedger(me, store).RefreshAsync(who, ct), ct);
+        await new TradingLedger(me, store).CaptureAsync(who, ct);
         return snapshot;
     }
 

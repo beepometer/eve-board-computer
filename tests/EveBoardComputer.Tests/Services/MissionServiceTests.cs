@@ -73,6 +73,30 @@ public sealed class MissionServiceTests
         await Assert.ThrowsAsync<ArgumentException>(() => service.PreviewAsync("Alias", 3, "Guristas", default));
     }
 
+    [Fact]
+    public async Task PlanSkipsTheExactIndexAndListsOnlyVerifiedLevelFourVariants()
+    {
+        const string angel = "The Blockade (Angel Cartel) (Level 4)";
+        const string sansha = "The Blockade (Sansha) (Level 4)";
+        const string wrong = "The Blockade (Level 3)";
+        const string noTables = "The Blockade (Serpentis) (Level 4)";
+        string Wave(string faction) => "{{Missiondetails|Level=4|Faction=" + faction + "}}\n" +
+            "{{NPCTableHead|Group 1}}\n{{NPCTableRow|Cruiser|1|Demo NPC}}";
+        using var handler = new MockHttpMessageHandler()
+            .QueueJsonResponse(new object[] { "The Blockade", new[] { "The Blockade", wrong, angel, sansha, noTables } })
+            .QueueJsonResponse(new { parse = new { title = "The Blockade", wikitext = "[[" + angel + "]]" } })
+            .QueueJsonResponse(new { parse = new { title = angel, wikitext = Wave("Angel Cartel") } })
+            .QueueJsonResponse(new { parse = new { title = sansha, wikitext = Wave("Sansha") } })
+            .QueueJsonResponse(new { parse = new { title = noTables, wikitext = "Mission index" } });
+        var service = new MissionService(new Factory(handler), null!, null!, null!, null!);
+
+        using var result = System.Text.Json.JsonDocument.Parse(await MissionTools.PlanMission(service, "The Blockade", 4));
+        Assert.Equal("choose_variant", result.RootElement.GetProperty("status").GetString());
+        Assert.Equal([angel, sansha], result.RootElement.GetProperty("variants").EnumerateArray()
+            .Select(row => row.GetProperty("name").GetString()));
+        Assert.DoesNotContain(handler.Requests, request => request.RequestUri!.Query.Contains("Level%203", StringComparison.Ordinal));
+    }
+
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);

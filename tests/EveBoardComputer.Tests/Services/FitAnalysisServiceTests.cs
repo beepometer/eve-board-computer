@@ -1,6 +1,7 @@
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
+using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EveBoardComputer.Tests.Services;
@@ -15,6 +16,40 @@ public sealed class FitAnalysisServiceTests
     });
 
     private const string Drake = "[Drake, T]\nDamage Control II\n\n50MN Microwarpdrive II\nLarge Shield Extender II\nMedium Shield Booster II\n\nHeavy Missile Launcher II, Scourge Heavy Missile\nHeavy Missile Launcher II, Scourge Heavy Missile\n\nHobgoblin II x5";
+
+    [Theory]
+    [InlineData("-1,0,2,0")]
+    [InlineData("0,0,0,0")]
+    [InlineData("NaN,0,1,0")]
+    [InlineData("0,Infinity,1,0")]
+    [InlineData("1e308,1e308,0,0")]
+    [InlineData("1,1,1")]
+    public async Task InvalidDamageWeightsReturnAnEnemyParameterError(string enemy)
+    {
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () =>
+            await FitTools.FitStatsTool(null!, null!, null!, Drake, "all5", enemy));
+        Assert.True(failed);
+        Assert.Contains("enemy", result);
+    }
+
+    [Fact]
+    public void DamageProfileNormalizesValidRatios()
+        => Assert.Equal([0d, 0.4, 0.6, 0d], FitTools.ParseProfile("0,4,6,0")!);
+
+    [Fact]
+    public async Task FitSkillFallbackRequiresAnOmittedBaselineAndNoLogin()
+    {
+        Assert.Equal("all5", FitAnalysisService.ResolveSkillMode(new(Drake), false, () => true));
+        Assert.Equal("mine", FitAnalysisService.ResolveSkillMode(new(Drake), false, () => false));
+        Assert.Equal("mine", FitAnalysisService.ResolveSkillMode(new(Drake, "mine"), false, () => true));
+        Assert.Equal("trained", FitAnalysisService.ResolveSkillMode(new(Drake, " TRAINED "), false, () => true));
+        Assert.Equal("mine", FitAnalysisService.ResolveSkillMode(new(Drake, Character: "Demo Pilot"), false, () => true));
+        Assert.Equal("mine", FitAnalysisService.ResolveSkillMode(new("current"), false, () => true));
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () =>
+            await FitTools.FitStatsTool(null!, null!, null!, Drake, "bogus"));
+        Assert.True(failed);
+        Assert.Contains("skills", result);
+    }
 
     [SdeFact]
     public async Task Report_GivesTankRepsDamageAndNavigation()

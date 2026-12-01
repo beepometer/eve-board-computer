@@ -5,7 +5,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 ## Code
 
 - **pfh59/eve-mcp-server** — MIT, Copyright (c) 2026 pfh59. The original public ESI MCP tool layer this project started from.
-- **ModelContextProtocol C# SDK**, **Microsoft.Extensions.\***, **System.Speech**, **System.Security.Cryptography.ProtectedData** — MIT, Microsoft / .NET Foundation.
+- **ModelContextProtocol C# SDK**, **Microsoft.Data.Sqlite**, **Microsoft.Extensions.\***, **System.Speech**, **System.Security.Cryptography.ProtectedData** — MIT, Microsoft / .NET Foundation.
 
 ## Data downloaded at runtime
 
@@ -22,6 +22,8 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 ## Libraries
 
+- **SQLitePCLRaw** — Apache-2.0, SourceGear (SQLite bindings).
+- **SQLite** — public domain (wallet history database).
 - **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
 - **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (paired phone dashboard).
 

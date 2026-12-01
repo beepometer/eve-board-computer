@@ -305,6 +305,7 @@ public static class FitStats
     private static double[] Normalize(double[] p)
     {
         var sum = p.Sum();
+        if (Math.Abs(sum - 1) <= 1e-15) return p;
         return sum > 0 ? p.Select(x => x / sum).ToArray() : [0.25, 0.25, 0.25, 0.25];
     }
 

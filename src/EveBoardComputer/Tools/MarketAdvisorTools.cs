@@ -16,7 +16,7 @@ namespace EveBoardComputer.Tools;
 /// (price + can-I-fly + training), and LP store ISK/LP ranking.
 /// </summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
-public static partial class MarketAdvisorTools
+public static class MarketAdvisorTools
 {
     internal static readonly Hub[] Hubs = TradeHubs.All;
 
@@ -47,6 +47,7 @@ public static partial class MarketAdvisorTools
             var merged = inventory.Take(80).ToList();
             var omitted = inventory.Skip(80).Select(i => new { item = i.Name, quantity = i.Qty }).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
+            var now = DateTimeOffset.UtcNow;
             var rows = merged.Select(m =>
             {
                 var q = quotes[m.Id];
@@ -56,9 +57,11 @@ public static partial class MarketAdvisorTools
                 {
                     item = m.Name,
                     quantity = m.Qty,
-                    coverage = q.Coverage,
-                    buy_now_status = q.SellStatus(m.Qty, buyNow),
-                    instant_sell_status = q.BuyStatus(m.Qty, instantSell),
+                    coverage = q.At(now),
+                    observed_at = q.ObservedAt,
+                    fresh_until = q.FreshUntil,
+                    buy_now_status = q.SellStatus(m.Qty, buyNow, now),
+                    instant_sell_status = q.BuyStatus(m.Qty, instantSell, now),
                     sell_each = q.BestSell,
                     buy_each = q.BestBuy,
                     buy_now_quantity = q.Coverage == "unavailable" ? (long?)null : buyNow.Quantity,
@@ -67,8 +70,10 @@ public static partial class MarketAdvisorTools
                     instant_sell_total = instantSell.QuotedTotal
                 };
             }).OrderByDescending(r => r.buy_now_total ?? 0).ToList();
-            var fullBuy = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.coverage == "complete" && r.buy_now_quantity == r.quantity);
-            var fullSell = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.coverage == "complete" && r.instant_sell_quantity == r.quantity);
+            var fullBuy = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.buy_now_status == "available");
+            var fullSell = unknown.Count == 0 && omitted.Count == 0 && rows.All(r => r.instant_sell_status == "available");
+            var observedBuy = rows.Where(r => r.buy_now_status is not ("stale" or "unavailable")).Select(r => r.buy_now_total).OfType<double>().ToArray();
+            var observedSell = rows.Where(r => r.instant_sell_status is not ("stale" or "unavailable")).Select(r => r.instant_sell_total).OfType<double>().ToArray();
             return new
             {
                 warning,
@@ -78,13 +83,13 @@ public static partial class MarketAdvisorTools
                 omitted = omitted.Count > 0 ? omitted : null,
                 total_buy_now = fullBuy ? Format.IskAmount(rows.Sum(r => r.buy_now_total)) : null,
                 total_instant_sell = fullSell ? Format.IskAmount(rows.Sum(r => r.instant_sell_total)) : null,
-                partial_buy_now_total = !fullBuy && rows.Any(r => r.buy_now_total.HasValue) ? Format.IskAmount(rows.Sum(r => r.buy_now_total)) : null,
-                partial_instant_sell_total = !fullSell && rows.Any(r => r.instant_sell_total.HasValue) ? Format.IskAmount(rows.Sum(r => r.instant_sell_total)) : null,
+                partial_buy_now_total = !fullBuy && observedBuy.Length > 0 ? Format.IskAmount(observedBuy.Sum()) : (double?)null,
+                partial_instant_sell_total = !fullSell && observedSell.Length > 0 ? Format.IskAmount(observedSell.Sum()) : (double?)null,
                 no_sell_orders = rows.Where(r => r.buy_now_status == "empty").Select(r => r.item).ToList() is { Count: > 0 } ns ? ns : null,
                 unknown = unknown.Count > 0 ? unknown : null,
                 items = rows.Select(r => new
                 {
-                    r.item, r.quantity, r.coverage, r.buy_now_status, r.instant_sell_status,
+                    r.item, r.quantity, r.coverage, r.observed_at, r.fresh_until, r.buy_now_status, r.instant_sell_status,
                     sell_each = Format.IskAmount(r.sell_each), buy_each = Format.IskAmount(r.buy_each),
                     r.buy_now_quantity, r.instant_sell_quantity,
                     buy_now_total = Format.IskAmount(r.buy_now_total), instant_sell_total = Format.IskAmount(r.instant_sell_total)
@@ -115,6 +120,7 @@ public static partial class MarketAdvisorTools
             var perHub = new Dictionary<string, Dictionary<long, Quote>>();
             foreach (var h in Hubs)
                 perHub[h.Key] = await QuoteAsync(market, h, regional, ct);
+            var now = DateTimeOffset.UtcNow;
 
             return new
             {
@@ -125,16 +131,20 @@ public static partial class MarketAdvisorTools
                 {
                     if (global.TryGetValue(t.TypeId, out var worldwide))
                         return (object)new { item = t.Name, market = "global", sell = Format.IskAmount(worldwide.BestSell), buy = Format.IskAmount(worldwide.BestBuy),
-                            coverage = worldwide.Coverage, status = worldwide.EmptyStatus };
+                            coverage = worldwide.At(now), observed_at = worldwide.ObservedAt, fresh_until = worldwide.FreshUntil,
+                            status = worldwide.Fresh(now) ? worldwide.EmptyStatus : null };
                     var q = Hubs.Select(h => (Hub: h.Key, Q: perHub[h.Key][t.TypeId])).ToList();
-                    var cheapest = q.Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
-                    var bestBid = q.Where(x => x.Q.BestBuy is not null).OrderByDescending(x => x.Q.BestBuy).FirstOrDefault();
-                    var bestAsk = q.Where(x => x.Q.BestSell is not null).OrderByDescending(x => x.Q.BestSell).FirstOrDefault();
+                    var asksComplete = q.All(x => x.Q.Fresh(now, requireBids: false));
+                    var bidsComplete = q.All(x => x.Q.Fresh(now));
+                    var cheapest = q.Where(x => asksComplete).Where(x => x.Q.BestSell is not null).OrderBy(x => x.Q.BestSell).FirstOrDefault();
+                    var bestBid = q.Where(x => bidsComplete).Where(x => x.Q.BestBuy is not null).OrderByDescending(x => x.Q.BestBuy).FirstOrDefault();
+                    var bestAsk = q.Where(x => asksComplete).Where(x => x.Q.BestSell is not null).OrderByDescending(x => x.Q.BestSell).FirstOrDefault();
                     return new
                     {
                         item = t.Name,
                         hubs = q.ToDictionary(x => x.Hub, x => new { sell = Format.IskAmount(x.Q.BestSell), buy = Format.IskAmount(x.Q.BestBuy),
-                            coverage = x.Q.Coverage, status = x.Q.EmptyStatus }),
+                            coverage = x.Q.At(now), ask_coverage = x.Q.At(now, requireBids: false),
+                            observed_at = x.Q.ObservedAt, fresh_until = x.Q.FreshUntil, status = x.Q.Fresh(now) ? x.Q.EmptyStatus : null }),
                         buy_cheapest_at = cheapest.Hub,
                         instant_sell_best_at = bestBid.Hub,
                         // Buy at the cheapest sell order, sell into the best buy order elsewhere
@@ -160,17 +170,18 @@ public static partial class MarketAdvisorTools
         CancellationToken ct = default, DogmaService? dogmaService = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!FitEft.HasHeader(eft))
+                throw new ArgumentException("Provide an EFT fit with a [Ship, Fit name] header.", nameof(eft));
             var sde = await sdeService.GetAsync(ct);
             var h = ResolveHub(hub);
             var input = ParseItems(eft, sde, fuzzy: false);
+            if (!input.HasHull)
+                throw new ArgumentException($"Unrecognized ship hull '{input.ShipName}'.", nameof(eft));
             var (lines, unknown, shipName) = input;
             var warning = FitInput.Warning(unknown, "cost and skill checks exclude them");
             var resolutions = FitInput.Notes(input.Resolutions);
-            if (lines.Count == 0)
-                return new { ship = shipName, warning, unknown, resolutions };
-
             FitCharges.MissingCharge[]? missingCharges = null;
-            if (dogmaService is not null && shipName is not null && sde.TypeByName.ContainsKey(shipName))
+            if (dogmaService is not null)
             {
                 var dogma = await dogmaService.GetAsync(sde, ct);
                 var fit = FitParser.Parse(eft, sde, dogma);
@@ -178,16 +189,6 @@ public static partial class MarketAdvisorTools
             }
             var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
             var quotes = await QuoteAsync(market, h, merged.Select(m => m.Id), ct);
-            var priced = merged.Select(m =>
-            {
-                var quote = quotes[m.Id];
-                var fill = quote.BuyNow(m.Qty);
-                return new { item = m.Name, qty = m.Qty, each = quote.BestSell, fillable = fill.Quantity,
-                    coverage = quote.Coverage, status = quote.SellStatus(m.Qty, fill), cost = fill.QuotedTotal };
-            }).OrderByDescending(i => i.cost).ToList();
-            var complete = unknown.Count == 0 && priced.All(p => p.status == "available");
-            var cost = priced.Any(p => p.cost.HasValue) ? priced.Sum(p => p.cost) : null;
-
             object? skills = null;
             try
             {
@@ -203,13 +204,14 @@ public static partial class MarketAdvisorTools
                 skills = new
                 {
                     character = who.Name,
+                    eligibility_coverage = unknown.Count == 0 ? "complete" : "partial",
                     can_fly_everything_now = blocked.Count > 0 ? false : unknown.Count == 0 ? true : (bool?)null,
                     blocked_items = blocked.Select(b => new
                     {
                         item = b.Name,
                         needs = b.Missing.Select(x => $"{x.Skill} {Format.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
                     }).ToList(),
-                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    training_to_fly_all = unknown.Count > 0 ? null : steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
                     training_steps = steps.Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList(),
                     capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
                 };
@@ -218,6 +220,17 @@ public static partial class MarketAdvisorTools
             {
                 skills = "log in a character (eve_auth_login) for the skill check";
             }
+
+            var now = DateTimeOffset.UtcNow;
+            var priced = merged.Select(m =>
+            {
+                var quote = quotes[m.Id];
+                var fill = quote.BuyNow(m.Qty);
+                return new { item = m.Name, qty = m.Qty, each = quote.BestSell, fillable = fill.Quantity,
+                    coverage = quote.At(now, requireBids: false), status = quote.SellStatus(m.Qty, fill, now), cost = fill.QuotedTotal };
+            }).OrderByDescending(i => i.cost).ToList();
+            var complete = unknown.Count == 0 && priced.All(p => p.status == "available");
+            var cost = priced.Any(p => p.cost.HasValue) ? priced.Sum(p => p.cost) : null;
 
             return new
             {
@@ -248,7 +261,8 @@ public static partial class MarketAdvisorTools
         [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
         [Description("Offers to return (default 15, max 40)")] int top = 15,
         [Description("Optional: character name or ID (for LP balance)")] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("Redemptions per offer (default 1)")] int redemptions = 1)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -259,83 +273,44 @@ public static partial class MarketAdvisorTools
             if (corpId == 0)
                 throw new ArgumentException($"Unknown NPC corporation '{corporation}'.", nameof(corporation));
 
-            var offers = await infra.GetLoyaltyStoreOffersAsync(corpId, ct) ?? [];
-            if (offers.Count == 0)
-                return new { corporation = sde.CorpNames.GetValueOrDefault(corpId), offers = 0, note = "This corporation has no LP store." };
-
-            // First pass on CCP average prices to pick candidates, then live hub prices for those
-            var avg = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
-            double Est(Models.LoyaltyStoreOffer o) => o.LpCost <= 0 ? 0
-                : (avg.GetValueOrDefault(o.TypeId) * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => avg.GetValueOrDefault(r.TypeId) * r.Quantity)) / o.LpCost;
-            long? balance = null;
-            try
+            ArgumentOutOfRangeException.ThrowIfLessThan(redemptions, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(redemptions, 10000);
+            Auth.StoredCharacter? pilot = null;
+            if (character is not null || me.Characters.Count == 1) pilot = me.ResolveCharacter(character);
+            var cap = Math.Clamp(top, 1, 40);
+            var report = await TradingOpportunities.LpAsync(corpId, redemptions, h, pilot, market, me, infra, cap + 10, ct);
+            object Describe(TradingOpportunities.LpOffer row) => new
             {
-                var who = me.ResolveCharacter(character);
-                var lp = await me.GetAsync<List<LpBalance>>(who, "loyalty/points", ct) ?? [];
-                balance = lp.FirstOrDefault(l => l.CorporationId == corpId)?.LoyaltyPoints ?? 0;
-            }
-            catch (NotLoggedInException) { /* not logged in */ }
-
-            var ranked = offers.Where(o => o.LpCost > 0).OrderByDescending(Est).ToList();
-            var candidates = ranked.Take(Math.Clamp(top, 1, 40) + 10)
-                .Concat(balance is { } bal ? ranked.Where(o => o.LpCost <= bal).Take(10) : [])
-                .DistinctBy(o => o.OfferId).ToList();
-
-            var quotes = await QuoteAsync(market, h, candidates.Select(o => o.TypeId).Concat(candidates.SelectMany(o => o.RequiredItems.Select(r => r.TypeId))), ct);
-            using var gate = new SemaphoreSlim(6);
-            var volumes = (await Task.WhenAll(candidates.Select(o => o.TypeId).Distinct().Select(async t =>
-            {
-                await gate.WaitAsync(ct);
-                try
-                {
-                    var hist = await CharacterDataService.TryReadAsync(() => market.GetHistoryAsync(h.RegionId, t, ct), ct);
-                    return (t, Daily: hist is { Count: > 0 } ? hist.TakeLast(30).Sum(x => (double)x.Volume) / 30 : (double?)null,
-                        Status: hist is null ? "unavailable" : hist.Count == 0 ? "no_market_history" : null);
-                }
-                finally { gate.Release(); }
-            }))).ToDictionary(x => x.t);
-
-            var all = candidates.Select(o =>
-            {
-                var q = quotes[o.TypeId];
-                var inputs = o.RequiredItems.Select(r => quotes[r.TypeId].BestSell * r.Quantity).ToList();
-                var reqCost = inputs.All(v => v.HasValue) ? inputs.Sum() : null;
-                double? PerLp(double? price) => price is { } p && reqCost is { } cost
-                    ? Math.Round((p * o.Quantity - o.IskCost - cost) / o.LpCost, 0) : null;
-                var (_, daily, historyStatus) = volumes[o.TypeId];
-                return new
-                {
-                    item = sde.TypeName(o.TypeId),
-                    quantity = o.Quantity,
-                    lp = o.LpCost,
-                    isk = o.IskCost,
-                    required_items = o.RequiredItems.Count == 0 ? null
-                        : o.RequiredItems.Select(r => $"{sde.TypeName(r.TypeId)} x{r.Quantity}").ToList(),
-                    market_status = q.EmptyStatus ?? (q.Coverage == "unavailable" ? q.Coverage : null),
-                    required_prices_status = reqCost is null ? "unavailable" : null,
-                    history_status = historyStatus,
-                    isk_per_lp_instant_sell = PerLp(q.BestBuy),
-                    isk_per_lp_sell_order = PerLp(q.BestSell),
-                    daily_volume_30d = daily is { } v ? Math.Round(v, 1) : (double?)null,
-                    liquidity = daily is null ? null : daily >= 50 * o.Quantity ? "good" : daily >= 5 * o.Quantity ? "ok" : "thin",
-                    affordable_now = balance is { } b ? b / o.LpCost : (long?)null
-                };
-            })
-            .OrderByDescending(r => r.liquidity is "good" or "ok")
-            .ThenByDescending(r => r.isk_per_lp_instant_sell ?? r.isk_per_lp_sell_order)
-            .ToList();
-            var rows = all.Take(Math.Clamp(top, 1, 40)).ToList();
-            var affordable = balance is null ? null : all.Where(r => r.affordable_now > 0).Take(5).ToList();
-
+                item = sde.TypeName(row.TypeId),
+                quantity = row.Units,
+                lp = row.Lp,
+                lp_capacity = report.Points / (row.Lp / redemptions),
+                store_isk = row.StoreIsk,
+                analysis_kredits = row.AnalysisKredits,
+                estimated_isk_needed = Format.IskAmount(row.Cost),
+                isk_affordable = row.IskAffordable,
+                affordable_now = row.Affordable,
+                required_items = row.Inputs.Select(i => new { item = sde.TypeName(i.TypeId), quantity = i.Units,
+                    buy_now_quantity = i.Fillable, status = i.Status }),
+                instant_sell_quantity = row.BidDepth,
+                instant_sell_status = row.SaleStatus,
+                isk_per_lp_before_tax = Format.IskAmount(row.GrossPerLp),
+                net_isk_per_lp = Format.IskAmount(row.NetPerLp),
+                daily_volume_30d = row.UnitsPerDay,
+                book_observed_at = row.Books.ObservedAt,
+                book_fresh_until = row.Books.FreshUntil
+            };
             return new
             {
                 corporation = sde.CorpNames.GetValueOrDefault(corpId),
                 hub = h.Name,
-                lp_balance = balance,
-                offers_total = offers.Count,
-                best = rows,
-                best_affordable_now = affordable,
-                note = "ISK/LP after ISK cost and required items (bought at hub sell price). Instant sell = into buy orders; sell order = relist (slower, fees ~3-8%). Thin items may not sell at these prices."
+                redemptions,
+                lp_balance = report.Points,
+                wallet = Format.IskAmount(report.Wallet),
+                offers_total = report.Offers,
+                offers_checked = report.Rows.Count,
+                best = report.Rows.Take(cap).Select(Describe).ToList(),
+                best_affordable_now = report.Rows.Where(r => r.Affordable == true).Take(5).Select(Describe).ToList()
             };
         });
 

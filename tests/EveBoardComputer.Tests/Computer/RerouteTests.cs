@@ -736,9 +736,11 @@ public sealed class RerouteTests
         var folder = Directory.CreateTempSubdirectory("evebc-route-");
         try
         {
+            var map = Map();
+            map.Systems[End] = map.Systems[End] with { Name = "End" };
             Guid routeId;
             DateTime restartAt;
-            using (var before = new Flight(folder: folder.FullName))
+            using (var before = new Flight(folder: folder.FullName, map: map))
             {
                 await before.Cover();
                 await before.Set(Station, End);
@@ -750,7 +752,13 @@ public sealed class RerouteTests
                 restartAt = before.Engine.Time.GetUtcNow().UtcDateTime.AddSeconds(15);
             }
 
-            using var after = new Flight(folder: folder.FullName, start: restartAt, position: 0);
+            var snapshot = Assert.Single(folder.GetFiles("route-watch-*.json"));
+            var legacy = JsonNode.Parse(await File.ReadAllTextAsync(snapshot.FullName))!;
+            legacy["Destination"] = Station.ToString();
+            legacy["Waypoints"]!.AsArray()[^1]!["Name"] = Station.ToString();
+            await File.WriteAllTextAsync(snapshot.FullName, legacy.ToJsonString());
+
+            using var after = new Flight(folder: folder.FullName, start: restartAt, position: 0, map: map);
             using var pending = JsonDocument.Parse(JsonSerializer.Serialize(after.Route.Status()));
             Assert.False(pending.RootElement.GetProperty("watching").GetBoolean());
             after.Engine.Pilot.MoveTo(position, 5);
@@ -759,14 +767,14 @@ public sealed class RerouteTests
             Assert.True(resumed.RootElement.GetProperty("watching").GetBoolean());
             Assert.Equal(stopped, resumed.RootElement.GetProperty("auto_reroute").GetProperty("stopped").GetBoolean());
             Assert.Equal(!stopped, resumed.RootElement.GetProperty("auto_reroute").GetProperty("enabled").GetBoolean());
-            Assert.Equal(Station.ToString(), resumed.RootElement.GetProperty("destination").GetString());
+            Assert.Equal("End station", resumed.RootElement.GetProperty("destination").GetString());
             Assert.Equal([Start, Next, Bypass, Rejoin, End], after.Route.Watch.Current!.Systems);
             Assert.Equal(position, after.Route.Watch.Current.Here);
             long[] expectedWaypoints = position == Start ? [Bypass, Station] : [Station];
-            var snapshot = Assert.Single(folder.GetFiles("route-watch-*.json"));
             using var persisted = JsonDocument.Parse(await File.ReadAllTextAsync(snapshot.FullName));
             Assert.Equal(expectedWaypoints, persisted.RootElement.GetProperty("Waypoints").EnumerateArray()
                 .Select(point => point.GetProperty("Id").GetInt64()));
+            Assert.Equal("End station", persisted.RootElement.GetProperty("Waypoints")[expectedWaypoints.Length - 1].GetProperty("Name").GetString());
             if (stopped)
                 Assert.Equal("13 / 12 gate", after.View()?.Warning?.Place);
             else

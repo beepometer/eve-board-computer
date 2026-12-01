@@ -12,40 +12,67 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
     private const string WikiApi = "https://wiki.eveuniversity.org/api.php";
 
     internal async Task<List<string>> FindAsync(string name, int level, string? faction, CancellationToken ct)
+        => (await FindPlansAsync(name, level, faction, ct)).Select(p => p.Page).ToList();
+
+    internal async Task<List<(string Page, MissionPlan.Plan Plan)>> FindPlansAsync(
+        string name, int level, string? faction, CancellationToken ct)
     {
         name = name.Trim();
-        faction = faction?.Trim();
+        if (name.Length == 0) throw new ArgumentException("Enter a mission name.", nameof(name));
         using var http = ThirdPartyHttp.Create(httpFactory);
-        var prefix = string.IsNullOrEmpty(faction) ? name : $"{name} ({faction}";
-        var titles = await SearchAsync(prefix);
-        if (titles.Count == 0 && prefix != name)
-            titles = await SearchAsync(name);
-        return titles.Where(t => level <= 0 || t.Contains($"(Level {level})", StringComparison.OrdinalIgnoreCase)
-                || !t.Contains("(Level ", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(t => !string.IsNullOrEmpty(faction) && t.Contains(faction, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(t => level > 0 && t.Contains($"(Level {level})", StringComparison.OrdinalIgnoreCase)).ToList();
-
-        async Task<List<string>> SearchAsync(string search)
+        using var doc = JsonDocument.Parse(await http.GetStringAsync(
+            $"{WikiApi}?action=opensearch&search={Uri.EscapeDataString(name)}&limit=50&format=json", ct));
+        var candidates = doc.RootElement[1].EnumerateArray().Select(t => t.GetString()).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var matches = new List<(string Page, MissionPlan.Plan Plan)>();
+        var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var title in candidates)
         {
-            using var doc = JsonDocument.Parse(await http.GetStringAsync($"{WikiApi}?action=opensearch&search={Uri.EscapeDataString(search)}&limit=50&format=json", ct));
-            return doc.RootElement[1].EnumerateArray().Select(t => t.GetString()).OfType<string>().ToList();
+            // The title can rule out a level. An unlabelled page needs its mission tables and metadata checked.
+            if (level > 0 && title.Contains("(Level ", StringComparison.OrdinalIgnoreCase) &&
+                !title.Contains($"(Level {level})", StringComparison.OrdinalIgnoreCase)) continue;
+            var plan = await ReadPlanAsync(http, title, ct);
+            if (PlanProblem(plan, level, faction) is null && resolved.Add(plan!.Url))
+                matches.Add((title, LabelVariant(plan!)));
         }
+        return matches;
     }
 
     internal async Task<MissionPlan.Plan> PreviewAsync(string title, int level, string? faction, CancellationToken ct)
     {
         using var http = ThirdPartyHttp.Create(httpFactory);
+        var plan = await ReadPlanAsync(http, title, ct);
+        if (PlanProblem(plan, level, faction) is { } problem) throw new ArgumentException(problem);
+        return LabelVariant(plan!);
+    }
+
+    private static async Task<MissionPlan.Plan?> ReadPlanAsync(HttpClient http, string title, CancellationToken ct)
+    {
         using var doc = JsonDocument.Parse(await http.GetStringAsync($"{WikiApi}?action=parse&page={Uri.EscapeDataString(title)}&prop=wikitext&redirects=1&format=json&formatversion=2", ct));
         if (!doc.RootElement.TryGetProperty("parse", out var page))
-            throw new ArgumentException("Mission page unavailable.");
-        var plan = MissionPlan.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
-        if (plan.Waves.Count == 0) throw new ArgumentException("No NPC tables.");
+        {
+            if (doc.RootElement.TryGetProperty("error", out var error) &&
+                error.TryGetProperty("code", out var code) && code.GetString() == "missingtitle") return null;
+            throw new HttpRequestException("EVE University could not return the mission page.");
+        }
+        return MissionPlan.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
+    }
+
+    private static string? PlanProblem(MissionPlan.Plan? plan, int level, string? faction)
+    {
+        if (plan is null) return "Mission page unavailable.";
+        if (plan.Waves.Count == 0) return "No NPC tables.";
         if (level > 0 && (plan.Level is { } actual ? actual != level
             : !plan.Title.Contains($"(Level {level})", StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Mission level does not match.");
+            return "Mission level does not match.";
         if (!string.IsNullOrWhiteSpace(faction) && !plan.Title.Contains(faction.Trim(), StringComparison.OrdinalIgnoreCase)
             && plan.Faction?.Contains(faction.Trim(), StringComparison.OrdinalIgnoreCase) != true)
-            throw new ArgumentException("Mission faction does not match.");
+            return "Mission faction does not match.";
+        return null;
+    }
+
+    private static MissionPlan.Plan LabelVariant(MissionPlan.Plan plan)
+    {
         var variant = plan.Title;
         if (plan.Faction is { } confirmedFaction && !variant.Contains(confirmedFaction, StringComparison.OrdinalIgnoreCase))
             variant += $" ({confirmedFaction})";
@@ -56,14 +83,20 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
 
     internal async Task<object> AnalyzeAsync(string name, int level, string? faction, string? character, CancellationToken ct)
     {
+        var candidates = await FindPlansAsync(name, level, faction, ct);
+        var plan = candidates.FirstOrDefault(t => t.Page.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)).Plan
+            ?? (candidates.Count == 1 ? candidates[0].Plan : null);
+        if (plan is null)
+        {
+            if (candidates.Count == 0) return new { status = "not_found" };
+            return new
+            {
+                status = "choose_variant",
+                variants = candidates.Take(8).Select(p => new { name = p.Page, p.Plan.Level, p.Plan.Faction }),
+                omitted = Math.Max(0, candidates.Count - 8)
+            };
+        }
         var who = me.ResolveCharacter(character);
-        var candidates = await FindAsync(name, level, faction, ct);
-        var title = candidates.FirstOrDefault(t => t.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
-            ?? (candidates.Count == 1 ? candidates[0] : null);
-        if (title is null)
-            throw new ArgumentException(candidates.Count == 0 ? "Mission not found."
-                : $"Choose a mission variant: {string.Join(", ", candidates.Take(8))}.");
-        var plan = await PreviewAsync(title, level, faction, ct);
         return await MissionPlan.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
     }
 

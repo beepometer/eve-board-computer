@@ -31,7 +31,6 @@ internal sealed partial class MainWindow : Form
     private readonly Label _notice = Theme.Label("", Theme.Body, Theme.Dim);
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1500 };
     private readonly CancellationTokenSource _lifetime = new();
-    private Panel? _header;
     private string _page = "Ship";
     private string _setting = "Characters";
     private float _scaledFor;
@@ -113,14 +112,7 @@ internal sealed partial class MainWindow : Form
     private void BuildChrome()
     {
         SuspendLayout();
-        _header?.Dispose();
         foreach (Control old in _nav.Controls.Cast<Control>().ToArray()) old.Dispose();
-        _header = new Panel { Dock = DockStyle.Top, Height = 62, BackColor = Theme.Panel };
-        var image = Icon?.ToBitmap();
-        var logo = new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(34, 34), Location = new Point(21, 14) };
-        logo.Disposed += (_, _) => image?.Dispose();
-        _header.Controls.AddRange([logo, Theme.Label(Text, Theme.Title).Also(l => l.Location = new Point(70, 16))]);
-        Controls.Add(_header);
         _nav.Width = 148;
         _nav.Padding = new Padding(12, 16, 12, 0);
         foreach (var label in Destinations)
@@ -145,10 +137,8 @@ internal sealed partial class MainWindow : Form
             button.Margin = new Padding(0, 0, 0, 6);
             _nav.Controls.Add(button);
         }
-        _header.Scale(new SizeF(S, S));
         _nav.Scale(new SizeF(S, S));
         _content.Padding = Px(new Padding(26, 18, 20, 12));
-        Theme.Apply(_header);
         Theme.Apply(_nav);
         _scaledFor = S;
         ResumeLayout();
@@ -220,7 +210,7 @@ internal sealed partial class MainWindow : Form
                 "Route" => _routeMission ? MissionPage() : RoutePage(routeProgress),
                 "Scans" => ScansPage(),
                 "Timers" => TimersPage(),
-                "Fights" => FightsPage(),
+                "Fights" => _showAbyssRun ? AbyssRunPage() : FightsPage(),
                 _ => throw new ArgumentOutOfRangeException(nameof(page))
             };
             body.Scale(new SizeF(S, S));

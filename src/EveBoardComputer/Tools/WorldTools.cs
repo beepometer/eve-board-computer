@@ -179,7 +179,7 @@ public static class WorldTools
                 {
                     var origin = asks[id];
                     var destination = bids[id];
-                    if (!origin.Fresh(now) || !destination.Fresh(now))
+                    if (!origin.Fresh(now, requireBids: false) || !destination.Fresh(now))
                     {
                         Reject("books_unavailable");
                         continue;
