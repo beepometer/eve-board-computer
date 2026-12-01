@@ -164,23 +164,11 @@ public static class AbyssTools
             var encounters = new List<AbyssEncounter>();
             foreach (var r in documented.Concat(extra.Where(r => r.ObservedRoll is null || r.ObservedRoll == roll)))
             {
-                var members = r.Members.Select(member =>
-                {
-                    if (!npcs.TryGetValue(member.TypeId, out var npc))
-                    {
-                        try { npc = AbyssNpc.Read(member.TypeId, sde, dogma, model); }
-                        catch (InvalidDataException) { npc = null; }
-                        npcs[member.TypeId] = npc;
-                    }
-                    return (Npc: npc, Member: member.InWeather(w));
-                }).ToArray();
-                if (members.Any(m => m.Npc is null))
-                {
+                var room = r.Label is null ? r with { Label = Label(r.Members) } : r;
+                if (AbyssEncounter.Read(room, w, sde, dogma, model, npcs) is { } encounter)
+                    encounters.Add(encounter);
+                else
                     unreadable.Add(r.Id);
-                    continue;
-                }
-                encounters.Add(new(r.Label is null ? r with { Label = Label(r.Members) } : r,
-                    members.Select(m => (m.Npc!, m.Member)).ToArray()));
             }
             gaps.UnionWith(npcs.Values.OfType<AbyssNpc>().SelectMany(npc => npc.Gaps));
             scenarios.AddRange(AbyssAssessment.Assess(model, ship, [.. encounters], stress, ct));
@@ -326,21 +314,49 @@ public static class AbyssTools
             return Task.FromResult<object?>(output);
         }, "No modeled failure matches this room and case.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the pilot’s latest Abyss observation, room evidence and known loss cause.")]
+    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read an Abyss run report, combat evidence and model comparison.")]
     public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
         [Description("Optional character name or ID, required when several are logged in")] string? character = null,
+        [Description("Zero-based index from newest to oldest. Defaults to 0.")] int runIndex = 0,
+        [Description("Stable run start from a prior result. Overrides runIndex.")] DateTimeOffset? start = null,
         [Description(ToolProjection.DetailParam)] string? detail = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(ToolProjection.CursorParam)] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
+            if (start is null && runIndex < 0) throw new ArgumentOutOfRangeException(nameof(runIndex));
             var who = me.ResolveCharacter(character);
-            var run = history.LastRun(who.CharacterId);
-            var page = new ReferencePage(new { tool = "eve_abyss_last_run", pilotId = who.CharacterId, detail }, limit, cursor, ct);
-            return Task.FromResult<object?>(run is null ? null : ToolProjection.Decision(new { pilot_id = who.CharacterId, run },
-                page, detail, preview: ["/run/Rooms"]));
-        }, "No Abyss run recorded for this pilot.", cancellationToken: ct);
+            var runs = history.Runs(who.CharacterId).OrderByDescending(r => r.Start).ToArray();
+            var index = start is { } at ? Array.FindIndex(runs, r => r.Start == at.UtcDateTime) : runIndex;
+            if (index < 0 || index >= runs.Length) return Task.FromResult<object?>(null);
+            var saved = runs[index];
+            var report = saved.Report;
+            var page = new ReferencePage(new { tool = "eve_abyss_last_run", pilotId = who.CharacterId,
+                start = saved.Start, detail }, limit, cursor, ct);
+            return Task.FromResult<object?>(ToolProjection.Decision(new
+            {
+                pilot_id = who.CharacterId,
+                run_index = index,
+                run_count = runs.Length,
+                run_start = saved.Start,
+                run = AbyssRunReview.From(saved),
+                report = report is null ? null : new
+                {
+                    report.Clock, report.Combat, report.Loss, report.Cargo, samples = report.Samples,
+                    fit = saved.Fit is { } fit ? new { fit.Hull, fit.Trace, fit.Build, saved.Mode, fit.AssetSnapshotAt, fit.ChargeSnapshotAt } : null,
+                    timing_evidence = AbyssRunReport.TimingEvidence,
+                    kill_evidence = AbyssRunReport.KillEvidence,
+                    cargo_evidence = AbyssCargoReport.Evidence,
+                    model_evidence = AbyssReportModel.Evidence
+                },
+                rooms = report?.Rooms
+            }, page, detail, collection: "rooms", preview: ["/run/Rooms", "/report/samples"],
+                projectRow: ProjectRow, projectDetailRow: ProjectRow));
+
+            static object ProjectRow(JsonElement row, string path) => row.ValueKind == JsonValueKind.Object
+                ? ToolProjection.Summary(row, inlineCollections: ["/Model/MatchingRoomIds"], rowPath: path) : row;
+        }, "No matching Abyss run recorded for this pilot.", cancellationToken: ct);
 
     internal static (object[] Rows, int Omitted) WarningSummary(AbyssWarning[] warnings, bool stress)
     {

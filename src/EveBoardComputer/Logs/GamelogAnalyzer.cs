@@ -101,12 +101,6 @@ public static partial class GamelogAnalyzer
         return double.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out isk);
     }
 
-    private static string LastSegment(string text)
-    {
-        var parts = text.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return parts.Length > 0 ? parts[^1] : text.Trim();
-    }
-
     private sealed class Tally
     {
         private long _total;
@@ -131,12 +125,15 @@ public static partial class GamelogAnalyzer
             _quality);
     }
 
-    internal static (long Amount, bool Incoming, string Actor, string Quality)? TryReadHit(string text)
+    internal static (long Amount, bool Incoming, string Actor, string Quality, string? Weapon)? TryReadHit(string text)
     {
         var hit = CombatHit().Match(text);
-        return hit.Success && long.TryParse(hit.Groups[1].Value, CultureInfo.InvariantCulture, out var amount)
-            ? (amount, hit.Groups[2].Value == "from", hit.Groups[3].Value.Trim(),
-                hit.Groups[4].Success ? LastSegment(hit.Groups[4].Value) : "") : null;
+        if (!hit.Success || !long.TryParse(hit.Groups[1].Value, CultureInfo.InvariantCulture, out var amount))
+            return null;
+        var tail = hit.Groups[4].Value;
+        var divider = tail.LastIndexOf(" - ", StringComparison.Ordinal);
+        return (amount, hit.Groups[2].Value == "from", hit.Groups[3].Value.Trim(),
+            divider >= 0 ? tail[(divider + 3)..].Trim() : tail.Trim(), divider >= 0 ? tail[..divider].Trim() : null);
     }
 
     // "52 to Guristas Despoiler - Light Missile - Hits" / "34 from Guristas Despoiler - Smashes"

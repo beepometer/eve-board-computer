@@ -181,21 +181,80 @@ three rooms, with the damage assigned to each and evidence sources for their
 boundaries. Optional HP anchors supply per-layer sampled minima. A confirmed
 ship loss establishes zero hull.
 
-`eve_abyss_last_run` reopens the tray's atomically written pilot ledger on every
-call. Until loss or exit evidence is saved it reports `end_unobserved`.
-It includes observed room sequence, boundaries, NPCs and damage even without
-exact splits. The live killfeed writes the ledger before publishing the loss
-to the other features. ESI can reconcile a late loss and retry a failed
-ledger write. For a loss, a final blow from Unstable Abyssal Depths (CCP type
-47465) identifies `timer_expired`. A known combat final blow takes precedence
-over the clock. With a confirmed loss and no known finisher, at least 20 minutes
-of observed time supports collapse. With an unmarked entry and a shorter
-interval, the cause remains unknown without direct evidence. The tool labels
-the source and gives `ObservedElapsedS` for an unmarked entry as a lower bound.
-[CCP Abyssal Deadspace support](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace)
+### Automatic post-run reports
 
-The history result includes observed first-room family labels and the
-denominator of reached rooms. These are local observations of partial logs.
+The engine builds one local report in the pilot ledger when the run closes.
+A conduit or loss log, killmail, or position outside the pocket can close a
+run. At the 1,200-second observation deadline, a run with no confirmed ending
+gets an `end_unobserved` report. Late log or killmail evidence can replace
+that result in place. A position exit bounds the end and does not establish
+a clear. The clock gives elapsed seconds when the entry and end are marked.
+When either boundary is uncertain, it gives the observed lower bound where
+evidence supports one. A loss links to its killmail when available. A final
+blow from Unstable Abyssal Depths (CCP type 47465) identifies `timer_expired`.
+A known combat final blow takes precedence over the clock. [CCP Abyssal Deadspace support](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace)
+
+`eve_abyss_last_run` reads the latest run by default. Pass `runIndex: 1`
+for the next older run, or pass its `run_start` as `start` to keep selecting
+the same run as newer ones arrive. The `rooms` table includes observed
+boundaries, minimum NPC counts, rates and model status. Follow the JSON
+Pointers in `detail_fields` for combat rows, neutralizer events, model cases,
+cargo and samples. For example, `/rooms/0/Combat/Incoming` shows first-room
+damage by source. Pass the same detail path and run start with `next_cursor`
+when continuing a page. The live observation is available before the
+post-run report exists.
+
+Combat seconds span first to last logged NPC contact in each observed room.
+Misses and named effects are contact. First and last shots include hits and
+misses. DPS divides logged NPC damage by the same room span or the sum of room
+spans for the run. A single-timestamp span has no rate. Environmental
+damage and shots at cache structures appear in the shot breakdown with
+their own names. Incoming peak damage uses a rolling ten-second window
+that excludes hits exactly ten seconds apart. Counts are lower bounds of
+one per observed name in a room. Grouped weapon lines count as one logged
+hit or miss. Neutralizer events retain measured GJ where logged. Named
+scram and web attempts are evidence of activity. The log does not establish
+their duration.
+
+Quiet time is the observed room interval outside the combat span. Inferred
+transfers can leave unassigned time between rooms. A loot window spans
+cache shots and container notices. It can include travel and pauses. The
+actual time spent looting is unknown. Clear time is a first-to-last-contact
+proxy when a subsequent room or an explicit completion supports it. A kill
+estimate is the final outgoing hit before that NPC name stops appearing,
+with further hostile activity or room progression. Target swaps, range,
+identical names and missing lines leave exact kill times and counts unknown.
+
+Cargo uses complete, dated ESI asset generations for the same actual ship
+and fitted module types. The entry generation must be within 45 seconds of
+the recorded entry. The post-run generation must follow the observed end
+within two minutes. The engine attempts the snapshot at closing. If either
+generation is stale, undated, or incomplete, the report gives the reason.
+It also reports unavailable cargo for a ship loss. The delta combines cargo
+and loaded charges, and labels filament, ammunition, paste and booster
+decreases. An entry generation after activation can already exclude the
+filament or other supplies. Net cargo gains can include transfers. Valuation
+uses the existing CCP average-or-adjusted price service. Unpriced totals
+remain unknown.
+
+Model comparisons run asynchronously with the recorded fit and skill levels,
+implants, and the known tier and weather. Each room is matched against pack
+rosters by the set of observed NPC names and their minimum counts. Multiple
+matching variants are possible. Each runs the same fresh-room policies
+and weather rolls as `eve_abyss_check`, using defense mode for tactical
+destroyers when the initial mode was unobserved. Active booster effects and
+in-run module state changes can be absent from the fit evidence. Compare
+observed combat with modeled hostile-clear seconds, incoming HP/s and applied DPS. Modeled
+pocket time also includes the approach to the gate and activation. Rooms
+with no matching pack entry are labeled `missing_from_pack`. Karybdis
+Tyrannos appeared in both replays without a matching T1 entry.
+
+The report has an empty `samples` collection for timestamped HUD values.
+A future sampler can append samples for a pilot and run start via
+`AbyssHistory.AppendReportSamples`. The engine can restore the current entry
+and current room start through `ActiveRun` after a restart. Its room index
+is zero when the room number is unknown. Percent fields use the 0–100 scale.
+Individual missing sample fields stay unknown.
 
 Personal history reports recorded outcomes in the requested tier and
 weather, with a separate count of confirmed solo runs matching the loadout.
