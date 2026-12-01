@@ -191,5 +191,6 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 - Abyss room observations from [Abyssal.Space](https://abyssal.space/) by ShiVAs, with a T0 cross-check from [QSNA](https://www.qsna.eu/eve/abyss).
 - Game data from CCP’s ESI, Static Data Export and Monthly Economic Report. Kill and pilot intel from zKillboard and EVE-KILL. Market data from Fuzzwork, Mokaam and EVE Tycoon. Wormhole data from EVE-Scout, Pathfinder and WormholeSystems. [Data sources and licenses](NOTICE.md)
 - Reference text from the [EVE University wiki](https://wiki.eveuniversity.org) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- Voices: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Source is MIT; the built app includes eSpeak NG, so the app as a whole is GPL-3.0. [Details](NOTICE.md)
 
 <sub>© 2014 CCP hf. All rights reserved. “EVE”, “EVE Online”, “CCP”, and all related logos and images are trademarks or registered trademarks of CCP hf.</sub>

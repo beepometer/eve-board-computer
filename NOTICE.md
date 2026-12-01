@@ -1,6 +1,6 @@
 # Third-party notices
 
-EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downloads or uses the following.
+EVE Board Computer's source code is MIT-licensed (see [LICENSE](LICENSE)). Its built app includes the sherpa-onnx native runtime, which contains eSpeak NG (GPL-3.0-or-later), so the distributed app as a whole is covered by the [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). The complete source is this repository. It builds on, downloads or uses the following.
 
 ## Code
 
