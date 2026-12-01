@@ -71,6 +71,9 @@ public static class Composition
         ssoOptions.TokenFile = ResolveSharedPath(ssoOptions.TokenFile, builder.Environment.ContentRootPath);
         services.AddSingleton(ssoOptions);
         services.AddSingleton<TokenStore>();
+#if WINDOWS
+        services.AddSingleton<Tray.CharacterRoster>();
+#endif
         services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
         services.AddSingleton(sp => new EveSsoService(
             sp.GetRequiredService<SsoOptions>(),
@@ -240,7 +243,6 @@ public static class Composition
     /// <summary>The tray: logs to app.log in the data folder as well (the window runs from <see cref="Tray.TrayApp.Run"/>).</summary>
     public static IHostApplicationBuilder AddTray(this IHostApplicationBuilder builder)
     {
-        builder.Services.AddSingleton<Tray.CharacterRoster>();
         builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
         return builder;
     }
