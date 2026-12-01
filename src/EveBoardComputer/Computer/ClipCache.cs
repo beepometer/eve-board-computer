@@ -7,7 +7,7 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// Pre-rendered speech for the fixed urgent phrases ("Hull 8 seconds.", "Scrambled.", "Cap 12 seconds."),
-/// one folder per Windows voice, so the lines that matter most start playing
+/// one folder per engine and voice, so the lines that matter most start playing
 /// without waiting for a synthesizer. Clips are sentence-sized: a line is split into sentences,
 /// known ones come from the cache, the rest (names, ships) are synthesized and spliced in.
 /// Clips are raw 16-bit mono PCM at 22050 Hz, before volume.
@@ -16,8 +16,8 @@ public sealed partial class ClipCache
 {
     public const int Rate = 22050;
 
-    /// <summary>Bump when the rendering changes (trim or SSML) so old clips are not reused.</summary>
-    internal const int Format = 1;
+    /// <summary>Bump when the rendering changes so old clips are not reused.</summary>
+    internal const int Format = 2;
 
     /// <summary>Fixed combat phrases and countdowns, in render order.</summary>
     public static readonly IReadOnlyList<string> Phrases = new[] { "Scrambled.", "Pointed.", "Under fire." }
@@ -29,8 +29,9 @@ public sealed partial class ClipCache
 
     public static bool IsKnown(string sentence) => Known.Contains(sentence);
 
-    /// <summary>The cache key of a voice: Windows voice name (volume is applied at play time).</summary>
-    public static string Key(string voice) => $"windows|{voice}|v{Format}";
+    public static string Key(string voice) => Key("sapi", voice, "system");
+
+    internal static string Key(string engine, string voice, string effect) => $"{engine}|{voice}|{effect}-v{Format}";
 
     /// <summary>A line split into sentences at ". ", "! " or "? ".</summary>
     internal static List<string> Sentences(string text)
@@ -55,14 +56,14 @@ public sealed partial class ClipCache
     }
 
     private readonly string _root;
-    private readonly ConcurrentDictionary<string, short[]> _memory = new(StringComparer.Ordinal);
-    private volatile string? _current;
+    private sealed record VoiceClips(string Key, ConcurrentDictionary<string, short[]> Clips);
+    private volatile VoiceClips? _current;
     private readonly object _switch = new();
 
     public ClipCache(string root) => _root = root;
 
     /// <summary>The voice whose clips are held in memory.</summary>
-    public string? Current => _current;
+    public string? Current => _current?.Key;
 
     /// <summary>
     /// Switch to a voice: forget the clips of the previous one (they stay on disk) and load this one's.
@@ -72,9 +73,8 @@ public sealed partial class ClipCache
     {
         lock (_switch)
         {
-            if (_current == key) return false;
-            _current = key;
-            _memory.Clear();
+            if (Current == key) return false;
+            var memory = new ConcurrentDictionary<string, short[]>(StringComparer.Ordinal);
             var folder = Folder(key);
             try
             {
@@ -82,10 +82,11 @@ public sealed partial class ClipCache
                 File.WriteAllText(Path.Combine(folder, "voice.txt"), key);
                 foreach (var phrase in Phrases)
                     if (Read(ClipPath(key, phrase)) is { } pcm)
-                        _memory[phrase] = pcm;
+                        memory[phrase] = pcm;
                 Prune(keep: folder);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* cache is best effort */ }
+            _current = new VoiceClips(key, memory);
             return true;
         }
     }
@@ -94,21 +95,23 @@ public sealed partial class ClipCache
     public short[]? Get(string key, string phrase)
     {
         if (!IsKnown(phrase)) return null;
-        if (key == _current && _memory.TryGetValue(phrase, out var pcm)) return pcm;
+        var current = _current;
+        if (current?.Key == key && current.Clips.TryGetValue(phrase, out var pcm)) return pcm;
         pcm = Read(ClipPath(key, phrase));
-        if (pcm is not null && key == _current) _memory[phrase] = pcm;
+        if (pcm is not null && current?.Key == key) current.Clips.TryAdd(phrase, pcm);
         return pcm;
     }
 
-    public bool Has(string key, string phrase) => key == _current ? _memory.ContainsKey(phrase) : File.Exists(ClipPath(key, phrase));
+    public bool Has(string key, string phrase) => Get(key, phrase) is not null;
 
     /// <summary>Store a clip for this voice (only known phrases are kept).</summary>
     public void Put(string key, string phrase, short[] pcm)
     {
         if (!IsKnown(phrase) || pcm.Length == 0) return;
-        if (key == _current) _memory[phrase] = pcm;
+        var current = _current;
+        if (current?.Key == key) current.Clips[phrase] = pcm;
         var path = ClipPath(key, phrase);
-        var tmp = $"{path}.{Environment.ProcessId}.tmp";
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

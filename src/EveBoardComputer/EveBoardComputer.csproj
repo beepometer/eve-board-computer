@@ -41,6 +41,8 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.8" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041.0'">
@@ -53,6 +55,7 @@
     <!-- Kestrel for the web control center on the local network (bundled in self-contained releases) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="WebUi\wwwroot\**" LogicalName="webui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Computer\ShipVoiceNoise.f32" LogicalName="ship-voice-noise.f32" />
     <!-- Sample answers for the page in the render-web mode (README screenshots) -->
     <EmbeddedResource Include="Services\Abyss\rooms.json" LogicalName="abyss-rooms.json" />
     <None Update="Services\Abyss\LICENSE.txt" Link="ABYSS-ROOMS-LICENSE.txt"

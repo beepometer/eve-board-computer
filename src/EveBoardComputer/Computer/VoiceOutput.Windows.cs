@@ -3,134 +3,64 @@ using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>Windows speech with cached urgent phrases and interruptible playback.</summary>
-public sealed partial class VoiceOutput : IDisposable
+public sealed partial class VoiceOutput
 {
-    private const int SentenceGapMs = 250;
-    private readonly ILogger _logger;
-    private readonly ClipCache _clips;
-
-    /// <summary>The synthesizer is used by one thread at a time (live speech or the pre-render).</summary>
     private readonly object _engine = new();
     private System.Speech.Synthesis.SpeechSynthesizer? _synth;
-    private int _liveWaiting;
-    private string? _voiceKey;
+    private string? _systemVoiceKey;
+    private Task<bool>? _systemPrerender;
 
-    private CancellationTokenSource? _prerender;
-    private Task? _prerenderTask;
-
-    /// <param name="clipFolder">Where pre-rendered phrases are kept (null = the data folder's voice-clips).</param>
-    public VoiceOutput(ILogger logger, string? clipFolder = null)
-    {
-        _logger = logger;
-        _clips = new ClipCache(clipFolder ?? Path.Combine(DataPaths.Root, "voice-clips"));
-    }
-
-    public void Prepare(CancellationToken stop = default)
-    {
-        if (_prerender is not null || stop.IsCancellationRequested) return;
-        string key;
-        lock (_engine)
-        {
-            if (Synth() is not { } synth) return;
-            _voiceKey = key = ClipCache.Key(synth.Voice.Name ?? "default");
-        }
-        _prerender = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        var token = _prerender.Token;
-        _prerenderTask = Task.Run(() => Prerender(key, token));
-    }
-
-    private void EndPrerender()
-    {
-        _prerender?.Cancel();
-        _prerenderTask?.GetAwaiter().GetResult();
-        _prerender?.Dispose();
-        _prerender = null;
-        _prerenderTask = null;
-    }
-
-    private void Prerender(string key, CancellationToken ct)
-    {
-        try
-        {
-            if (ct.IsCancellationRequested) return;
-            _clips.Use(key);
-            var missing = _clips.Missing(key);
-            if (missing.Count == 0) return;
-            var started = Environment.TickCount64;
-            var made = 0;
-            foreach (var phrase in missing)
-            {
-                // Live speech goes first; the pre-render waits for a quiet moment
-                while (Volatile.Read(ref _liveWaiting) > 0 && !ct.IsCancellationRequested) Thread.Sleep(50);
-                if (ct.IsCancellationRequested) return;
-                if (_clips.Has(key, phrase)) continue;
-                var pcm = Synthesize(phrase, ct);
-                if (pcm is null || ct.IsCancellationRequested) return;
-                _clips.Put(key, phrase, pcm);
-                made++;
-            }
-            _logger.LogInformation("Voice clips: {Count} phrases pre-rendered in {Seconds:0.0} s", made, (Environment.TickCount64 - started) / 1000.0);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            _logger.LogWarning(ex, "Voice clip pre-render failed");
-        }
-    }
-
-    /// <summary>
-    /// Speak one line. Blocks until done. Returns false when <see cref="Stop"/> cut it off (an urgent line takes over).
-    /// </summary>
-    public bool Speak(string text, double volume, long? generation = null)
+    private bool SpeakSystem(string text, double volume, long generation)
     {
         if (!OperatingSystem.IsWindows()) return true;
-        var gen = generation ?? Player.Generation;
-        if (gen != Player.Generation) return false;
-        if (volume <= 0) return true;
-        var speech = SpeechPcm(text);
-        if (speech is not { Length: > 0 }) return true;
-        if (!Player.Start(Wav(Scale(speech, volume)), gen)) return false;
-        return Player.WaitUntil(Environment.TickCount64 + speech.Length * 1000L / Rate + 60, gen);
+        short[]? pcm;
+        bool Interrupted() => generation != Generation;
+        Interlocked.Increment(ref _liveWaiting);
+        try { pcm = RenderSystem(text, Interrupted); }
+        finally { Interlocked.Decrement(ref _liveWaiting); }
+        if (Interrupted()) return false;
+        return pcm is not { Length: > 0 } || PlayPcm(Scale(pcm, volume), generation);
+    }
+
+    private short[]? RenderSystem(string text, Func<bool> interrupted)
+    {
+        if (_systemVoiceKey is null)
+        {
+            lock (_engine)
+            {
+                if (Synth() is not { } synth) return null;
+                _systemVoiceKey = ClipCache.Key(synth.Voice.Name ?? "default");
+            }
+        }
+
+        var key = _systemVoiceKey;
+        if (_systemPrerender is null ||
+            (_systemPrerender.IsCompletedSuccessfully && (!_systemPrerender.Result || _clips.Current != key)))
+        {
+            var stop = _stop.Token;
+            _systemPrerender = Task.Run(() => Prerender(key, SynthesizeSystem,
+                () => _selected is null || _kokoro is not { IsReady: true }, stop));
+        }
+
+        var pcm = RenderLine(text, key, part => SynthesizeSystem(part), interrupted);
+        return pcm ?? (interrupted() ? null : SynthesizeSystem(text));
+    }
+
+    private static bool PlayPcm(short[] pcm, long generation)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        if (!Player.Start(Wav(pcm), generation)) return false;
+        return Player.WaitUntil(Environment.TickCount64 + pcm.Length * 1000L / Rate + 60, generation);
     }
 
     /// <summary>Cut off whatever is playing (an urgent alert takes over).</summary>
-    public static void Stop() => Player.Stop();
+    public static void Stop()
+    {
+        if (OperatingSystem.IsWindows()) Player.Stop();
+    }
 
     /// <summary>Changes on every <see cref="Stop"/>: take it before announcing what is playing, pass it to <see cref="Speak"/>.</summary>
     public static long Generation => Player.Generation;
-
-    /// <summary>The spoken part of a line: cached sentences spliced with freshly synthesized ones.</summary>
-    internal short[]? SpeechPcm(string text)
-    {
-        Interlocked.Increment(ref _liveWaiting);
-        try
-        {
-            if (_voiceKey is not { } key) return null;
-            var plan = ClipCache.Plan(text);
-            if (plan.Count == 0) return null;
-            if (plan.Any(p => p.Cached))
-            {
-                var parts = new List<short[]>();
-                foreach (var (part, cached) in plan)
-                {
-                    var pcm = cached ? _clips.Get(key, part) : null;
-                    if (pcm is null)
-                    {
-                        pcm = Synthesize(part);
-                        if (pcm is not null && cached) _clips.Put(key, part, pcm);
-                    }
-                    if (pcm is null) { parts = null; break; }
-                    parts.Add(pcm);
-                }
-                if (parts is not null) return Join(parts, SentenceGapMs);
-            }
-            return Synthesize(text);
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _liveWaiting);
-        }
-    }
 
     private System.Speech.Synthesis.SpeechSynthesizer? Synth()
     {
@@ -144,7 +74,7 @@ public sealed partial class VoiceOutput : IDisposable
     }
 
     /// <summary>PCM for one piece of text with exactly this voice (silence trimmed), or null.</summary>
-    private short[]? Synthesize(string text, CancellationToken stop = default)
+    private short[]? SynthesizeSystem(string text, CancellationToken stop = default)
     {
         lock (_engine)
         {
@@ -255,10 +185,9 @@ public sealed partial class VoiceOutput : IDisposable
     [DllImport("winmm.dll", EntryPoint = "PlaySound", SetLastError = true)]
     private static extern bool StopSound(IntPtr data, IntPtr module, uint flags);
 
-    public void Dispose()
+    private void DisposeSystem()
     {
-        Stop();
-        EndPrerender();
+        _systemPrerender?.GetAwaiter().GetResult();
         lock (_engine)
         {
             _synth?.Dispose();

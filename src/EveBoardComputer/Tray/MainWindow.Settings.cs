@@ -443,6 +443,19 @@ internal sealed partial class MainWindow
         }));
         if (config.Voice)
         {
+            var voice = new ComboBox
+            {
+                AccessibleName = "Voice", DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 108, Margin = new Padding(0, 6, 8, 4)
+            };
+            voice.Items.AddRange([KokoroVoice.George.Name, KokoroVoice.Nicole.Name, KokoroVoice.System]);
+            voice.SelectedItem = config.SpeechVoice;
+            voice.SelectionChangeCommitted += (_, _) =>
+            {
+                if (!_updating && voice.SelectedItem is string selected && !Set(c => c.SpeechVoice = selected))
+                    voice.SelectedItem = config.SpeechVoice;
+            };
+            speech.Controls.Add(Row(Field("Voice"), voice));
             var volume = new NumericUpDown
             {
                 AccessibleName = "Volume percent", Minimum = 0, Maximum = 100, Increment = 5,

@@ -68,6 +68,7 @@ public sealed class ComputerConfig
     public AwayAlerts PushEvents { get; set; } = AwayAlerts.Deadlines;
     public bool Enabled { get; set; } = true;
     public bool Voice { get; set; }
+    public string SpeechVoice { get; set; } = KokoroVoice.George.Name;
     /// <summary>Windows notifications (tray balloons) for urgent alerts.</summary>
     public bool Notifications { get; set; } = true;
     /// <summary>0 … 1.0</summary>

@@ -12,6 +12,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     private readonly SettingsStore _settings;
     private readonly ComputerOptions _options;
     private readonly ILogger _logger;
+    private readonly IKokoroSynthesizer? _kokoro;
 
     private readonly object _audio = new();
     private AudioSession? _session;
@@ -31,12 +32,17 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
 
     public SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time = null,
         Ambient? ambient = null)
+        : this(settings, options, logger, time, ambient, null) { }
+
+    internal SpeechService(SettingsStore settings, ComputerOptions options, ILogger<SpeechService> logger, TimeProvider? time,
+        Ambient? ambient, IKokoroSynthesizer? kokoro)
     {
         _time = time ?? TimeProvider.System;
         _settings = settings;
         _options = options;
         _logger = logger;
         _ambient = ambient;
+        _kokoro = kokoro;
     }
 
     public string Name => "speech";
@@ -334,7 +340,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
 
     private async Task SpeakLoop(AudioSession session, CancellationToken stop)
     {
-        using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"));
+        using var voice = new VoiceOutput(_logger, Path.Combine(_options.Folder, "voice-clips"), _kokoro);
         using var cut = stop.Register(() => StopPlayback(session));
         while (!stop.IsCancellationRequested)
         {
@@ -347,7 +353,6 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 if (!config.Voice || IsMuted || stop.IsCancellationRequested) return false;
                 try
                 {
-                    voice.Prepare(stop);
                     long generation;
                     lock (session.Playback)
                     {
@@ -356,7 +361,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                         session.PlayingPriority = priority;
                     }
                     // Cut off by an urgent line: leave the rest of this batch, speak that one next
-                    return await Task.Run(() => voice.Speak(text, config.Volume, generation), stop);
+                    return await Task.Run(() => voice.Speak(text, config.Volume, generation, config.SpeechVoice), stop);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
