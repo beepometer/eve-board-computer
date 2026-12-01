@@ -152,7 +152,8 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)]
     internal void ObserveLogCoverage(DateTime at, bool gap)
     {
-        if (Active(at) || Recording.LogGaps.Open is not null) Recording.LogGaps.Observe(at, gap);
+        if (Active(at) || Recording.AbyssEntry is not null || Recording.LogGaps.Open is not null)
+            Recording.LogGaps.Observe(at, gap);
     }
 
     /// <summary>Pilot's reaction time before they actually warp (learned later; default 3 s).</summary>
@@ -167,20 +168,19 @@ public sealed partial class FightState
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page
     public List<Call> Feed(string line, DateTime now) => Feed(line, now, null);
 
-    internal List<Call> Feed(string line, DateTime now, PilotFix? site, string? listener = null)
+    internal List<Call> Feed(string line, DateTime now, PilotFix? site)
+        => EveLogService.ParseGameLine(line) is { } parsed ? Feed(parsed, now, site) : [];
+
+    internal List<Call> Feed(LogLine line, DateTime now, PilotFix? site = null, string? listener = null,
+        DateTime? abyssEntry = null)
     {
-        var m = Stamp().Match(line);
-        if (!m.Success) return [];
-        var category = m.Groups[2].Value;
-        var text = m.Groups[3].Value.Trim();
-        var failure = category.Equals("notify", StringComparison.OrdinalIgnoreCase) ? CapFailure().Match(text) : null;
-        if (!category.Equals("combat", StringComparison.OrdinalIgnoreCase) && failure?.Success != true) return [];
-        var time = DateTime.SpecifyKind(DateTime.ParseExact(m.Groups[1].Value, "yyyy.MM.dd HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
-        return FeedCombat(time, text, now, site, listener, failure);
+        var failure = line.Category == "notify" ? CapFailure().Match(line.Text) : null;
+        if (line.Category != "combat" && failure?.Success != true) return [];
+        return FeedCombat(line.Time, line.Text, now, site, listener, failure, abyssEntry);
     }
 
     internal List<Call> FeedCombat(DateTime time, string text, DateTime now, PilotFix? site = null, string? listener = null,
-        Match? capFailure = null)
+        Match? capFailure = null, DateTime? abyssEntry = null)
     {
         var effect = CombatLogEffect.Parse(text);
         // The client also logs effects between other ships in view.
@@ -188,9 +188,9 @@ public sealed partial class FightState
 
         var lag = (now - time).TotalSeconds;
         if (lag is > -5 and < 120) { _lagSeconds.Add(lag); if (_lagSeconds.Count > 60) _lagSeconds.RemoveAt(0); }
-        if (Started is null || time - LastEvent >= FightGap || site is not null &&
-            (Recording.Site?.SystemId != site.SystemId || Recording.Site?.Who?.CharacterId != site.Who?.CharacterId))
-            StartFight(time, site);
+        if (Started is null || Recording.AbyssEntry != abyssEntry || abyssEntry is null && time - LastEvent >= FightGap ||
+            site is not null && (Recording.Site?.SystemId != site.SystemId || Recording.Site?.Who?.CharacterId != site.Who?.CharacterId))
+            StartFight(time, site, abyssEntry);
         Recording.ObserveCombat(time);
         LastEvent = Recording.LastCombat;
 
@@ -282,9 +282,9 @@ public sealed partial class FightState
         _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
     }
 
-    private void StartFight(DateTime time, PilotFix? site = null)
+    private void StartFight(DateTime time, PilotFix? site = null, DateTime? abyssEntry = null)
     {
-        Recording = new() { Site = site, Start = time, Ship = Ship?.Ship };
+        Recording = new() { Site = site, Start = time, Ship = Ship?.Ship, AbyssEntry = abyssEntry };
         _in.Clear(); _out.Clear(); _shots.Clear(); _attackers.Clear(); _tackle.Clear();
         Started = time;
         _verdict = Verdict.Idle;
@@ -538,9 +538,6 @@ public sealed partial class FightState
         if (p.Success) return (p.Groups[1].Value.Trim(), p.Groups[3].Value.Trim(), true);
         return CombatLogEffect.Player(text) is { } player ? (player.Name, player.Ship, true) : (text, null, false);
     }
-
-    [GeneratedRegex(@"^\[\s*(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2})\s*\]\s*\((\w+)\)\s*(.*)$")]
-    private static partial Regex Stamp();
 
     // "52 to Guristas Despoiler - Light Missile - Hits" / "34 from Pilot[TICK](Comet) - Light Ion Blaster II - Smashes"
     [GeneratedRegex(@"^(\d+)\s+(to|from)\s+(.+?)(?:\s+-\s+(.*))?$")]

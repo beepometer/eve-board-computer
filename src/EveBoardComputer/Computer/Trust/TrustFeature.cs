@@ -265,6 +265,15 @@ public sealed partial class TrustFeature : IBoardFeature
                 if (live.Active)
                     RecordSample(track, live, track.SampledEvent != lastEvent ? logged : null, now);
             }
+            if (frame.AbyssEntry is not null)
+            {
+                if (live is null && frame.AbyssExit is { } exit)
+                {
+                    track.Lost |= exit.Lost;
+                    EndFight(track, exit.Lost ? "ship lost" : "left the Abyss", exit.At, now);
+                }
+                return;
+            }
             if (docked is { } dock && (jump is null || dock < jump.At))
                 EndFight(track, "docked", dock, now);
             else if (jump?.At is { } jumped)
@@ -294,7 +303,7 @@ public sealed partial class TrustFeature : IBoardFeature
         track.Checks = [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
         _finishedFights.Add(track);
         Feed(new Evidence.FightEnded(track.LastEvent, track.Encounter, how, leftAt));
-        FightEnded(track, leftAt is not null, how, leftAt, now);
+        FightEnded(track, leftAt is not null && track.Recording.AbyssExit is not { Lost: true }, how, leftAt, now);
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);

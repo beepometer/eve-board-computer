@@ -83,7 +83,7 @@ public sealed class BoardComputer : BackgroundService
         Receipts = receipts;
         if (receipts is not null) Settings.Written += RecordSettings;
         _pilot.Resize(() => Settings.Current.Radius);
-        _bus.CanDispatchRouteAlert = CanInterrupt;
+        _bus.CanDispatchAlert = CanInterrupt;
         _bus.OfferPush += alert =>
         {
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
@@ -142,6 +142,9 @@ public sealed class BoardComputer : BackgroundService
     internal bool CanInterrupt(Alert alert)
     {
         if (!Config.Enabled || !_voice.CanInterrupt(alert) || alert.Delivery is not { } delivery) return false;
+        if (GameLogFeature.IsAbyssAlert(alert.RuleId))
+            return Config.CombatAlerts && Config.Events.GetValueOrDefault("combat")?.Enabled != false &&
+                _gamelog.IsAbyssAlertCurrent(delivery);
         var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (alert.RuleId == RouteFeature.AutopilotStopped)

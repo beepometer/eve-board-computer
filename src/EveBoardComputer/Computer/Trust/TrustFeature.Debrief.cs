@@ -145,7 +145,9 @@ public sealed partial class TrustFeature
         lock (track.State)
         {
             var graphEnd = leftAt ?? track.Recording.LogGaps.Extend(track.LastEvent, now);
-            evidence = track.Recording.At(track.Start, graphEnd, leftAt is null ? null : FightMarker.Exit, track.LastEvent);
+            var marker = track.Recording.AbyssExit is { Lost: true } ? FightMarker.Loss
+                : leftAt is null ? null : FightMarker.Exit;
+            evidence = track.Recording.At(track.Start, graphEnd, marker, track.LastEvent);
         }
         var calls = CallsFor(track.Encounter);
         // A brush (a stray hit, a rat on the way past) is not worth a debrief
@@ -155,7 +157,8 @@ public sealed partial class TrustFeature
         var d = MarkLoss(DebriefBuilder.Build(id, track.Start, track.LastEvent, track.Ship, system, evidence.DamageIn, evidence.DamageOut,
             evidence.HasLogGap ? [] : track.Samples, calls, left, how, leftAt) with
         {
-            Encounter = track.Encounter, Pilot = track.Who?.Name, Evidence = evidence
+            Encounter = track.Encounter, Pilot = track.Who?.Name, Evidence = evidence,
+            Lost = track.Recording.AbyssExit is { Lost: true }
         });
         _debriefs.Put(d);
         ReconcileDebriefs();

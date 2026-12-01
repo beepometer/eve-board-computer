@@ -112,17 +112,12 @@ public sealed partial class GameLogFeature : IBoardFeature
                 live.LogAvailable = false;
                 live.Fight.ObserveLogCoverage(Now, gap: true);
             }
-        if (_settings.Current.Enabled && _abyss is not null && _pilot.Now is { Who: { } followed } fix)
+        if (_settings.Current.Enabled)
         {
-            try
-            {
-                _abyss.RememberFollowed(followed.CharacterId);
-                if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, fix.PositionAt ?? Now) is { } opened)
-                    CaptureAbyssFit(followed.CharacterId, opened);
-                _abyss.MarkIdle(followed.CharacterId, Now);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
+            TickAbyss();
+            TickAbyssHistory();
+            if (clientRunning && _settings.Current.CombatAlerts)
+                foreach (var live in FightPilots()) TickFight(live);
         }
 
         List<(long, List<PilotSession.Event>)> idle;
@@ -159,29 +154,21 @@ public sealed partial class GameLogFeature : IBoardFeature
             if (_pilot.Now.Who is null && _settings.Current.Character is null)
                 Interlocked.CompareExchange(ref _localLogPilot, characterId, 0);
             var fix = FixFor(characterId);
-            if (_abyss is not null && IsFollowed(characterId))
-            {
-                try
-                {
-                    _abyss.RememberFollowed(characterId);
-                    if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now, fix.PositionAt)
-                        is { } opened)
-                        CaptureAbyssFit(characterId, opened);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
-            }
             var live = fix.Who is not null ? LiveFor(fix) : IsFollowed(characterId) ? _local : null;
             if (live?.Log is { } previous && !previous.Equals(file.File.Name, StringComparison.OrdinalIgnoreCase))
             {
                 if (StringComparer.OrdinalIgnoreCase.Compare(previous, file.File.Name) > 0) continue;
                 _routes?.ResetAutopilot(characterId);
                 live.Fight.ObserveLogCoverage(now, gap: true);
-                SealFight(live, null);
-                live.InvalidateProfile(now);
+                if (live.Abyss is null)
+                {
+                    SealFight(live, null);
+                    live.InvalidateProfile(now);
+                }
                 HandleSessionEvents(characterId, session.Close(), stop);
                 lock (_sessions) _sessions[characterId] = session = new PilotSession();
             }
+            ObserveAbyssHistory(characterId, fix, now, file);
             if (live is not null) live.Log = file.File.Name;
             var initialSystem = session.System is null
                 ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
@@ -189,15 +176,19 @@ public sealed partial class GameLogFeature : IBoardFeature
             var events = new List<PilotSession.Event>();
             foreach (var raw in file.Lines)
             {
-                var lineEvents = session.Feed(raw, listener);
+                if (EveLogService.ParseGameLine(raw) is not { Category: { } category } line) continue;
+                if (live is not null) SyncAbyssPosition(live, fix, session, line.Time);
+                var lineEvents = session.Feed(line.Time, category, line.Text, listener);
                 events.AddRange(lineEvents);
-                if (live is not null && lineEvents.Any(e => e.Kind == "undocked") && session.Latest?.UndockedAt is { } undocked)
+                if (live is null) continue;
+                ObserveAbyssLine(live, fix, characterId, line, lineEvents);
+                if (lineEvents.Any(e => e.Kind == "undocked") && session.Latest?.UndockedAt is { } undocked)
                     live.InvalidateProfile(undocked);
-                if (live is not null && _settings.Current.CombatAlerts)
-                    HandleCombat(live, fix, EveLogService.StripTags(raw), session.Latest, initialSystem, listener);
-                if (live is not null && lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
+                if (_settings.Current.CombatAlerts)
+                    HandleCombat(live, fix, line, session.Latest, initialSystem, listener);
+                if (lineEvents.FirstOrDefault(e => e.Kind is "jumped" or "docked") is { } boundary)
                 {
-                    SealFight(live, boundary.DockedAt);
+                    if (live.Abyss is null) SealFight(live, boundary.DockedAt);
                     if (boundary.DockedAt is { } docked) live.InvalidateProfile(docked);
                 }
             }
@@ -210,8 +201,35 @@ public sealed partial class GameLogFeature : IBoardFeature
             live.LogAvailable = available;
             var gap = !_settings.Current.CombatAlerts || live.Log is not null && !live.LogAvailable;
             live.Fight.ObserveLogCoverage(now, gap);
-            if (_settings.Current.CombatAlerts) TickFight(live);
         }
+    }
+
+    private void ObserveAbyssHistory(long characterId, PilotFix fix, DateTime now, LogLines file)
+    {
+        if (_abyss is null || !IsFollowed(characterId)) return;
+        try
+        {
+            _abyss.RememberFollowed(characterId);
+            if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now, fix.PositionAt)
+                is { } opened)
+                CaptureAbyssFit(characterId, opened);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
+    }
+
+    private void TickAbyssHistory()
+    {
+        if (_abyss is null || _pilot.Now is not { Who: { } followed } fix) return;
+        try
+        {
+            _abyss.RememberFollowed(followed.CharacterId);
+            if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, fix.PositionAt ?? Now) is { } opened)
+                CaptureAbyssFit(followed.CharacterId, opened);
+            _abyss.MarkIdle(followed.CharacterId, Now);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
     }
 
     private void CaptureAbyssFit(long characterId, DateTime started)
