@@ -41,6 +41,7 @@ let events;
 let pairing = false;
 let stopping;
 let stopError;
+let dismissGatePopover;
 let openedEvent;
 let eventDetail;
 const eventHash = hash => /^#event=([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(hash)?.[1];
@@ -73,7 +74,7 @@ function accept(next) {
   snapshot = next;
   connected = true;
   received = performance.now();
-  if (stopError !== next.StopRouteId) stopError = null;
+  if (!routeControls(next).some(control => control.StopRouteId === stopError)) stopError = null;
   render();
 }
 
@@ -179,15 +180,31 @@ function render() {
     const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
       : { Title: current ? "Paused" : label };
     const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
-    const stop = cue.Tone === "reroute" ? cue.StopRouteId ?? current?.StopRouteId : null;
     const others = current?.OtherCues ?? [];
-    fill("#flight", [cue, others, current?.System, stop, Boolean(stopping), stopError], () =>
-      [cueSlab(cue, current, stop), ...others.map(other => smallCue(other, current))]);
+    const actions = new Map(routeControls(current).map(action => [action.PilotId, action]));
+    const stopFor = item => {
+      if (item.Tone !== "reroute") return null;
+      const pilotId = item.PilotId ?? current?.CharacterId;
+      const action = actions.get(pilotId);
+      if (!action?.StopRouteId) return null;
+      actions.delete(pilotId);
+      return action;
+    };
+    const primaryStop = stopFor(cue);
+    const otherCues = others.map(item => [item, stopFor(item)]);
+    const receipts = [...actions.values()];
+    const flightReceipts = route ? [] : receipts;
+    fill("#flight", [cue, primaryStop, otherCues, current?.System, flightReceipts, stopping ?? null, stopError], () =>
+      [cueSlab(cue, current, primaryStop), ...otherCues.map(([item, stop]) => smallCue(item, stop)),
+        ...flightReceipts.map(action => routeReceipt(action, current.CharacterId))]);
     $("#route").hidden = !route;
     const crossing = cue.PilotId == null ? cue.Crossing : null;
-    const routePilot = (cue.PilotId != null || others.some(other => other.PilotId != null)) ? current.Character : null;
-    fill("#route", [route, crossing, cue.Tone, routePilot], () =>
-      route ? routePanel(route, cue.Tone, crossing, routePilot) : []);
+    const routePilot = (cue.PilotId != null || others.some(other => other.PilotId != null)
+      || receipts.some(action => action.PilotId !== current.CharacterId)) ? current.Character : null;
+    fill("#route", [route, crossing, cue.Tone, routePilot, cue.Title, receipts, stopping ?? null, stopError], () => {
+      dismissGatePopover?.();
+      return route ? routePanel(route, cue, crossing, routePilot, receipts, current.CharacterId) : [];
+    });
     const watch = current?.Watch;
     $("#watch").hidden = !watch;
     fill("#watch", watch ?? null, () => watch ? [
@@ -199,9 +216,12 @@ function render() {
     item.textContent = age(item.dataset.age, now) + (item.dataset.ago != null ? " ago" : "");
 }
 
+const signedJumps = jumps => jumps == null ? null : (jumps >= 0 ? "+" : "") + jumps;
+const crossingName = place => place?.replace(/ gate$/i, "");
+
 function cueSlab(cue, current, stop) {
   const { Tone, Title, Pilot, Detail, Place, Source, ExtraJumps, HullSeconds, Webbed, Neuted } = cue;
-  const delta = ExtraJumps == null ? null : (ExtraJumps >= 0 ? "+" : "") + ExtraJumps;
+  const delta = signedJumps(ExtraJumps);
   const combat = combatCue(Tone);
   const fitWarning = Tone === "fit-warning";
   const critical = combat && (Tone !== "fire" || HullSeconds != null);
@@ -213,75 +233,142 @@ function cueSlab(cue, current, stop) {
     "fit-warning": [],
     dock: [current?.System],
     clear: [join(current?.System, "In space")],
-    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(cue.PilotId ?? current.CharacterId, stop) : null],
+    reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(stop) : null],
+    "watch-warning": watchEvidence(cue),
+    "waypoint-warning": [h("strong", {}, Detail),
+      Place ? h("span", { class: "location", title: Place }, crossingName(Place)) : null],
     warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
   }[Tone] ?? [current?.System];
-  return h("section", { class: ["cue", Tone, combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
-    h("div", { class: "cue-head" }, mark(fitWarning ? "warning" : Tone),
-      h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot ? h("p", { class: "cue-pilot" }, Pilot) : null),
+  const watch = Tone === "watch-warning";
+  const compactWarning = watch || Tone === "waypoint-warning";
+  return h("section", { class: ["cue", Tone, compactWarning ? "warning" : "", combat ? "combat" : "", critical ? "critical" : ""].join(" ") },
+    h("div", { class: "cue-head" }, mark(fitWarning || compactWarning ? "warning" : Tone),
+      h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot && !watch ? h("p", { class: "cue-pilot" }, Pilot) : null),
+      Pilot && watch ? h("span", { class: "watch-pilot", title: Pilot }, Pilot) : null,
       delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
       HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),
     foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
 }
 
-function smallCue(cue, current) {
-  const delta = cue.ExtraJumps == null ? null : (cue.ExtraJumps >= 0 ? "+" : "") + cue.ExtraJumps;
+function smallCue(cue, stop) {
+  const delta = signedJumps(cue.ExtraJumps);
+  if (cue.Tone === "watch-warning") return h("div", { class: "small-cue warning watch-warning" },
+    h("b", { class: "receipt" }, join(cue.Title, cue.Pilot)), h("div", { class: "cue-foot" }, watchEvidence(cue)));
   return h("div", { class: "small-cue " + (combatCue(cue.Tone) ? "combat" : cue.Tone) },
     h("span", {}, h("b", {}, join(cue.Title, cue.Pilot)), delta == null ? null : " · " + delta + " jumps"),
-    cue.StopRouteId ? stopButton(cue.PilotId ?? current.CharacterId, cue.StopRouteId) : null);
+    stop ? stopButton(stop) : null);
 }
 
-function routePanel(route, tone, cueCrossing, pilot) {
+function watchEvidence(cue) {
+  const distance = cue.Crossing === 1 ? "1 jump" : cue.Crossing + " jumps";
+  return [h("span", { class: "receipt", title: join(cue.Place, cue.Source) }, crossingName(cue.Place)),
+    h("span", { class: "watch-distance" }, distance, cue.At ? [" · ", timeAgo(cue.At, false)] : null)];
+}
+
+function routePanel(route, cue, cueCrossing, pilot, receipts, followedId) {
   const passed = route.Passed ?? 0;
-  const rows = route.Gates.slice(0, combatCue(tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
+  const rows = route.Gates.slice(0, combatCue(cue.Tone) ? 2 : 3).map((gate, i) => ({ gate, jump: i + 1 }));
   const crossing = cueCrossing ?? route.WatchCrossing;
   if (crossing > rows.length && route.Gates[crossing - 1]?.State === "camp")
     rows.splice(-1, 1, { gate: route.Gates[crossing - 1], jump: crossing });
   return [
     h("span", { class: pilot ? "tab route-pilot" : "tab" }, join("ROUTE", pilot)),
-    route.SetBy ? h("span", { class: "tab setter", "aria-label": "Route set by " + route.SetBy }, route.SetBy) : null,
-    h("div", { class: "summary" }, h("h2", {}, route.Destination),
-      route.JumpsLeft == null ? h("span", { class: "unit" }, routeState[route.State])
-        : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
-    route.Gates.length ? h("div", {
-      class: passed + route.Gates.length > 48 ? "strip compact" : "strip", role: "img",
-      "aria-label": `${passed} jumps completed, ${route.Gates.length} remaining, ${route.Gates.filter(gate => gate.DisplayState === "clear").length} checked, ${route.Gates.filter(gate => gate.DisplayState === "camp").length} camps`
-    }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
-    route.Gates.map((gate, index) => h("i", {
-      class: [gate.DisplayState, index === 0 ? "here" : ""].join(" ")
-    }))) : null,
+    route.WatchOnly ? h("span", { class: "tab setter" }, join("WATCH ONLY", route.SetBy === "You" ? null : route.SetBy))
+      : route.SetBy ? h("span", { class: "tab setter", "aria-label": "Route set by " + route.SetBy }, route.SetBy) : null,
+    h("header", {},
+      h("div", { class: "summary" }, h("h2", {}, route.Destination),
+        route.JumpsLeft == null ? h("span", { class: "unit" }, route.Issue && route.Issue !== cue.Title ? route.Issue : routeState[route.State])
+          : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
+      receipts.map(action => routeReceipt(action, followedId))),
+    route.Gates.length ? routeStrip(route.Gates, passed) : null,
     ...rows.map(({ gate, jump }) => gateRow(gate, jump))
   ];
 }
 
+function routeStrip(gates, passed) {
+  const note = h("div", { class: "gate-popover", id: "gate-popover", role: "status", hidden: true });
+  const count = state => gates.filter(gate => gate.DisplayState === state).length;
+  let selected;
+  const strip = h("div", {
+    class: passed + gates.length > 48 ? "strip compact" : "strip", role: "group",
+    "aria-label": `${passed} jumps completed, ${gates.length} remaining, ${count("clear")} checked, ${count("camp")} camp or hostile warnings, ${count("kill")} crossings with gate kills`
+  }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
+  gates.map((gate, index) => {
+    const cls = [gate.DisplayState, index === 0 ? "here" : ""].join(" ");
+    if (gate.State !== "kill") return h("i", { class: cls });
+    const detail = gate.Evidence;
+    const button = h("button", { class: cls, type: "button", "aria-label": `Jump ${index + 1}, gate kill`,
+      "aria-controls": note.id, "aria-expanded": "false" });
+    button.addEventListener("click", () => {
+      const wasOpen = selected === button;
+      dismissGatePopover?.();
+      if (wasOpen) return;
+      selected = button;
+      button.setAttribute("aria-expanded", "true");
+      note.hidden = false;
+      note.replaceChildren(h("b", {}, detail ? join(detail.System, detail.Gate) : gate.System),
+        detail ? h("span", {}, detail.Side === "arrival" ? "After jump" : "Before jump", " · ",
+          detail.At ? timeAgo(detail.At) : "Undated") : "");
+      dismissGatePopover = () => {
+        button.setAttribute("aria-expanded", "false");
+        note.hidden = true;
+        selected = null;
+        dismissGatePopover = null;
+      };
+      render();
+    });
+    return button;
+  }));
+  return h("div", { class: "strip-wrap" }, strip, note);
+}
+
+function timeAgo(at, suffix = true) {
+  return h("time", { datetime: at, "data-age": at, "data-ago": suffix });
+}
+
 function gateRow(gate, jump) {
-  const status = gateState[gate.DisplayState];
+  const evidence = gate.Evidence;
+  const reported = evidence?.Kind === "intel_report";
+  const status = reported ? "REPORTED" : gateState[gate.DisplayState];
   const row = h("div", { class: "gate" },
     h("span", { class: "num" }, String(jump).padStart(2, "0")),
     h("span", { class: "name" }, gate.System),
     status ? h("span", { class: "status " + gate.DisplayState }, status) : null);
-  if (!gate.Camp) return row;
-  const { Kills, SpanMinutes, At, Side } = gate.Camp;
+  if (gate.State !== "camp" || !evidence) return row;
+  const { Kills, SpanMinutes, At, Side, Source } = evidence;
   const metric = (value, unit) => h("b", {}, value ?? "–", h("small", {}, unit));
+  const observed = At ? timeAgo(At, false) : null;
   return h("div", {}, row,
-    h("div", { class: "evidence" },
-      metric(Kills, "KILLS"), metric(SpanMinutes == null ? null : SpanMinutes ? SpanMinutes + "m" : "<1m", "SPAN"),
-      metric(At ? h("time", { datetime: At, "data-age": At }) : null, "AGO"),
+    h("div", { class: reported ? "evidence reported" : "evidence" },
+      reported ? h("b", { class: "report-channel" }, Source)
+        : [metric(Kills, "KILLS"), metric(SpanMinutes == null ? null : SpanMinutes ? SpanMinutes + "m" : "<1m", "SPAN")],
+      metric(observed, "AGO"),
       metric(Side === "arrival" ? "AFTER" : "BEFORE", "JUMP")));
 }
 
-function stopButton(pilotId, stopId) {
-  const button = h("button", { class: "stop", type: "button", "aria-label": "Stop auto rerouting",
-    disabled: Boolean(stopping) }, stopError === stopId ? "RETRY" : "STOP");
-  button.addEventListener("click", () => stopRoute(pilotId, stopId));
+const routeControls = status => [status?.RouteControl, ...(status?.OtherRouteControls ?? [])].filter(Boolean);
+
+function routeReceipt(control, followedId) {
+  const { PilotId, Pilot, Destination, Stopped, ExtraJumps } = control;
+  const delta = signedJumps(ExtraJumps);
+  const receipt = Stopped ? "Auto reroute off" : delta == null ? null : delta + " jumps";
+  return h("div", { class: "route-receipt" },
+    PilotId !== followedId ? h("b", { class: "receipt" }, join(Pilot, Destination)) : null,
+    receipt ? h("span", {}, receipt) : null,
+    control.StopRouteId ? stopButton(control) : null);
+}
+
+function stopButton({ PilotId, Pilot, Destination, StopRouteId }) {
+  const retry = stopError === StopRouteId;
+  const button = h("button", { class: retry ? "stop retry" : "stop", type: "button", disabled: Boolean(stopping),
+    title: retry ? "Retry stop" : null, "aria-label": join(retry ? "Retry stop" : "Stop auto rerouting", Pilot, Destination) }, "STOP");
+  button.addEventListener("click", () => stopRoute(PilotId, StopRouteId));
   return button;
 }
 
 async function stopRoute(pilotId, routeId) {
-  if (!connected || stopping || !snapshot) return;
-  const cues = [snapshot.Cue, ...(snapshot.OtherCues ?? [])];
-  if (!cues.some(cue => cue?.Tone === "reroute" && (cue.PilotId ?? snapshot.CharacterId) === pilotId
-    && (cue.StopRouteId ?? (cue === snapshot.Cue ? snapshot.StopRouteId : null)) === routeId)) return;
+  if (!connected || stopping || !snapshot?.Active) return;
+  if (!routeControls(snapshot).some(control => control.PilotId === pilotId && control.StopRouteId === routeId)) return;
   stopping = routeId;
   stopError = null;
   render();
@@ -348,6 +435,12 @@ $("#pair-form").addEventListener("submit", async event => {
 });
 
 window.addEventListener("hashchange", () => void openLinkedEvent());
+document.addEventListener("click", event => {
+  if (dismissGatePopover && !event.target.closest(".strip-wrap")) dismissGatePopover();
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") dismissGatePopover?.();
+});
 
 setInterval(() => {
   if (!snapshotsOnly && connected && performance.now() - received > 8000) disconnect();

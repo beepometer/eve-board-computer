@@ -354,7 +354,6 @@ internal sealed partial class MainWindow
         var windows = Column(card: true);
         windows.Controls.Add(Section("Desktop"));
         windows.Controls.Add(Toggle("Windows alerts", config.Notifications, value => Set(c => c.Notifications = value)));
-        windows.Controls.Add(Toggle("Auto reroute", config.AutoReroute, value => Set(c => c.AutoReroute = value)));
         var muteStatus = Caption("");
         windows.Controls.Add(muteStatus);
         _refreshPage = () =>

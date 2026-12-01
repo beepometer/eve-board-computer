@@ -120,7 +120,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
 
         Assert.Equal("Nourvukaiken", (await view.PilotAsync(default, scout.CharacterId)).System);
         Assert.Equal(ReplayEngine.Nourvukaiken, replay.Pilot.FixFor(scout.CharacterId).SystemId);
-        var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null);
+        var cues = WebUiEndpoints.PilotCues(board, board.FollowedPilot, null, null, null, [board.PilotFixFor(scout.CharacterId)]);
         Assert.Collection(cues,
             cue => Assert.Equal(("Scrambled", "Demo Scout", "Scout Hostile · Demo Ship 2"), (cue.Title, cue.Pilot, cue.Source)),
             cue => Assert.Equal(("Pointed", "Primary Hostile · Demo Ship"), (cue.Title, cue.Source)));

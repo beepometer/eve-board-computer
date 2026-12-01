@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -182,7 +183,7 @@ public static class StrategyTools
 
     // ---- route danger ----
 
-    [McpServerTool(Name = "eve_route_danger"), Description("How dangerous a route is right now: plans it (shortest/secure/insecure), then checks recent PvP kills per system from zKillboard and ESI — kills, pod kills, kills on stargates (likely gate camps), attacker groups and ship types, total ISK lost — and rates each system. Also says which systems are usually busy (or quiet) at this hour of the week, from zKillboard's kill heatmap (cached weekly). Origin/destination by name or ID.")]
+    [McpServerTool(Name = "eve_route_danger"), Description("Plans a route (shortest/secure/insecure) and reports recent PvP activity from zKillboard and ESI. Gate evidence identifies the arrival or departure side on the route and distinguishes activity at other gates. Includes typical activity for this hour of the week from zKillboard. Origin/destination by name or ID.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
@@ -216,25 +217,27 @@ public static class StrategyTools
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or OperationCanceledException) { }
             }
             var now = DateTime.UtcNow;
+            var camps = RouteGateCamps(sde, coverage, now);
 
             var groupIds = coverage.Values.SelectMany(r => r.Page?.Kills ?? []).SelectMany(k => k.Attackers)
                 .Select(a => a.AllianceId ?? a.CorporationId ?? 0).Where(id => id > 0);
             var names = await search.TryGetNamesAsync(groupIds.GroupBy(i => i).OrderByDescending(g => g.Count()).Take(50).Select(g => g.Key), ct);
 
-            var systems = route.Select((id, i) =>
+            var systems = RouteWatch.TravelLegs(route, 0, route.Count - 1).Select(leg =>
             {
+                var id = leg.System;
                 var s = sde.Systems.GetValueOrDefault(id);
                 var row = coverage[id];
                 var hour = hourly?.GetValueOrDefault(id);
                 var hasHourly = s is not null && hourly is not null;
                 var pvp = row.PlayerKills;
-                var onGates = pvp.Where(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000).ToList();
+                var gates = RouteGates(sde, leg, pvp, camps, now);
                 var recent = pvp.Count > 0 ? pvp.Max(k => k.KillmailTime) : (DateTime?)null;
-                var risk = RouteRisk(pvp.Count, onGates, row.Coverage == "complete", hour, now);
+                var risk = RouteRisk(pvp.Count, gates, row.Coverage == "complete", hour);
                 var prior = hazard.Store.Get(id);
                 return new
                 {
-                    jump = i,
+                    jump = leg.Jumps,
                     system = s?.Name ?? id.ToString(),
                     security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
                     risk,
@@ -245,7 +248,8 @@ public static class StrategyTools
                     window_coverage = row.Coverage,
                     totals_are_lower_bounds = row.TotalsAreLowerBounds,
                     pvp_kills_window = row.KillCount,
-                    kills_on_stargates = row.Page is null ? (int?)null : onGates.Count,
+                    kills_on_stargates = row.Page is null ? (int?)null : gates.Sum(gate => gate.Kills),
+                    gate_evidence = gates.Length > 0 ? gates : null,
                     last_kill = recent,
                     isk_lost = row.IskLost,
                     attackers = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers)
@@ -315,11 +319,53 @@ public static class StrategyTools
 
     private static bool HasHourlyKills(SystemKills? hour) => hour is { ShipKills: > 0 } or { PodKills: > 0 };
 
-    internal static string RouteRisk(int pvp, IReadOnlyList<ZkillKill> onGates, bool complete, SystemKills? hour, DateTime now)
+    internal sealed record RouteGate(
+        [property: JsonPropertyName("gate_id")] long Id,
+        [property: JsonPropertyName("gate")] string Name,
+        [property: JsonPropertyName("side")] string? Side,
+        [property: JsonPropertyName("kills")] int Kills,
+        [property: JsonPropertyName("last_kill")] DateTime? LastKill,
+        [property: JsonPropertyName("age_minutes")] int? AgeMinutes,
+        [property: JsonPropertyName("kind")] string Kind)
     {
-        var freshSince = now.AddHours(-1);
-        if (onGates.GroupBy(k => k.Zkb!.LocationId).Any(g => g.Count() >= 2 && g.Any(k => k.KillmailTime >= freshSince)))
-            return "likely gate camp";
+        [JsonPropertyName("on_crossing")] public bool OnCrossing => Side is not null;
+    }
+
+    internal static Dictionary<(long System, long Gate), ThreatField.Camp> RouteGateCamps(SdeLite sde,
+        IReadOnlyDictionary<long, RouteKills> coverage, DateTime now)
+    {
+        var freshSince = now.AddMinutes(-GateReport.KillWindowMinutes);
+        var recent = coverage.SelectMany(entry => entry.Value.PlayerKills
+            .Where(kill => kill.KillmailTime >= freshSince && kill.KillmailTime <= now)
+            .Select(kill =>
+            {
+                var gate = kill.Zkb?.LocationId is { } location && sde.GateDestinations.ContainsKey(location)
+                    ? location : (long?)null;
+                var group = GateReport.Type(sde, kill.Victim?.ShipTypeId)?.GroupId ?? 0;
+                var attackers = kill.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
+                    a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+                return new ThreatField.Kill(kill.KillmailTime, entry.Key, gate, group, "ship",
+                    group == ThreatField.CapsuleGroup, attackers, entry.Value.Page?.Observed);
+            })).ToList();
+        return new ThreatField().Camps(recent, now).ToDictionary(camp => (camp.SystemId, camp.GateId));
+    }
+
+    internal static RouteGate[] RouteGates(SdeLite sde, RouteWatch.Leg leg, IReadOnlyList<ZkillKill> kills,
+        IReadOnlyDictionary<(long System, long Gate), ThreatField.Camp> camps, DateTime now)
+        => kills.Where(kill => kill.Zkb?.LocationId is { } gate && sde.GateDestinations.ContainsKey(gate))
+            .GroupBy(kill => kill.Zkb!.LocationId!.Value)
+            .Select(group =>
+            {
+                var last = group.Where(kill => kill.KillmailTime != default && kill.KillmailTime <= now)
+                    .Max(kill => (DateTime?)kill.KillmailTime);
+                var kind = camps.TryGetValue((leg.System, group.Key), out var camp) ? GateReport.CampKind(camp) : "gate_kill";
+                return new RouteGate(group.Key, sde.GateName(group.Key) ?? group.Key.ToString(), leg.Side(sde, group.Key),
+                    group.Count(), last, last is { } at ? (int)(now - at).TotalMinutes : null, kind);
+            }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ToArray();
+
+    internal static string RouteRisk(int pvp, IReadOnlyList<RouteGate> gates, bool complete, SystemKills? hour)
+    {
+        if (gates.Any(gate => gate.OnCrossing && gate.Kind == "likely_camp")) return "likely gate camp";
         if (pvp >= 5) return "high";
         if (pvp > 0 || HasHourlyKills(hour)) return "some activity";
         return complete ? "quiet" : "unknown";
