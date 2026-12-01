@@ -231,9 +231,13 @@ public static class EconomyTools
 
             var mats = bp.Materials.Select(m => (m.TypeId, Qty: Math.Max(runs, (long)Math.Ceiling(m.Quantity * runs * (1 - meLevel / 100.0))))).ToList();
             var quotes = await MarketQuotes.QuoteAsync(market, h, mats.Select(m => m.TypeId).Append(product.Id), ct);
-            var adjusted = await market.ReferencePricesAsync(PriceBasis.Adjusted, ct);
-            var index = (await infra.GetIndustrySystemsAsync(ct) ?? []).FirstOrDefault(s => s.SolarSystemId == systemId)?
-                .CostIndices.FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue ?? 0;
+            var adjusted = (await CharacterDataService.TryReadAsync(() => market.GetPricesAsync(ct), ct) ?? [])
+                .Where(p => p.AdjustedPrice is >= 0).GroupBy(p => p.TypeId).ToDictionary(g => g.Key, g => g.Last().AdjustedPrice!.Value);
+            var index = (await CharacterDataService.TryReadAsync(() => infra.GetIndustrySystemsAsync(ct), ct) ?? [])
+                .FirstOrDefault(s => s.SolarSystemId == systemId)?.CostIndices
+                .FirstOrDefault(c => c.Activity == "manufacturing")?.CostIndexValue;
+            if (index < 0) index = null;
+            var now = DateTimeOffset.UtcNow;
 
             var materials = mats.Select(m =>
             {
@@ -244,19 +248,20 @@ public static class EconomyTools
                     item = sde.TypeName(m.TypeId),
                     qty = m.Qty,
                     fillable = fill.Quantity,
-                    status = quote.SellStatus(m.Qty, fill),
+                    status = quote.SellStatus(m.Qty, fill, now),
                     cost = fill.QuotedTotal
                 };
             }).OrderByDescending(m => m.cost).ToList();
             var missingMaterials = materials.Where(m => m.status != "available").Select(m => m.item).ToList();
             double? materialCost = missingMaterials.Count == 0 ? materials.Sum(m => m.cost) : null;
-            var eiv = bp.Materials.Sum(m => adjusted.GetValueOrDefault(m.TypeId) * m.Quantity) * runs;
+            var missingAdjusted = bp.Materials.Select(m => m.TypeId).Distinct().Where(id => !adjusted.ContainsKey(id)).ToArray();
+            var eiv = missingAdjusted.Length == 0 ? bp.Materials.Sum(m => adjusted[m.TypeId] * m.Quantity) * runs : (double?)null;
             var jobCost = eiv * (index + 0.04 + facilityTax / 100);
             var units = bp.ProductQuantity * runs;
             var productQuote = quotes[product.Id];
-            var sellOrder = productQuote.Coverage == "complete" ? productQuote.BestSell * units : null;
+            var sellOrder = productQuote.Fresh(now, requireBids: false) ? productQuote.BestSell * units : null;
             var sale = productQuote.InstantSell(units);
-            var instant = productQuote.Coverage == "complete" && sale.Quantity == units ? sale.QuotedTotal : null;
+            var instant = productQuote.Fresh(now) && sale.Quantity == units ? sale.QuotedTotal : null;
             var seconds = bp.Seconds * runs * (1 - teLevel / 100.0) * (1 - 0.04 * (skills?.Active.GetValueOrDefault(Industry) ?? 0))
                           * (1 - 0.03 * (skills?.Active.GetValueOrDefault(AdvancedIndustry) ?? 0));
             var total = materialCost + jobCost;
@@ -276,9 +281,12 @@ public static class EconomyTools
                 me = meLevel,
                 te = teLevel,
                 build_system = sde.Systems[systemId].Name,
-                cost_index = Math.Round(index, 4),
+                cost_index = Round(index, 4),
+                cost_index_status = index is null ? "unavailable" : "available",
+                estimated_item_value = Round(eiv),
+                missing_adjusted_prices = missingAdjusted.Select(sde.TypeName).ToArray(),
                 material_cost = Round(materialCost),
-                job_cost = Math.Round(jobCost),
+                job_cost = Round(jobCost),
                 total_cost = Round(total),
                 cost_per_unit = Round(total / units, 2),
                 sell_order_value = Round(sellOrder),

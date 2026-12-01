@@ -252,6 +252,8 @@ public static class Composition
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)
     {
+        builder.Services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
+            sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
         builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
             EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(
                 sp.GetService<DataPathOptions>() ?? DataPaths.Current, sp.GetRequiredService<ComputerOptions>()),

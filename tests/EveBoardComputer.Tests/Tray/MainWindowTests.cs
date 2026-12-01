@@ -174,10 +174,12 @@ public sealed class MainWindowTests
             window.DemoAssistant = MainWindow.AssistantDemo.BelowFloor;
             window.ShowOpportunityDemo("haul");
             Assert.Contains(Labels(), l => l.Text == "Below your floor");
-            var conclusion = Assert.Single(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
-            Assert.True(conclusion.Bounds.Bottom <= conclusion.Parent!.ClientSize.Height);
+            Assert.DoesNotContain(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-refresh");
             Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Name == "haul-plan-route").PerformClick();
             AssertSelected("Route");
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Saved quote", StringComparison.Ordinal));
+            Assert.Contains(Labels(), l => l.Text.StartsWith("Buy the quoted load", StringComparison.Ordinal));
 
             IEnumerable<Label> Labels() => Descendants(view).OfType<Label>().Where(l => l.Visible);
             void AssertSelected(string destination) =>
@@ -239,7 +241,21 @@ public sealed class MainWindowTests
             window.ShowTradingDemo("review");
             var grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
             Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => Equals(row.Cells[0].Value, "Large Skill Injector"));
+            Assert.Equal("Station", grid.Columns[1].HeaderText);
+            Assert.DoesNotContain("Demo Pilot", grid.Rows[0].Cells[1].ToolTipText);
             Assert.False(grid.IsHandleCreated);
+            window.ShowTradingDemo("unchecked");
+            grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Equal("Unchecked", grid.Rows[0].Cells[2].Value);
+            Assert.Equal("", grid.Rows[0].Cells[5].Value);
+            window.ShowTradingDemo("all");
+            grid = Assert.Single(Descendants(view).OfType<DataGridView>(), g => g.Visible);
+            Assert.Equal("Station / pilot", grid.Columns[1].HeaderText);
+            Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), row => row.Cells[1].ToolTipText.Contains("Demo Pilot"));
+            window.ShowSetting("Characters");
+            var orderAccess = Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Order access");
+            Assert.True(orderAccess.Enabled);
+            Assert.Contains(orderAccess.Parent!.Controls.OfType<Label>(), l => l.Text == "Demo Scout");
             return Task.CompletedTask;
         });
         Assert.Empty(http.Requests);

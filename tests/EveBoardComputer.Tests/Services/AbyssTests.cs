@@ -146,7 +146,12 @@ public sealed class AbyssTests
         }, expiresIn: TimeSpan.FromMinutes(10), pages: 2,
             lastModified: scenario == "missing_page_timestamp" ? null : generation);
 
-        var fit = await FitParser.CurrentShipAsync(me, pilot, sde, default, requireComplete: true);
+        if (scenario == "missing_page_timestamp")
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => FitParser.CurrentShipAsync(me, pilot, sde, default));
+            return;
+        }
+        var fit = await FitParser.CurrentShipAsync(me, pilot, sde, default);
         var model = new FitEngine(dogma, sde, fit.ShipTypeId);
         foreach (var m in fit.Modules)
             model.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);

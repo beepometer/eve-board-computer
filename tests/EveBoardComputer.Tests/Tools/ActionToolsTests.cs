@@ -617,7 +617,8 @@ public sealed class ActionToolsTests : IDisposable
         else _handler.QueueResponse(HttpStatusCode.Forbidden);
         _handler.Queue404().Queue404().Queue404().Queue404();
 
-        using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde));
+        using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde,
+            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }))));
         var root = result.RootElement;
         Assert.False(root.TryGetProperty("clone", out _));
         Assert.Equal(queueAvailable, root.TryGetProperty("training", out _));
@@ -769,6 +770,106 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("capped", 21, 20)]
+    [InlineData("missing", 2, 1)]
+    [InlineData("changed", 2, 1)]
+    public async Task AssetsWithholdTotalsForIncompletePageSets(string problem, int totalPages, int pagesRead)
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var generation = DateTimeOffset.UtcNow.AddMinutes(-2);
+        void Page(int page, DateTimeOffset observed) => _handler.QueueResponse(HttpStatusCode.OK,
+            new[] { new { item_id = page, type_id = 587, location_id = 60003760, quantity = 1 } },
+            pages: totalPages, lastModified: observed);
+        Page(1, generation);
+        if (problem == "missing") _handler.Queue404();
+        else if (problem == "changed") Page(2, generation.AddMinutes(1));
+        else
+            for (var page = 2; page <= 20; page++) Page(page, generation);
+        _handler.QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
+
+        using var result = JsonDocument.Parse(await MeTools.Assets(me));
+        var root = result.RootElement;
+        Assert.False(root.GetProperty("inventory_complete").GetBoolean());
+        Assert.Equal(totalPages, root.GetProperty("total_pages").GetInt32());
+        Assert.Equal(pagesRead, root.GetProperty("pages_read").GetInt32());
+        Assert.False(root.TryGetProperty("total_items", out _));
+        Assert.False(root.TryGetProperty("estimated_total_isk", out _));
+        Assert.False(root.GetProperty("locations")[0].TryGetProperty("estimated_isk", out _));
+    }
+
+    [Fact]
+    public async Task AssetLocationsExposeNextOffset()
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[]
+        {
+            new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1 },
+            new { item_id = 2, type_id = 587, location_id = 30000142, quantity = 2 }
+        }).QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
+        using var result = JsonDocument.Parse(await MeTools.Assets(me, limit: 1));
+        var root = result.RootElement;
+        Assert.True(root.GetProperty("inventory_complete").GetBoolean());
+        Assert.Equal(2, root.GetProperty("observed_locations").GetInt32());
+        Assert.Equal(1, root.GetProperty("next_offset").GetInt32());
+        Assert.Equal(300, root.GetProperty("estimated_total_isk").GetDouble());
+    }
+
+    [Fact]
+    public async Task PackagedShipStacksKeepTheirQuantityValueAndFlyableCounts()
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var assets = new[] { new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 10, is_singleton = false } };
+        _handler.QueueJsonResponse(assets).Queue404().QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
+        using var ships = JsonDocument.Parse(await MeTools.Ships(me));
+        var stack = Assert.Single(ships.RootElement.GetProperty("ships").EnumerateArray());
+        Assert.Equal(10, stack.GetProperty("quantity").GetInt64());
+        Assert.Equal(1_000, stack.GetProperty("estimated_isk").GetDouble());
+
+        _handler.QueueJsonResponse(new CharSkills()).QueueJsonResponse(new CharAttributes()).QueueJsonResponse(assets);
+        using var canFly = JsonDocument.Parse(await StrategyTools.CanFly(data.Service, me));
+        Assert.Equal(10, canFly.RootElement.GetProperty("total").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("flyable").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("ships")[0].GetProperty("quantity").GetInt64());
+    }
+
+    [Fact]
+    public async Task AnIncompleteShipInventoryCannotExportACompleteFit()
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[]
+        {
+            new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1, is_singleton = true, location_flag = "Hangar" },
+            new { item_id = 2, type_id = 34, location_id = 1, quantity = 1, is_singleton = true, location_flag = "HiSlot0" }
+        }, pages: 2).Queue404().Queue404().QueueJsonResponse(Array.Empty<object>());
+        using var result = JsonDocument.Parse(await MeTools.Ships(me));
+        var root = result.RootElement;
+        Assert.False(root.GetProperty("inventory_complete").GetBoolean());
+        Assert.False(root.GetProperty("ships")[0].TryGetProperty("eft", out _));
+    }
+
+    [Fact]
+    public async Task ReadOnlyHistoryToolsDoNotCreateEvidenceOrRefreshEsi()
+    {
+        using var data = new FakeSde();
+        var folder = Path.Combine(_dir, "read-only");
+        var history = new HistoryStore(new ComputerOptions { DataPath = folder });
+        var trading = new TradingOrderService(_me, _sso, history);
+        await HistoryTools.History(history, _me, data.Service);
+        await EconomyTools.Trading(_me, new(_me, history), data.Service);
+        Assert.Empty(_handler.Requests);
+        Assert.False(Directory.Exists(folder));
+
+        _handler.QueueJsonResponse(Array.Empty<CharOrder>());
+        await MeTools.Orders(_me, trading);
+        Assert.EndsWith("/orders", Assert.Single(_handler.Requests).RequestUri!.AbsolutePath);
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task TradingSummary_BackfillsAndRestartsWithOpeningLotsAndPostedFees(bool unmatched)
@@ -802,16 +903,15 @@ public sealed class ActionToolsTests : IDisposable
         history.Add(new Snapshot(day, who.CharacterId, 125, null, null, null, null, null));
         var ledger = new TradingLedger(_me, history);
         var from = day.AddDays(-7);
+        await ledger.CaptureAsync(who, default);
         var first = await ledger.GetPerformanceAsync([who], from, day, default);
         Assert.Contains(_handler.Requests, r => r.RequestUri!.Query.Contains("from_id=2"));
         Assert.Contains(_handler.Requests, r => r.RequestUri!.Query.Contains("from_id=1"));
-        Assert.Equal(3, history.ReadTradingArchive(who.CharacterId).Transactions.Count);
-        Assert.Empty(history.ReadTradingArchive(who.CharacterId + 1).Transactions);
+        Assert.Equal(3, history.Wallet(who.CharacterId).Report(from, day).Archive.Transactions.Count);
+        Assert.Empty(history.Wallet(who.CharacterId + 1).Report(from, day).Archive.Transactions);
 
         // A second process sees persisted fills, carries the opening lot, and stops at the overlap.
         _handler.QueueJsonResponse(Array.Empty<object>()); // open orders
-        _handler.QueueJsonResponse(new[] { secondSale, firstSale });
-        _handler.QueueJsonResponse(journal);
         _handler.QueueJsonResponse(125);
         _handler.Queue404(); // type name
         var reopened = new HistoryStore(options);
@@ -860,15 +960,17 @@ public sealed class ActionToolsTests : IDisposable
         var ledger = new TradingLedger(_me, store);
 
         _handler.QueueJsonResponse(new[] { sale }).Queue404().QueueJsonResponse(journal);
+        await ledger.CaptureAsync(who, default);
         var interrupted = await ledger.GetPerformanceAsync([who], from, until, default);
         Assert.False(interrupted.FillsCovered);
         Assert.Null(interrupted.Net);
-        Assert.Single(store.ReadTradingArchive(who.CharacterId).Transactions);
+        Assert.Single(store.Wallet(who.CharacterId).Report(from, until).Archive.Transactions);
 
         _handler.QueueJsonResponse(new[] { sale }).QueueJsonResponse(new[] { sale, buy })
             .QueueJsonResponse(new[] { buy }).QueueJsonResponse(journal);
-        var recovered = await new TradingLedger(_me, new HistoryStore(options))
-            .GetPerformanceAsync([who], from, until, default);
+        var reopened = new TradingLedger(_me, new HistoryStore(options));
+        await reopened.CaptureAsync(who, default);
+        var recovered = await reopened.GetPerformanceAsync([who], from, until, default);
         Assert.True(recovered.FillsCovered);
         Assert.Equal(6m, recovered.Net);
         Assert.Equal(2, _handler.Requests.Count(r => r.RequestUri!.Query.Contains("from_id=2")));
