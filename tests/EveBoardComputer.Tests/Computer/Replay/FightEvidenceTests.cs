@@ -99,8 +99,8 @@ public sealed class FightEvidenceTests
             trust.Debriefs.Put(fight with { Encounter = new(pilot, ReplayEngine.Tama, T0) });
         }
         var view = replay.Get<IBoardComputerView>();
-        Assert.Contains("An encounter ID is required", await LogTools.FightReview(view, ""));
-        using var result = System.Text.Json.JsonDocument.Parse(await LogTools.FightReview(view, $"fight-{Pilot + 1}"));
+        Assert.Contains("An encounter ID is required", await ComputerTools.Computer(view, "fight"));
+        using var result = System.Text.Json.JsonDocument.Parse(await ComputerTools.Computer(view, "fight", id: $"fight-{Pilot + 1}"));
         Assert.Equal(Pilot + 1, result.RootElement.GetProperty("PilotId").GetInt64());
         Assert.Equal($"fight-{Pilot + 1}", result.RootElement.GetProperty("Id").GetString());
     }

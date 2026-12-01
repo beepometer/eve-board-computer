@@ -10,19 +10,25 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class HistoryTools
 {
-    [McpServerTool(Name = "eve_history"), Description("Long-term trends for the character from stored history (kept beyond ESI's 30 days): net worth (wallet, buy escrow, assets and listed sell stock) over time, ISK per day, SP per day, income and spending by source over the period, best and worst days, where they spent time. History grows while the board computer runs.")]
+    [McpServerTool(Name = "eve_history"), Description("Read stored pilot net worth, skill points, wallet flows and system snapshot counts.")]
     public static Task<string> History(
         HistoryStore store,
         CharacterDataService me,
         SdeService sdeService,
         [Description("Days to cover (default 30, max 3650)")] int days = 30,
         [Description("Optional: character name or ID")] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
 
-            var since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 3650));
+            var window = Math.Clamp(days, 1, 3650);
+            var page = new ReferencePage(new { tool = "eve_history", pilot = who.CharacterId, grant = who.GrantId, window, detail },
+                limit, cursor, ct);
+            var since = DateTime.UtcNow.AddDays(-window);
             var snaps = store.Snapshots(who.CharacterId, since);
             var journal = store.Journal(who.CharacterId, since);
             var sde = await sdeService.GetAsync(ct);
@@ -35,9 +41,11 @@ public static class HistoryTools
             var spanDays = first is not null && latest is not null ? Math.Max(1, (latest.Time - first.Time).TotalDays) : 1;
 
             var byDay = journal.GroupBy(j => j.Date.Date).Select(g => (Day: g.Key, Net: g.Sum(j => j.Amount ?? 0))).OrderBy(d => d.Day).ToList();
-            return new
+            var result = new
             {
                 character = who.Name,
+                pilot_id = who.CharacterId,
+                days = window,
                 snapshots = snaps.Count,
                 history_since = snaps.FirstOrDefault()?.Time,
                 snapshot_at = latest?.Time,
@@ -61,16 +69,16 @@ public static class HistoryTools
                 },
                 income_by_source = journal.Where(j => j.Amount > 0).GroupBy(j => j.RefType)
                     .Select(g => new { source = g.Key, isk = Math.Round(g.Sum(j => j.Amount ?? 0)), entries = g.Count() })
-                    .OrderByDescending(x => x.isk).Take(12).ToList(),
+                    .OrderByDescending(x => x.isk).ThenBy(x => x.source, StringComparer.Ordinal).ToList(),
                 spending_by_type = journal.Where(j => j.Amount < 0).GroupBy(j => j.RefType)
                     .Select(g => new { type = g.Key, isk = Math.Round(g.Sum(j => j.Amount ?? 0)), entries = g.Count() })
-                    .OrderBy(x => x.isk).Take(8).ToList(),
+                    .OrderBy(x => x.isk).ThenBy(x => x.type, StringComparer.Ordinal).ToList(),
                 best_day = byDay.Count > 0 ? new { day = byDay.MaxBy(d => d.Net).Day, net = Math.Round(byDay.Max(d => d.Net)) } : null,
                 worst_day = byDay.Count > 0 ? new { day = byDay.MinBy(d => d.Net).Day, net = Math.Round(byDay.Min(d => d.Net)) } : null,
                 time_spent = snaps.Where(s => s.SystemId is not null).GroupBy(s => s.SystemId!.Value)
-                    .Select(g => new { system = sde.Systems.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(), snapshots = g.Count() })
-                    .OrderByDescending(x => x.snapshots).Take(5).ToList(),
-                worth_by_day = daily.TakeLast(60).Select(d => new
+                    .Select(g => new { system_id = g.Key, system = sde.Systems.GetValueOrDefault(g.Key)?.Name ?? g.Key.ToString(), snapshots = g.Count() })
+                    .OrderByDescending(x => x.snapshots).ThenBy(x => x.system_id).ToList(),
+                worth_by_day = daily.Select(d => new
                 {
                     day = d.Time.ToString("yyyy-MM-dd"), worth = Format.IskAmount(d.NetWorth), partial = d.NetWorth is null,
                     wallet = Format.IskAmount(d.Wallet), assets = Format.IskAmount(d.AssetValue), buy_escrow = Format.IskAmount(d.BuyEscrow),
@@ -78,7 +86,9 @@ public static class HistoryTools
                 }).ToList(),
                 note = "Net worth marks inventory and listed stock at CCP average prices, with adjusted prices as a fallback. Snapshots are recorded by the board computer."
             };
-        });
+            return ToolProjection.Decision(result, page, detail, "worth_by_day",
+                preview: ["/income_by_source", "/spending_by_type", "/time_spent"]);
+        }, cancellationToken: ct);
 
     internal static (double? Change, double? PerDay) NetWorthTrend(IEnumerable<Snapshot> snapshots)
     {

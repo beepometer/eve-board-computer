@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using EveBoardComputer.Computer;
+using System.Text.Json.Serialization;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -14,74 +14,95 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class LogTools
 {
-    [McpServerTool(Name = "eve_logs_list"), Description("List the EVE client's local log files, newest first: game logs (combat/bounty/mining/notifications per session), chat logs (one per channel per session), market exports (from the market window's Export button), fleet logs. Use the file names with the other eve_logs_* tools. Times are EVE time (UTC).")]
+    [McpServerTool(Name = "eve_logs_list"), Description("List local game, chat, market-export and fleet files, newest first.")]
     public static Task<string> ListLogs(
         EveLogService logs,
-        [Description("'all' (default), 'game', 'chat', 'market' or 'fleet'")] string kind = "all",
-        [Description("Max files to return (default 20, max 200)")] int limit = 20)
+        [Description("all | game | chat | market | fleet")] string kind = "all",
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
             EnsureFolder(logs);
-            var files = logs.ListFiles(ParseKinds(kind), Math.Clamp(limit, 1, 200));
-            return Task.FromResult<object?>(files.Select(f => new
-            {
-                file = f.File,
-                kind = f.Kind.ToString().ToLowerInvariant(),
-                listener = f.Listener,
-                channel = f.Channel,
-                session_started = f.SessionStarted,
-                last_write = f.LastWriteUtc,
-                size_kb = Math.Round(f.SizeBytes / 1024.0, 1)
-            }).ToList());
-        });
+            var page = new ReferencePage(new { tool = "eve_logs_list", kind }, limit, cursor, ct);
+            var rows = logs.FindFiles(ParseKinds(kind)).Select(file => new Lazy<LogFileInfo>(() => logs.Describe(file))).ToArray();
+            return Task.FromResult<object?>(page.Rows(rows, field: "files", untrusted: true,
+                project: entries => entries.Select(entry =>
+                {
+                    var file = entry.Value;
+                    return new
+                    {
+                        file = file.File,
+                        kind = file.Kind.ToString().ToLowerInvariant(),
+                        listener = file.Listener,
+                        channel = file.Channel,
+                        session_started = file.SessionStarted,
+                        last_write = file.LastWriteUtc,
+                        size_kb = Math.Round(file.SizeBytes / 1024.0, 1)
+                    };
+                }).ToArray()));
+        }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_logs_gamelog"), Description("Read game log lines (combat, bounty, mining, notify, info, warning, question...) from one session file, or from all sessions in the last N hours. Combat lines are verbose; prefer eve_logs_gamelog_summary for totals.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<GamelogView>))]
+    public enum GamelogView
+    {
+        [JsonStringEnumMemberName("summary")] Summary,
+        [JsonStringEnumMemberName("lines")] Lines
+    }
+
+    [McpServerTool(Name = "eve_logs_gamelog"), Description("Summarize game logs by session and pilot, or read filtered log lines.")]
     public static Task<string> ReadGamelog(
         EveLogService logs,
-        [Description("Optional: a gamelog file name from eve_logs_list. Omit to read across recent sessions.")] string? file = null,
-        [Description("Without file: how many hours back to read (default 24)")] double hours = 24,
-        [Description("Optional: comma-separated categories to keep, e.g. 'bounty,notify,warning'")] string? categories = null,
-        [Description("Optional: only lines containing this text (case-insensitive)")] string? contains = null,
-        [Description("Optional: only sessions of this character name")] string? character = null,
-        [Description("Return the last N matching lines (default 100, max 500)")] int last = 100)
+        [Description("summary | lines")] GamelogView view = GamelogView.Summary,
+        [Description("Game-log file from eve_logs_list.")] string? file = null,
+        [Description("Hours to read without a file (max 2160).")] double hours = 24,
+        [Description("Pilot name.")] string? character = null,
+        [Description("Lines only. Comma-separated categories.")] string? categories = null,
+        [Description("Lines only. Case-insensitive text filter.")] string? contains = null,
+        [Description("Lines only. Keep the latest N matches (max 500).")] int? last = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
+            if (!Enum.IsDefined(view))
+                throw new ArgumentException("Use summary or lines.", nameof(view));
+            if (view == GamelogView.Summary && (categories is not null || contains is not null || last is not null))
+                throw new ArgumentException("categories, contains and last require view=lines.");
+            if (last is < 1 or > 500)
+                throw new ArgumentException("last must be between 1 and 500.", nameof(last));
             EnsureFolder(logs);
+
+            var page = new ReferencePage(new { tool = "eve_logs_gamelog", view, file, hours, character, categories, contains, last },
+                limit, cursor, ct);
+            var sourceLimit = string.IsNullOrWhiteSpace(file) ? (int?)EveLogService.GameFileScanLimit : null;
+            var lines = logs.GameLines(file, hours, character);
+            if (view == GamelogView.Summary)
+            {
+                var sessions = lines.GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToArray();
+                return Task.FromResult<object?>(page.Rows(sessions, new { source_file_limit = sourceLimit },
+                    defaultLimit: 5, untrusted: true, field: "sessions"));
+            }
+
             var wanted = categories?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(c => c.ToLowerInvariant()).ToHashSet();
-            var lines = logs.GameLines(file, hours, character)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var matches = lines
                 .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
                 .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(l => l.Line.Time)
                 .ToList();
-            var take = Math.Clamp(last, 1, 500);
-            return Task.FromResult<object?>(new
+            var selected = last is { } count ? matches.TakeLast(count) : matches;
+            var rows = selected.Select(l => new
             {
-                matching_lines = lines.Count,
-                returned = Math.Min(take, lines.Count),
-                lines = lines.TakeLast(take).Select(l => new
-                {
-                    time = l.Line.Time,
-                    category = l.Line.Category,
-                    untrusted_log_text = l.Line.Text,
-                    listener = l.Listener
-                }).ToList()
-            });
-        });
-
-    [McpServerTool(Name = "eve_logs_gamelog_summary"), Description("Game-log analytics grouped by session file and pilot: bounty ISK, damage dealt and taken, ore mined, and notable warnings.")]
-    public static Task<string> SummarizeGamelog(
-        EveLogService logs,
-        [Description("Optional: a gamelog file name. Omit to summarize recent sessions.")] string? file = null,
-        [Description("Without file: how many hours back (default 24)")] double hours = 24,
-        [Description("Optional: only sessions of this character name")] string? character = null)
-        => ToolRunner.RunAsync<object>(() =>
-        {
-            EnsureFolder(logs);
-            var sessions = logs.GameLines(file, hours, character)
-                .GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToList();
-            return Task.FromResult<object?>(new { sessions });
-        });
+                time = l.Line.Time,
+                category = l.Line.Category,
+                untrusted_log_text = l.Line.Text,
+                file = l.File,
+                listener = l.Listener
+            }).ToArray();
+            return Task.FromResult<object?>(page.Rows(rows, new { matching_lines = matches.Count, source_file_limit = sourceLimit },
+                untrusted: true, field: "lines"));
+        }, cancellationToken: ct);
 
     private static object SummarizeSession(IGrouping<(string File, string? Listener), EveLogService.SourcedLine> lines)
     {
@@ -110,69 +131,86 @@ public static class LogTools
         };
     }
 
-    [McpServerTool(Name = "eve_fight_review"), Description("Review one recorded encounter by ID. Find IDs in eve_computer debrief or autopsy.")]
-    public static Task<string> FightReview(
-        IBoardComputerView computer,
-        [Description("Encounter ID from eve_computer debrief or autopsy")] string id, CancellationToken ct = default)
-        => ComputerTools.Computer(computer, "fight", id: id, ct: ct);
-
-    [McpServerTool(Name = "eve_logs_chat"), Description("Read a chat log: Local, Corp, Fleet, private convos or any joined channel. Give a channel name to read its most recent session, or a file name from eve_logs_list. Local chat shows who spoke in system (it does not list everyone present).")]
+    [McpServerTool(Name = "eve_logs_chat"), Description("Read a local chat file or the newest session for a channel.")]
     public static Task<string> ReadChat(
         EveLogService logs,
-        [Description("Channel name (e.g. 'Local', 'Corp') — reads its most recent log. Ignored when file is given.")] string? channel = null,
-        [Description("Optional: a chat log file name from eve_logs_list")] string? file = null,
-        [Description("Optional: only messages from this speaker")] string? speaker = null,
-        [Description("Optional: only messages containing this text (case-insensitive)")] string? contains = null,
-        [Description("Return the last N messages (default 100, max 500)")] int last = 100)
+        [Description("Channel name. Used when file is omitted.")] string? channel = null,
+        [Description("Chat file from eve_logs_list.")] string? file = null,
+        [Description("Speaker name.")] string? speaker = null,
+        [Description("Case-insensitive text filter.")] string? contains = null,
+        [Description("Keep the latest N matches (max 500).")] int? last = null,
+        [Description("Use /speakers for counts by speaker.")] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
+            if (detail is not (null or "/speakers"))
+                throw new ArgumentException("Use /speakers for counts by speaker.", nameof(detail));
+            if (last is < 1 or > 500 || last is not null && detail is not null)
+                throw new ArgumentException("last must be between 1 and 500 and applies only to messages.", nameof(last));
             EnsureFolder(logs);
+            const int channelScanLimit = 1000;
             FileInfo target;
             if (!string.IsNullOrWhiteSpace(file))
                 target = logs.Resolve(LogKind.Chat, file);
             else if (!string.IsNullOrWhiteSpace(channel))
             {
-                var match = logs.ListFiles([LogKind.Chat], 1000)
+                var match = logs.ListFiles([LogKind.Chat], channelScanLimit)
                     .FirstOrDefault(f => string.Equals(f.Channel, channel.Trim(), StringComparison.OrdinalIgnoreCase))
-                    ?? throw new ArgumentException($"No chat log for channel '{channel}'.", nameof(channel));
+                    ?? throw new ArgumentException($"No chat log for channel '{channel}' among the latest {channelScanLimit} files.", nameof(channel));
                 target = logs.Resolve(LogKind.Chat, match.File);
             }
             else
                 throw new ArgumentException("Give a channel name or a file name.");
 
+            var page = new ReferencePage(new { tool = "eve_logs_chat", channel, file, speaker, contains, last, detail }, limit, cursor, ct);
             var info = logs.Describe(target, LogKind.Chat);
             var messages = logs.ReadEntries(target, LogKind.Chat)
                 .Where(m => speaker is null || string.Equals(m.Speaker, speaker.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Where(m => contains is null || m.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            var take = Math.Clamp(last, 1, 500);
-            return Task.FromResult<object?>(new
+            var speakers = messages.Where(m => m.Speaker is not null && m.Speaker != "EVE System")
+                .GroupBy(m => m.Speaker!).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+                .ToArray();
+            var summary = new
             {
                 file = info.File,
-                channel = info.Channel,
-                listener = info.Listener,
+                channel = info.Channel is { } title ? ToolOutput.Excerpt(title, 150) : null,
+                listener = info.Listener is { } listener ? ToolOutput.Excerpt(listener, 100) : null,
                 session_started = info.SessionStarted,
                 matching_messages = messages.Count,
-                speakers = messages.Where(m => m.Speaker is not null && m.Speaker != "EVE System")
-                    .GroupBy(m => m.Speaker!).ToDictionary(g => g.Key, g => g.Count()),
-                messages = messages.TakeLast(take).Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToList()
-            });
-        });
+                source_file_limit = string.IsNullOrWhiteSpace(file) ? (int?)channelScanLimit : null,
+                detail_fields = new Dictionary<string, int> { ["/speakers"] = speakers.Length }
+            };
+            if (detail == "/speakers")
+                return Task.FromResult<object?>(page.Rows(speakers, summary, untrusted: true, field: "speakers",
+                    project: groups => groups.ToDictionary(g => g.Key, g => g.Count())));
 
-    [McpServerTool(Name = "eve_logs_market_export"), Description("Summarize a market export file (created in game with the market window's Export button): best sell/buy with jumps from where you exported, spread, depth, and the top orders. Free and instant — no ESI calls. Omit file for the newest export.")]
+            var selected = last is { } count ? messages.TakeLast(count) : messages;
+            var rows = selected.Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToArray();
+            return Task.FromResult<object?>(page.Rows(rows, summary, untrusted: true, field: "messages"));
+        }, cancellationToken: ct);
+
+    [McpServerTool(Name = "eve_logs_market_export"), Description("Read a client market snapshot with prices, volume, spread, orders and recorded jumps.")]
     public static Task<string> ReadMarketExport(
         EveLogService logs,
-        [Description("Optional: a market export file name from eve_logs_list (kind 'market'). Omit for the newest.")] string? file = null,
-        [Description("Top orders to list per side (default 10, max 50)")] int top = 10)
+        [Description("Market export file from eve_logs_list. Defaults to the latest.")] string? file = null,
+        [Description("Use /buy or /sell for one side.")] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
+            if (detail is not (null or "/buy" or "/sell"))
+                throw new ArgumentException("Use /buy or /sell.", nameof(detail));
             EnsureFolder(logs);
+            var page = new ReferencePage(new { tool = "eve_logs_market_export", file, detail }, limit, cursor, ct);
             var name = file ?? logs.ListFiles([LogKind.Market], 1).FirstOrDefault()?.File
-                ?? throw new ArgumentException("No market exports yet. In game: open an item's market details and press Export to File.");
+                ?? throw new ArgumentException("No market exports yet. In game, select Export to File in the market window.");
             var target = logs.Resolve(LogKind.Market, name);
             var info = logs.Describe(target, LogKind.Market);
             var rows = logs.ReadMarketExport(target);
-            var n = Math.Clamp(top, 1, 50);
             var sells = rows.Where(r => !r.IsBuy).OrderBy(r => r.Price).ToList();
             var buys = rows.Where(r => r.IsBuy).OrderByDescending(r => r.Price).ToList();
 
@@ -181,19 +219,11 @@ public static class LogTools
                 orders = side.Count,
                 total_volume = side.Sum(r => r.VolumeRemaining),
                 best_price = Format.IskAmount(side.FirstOrDefault()?.Price),
-                top = side.Take(n).Select(r => new
-                {
-                    price = Format.IskAmount(r.Price),
-                    volume = r.VolumeRemaining,
-                    min_volume = r.MinVolume > 1 ? r.MinVolume : (long?)null,
-                    jumps = r.Jumps,
-                    station_id = r.StationId,
-                    system_id = r.SystemId
-                }).ToList()
+                best_jumps = side.FirstOrDefault()?.Jumps
             };
 
             var spread = sells.Count > 0 && buys.Count > 0 ? (1 - buys[0].Price / sells[0].Price) * 100 : double.NaN;
-            return Task.FromResult<object?>(new
+            var summary = new
             {
                 file = info.File,
                 market = info.Channel,
@@ -201,9 +231,28 @@ public static class LogTools
                 type_id = rows.FirstOrDefault()?.TypeId,
                 spread_pct = double.IsFinite(spread) ? Math.Round(spread, 2) : (double?)null,
                 sell = Side(sells),
-                buy = Side(buys)
-            });
-        });
+                buy = Side(buys),
+                detail_fields = new Dictionary<string, int> { ["/sell"] = sells.Count, ["/buy"] = buys.Count }
+            };
+            var selected = detail switch
+            {
+                "/sell" => sells,
+                "/buy" => buys,
+                _ => sells.Select((order, index) => (order, index)).Concat(buys.Select((order, index) => (order, index)))
+                    .OrderBy(row => row.index).Select(row => row.order).ToList()
+            };
+            var orders = selected.Select(r => new
+            {
+                side = r.IsBuy ? "buy" : "sell",
+                price = Format.IskAmount(r.Price),
+                volume = r.VolumeRemaining,
+                min_volume = r.MinVolume > 1 ? r.MinVolume : (long?)null,
+                jumps = r.Jumps,
+                station_id = r.StationId,
+                system_id = r.SystemId
+            }).ToArray();
+            return Task.FromResult<object?>(page.Rows(orders, summary, field: "orders"));
+        }, cancellationToken: ct);
 
     // ---- helpers ----
 

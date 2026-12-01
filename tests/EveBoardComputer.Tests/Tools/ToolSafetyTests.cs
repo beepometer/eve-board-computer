@@ -79,7 +79,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         Assert.False(destination.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
         Assert.True(destination.GetProperty("checkedRoute").GetProperty("properties").TryGetProperty("systems", out _));
         Assert.True(destination.TryGetProperty("checkedRouteRef", out _));
-        Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
+        Assert.Equal(87, tools.Count);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
         Assert.False(save.Annotations!.ReadOnlyHint);
@@ -99,7 +99,9 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
             ("eve_route_danger", "view", ["risk", "path"]),
             ("eve_price_check", "view", ["quote", "compare_hubs"]),
             ("eve_reprocess", "view", ["lot", "ore_rank"]),
-            ("eve_lp_store", "view", ["ranked", "catalog"])
+            ("eve_lp_store", "view", ["ranked", "catalog"]),
+            ("eve_logs_gamelog", "view", ["summary", "lines"]),
+            ("eve_static_data_status", "view", ["status", "changes"])
         })
         {
             var tool = tools[name].ProtocolTool;
@@ -107,7 +109,8 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
             Assert.True(tool.Annotations!.ReadOnlyHint);
             Assert.Equal(choices, properties.GetProperty(selector).GetProperty("enum").EnumerateArray().Select(choice => choice.GetString()));
             Assert.DoesNotContain(properties.EnumerateObject(), property => property.Name is "svc" or "universe" or "market" or "infrastructure" or "characters"
-                or "sdeService" or "search" or "me" or "wormholes" or "infra" or "zkill" or "hazard");
+                or "sdeService" or "search" or "me" or "wormholes" or "infra" or "zkill" or "hazard"
+                or "logs" or "sde" or "setup" or "httpFactory");
         }
 
         Assert.DoesNotContain(tools.Keys, name => name is
@@ -125,8 +128,15 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
                 continue;
             Assert.Contains(name, prompts.Keys);
             var arguments = method.GetParameters().Select(_ => (object)"example").ToArray();
-            var promptText = Assert.IsType<string>(method.Invoke(null, arguments));
-            foreach (Match reference in Regex.Matches(promptText, @"\beve_[a-z0-9_]+\b"))
+            CheckToolReferences(Assert.IsType<string>(method.Invoke(null, arguments)));
+        }
+        CheckToolReferences(AssistantQuestions.Fight(Guid.NewGuid()).Instruction);
+        CheckToolReferences(AssistantQuestions.Order(1, 2).Instruction);
+        CheckToolReferences(AssistantQuestions.Haul(1, "quote", new("jita", "amarr", 34, 100)).Instruction);
+
+        void CheckToolReferences(string text)
+        {
+            foreach (Match reference in Regex.Matches(text, @"\beve_[a-z0-9_]+\b"))
                 Assert.Contains(reference.Value, tools.Keys);
         }
     }

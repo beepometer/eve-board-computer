@@ -14,13 +14,23 @@ public static class GameplayTools
     public static Task<string> GetServerStatus(GameplayService svc, CancellationToken ct)
         => ToolRunner.RunAsync(() => svc.GetStatusAsync(ct), "Could not retrieve server status.");
 
-    [McpServerTool(Name = "eve_get_killmail"), Description("Get details of a specific killmail by its ID and hash. Returns victim info, attackers, dropped/destroyed items, and solar system.")]
+    [McpServerTool(Name = "eve_get_killmail"), Description("Read a public killmail by ID and hash, with attackers and cargo on request.")]
     public static Task<string> GetKillmail(
         GameplayService svc,
-        [Description("The killmail ID")] long killmailId,
-        [Description("The killmail hash (40-character hex, provided by zkillboard or other APIs)")] string killmailHash,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetKillmailAsync(killmailId, killmailHash, ct), "Killmail not found.");
+        [Description("Killmail ID.")] long killmailId,
+        [Description("40-character hexadecimal killmail hash.")] string killmailHash,
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var page = new ReferencePage(new { tool = "eve_get_killmail", killmailId, killmailHash, detail }, limit, cursor, ct);
+            var mail = await svc.GetKillmailAsync(killmailId, killmailHash, ct);
+            if (mail is null)
+                return null;
+            return ToolProjection.Read(mail, page, detail, defaultLimit: 10);
+        }, "Killmail not found.", cancellationToken: ct);
 
     [McpServerTool(Name = "eve_war"), Description("List recent wars or look up a war, allies or killmail references.")]
     public static Task<string> War(
@@ -81,25 +91,43 @@ public static class GameplayTools
                 : page.Record(summary);
         }, "War not found.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_incursions"), Description("Get all current incursions including constellation, staging system, state, and influence.")]
-    public static Task<string> GetIncursions(GameplayService svc, CancellationToken ct)
-        => ToolRunner.RunAsync(() => svc.GetIncursionsAsync(ct));
+    [McpServerTool(Name = "eve_get_incursions"), Description("List active incursions with staging and affected systems, influence, state and boss status.")]
+    public static Task<string> GetIncursions(
+        GameplayService svc, CancellationToken ct,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var page = new ReferencePage(new { tool = "eve_get_incursions" }, limit, cursor, ct);
+            var incursions = await svc.GetIncursionsAsync(ct);
+            if (incursions is null)
+                throw new HttpRequestException("ESI incursions returned no response.");
+            return page.Rows(incursions.OrderBy(row => row.ConstellationId).ThenBy(row => row.FactionId).ToArray(),
+                defaultLimit: 5, field: "incursions");
+        }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_insurance_prices"), Description("Insurance cost and payout per level (Basic → Platinum) for the given ship types.")]
+    [McpServerTool(Name = "eve_get_insurance_prices"), Description("List insurance costs and payouts by level for ship type IDs.")]
     public static Task<string> GetInsurancePrices(
         GameplayService svc,
         [Description("Comma-separated ship type IDs, max 50")] string typeIds,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(async () =>
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(typeIds, nameof(typeIds), 50);
             if (ids.Count == 0)
                 throw new ArgumentException("typeIds is required (the full list is ~200 KB).", nameof(typeIds));
+            var page = new ReferencePage(new { tool = "eve_get_insurance_prices", ids }, limit, cursor, ct);
             var wanted = ids.ToHashSet();
-            return (await svc.GetInsurancePricesAsync(ct) ?? []).Where(p => wanted.Contains(p.TypeId)).Select(p => new
+            var prices = await svc.GetInsurancePricesAsync(ct);
+            if (prices is null)
+                throw new HttpRequestException("ESI insurance prices returned no response.");
+            var rows = prices.Where(p => wanted.Contains(p.TypeId)).OrderBy(p => p.TypeId).Select(p => new
             {
                 type_id = p.TypeId,
                 levels = p.Levels.Select(l => new { cost = Format.IskAmount(l.Cost), name = l.Name, payout = Format.IskAmount(l.Payout) })
-            }).ToList();
-        });
+            }).ToArray();
+            return page.Rows(rows, new { requested = ids.Count }, defaultLimit: 10, field: "prices");
+        }, cancellationToken: ct);
 }

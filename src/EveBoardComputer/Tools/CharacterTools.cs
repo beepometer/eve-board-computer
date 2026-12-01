@@ -93,11 +93,21 @@ public static class CharacterTools
             }
         }, "Entity not found.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_character_affiliations"), Description("Get character affiliations (corporation, alliance, faction) for one or more character IDs. Accepts up to 1000 IDs.")]
+    [McpServerTool(Name = "eve_get_character_affiliations"), Description("Look up corporate, alliance and faction affiliations for character IDs.")]
     public static Task<string> GetCharacterAffiliations(
         CharacterService svc,
-        [Description("Comma-separated list of character IDs (up to 1000)")] string characterIds,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetAffiliationsAsync(
-            SearchTools.ParseIdBatch(characterIds, nameof(characterIds), MaxAffiliationIds, "character ID", "character IDs"), ct));
+        [Description("Comma-separated character IDs (max 1000).")] string characterIds,
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            var ids = SearchTools.ParseIdBatch(characterIds, nameof(characterIds), MaxAffiliationIds, "character ID", "character IDs");
+            var page = new ReferencePage(new { tool = "eve_get_character_affiliations", ids }, limit, cursor, ct);
+            var affiliations = await svc.GetAffiliationsAsync(ids, ct);
+            if (affiliations is null)
+                throw new HttpRequestException("ESI affiliations returned no response.");
+            return page.Rows(affiliations.OrderBy(row => row.CharacterId).ToArray(),
+                new { requested = ids.Count }, defaultLimit: 25, field: "affiliations");
+        }, cancellationToken: ct);
 }

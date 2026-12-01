@@ -23,17 +23,21 @@ public static class MeTools
 
     // ---- skills ----
 
-    [McpServerTool(Name = "eve_me_skills"), Description("The character's skills, queue with finish times, and attributes. Filter both lists by skill or group name. Set onlyQueue to skip trained skills.")]
+    [McpServerTool(Name = "eve_me_skills"), Description("Read trained skills, queue and attributes. Filter by skill or group.")]
     public static Task<string> Skills(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
         [Description("Optional substring of a skill or group name")] string? filter = null,
         [Description("Only return queue and attributes (default false)")] bool onlyQueue = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             filter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
+            var page = new ReferencePage(new { tool = "eve_me_skills", pilot = who.CharacterId, grant = who.GrantId, filter, onlyQueue, detail }, limit, cursor, ct);
             var skills = onlyQueue ? null : await me.GetAsync<CharSkills>(who, "skills", ct);
             var queue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
             var attributes = await me.GetAsync<CharAttributes>(who, "attributes", ct);
@@ -52,18 +56,19 @@ public static class MeTools
                     active_level = s.ActiveLevel != s.TrainedLevel ? s.ActiveLevel : (int?)null,
                     sp = s.Skillpoints
                 })
-                .OrderBy(s => s.group).ThenBy(s => s.name)
+                .OrderBy(s => s.group, StringComparer.Ordinal).ThenBy(s => s.name, StringComparer.Ordinal)
                 .ToList();
 
             var ordered = queue.Where(q => Matches(q.SkillId)).OrderBy(q => q.QueuePosition).ToList();
+            var excerpt = filter is null ? null : ToolOutput.Excerpt(filter, 120);
             var note = filter is null ? null : (list?.Count, ordered.Count) switch
             {
-                (0, 0) => $"No trained or queued skills match \"{filter}\".",
-                (0, _) => $"No trained skills match \"{filter}\".",
-                (null, 0) => $"No queued skills match \"{filter}\".",
+                (0, 0) => $"No trained or queued skills match \"{excerpt}\".",
+                (0, _) => $"No trained skills match \"{excerpt}\".",
+                (null, 0) => $"No queued skills match \"{excerpt}\".",
                 _ => null
             };
-            return new
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 note,
@@ -79,26 +84,25 @@ public static class MeTools
                     sp_to_go = q.LevelEndSp is { } end ? end - (q.TrainingStartSp ?? q.LevelStartSp ?? 0) : (long?)null
                 }).ToList(),
                 skills = list
-            };
-        });
+            }, page, detail, "queue", preview: ["/skills"]);
+        }, cancellationToken: ct);
 
     // ---- assets ----
 
-    [McpServerTool(Name = "eve_me_assets"), Description("Where the character's stuff is and what it is worth (CCP reference prices). Without locationId: paged locations with item count, ships and estimated value. With locationId: the items there, biggest value first, with container/ship contents rolled up.")]
+    [McpServerTool(Name = "eve_me_assets"), Description("List asset locations or items at one location, with estimated values and inventory coverage.")]
     public static Task<string> Assets(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
         [Description("Optional: station/structure/system ID to list items in")] long? locationId = null,
-        [Description("Max items or locations per response (default 60, max 300)")] int limit = 60,
         CancellationToken ct = default,
-        [Description("Number of rows to skip")] int offset = 0)
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             var inventory = await me.GetAssetsAsync(who, ct);
             var assets = inventory.Rows;
-            var take = Math.Clamp(limit, 1, 300);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            var page = new ReferencePage(new { tool = "eve_me_assets", pilot = who.CharacterId, grant = who.GrantId, locationId }, limit, cursor, ct);
             var byItem = assets.ToDictionary(a => a.ItemId);
             var prices = await me.GetReferencePricesAsync(ct);
             double Value(CharAsset a) => prices.GetValueOrDefault(a.TypeId) * Math.Max(1, a.Quantity);
@@ -118,31 +122,29 @@ public static class MeTools
             var groups = assets.GroupBy(RootOf).ToList();
             if (locationId is null)
             {
-                var listedGroups = groups.OrderByDescending(g => g.Sum(Value)).ThenBy(g => g.Key).Skip(offset).Take(take).ToList();
+                var listedGroups = groups.OrderByDescending(g => g.Sum(Value)).ThenBy(g => g.Key).ToArray();
                 var names = await me.LookupNamesAsync(who, listedGroups.Select(g => g.Key), ct);
-                return new
+                var locations = listedGroups.Select(g => new
+                {
+                    location_id = g.Key,
+                    location = names.DisplayName(g.Key),
+                    items = inventory.Complete ? g.Count() : (int?)null,
+                    ships = inventory.Complete ? g.Where(IsShip).Sum(a => a.Quantity) : (long?)null,
+                    estimated_isk = inventory.Complete ? Math.Round(g.Sum(Value)) : (double?)null
+                }).ToArray();
+                return page.Rows(locations, new
                 {
                     character = who.Name,
+                    pilot_id = who.CharacterId,
                     inventory_complete = inventory.Complete,
                     pages_read = inventory.PagesRead,
                     total_pages = inventory.TotalPages,
                     total_items = inventory.Complete ? assets.Count : (int?)null,
                     estimated_total_isk = inventory.Complete ? Math.Round(assets.Sum(Value)) : (double?)null,
                     observed_locations = groups.Count,
-                    next_offset = (long)offset + listedGroups.Count < groups.Count ? offset + listedGroups.Count : (int?)null,
-                    locations = listedGroups
-                        .Select(g => new
-                        {
-                            location_id = g.Key,
-                            location = names.DisplayName(g.Key),
-                            items = inventory.Complete ? g.Count() : (int?)null,
-                            ships = inventory.Complete ? g.Where(IsShip).Sum(a => a.Quantity) : (long?)null,
-                            estimated_isk = inventory.Complete ? Math.Round(g.Sum(Value)) : (double?)null
-                        })
-                        .ToList(),
-                    unavailable = names.Unavailable,
-                    note = "Values use CCP average prices; blueprint copies and some items have no price."
-                };
+                    name_lookup_warnings = names.Unavailable?.Count,
+                    note = "Values use CCP average prices. Blueprint copies and some items have no price."
+                }, untrusted: true, totalKnown: inventory.Complete, field: "locations");
             }
 
             var here = groups.FirstOrDefault(g => g.Key == locationId)?.ToList() ?? [];
@@ -172,20 +174,20 @@ public static class MeTools
                 .OrderByDescending(r => r.estimated_isk).ThenBy(r => r.item_id)
                 .ToList();
             var locationNames = await me.LookupNamesAsync(who, [locationId.Value], ct);
-            return new
+            return page.Rows(rows, new
             {
-                location = locationNames.DisplayName(locationId.Value),
+                pilot_id = who.CharacterId,
+                location_id = locationId,
+                location = ToolOutput.Excerpt(locationNames.DisplayName(locationId.Value), 160),
                 inventory_complete = inventory.Complete,
                 pages_read = inventory.PagesRead,
                 total_pages = inventory.TotalPages,
                 items = inventory.Complete ? rows.Count : (int?)null,
-                returned = Math.Min(take, Math.Max(0, rows.Count - offset)),
-                next_offset = (long)offset + take < rows.Count ? offset + take : (int?)null,
+                observed_items = rows.Count,
                 estimated_isk = inventory.Complete ? Math.Round(here.Sum(Value)) : (double?)null,
-                list = rows.Skip(offset).Take(take).ToList(),
-                unavailable = locationNames.Unavailable
-            };
-        });
+                name_lookup_warnings = locationNames.Unavailable?.Count
+            }, untrusted: true, totalKnown: inventory.Complete, field: "list");
+        }, cancellationToken: ct);
 
     // ---- ships & fits ----
 
@@ -285,18 +287,23 @@ public static class MeTools
                 name_lookup_warnings = locations.Unavailable?.Count }, defaultLimit: 10, untrusted: true, totalKnown: complete);
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_me_fittings"), Description("The character's saved fittings (from the in-game Fitting window) as EFT text, importable in game and in Pyfa.")]
+    [McpServerTool(Name = "eve_me_fittings"), Description("List the pilot’s saved fittings as EFT text.")]
     public static Task<string> Fittings(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
         [Description("Optional: only fittings whose name or ship contains this text")] string? filter = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var fits = await me.GetAsync<List<CharFitting>>(who, "fittings", ct) ?? [];
+            var page = new ReferencePage(new { tool = "eve_me_fittings", pilot = who.CharacterId, grant = who.GrantId, filter }, limit, cursor, ct);
+            var fits = await me.GetAsync<List<CharFitting>>(who, "fittings", ct);
+            if (fits is null)
+                return page.Record(new { pilot_id = who.CharacterId, fittings_available = false });
             var meta = await me.GetTypeMetaAsync(fits.Select(f => f.ShipTypeId).Concat(fits.SelectMany(f => f.Items.Select(i => i.TypeId))), ct);
-            return fits
+            var rows = fits.OrderBy(f => f.FittingId)
                 .Select(f =>
                 {
                     var ship = meta.TryGetValue(f.ShipTypeId, out var t) ? t.Name : f.ShipTypeId.ToString();
@@ -311,26 +318,33 @@ public static class MeTools
                 })
                 .Where(f => filter is null || f.name.Contains(filter, StringComparison.OrdinalIgnoreCase)
                                            || f.ship.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-        });
+                .ToArray();
+            return page.Rows(rows, new { pilot_id = who.CharacterId, fittings_available = true },
+                defaultLimit: 5, untrusted: true, field: "fittings");
+        }, cancellationToken: ct);
 
     // ---- money ----
 
-    [McpServerTool(Name = "eve_me_wallet"), Description("Wallet balance plus where ISK came from and went over the last N days (grouped by type: bounties, mission rewards, market, taxes, industry, ...), with ISK/day, and the most recent transactions.")]
+    [McpServerTool(Name = "eve_me_wallet"), Description("Read wallet balance, ISK flows by type and recent journal entries.")]
     public static Task<string> Wallet(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
         [Description("Days to analyze (default 30, max 90)")] int days = 30,
-        [Description("Recent journal entries to include (default 15, max 100)")] int recent = 15,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var balance = await me.GetAsync<double>(who, "wallet", ct);
-            var since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 90));
-            var journal = (await me.GetAllPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct))
-                .Where(j => j.Date >= since).OrderByDescending(j => j.Date).ToList();
-            var span = journal.Count > 0 ? Math.Max(1, (DateTime.UtcNow - journal.Min(j => j.Date)).TotalDays) : 1;
+            var window = Math.Clamp(days, 1, 90);
+            var page = new ReferencePage(new { tool = "eve_me_wallet", pilot = who.CharacterId, grant = who.GrantId, window, detail }, limit, cursor, ct);
+            var balance = await me.GetAsync<double?>(who, "wallet", ct);
+            var now = DateTime.UtcNow;
+            var (observed, complete) = await me.GetBoundedPagesAsync<WalletJournalEntry>(who, "wallet/journal", 10, ct);
+            var journal = (observed ?? []).Where(j => j.Date >= now.AddDays(-window)).OrderByDescending(j => j.Date)
+                .ThenByDescending(j => j.Id).ToList();
+            var span = journal.Count > 0 ? Math.Max(1, (now - journal[^1].Date).TotalDays) : 1;
 
             var byType = journal.GroupBy(j => j.RefType)
                 .Select(g => new
@@ -340,20 +354,26 @@ public static class MeTools
                     income = Math.Round(g.Where(j => j.Amount > 0).Sum(j => j.Amount ?? 0)),
                     spent = Math.Round(g.Where(j => j.Amount < 0).Sum(j => j.Amount ?? 0))
                 })
-                .OrderByDescending(g => g.income - g.spent)
+                .OrderByDescending(g => g.income - g.spent).ThenBy(g => g.ref_type, StringComparer.Ordinal)
                 .ToList();
 
-            return new
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 balance_isk = Format.IskAmount(balance),
-                days_analyzed = Math.Round(span, 1),
-                income = Math.Round(journal.Where(j => j.Amount > 0).Sum(j => j.Amount ?? 0)),
-                spent = Math.Round(journal.Where(j => j.Amount < 0).Sum(j => j.Amount ?? 0)),
-                net_isk_per_day = Math.Round(journal.Sum(j => j.Amount ?? 0) / span),
+                pilot_id = who.CharacterId,
+                journal_available = observed is not null,
+                journal_complete = complete,
+                journal_page_limit = 10,
+                observed_entries = journal.Count,
+                days_analyzed = observed is null ? (double?)null : Math.Round(span, 1),
+                observed_income = observed is null ? (double?)null : Math.Round(journal.Where(j => j.Amount > 0).Sum(j => j.Amount ?? 0)),
+                observed_spent = observed is null ? (double?)null : Math.Round(journal.Where(j => j.Amount < 0).Sum(j => j.Amount ?? 0)),
+                observed_net_isk_per_day = observed is null ? (double?)null : Math.Round(journal.Sum(j => j.Amount ?? 0) / span),
                 by_type = byType,
-                recent = journal.Take(Math.Clamp(recent, 0, 100)).Select(j => new
+                recent = journal.Select(j => new
                 {
+                    entry_id = j.Id,
                     date = j.Date,
                     type = j.RefType,
                     amount = Format.IskAmount(j.Amount),
@@ -361,8 +381,8 @@ public static class MeTools
                     reason = string.IsNullOrWhiteSpace(j.Reason) ? null : j.Reason
                 }).ToList(),
                 note = "ESI keeps about 30 days of journal history."
-            };
-        });
+            }, page, detail, "recent", defaultLimit: 15, untrusted: true, preview: ["/by_type"]);
+        }, cancellationToken: ct);
 
     [JsonConverter(typeof(JsonStringEnumConverter<OrdersView>))]
     public enum OrdersView
@@ -533,75 +553,85 @@ public static class MeTools
             });
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_me_activities"), Description("Goals and progress ESI exposes: freelance jobs (corp/player-posted jobs the character takes part in), mercenary tactical operations, military campaign objectives, research agents, loyalty points per corporation, and standings. (Agent missions and daily goals are not available in ESI.)")]
+    [McpServerTool(Name = "eve_me_activities"), Description("Read available pilot activities, research, loyalty points and standings.")]
     public static Task<string> Activities(
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var result = new Dictionary<string, object?>();
-            const int cap = 40;
+            var page = new ReferencePage(new { tool = "eve_me_activities", pilot = who.CharacterId, grant = who.GrantId, detail }, limit, cursor, ct);
+            var coverage = new Dictionary<string, object>();
+            var result = new Dictionary<string, object?> { ["character"] = who.Name, ["pilot_id"] = who.CharacterId, ["coverage"] = coverage };
             List<Standing>? standings = null;
             List<LpBalance>? loyalty = null;
 
-            foreach (var (key, suffix) in new[]
-                     {
-                         ("freelance_jobs", "freelance-jobs"),
-                         ("mercenary_tactical_operations", "mercenary-tactical-operations"),
-                         ("military_campaign_objectives", "military-campaigns/objectives"),
-                         ("research_agents", "agents_research"),
-                         ("loyalty_points", "loyalty/points"),
-                         ("standings", "standings")
-                     })
+            (string Key, string Route)[] sections =
+            [
+                ("freelance_jobs", "freelance-jobs"),
+                ("mercenary_tactical_operations", "mercenary-tactical-operations"),
+                ("military_campaign_objectives", "military-campaigns/objectives"),
+                ("research_agents", "agents_research"),
+                ("loyalty_points", "loyalty/points"),
+                ("standings", "standings")
+            ];
+            var selected = detail is null ? null : detail.Split('/').ElementAtOrDefault(1);
+            if (selected is not null && !sections.Any(s => s.Key == selected) || detail is not null && selected is null)
+                throw new ArgumentException("Choose an activity path from detail_fields.", nameof(detail));
+            foreach (var (key, suffix) in sections)
             {
+                if (selected is not null && key != selected)
+                    continue;
                 try
                 {
-                    var data = (await me.GetPageAsync<JsonElement>(who, suffix, ct)).Data;
+                    var source = await me.GetPageAsync<JsonElement>(who, suffix, ct);
+                    var data = source.Data;
+                    bool available = data.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
+                    coverage[key] = new { available, total_pages = available ? source.TotalPages : (int?)null };
+                    if (!available)
+                        continue;
                     if (key == "standings" && data.ValueKind == JsonValueKind.Array)
                         standings = data.Deserialize<List<Standing>>();
                     else if (key == "loyalty_points" && data.ValueKind == JsonValueKind.Array)
                         loyalty = data.Deserialize<List<LpBalance>>();
                     else
-                        result[key] = Trim(data, cap);
-
+                        result[key] = data;
                 }
                 catch (EsiApiException ex)
                 {
-                    result[key] = $"unavailable: {ex.Message}";
+                    coverage[key] = new { available = false, status_code = ex.StatusCode };
                 }
             }
 
-            var topStandings = standings?.OrderBy(s => s.FromType).ThenByDescending(s => s.Value).Take(cap).ToList() ?? [];
-            var topLoyalty = loyalty?.OrderByDescending(l => l.LoyaltyPoints).Take(cap).ToList() ?? [];
-            var names = await me.LookupNamesAsync(who, topStandings.Select(s => s.FromId).Concat(topLoyalty.Select(l => l.CorporationId)), ct);
-
+            var names = await me.LookupNamesAsync(who, (standings?.Select(s => s.FromId) ?? [])
+                .Concat(loyalty?.Select(l => l.CorporationId) ?? []), ct);
             if (standings is not null)
-            {
-                var rows = topStandings.Select(s => new
-                {
-                    from = names.DisplayName(s.FromId),
-                    type = s.FromType,
-                    standing = Math.Round(s.Value, 2)
-                }).ToList();
-                result["standings"] = standings.Count > cap ? (object)new { count = standings.Count, first = rows } : rows;
-            }
+                result["standings"] = standings.OrderBy(s => s.FromType, StringComparer.Ordinal).ThenByDescending(s => s.Value)
+                    .ThenBy(s => s.FromId).Select(s => new
+                    {
+                        from_id = s.FromId,
+                        from = names.DisplayName(s.FromId),
+                        type = s.FromType,
+                        standing = Math.Round(s.Value, 2)
+                    }).ToArray();
             if (loyalty is not null)
-            {
-                var rows = topLoyalty.Select(l => new
-                {
-                    corporation = names.DisplayName(l.CorporationId),
-                    corporation_id = l.CorporationId,
-                    lp = l.LoyaltyPoints
-                }).ToList();
-                result["loyalty_points"] = loyalty.Count > cap ? (object)new { count = loyalty.Count, first = rows } : rows;
-            }
-            if (names.Unavailable is { } unavailable)
-                result["unavailable"] = unavailable;
-            result["character"] = who.Name;
-            return result;
-        });
+                result["loyalty_points"] = loyalty.OrderByDescending(l => l.LoyaltyPoints).ThenBy(l => l.CorporationId)
+                    .Select(l => new
+                    {
+                        corporation = names.DisplayName(l.CorporationId),
+                        corporation_id = l.CorporationId,
+                        lp = l.LoyaltyPoints
+                    }).ToArray();
+            if (names.Unavailable is { Count: > 0 } unavailable)
+                result["name_lookup_warnings"] = unavailable.Count;
+            if (selected is not null && !result.ContainsKey(selected))
+                return page.Record(result, untrusted: true);
+            return ToolProjection.Decision(result, page, detail, "loyalty_points", untrusted: true);
+        }, cancellationToken: ct);
 
     // ---- search & raw ----
 
@@ -611,7 +641,9 @@ public static class MeTools
         [Description("Text to search for (at least 3 characters)")] string text,
         [Description("Comma-separated categories: inventory_type, solar_system, station, structure, region, constellation, corporation, alliance, character, agent, faction (default: inventory_type,solar_system,station)")] string categories = "inventory_type,solar_system,station",
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (string.IsNullOrWhiteSpace(text) || text.Trim().Length < 3)
@@ -622,15 +654,15 @@ public static class MeTools
                 throw new ArgumentException($"categories must be from: {string.Join(", ", allowed)}.", nameof(categories));
 
             var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_search", pilot = who.CharacterId, grant = who.GrantId, text, cats }, limit, cursor, ct);
             var found = await me.SearchAsync(who, text, cats, ct);
-            var names = await me.LookupNamesAsync(who, found.Values.SelectMany(v => v.Take(25)), ct);
-            var results = found.ToDictionary(kv => kv.Key, kv => (object)kv.Value.Take(25)
-                .Select(id => new { id, name = names.Name(id) })
-                .OrderBy(x => x.name?.Length ?? int.MaxValue).ToList());
-            if (names.Unavailable is { } unavailable)
-                results["unavailable"] = unavailable;
-            return results;
-        });
+            var names = await me.LookupNamesAsync(who, found.Values.SelectMany(ids => ids), ct);
+            var rows = found.OrderBy(kv => kv.Key, StringComparer.Ordinal).SelectMany(kv => kv.Value
+                .Select(id => new { category = kv.Key, id, name = names.Name(id) })
+                .OrderBy(row => row.name?.Length ?? int.MaxValue).ThenBy(row => row.id)).ToArray();
+            return page.Rows(rows, new { pilot_id = who.CharacterId, name_lookup_warnings = names.Unavailable?.Count },
+                untrusted: true, field: "matches");
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_me_esi"), Description("GET a permitted pilot or corporation ESI route. Returns paged JSON and ESI page coverage.")]
     public static Task<string> RawEsi(
@@ -721,11 +753,4 @@ public static class MeTools
             : Envelope(1, offset + 1 < total ? cursor.Encode(offset + 1) : null, fragment: fragment), ct);
     }
 
-    // ---- helpers ----
-
-
-    private static object? Trim(JsonElement el, int maxItems)
-        => el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > maxItems
-            ? new { count = el.GetArrayLength(), first = el.EnumerateArray().Take(maxItems).ToList() }
-            : el.ValueKind == JsonValueKind.Undefined ? null : el;
 }

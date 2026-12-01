@@ -91,7 +91,7 @@ public class EngineChannelTests
         Write("empty.txt", 10);
 
         var logs = new EveLogService(new EveLogOptions { Path = data.Folder });
-        using var logSummary = JsonDocument.Parse(await LogTools.SummarizeGamelog(logs, hours: 2));
+        using var logSummary = JsonDocument.Parse(await LogTools.ReadGamelog(logs, hours: 2));
         Assert.Equal(3, logSummary.RootElement.GetProperty("sessions").GetArrayLength());
         var history = new HistoryStore(new ComputerOptions { DataPath = data.Folder });
         var (esi, http) = TestEsiClientFactory.Create();

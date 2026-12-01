@@ -785,12 +785,36 @@ public static class AdvisorTools
                 projectRow: row => ToolProjection.Summary(row));
         }, cancellationToken: ct);
 
+    [JsonConverter(typeof(JsonStringEnumConverter<StaticDataView>))]
+    public enum StaticDataView
+    {
+        [JsonStringEnumMemberName("status")] Status,
+        [JsonStringEnumMemberName("changes")] Changes
+    }
+
     [McpServerTool(Name = "eve_static_data_status"), ToolSafety(ToolSafety.ReadOnly),
-     Description("Read the installed CCP static data build and wormhole data readiness.")]
-    public static Task<string> StaticDataStatus(SdeService sde, Setup.DataSetup setup)
-        => ToolRunner.RunAsync<object>(() => Task.FromResult<object?>(new
+     Description("Check installed data readiness or read official changes for a build.")]
+    public static Task<string> StaticDataStatus(
+        SdeService sde, Setup.DataSetup setup, IHttpClientFactory httpFactory,
+        [Description("status | changes")] StaticDataView view = StaticDataView.Status,
+        [Description("Changes only. Defaults to the installed build.")] int? build = null,
+        [Description("Changes only. Use /types_changed or /dogma_changed.")] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
+        => ToolRunner.RunAsync<object>(async () =>
         {
-            sde_build = sde.ReadInstalledBuild(),
-            wormholes_installed = setup.StaticsInstalled
-        }));
+            if (view == StaticDataView.Status)
+            {
+                if (build is not null || detail is not null || limit is not null || cursor is not null)
+                    throw new ArgumentException("build, detail, limit and cursor require view=changes.");
+                return new { sde_build = sde.ReadInstalledBuild(), wormholes_installed = setup.StaticsInstalled };
+            }
+            if (view != StaticDataView.Changes)
+                throw new ArgumentException("Use status or changes.", nameof(view));
+            if (build is <= 0)
+                throw new ArgumentException("build must be positive.", nameof(build));
+            var page = new ReferencePage(new { tool = "eve_static_data_status", view, build, detail }, limit, cursor, ct);
+            return await KnowledgeTools.ReadSdeChanges(httpFactory, sde, build, detail, page, ct);
+        }, cancellationToken: ct);
 }

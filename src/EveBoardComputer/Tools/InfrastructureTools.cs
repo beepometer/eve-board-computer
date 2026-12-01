@@ -61,23 +61,28 @@ public static class InfrastructureTools
                 totalKnown: facilities is not null);
         }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_get_sovereignty"), Description("Sovereignty per solar system: owning alliance/corp or NPC faction (or unclaimed), claim date, capital system, sovereignty hub with its vulnerability window, and development levels (military/industrial/strategic, defense multiplier). Filter by systems; with allianceId only, returns that alliance's holdings.")]
+    [McpServerTool(Name = "eve_get_sovereignty"), Description("List alliance holdings or inspect ownership, claim, hub vulnerability and development for specified systems.")]
     public static Task<string> GetSovereignty(
         InfrastructureService svc,
         SearchService search,
         [Description("Optional: comma-separated solar system IDs, max 200")] string? systemIds = null,
         [Description("Optional: alliance ID, to list the systems it holds")] long? allianceId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 200);
             if (ids.Count == 0 && allianceId is null)
                 throw new ArgumentException("Give systemIds and/or allianceId (the full list is ~5,500 systems).");
+            var page = new ReferencePage(new { tool = "eve_get_sovereignty", ids, allianceId }, limit, cursor, ct);
             var wanted = ids.ToHashSet();
-            var rows = (await svc.GetSovereigntySystemsAsync(ct) ?? [])
+            var systems = await svc.GetSovereigntySystemsAsync(ct)
+                ?? throw new HttpRequestException("ESI sovereignty returned no response.");
+            var rows = systems
                 .Where(s => (wanted.Count == 0 || wanted.Contains(s.SolarSystemId))
                             && (allianceId is null || s.Claim?.Alliance?.AllianceId == allianceId))
-                .ToList();
+                .OrderBy(s => s.SolarSystemId).ToArray();
 
             var names = await search.TryGetNamesAsync(rows.SelectMany(r => new long?[]
             {
@@ -109,22 +114,15 @@ public static class InfrastructureTools
 
             if (ids.Count == 0)
             {
-                // Holdings overview stays compact (~40 bytes/system); details via systemIds
-                return new
+                return page.Rows(rows.Select(r => new { id = r.SolarSystemId, name = names.GetValueOrDefault(r.SolarSystemId) }).ToArray(), new
                 {
                     alliance_id = allianceId,
                     alliance = names.GetValueOrDefault(allianceId!.Value),
-                    systems_held = rows.Count,
+                    systems_held = rows.Length,
                     capital = rows.Where(r => r.Claim?.Alliance?.IsCapitalSystem == true)
-                        .Select(r => names.GetValueOrDefault(r.SolarSystemId) ?? r.SolarSystemId.ToString()).FirstOrDefault(),
-                    systems = rows.Take(500).Select(r => new
-                    {
-                        id = r.SolarSystemId,
-                        name = names.GetValueOrDefault(r.SolarSystemId)
-                    }).ToList(),
-                    note = "pass systemIds for hub, vulnerability window and development details"
-                };
+                        .Select(r => names.GetValueOrDefault(r.SolarSystemId) ?? r.SolarSystemId.ToString()).FirstOrDefault()
+                }, field: "systems");
             }
-            return rows.Select(Row).ToList();
-        });
+            return page.Rows(rows.Select(Row).ToArray(), new { alliance_id = allianceId, requested = ids.Count }, field: "systems");
+        }, cancellationToken: ct);
 }

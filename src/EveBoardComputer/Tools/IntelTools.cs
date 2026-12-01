@@ -98,26 +98,40 @@ public static class IntelTools
             }).ToArray(), summary, defaultLimit: 5);
         });
 
-    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange, Destructive = true), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
+    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange, Destructive = true), Description("List, add or remove entries in the local red list.")]
     public static Task<string> RedList(
         Computer.IBoardComputerView computer,
-        [Description("'list' (default), 'add' or 'remove'")] string action = "list",
-        [Description("add/remove: comma-separated names")] string? names = null,
-        CancellationToken ct = default, McpServer? server = null)
+        [Description("list | add | remove")] string action = "list",
+        [Description("Add/remove: comma-separated names.")] string? names = null,
+        CancellationToken ct = default, McpServer? server = null,
+        [Description("List only. Rows per page (max 100).")] int? limit = null,
+        [Description("List only. next_cursor from the same request.")] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
-            var list = new System.Text.Json.Nodes.JsonArray((names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(n => (System.Text.Json.Nodes.JsonNode)n).ToArray());
-            var settings = action.Trim().ToLowerInvariant() switch
+            var op = action.Trim().ToLowerInvariant();
+            if (op == "list")
             {
-                // Applied inside the engine in one step, so a change made meanwhile in the tray is kept
-                "add" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistAdd"] = list }, ct, McpAssistant.Actor(server)),
-                "remove" => await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { ["_redlistRemove"] = list }, ct, McpAssistant.Actor(server)),
-                "list" => await computer.ConfigAsync(ct),
-                _ => throw new ArgumentException("action must be list, add or remove.", nameof(action))
-            };
-            return new { red_list = settings.RedList };
-        });
+                if (names is not null)
+                    throw new ArgumentException("names applies to add and remove.", nameof(names));
+                var page = new ReferencePage(new { tool = "eve_redlist" }, limit, cursor, ct);
+                var current = await computer.ConfigAsync(ct);
+                return page.Rows(current.RedList.Order(StringComparer.OrdinalIgnoreCase).ToArray(), field: "red_list", untrusted: true);
+            }
+            if (op is not ("add" or "remove"))
+                throw new ArgumentException("Use list, add or remove.", nameof(action));
+            if (limit is not null || cursor is not null)
+                throw new ArgumentException("limit and cursor apply only to list.");
+
+            var targets = (names ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (targets.Length == 0)
+                throw new ArgumentException("Give at least one name.", nameof(names));
+            var list = new System.Text.Json.Nodes.JsonArray(targets.Select(name => (System.Text.Json.Nodes.JsonNode)name).ToArray());
+            // Apply inside the engine so a concurrent tray edit is preserved.
+            var key = op == "add" ? "_redlistAdd" : "_redlistRemove";
+            var settings = await computer.ConfigureAsync(new System.Text.Json.Nodes.JsonObject { [key] = list }, ct, McpAssistant.Actor(server));
+            return new { action = op, requested = targets.Length, total = settings.RedList.Count };
+        }, cancellationToken: ct);
 
     // ---- d-scan ----
 

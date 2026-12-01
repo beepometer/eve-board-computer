@@ -97,7 +97,7 @@ public static class StrategyTools
         return (best, blocked, level == 1 || !blocked && best >= RequiredStanding(level));
     }
 
-    [McpServerTool(Name = "eve_find_agents"), Description("Mission agents the character can use now, nearest first, using their standings (agent, corporation or faction; Connections/Diplomacy applied) and jump distance from where they are (optionally high-sec-only routes). Also lists the closest agents one level up and the standing still needed.")]
+    [McpServerTool(Name = "eve_find_agents"), Description("Find nearby mission agents by standings and show gaps for the next level.")]
     public static Task<string> FindAgents(
         SdeService sdeService,
         CharacterDataService me,
@@ -106,13 +106,17 @@ public static class StrategyTools
         [Description("Max jumps from the character's current system (default 10, max 30)")] int maxJumps = 10,
         [Description("Only routes through high-sec (default true)")] bool highSecOnly = true,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (level is < 1 or > 5)
                 throw new ArgumentOutOfRangeException(nameof(level), "Agent level must be 1–5.");
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_find_agents", pilot = who.CharacterId, grant = who.GrantId, division, level, maxJumps, highSecOnly, detail }, limit, cursor, ct);
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
                            ?? throw new ArgumentException("Could not read the character's location.");
             var standings = await me.GetAsync<List<Standing>>(who, "standings", ct) ?? [];
@@ -160,12 +164,12 @@ public static class StrategyTools
                 locator = x.Agent.IsLocator ? true : (bool?)null
             };
 
-            var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).Take(15).ToList();
+            var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).ThenBy(x => x.Agent.Id).ToList();
             var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < RequiredStanding(x.Agent.Level))
-                .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).Take(8)
+                .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).ThenBy(x => x.Agent.Id)
                 .Select(x => new { gap = Math.Round(RequiredStanding(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
 
-            return new
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 from = sde.Systems.GetValueOrDefault(location.SolarSystemId)?.Name,
@@ -174,11 +178,11 @@ public static class StrategyTools
                 level_shown = topLevel,
                 usable_by_level = usable.GroupBy(x => x.Agent.Level).OrderBy(g => g.Key).ToDictionary(g => $"L{g.Key}", g => g.Count()),
                 agents = now.Select(Row).ToList(),
-                next_level_closest_to_unlock = next.Count > 0 ? next : null,
+                next_level_closest_to_unlock = next,
                 skills_applied = new { connections = levels.Active.GetValueOrDefault(connections), diplomacy = levels.Active.GetValueOrDefault(diplomacy) },
                 note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L2–L5 also require each applicable standing above -2."
-            };
-        });
+            }, page, detail, "agents", preview: ["/next_level_closest_to_unlock"]);
+        }, cancellationToken: ct);
 
     // ---- route danger ----
 

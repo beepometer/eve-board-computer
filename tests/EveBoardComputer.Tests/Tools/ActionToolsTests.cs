@@ -64,6 +64,15 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(2, _handler.Requests.Count(r => r.RequestUri!.AbsolutePath.Contains("/fleets/80/members")));
     }
 
+    [Fact]
+    public async Task OversizedWriteBatchesAreRejectedBeforeCallingEsi()
+    {
+        var names = string.Join(',', Enumerable.Range(1, 26).Select(i => $"Pilot {i}"));
+        Assert.Contains("25 names", await ActionTools.FleetWrite(_me, _sso, _search, "kick", names));
+        Assert.Contains("25 names", await ActionTools.SetContact(_me, _sso, _search, names));
+        Assert.Empty(_handler.Requests);
+    }
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]
@@ -685,7 +694,7 @@ public sealed class ActionToolsTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Activities_LooksUpOnlyDisplayedNamesAndSortsBeforeCapping(bool hasLoyalty)
+    public async Task Activities_PagesLoyaltyByBalance(bool hasLoyalty)
     {
         _handler.Queue404().Queue404().Queue404().QueueJsonResponse(new[] { new { agent_id = 1000 } });
         if (hasLoyalty)
@@ -694,18 +703,18 @@ public sealed class ActionToolsTests : IDisposable
             _handler.Queue404();
         _handler.Queue404();
         if (hasLoyalty)
-            _handler.QueueJsonResponse(Enumerable.Range(2, 40).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
+            _handler.QueueJsonResponse(Enumerable.Range(1, 41).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
 
         using var result = JsonDocument.Parse(await MeTools.Activities(_me));
         Assert.Equal(hasLoyalty ? 7 : 6, _handler.Requests.Count);
         if (hasLoyalty)
         {
-            var loyalty = result.RootElement.GetProperty("loyalty_points");
-            Assert.Equal(41, loyalty.GetProperty("count").GetInt32());
-            var rows = loyalty.GetProperty("first");
-            Assert.Equal(40, rows.GetArrayLength());
+            Assert.Equal(41, result.RootElement.GetProperty("total").GetInt32());
+            var rows = result.RootElement.GetProperty("loyalty_points");
+            Assert.Equal(10, rows.GetArrayLength());
             Assert.Equal("Corp 41", rows[0].GetProperty("corporation").GetString());
-            Assert.Equal("Corp 2", rows[39].GetProperty("corporation").GetString());
+            Assert.Equal("Corp 32", rows[9].GetProperty("corporation").GetString());
+            Assert.True(result.RootElement.TryGetProperty("next_cursor", out _));
             Assert.DoesNotContain("1000", _handler.RequestBodies[^1]);
         }
     }
@@ -737,7 +746,7 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Fleet_ExplicitClearWritesAndReportsEmptyMotd()
+    public async Task Fleet_ExplicitClearWritesEmptyMotdAndReturnsAcknowledgement()
     {
         _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
         _handler.QueueResponse(HttpStatusCode.NoContent);
@@ -746,7 +755,9 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
         Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
-        Assert.Equal("{\"motd\":\"\"}", result);
+        using var acknowledgement = JsonDocument.Parse(result);
+        Assert.Equal("clear_motd", acknowledgement.RootElement.GetProperty("action").GetString());
+        Assert.True(acknowledgement.RootElement.GetProperty("updated").GetBoolean());
     }
 
     [Fact]
@@ -904,9 +915,10 @@ public sealed class ActionToolsTests : IDisposable
         await ComputerTools.ComputerWrite(view, data.Service, "route_clear");
         Assert.Null(feature.Watch.Current);
 
-        Assert.Contains("Demo Pilot", await IntelTools.RedList(view, "add", "Demo Pilot"));
+        await IntelTools.RedList(view, "add", "Demo Pilot");
         Assert.Contains("Demo Pilot", await IntelTools.RedList(view));
-        Assert.DoesNotContain("Demo Pilot", await IntelTools.RedList(view, "remove", "Demo Pilot"));
+        await IntelTools.RedList(view, "remove", "Demo Pilot");
+        Assert.DoesNotContain("Demo Pilot", await IntelTools.RedList(view));
         Assert.Empty(_handler.Requests);
     }
 
@@ -1001,7 +1013,7 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task AssetLocationsExposeNextOffset()
+    public async Task AssetLocationsExposeNextCursor()
     {
         using var data = new FakeSde();
         var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
@@ -1014,7 +1026,8 @@ public sealed class ActionToolsTests : IDisposable
         var root = result.RootElement;
         Assert.True(root.GetProperty("inventory_complete").GetBoolean());
         Assert.Equal(2, root.GetProperty("observed_locations").GetInt32());
-        Assert.Equal(1, root.GetProperty("next_offset").GetInt32());
+        var cursor = root.GetProperty("next_cursor").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(cursor));
         Assert.Equal(300, root.GetProperty("estimated_total_isk").GetDouble());
     }
 
@@ -1358,16 +1371,21 @@ public sealed class ActionToolsTests : IDisposable
         var names = new { characters = new[] { new { id = 90000002, name = contact } } };
         _handler.QueueJsonResponse(names).QueueJsonResponse(42)
             .QueueJsonResponse(names).QueueResponse(HttpStatusCode.NoContent)
+            .QueueJsonResponse(new[] { new { event_id = 7, title = "Fleet op" } })
             .QueueResponse(HttpStatusCode.NoContent);
 
         using var mail = JsonDocument.Parse(await ActionTools.SendMail(_me, _sso, _search, contact, "Hello", "Body"));
         using var contacts = JsonDocument.Parse(await ActionTools.SetContact(_me, _sso, _search, contact, remove: true));
-        using var calendar = JsonDocument.Parse(await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted"));
+        using var events = JsonDocument.Parse(await MeTools.RawEsi(_me, "calendar"));
+        var eventId = events.RootElement.GetProperty("data")[0].GetProperty("event_id").GetInt64();
+        using var calendar = JsonDocument.Parse(await ActionTools.RespondToCalendar(_me, _sso, eventId, "accepted"));
 
         Assert.True(mail.RootElement.GetProperty("sent").GetBoolean());
+        Assert.Equal(42, mail.RootElement.GetProperty("mail_id").GetInt64());
         Assert.Equal("removed", contacts.RootElement.GetProperty("done").GetString());
         Assert.Equal("accepted", calendar.RootElement.GetProperty("response").GetString());
-        var writes = _handler.Requests.Where(request => request.Headers.Authorization?.Parameter == "access-token");
+        var writes = _handler.Requests.Where(request => request.Method != HttpMethod.Get
+            && request.Headers.Authorization?.Parameter == "access-token");
         Assert.Collection(writes,
             request => Assert.Equal((HttpMethod.Post, "/characters/90000001/mail"), (request.Method, request.RequestUri!.AbsolutePath)),
             request => Assert.Equal((HttpMethod.Delete, "/characters/90000001/contacts"), (request.Method, request.RequestUri!.AbsolutePath)),

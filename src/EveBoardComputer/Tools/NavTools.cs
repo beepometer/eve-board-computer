@@ -175,50 +175,55 @@ public static class NavTools
             defaultLimit: 10, untrusted: true);
     }
 
-    [McpServerTool(Name = "eve_danger"), Description("How dangerous systems are right now compared with their normal level: for each system, ship kills in the last hour (ESI) against what is usual for this UTC hour (from CCP's monthly economic report kill dump), plus last month's total and the quietest and busiest hours of the day. Use before a trip, a ratting session or picking where to run sites.")]
+    [McpServerTool(Name = "eve_danger"), Description("Compare hourly ship and pod kills with the monthly baseline for named systems.")]
     public static Task<string> Danger(
         SdeService sdeService,
         UniverseService universe,
         DangerBaselineStore dangerBaseline,
-        [Description("Comma-separated system names")] string systems,
-        CancellationToken ct = default)
+        [Description("Comma-separated system names (max 30).")] string systems,
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var baseline = dangerBaseline.Current;
             var live = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var hour = DateTime.UtcNow.Hour;
-            var names = systems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();
-            if (names.Count == 0) throw new ArgumentException("Give at least one system name.");
-            return new
+            var names = systems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (names.Length is < 1 or > 30)
+                throw new ArgumentException("Give 1 to 30 system names.", nameof(systems));
+            var page = new ReferencePage(new { tool = "eve_danger", names }, limit, cursor, ct);
+            var rows = names.Select(n =>
+            {
+                if (sde.TryResolveSystem(n) is not { } id)
+                    return (object)new { system = n, error = "unknown system" };
+                var sys = sde.Systems[id];
+                var k = live?.GetValueOrDefault(id);
+                long? kills = live is null ? null : k?.ShipKills ?? 0;
+                var hours = baseline?.Hours(id);
+                return new
+                {
+                    system = sys.Name,
+                    security = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
+                    ship_kills_last_hour = kills,
+                    pod_kills_last_hour = live is null ? (long?)null : k?.PodKills ?? 0,
+                    usual_for_this_hour = baseline is null ? (double?)null : Math.Round(baseline.Expected(id, hour), 2),
+                    verdict = kills is { } observed ? baseline?.Compare(id, observed, hour) ?? (observed >= 3 ? "active" : "normal") : null,
+                    losses_last_month = baseline?.MonthTotal(id),
+                    quietest_hours_utc = hours is { } h ? $"{h.Quietest:00}:00-{(h.Quietest + 2) % 24:00}:00" : null,
+                    busiest_hours_utc = hours is { } b ? $"{b.Busiest:00}:00-{(b.Busiest + 2) % 24:00}:00" : null
+                };
+            }).ToArray();
+            return page.Rows(rows, new
             {
                 baseline_month = baseline?.Month,
                 kill_feed = live is null ? "unavailable" : "available",
                 hour_utc = hour,
-                systems = names.Select(n =>
-                {
-                    if (sde.TryResolveSystem(n) is not { } id)
-                        return (object)new { system = n, error = "unknown system" };
-                    var sys = sde.Systems[id];
-                    var k = live?.GetValueOrDefault(id);
-                    long? kills = live is null ? null : k?.ShipKills ?? 0;
-                    var hours = baseline?.Hours(id);
-                    return new
-                    {
-                        system = sys.Name,
-                        security = Math.Round(sys.Security, 1, MidpointRounding.AwayFromZero),
-                        ship_kills_last_hour = kills,
-                        pod_kills_last_hour = live is null ? (long?)null : k?.PodKills ?? 0,
-                        usual_for_this_hour = baseline is null ? (double?)null : Math.Round(baseline.Expected(id, hour), 2),
-                        verdict = kills is { } observed ? baseline?.Compare(id, observed, hour) ?? (observed >= 3 ? "active" : "normal") : null,
-                        losses_last_month = baseline?.MonthTotal(id),
-                        quietest_hours_utc = hours is { } h ? $"{h.Quietest:00}:00-{(h.Quietest + 2) % 24:00}:00" : null,
-                        busiest_hours_utc = hours is { } b ? $"{b.Busiest:00}:00-{(b.Busiest + 2) % 24:00}:00" : null
-                    };
-                }).ToList(),
                 note = baseline is null ? "No baseline yet (it downloads in the background from CCP's monthly economic report)." : "ESI's hourly ship kills include ships killed by NPCs and CONCORD."
-            };
-        });
+            }, field: "systems");
+        }, cancellationToken: ct);
 
     // ---- multi-stop route ----
 

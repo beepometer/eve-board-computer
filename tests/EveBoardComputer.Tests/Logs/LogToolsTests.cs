@@ -67,7 +67,7 @@ public sealed class LogToolsTests : IDisposable
             $"[ {Now(20)} ] (mining) You mined <color=#ff8dc169>1,233</color> units of <color=#ffffffff><font size=12>Veldspar</font>",
             $"[ {Now(10)} ] (notify) Your skill queue has skills that can only be trained when you have Clone State Omega.");
 
-        var result = await LogTools.SummarizeGamelog(_logs, null, 24, null);
+        var result = await LogTools.ReadGamelog(_logs);
 
         using var doc = JsonDocument.Parse(result);
         var root = Assert.Single(doc.RootElement.GetProperty("sessions").EnumerateArray());
@@ -92,9 +92,9 @@ public sealed class LogToolsTests : IDisposable
         WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (combat) 66 from Demo Pilot - Hits");
         WriteSession("alt.txt", "Demo Pilot 2", At(45), $"[ {At(25)} ] (combat) 91 from Demo Pilot - Hits");
 
-        using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, last: 1));
+        using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines, last: 1));
         Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
-        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs));
+        using var summary = JsonDocument.Parse(await LogTools.ReadGamelog(_logs));
         var sessions = summary.RootElement.GetProperty("sessions").EnumerateArray().ToArray();
         Assert.Equal(["early.txt", "late.txt", "alt.txt"], sessions.Select(session => session.GetProperty("file").GetString()));
         Assert.Equal(1000, sessions[0].GetProperty("bounty").GetProperty("isk_per_hour").GetDouble());
@@ -112,7 +112,7 @@ public sealed class LogToolsTests : IDisposable
             "[ 2026.03.01 09:00:00 ] (bounty) 1,000 ISK added",
             "[ 2026.03.01 10:00:00 ] (combat) 42 to Target - Hits");
 
-        using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs, file));
+        using var summary = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, file: file));
         var result = Assert.Single(summary.RootElement.GetProperty("sessions").EnumerateArray());
         Assert.Equal(new DateTime(2026, 3, 1, 9, 0, 0, DateTimeKind.Utc), result.GetProperty("from").GetDateTime());
         Assert.Equal(2, result.GetProperty("lines").GetInt32());
@@ -127,11 +127,43 @@ public sealed class LogToolsTests : IDisposable
             $"[ {Now(5)} ] (info) Jumping from Amarr to Sarum Prime",
             $"[ {Now(4)} ] (bounty) <b>5,000 ISK</b> added to next bounty payout");
 
-        var result = await LogTools.ReadGamelog(_logs, null, 24, "bounty", null, null, 100);
+        var result = await LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines, categories: "bounty");
 
         Assert.Contains("5,000 ISK added", result);
         Assert.DoesNotContain("Sarum", result);
         Assert.DoesNotContain("<b>", result);
+    }
+
+    [Fact]
+    public async Task Gamelog_PagesAnOversizedLineAndBindsCursorToViewAndFilters()
+    {
+        const string file = "long.txt";
+        var text = string.Concat(Enumerable.Repeat("↔😀", 1500));
+        var at = Now(4);
+        WriteGamelog(file, "Pilot", $"[ {at} ] (info) {text}", $"[ {at} ] (info) second");
+        Task<string> Read(string? cursor = null) => LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines, file, limit: 1, cursor: cursor);
+        var assembled = new StringBuilder();
+        string? next = null;
+        int returned;
+        do
+        {
+            var output = await Read(next);
+            Assert.InRange(ToolOutput.ByteCount(output), 1, ToolOutput.ByteBudget);
+            using var page = JsonDocument.Parse(output);
+            var row = page.RootElement;
+            Assert.True(row.GetProperty("untrusted").GetBoolean());
+            Assert.Equal(assembled.Length, row.GetProperty("fragment_offset").GetInt32());
+            assembled.Append(row.GetProperty("fragment").GetString());
+            next = row.GetProperty("next_cursor").GetString();
+            returned = row.GetProperty("returned").GetInt32();
+        }
+        while (returned == 0);
+        using var line = JsonDocument.Parse(assembled.ToString());
+        Assert.Equal(text, line.RootElement[0].GetProperty("untrusted_log_text").GetString());
+        Assert.Contains("cursor", await LogTools.ReadGamelog(_logs, file: file, cursor: next));
+        using var second = JsonDocument.Parse(await Read(next));
+        Assert.Equal("second", second.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
+        Assert.Contains("view=lines", await LogTools.ReadGamelog(_logs, file: file, categories: "info"));
     }
 
     // Real chat logs start each line with a literal U+FEFF
@@ -157,14 +189,21 @@ public sealed class LogToolsTests : IDisposable
             """;
         File.WriteAllText(Path.Combine(_root, "Chatlogs", "Local_20261128_193506_90000001.txt"), text, Encoding.Unicode);
 
-        var result = await LogTools.ReadChat(_logs, "local", null, null, null, 100);
+        var result = await LogTools.ReadChat(_logs, "local");
 
         using var doc = JsonDocument.Parse(result);
         var root = doc.RootElement;
         Assert.Equal("Local", root.GetProperty("channel").GetString());
         Assert.Equal(3, root.GetProperty("matching_messages").GetInt32());
         Assert.Equal("Demo Pilot", root.GetProperty("messages")[1].GetProperty("speaker").GetString());
-        Assert.False(root.GetProperty("speakers").TryGetProperty("EVE System", out _));
+        using var counts = JsonDocument.Parse(await LogTools.ReadChat(_logs, "local", detail: "/speakers", limit: 1));
+        var first = counts.RootElement.GetProperty("speakers");
+        Assert.Equal(1, first.GetProperty("Demo Pilot").GetInt32());
+        var cursor = counts.RootElement.GetProperty("next_cursor").GetString();
+        using var next = JsonDocument.Parse(await LogTools.ReadChat(_logs, "local", detail: "/speakers", cursor: cursor));
+        var rest = next.RootElement.GetProperty("speakers");
+        Assert.Equal(1, rest.GetProperty("Some Pilot").GetInt32());
+        Assert.False(rest.TryGetProperty("EVE System", out _));
     }
 
     [Fact]
@@ -178,7 +217,7 @@ public sealed class LogToolsTests : IDisposable
             """;
         File.WriteAllText(Path.Combine(_root, "Marketlogs", "The Forge-Tritanium-2026.11.28 193506.txt"), csv);
 
-        var result = await LogTools.ReadMarketExport(_logs, null, 10);
+        var result = await LogTools.ReadMarketExport(_logs, limit: 10);
 
         using var doc = JsonDocument.Parse(result);
         var root = doc.RootElement;
@@ -215,7 +254,7 @@ public sealed class LogToolsTests : IDisposable
     [InlineData("C:\\Windows\\win.ini")]
     public async Task FileNames_CannotEscapeLogFolder(string name)
     {
-        var result = await LogTools.ReadGamelog(_logs, name, 24, null, null, null, 10);
+        var result = await LogTools.ReadGamelog(_logs, file: name);
 
         Assert.StartsWith("Invalid parameter", result);
     }

@@ -40,7 +40,7 @@ internal static class ToolProjection
             summary["source_limit"] = sourceLimit;
         var pointer = detail ?? (list ? "" : defaultCollection);
         if (pointer is null)
-            return page.Record(summary)!;
+            return page.Record(summary, untrusted)!;
 
         return ReadDetail(data, summary, page, pointer, defaultLimit, untrusted);
     }

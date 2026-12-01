@@ -101,8 +101,21 @@ public static class ComputerTools
                 });
         });
 
-    internal static object RouteSummary(object route)
-        => ToolProjection.Summary(JsonSerializer.SerializeToElement(route, CompactJson.Options));
+    internal static object RouteAcknowledgement(object route)
+    {
+        var data = JsonSerializer.SerializeToElement(route, CompactJson.Options);
+        var fields = Select(data, "watching", "state", "pilot_id", "trip_id", "destination", "destination_id", "issue");
+        if (data.TryGetProperty("route", out var path) && path.ValueKind == JsonValueKind.Object)
+            fields["route"] = Select(path, "jumps_left", "following", "planned", "watch_only");
+        if (data.TryGetProperty("auto_reroute", out var reroute) && reroute.ValueKind == JsonValueKind.Object)
+            fields["auto_reroute"] = Select(reroute, "route_id", "enabled", "stopped");
+        return fields;
+
+        static Dictionary<string, object?> Select(JsonElement value, params string[] keys)
+            => value.EnumerateObject().Where(field => keys.Contains(field.Name))
+                .ToDictionary(field => field.Name, field => field.Value.ValueKind == JsonValueKind.String
+                    ? (object?)ToolOutput.Excerpt(field.Value.GetString()!, 160) : field.Value);
+    }
 
     internal static object AlertEvidence(Alert alert, bool includeJournalFacts)
     {
@@ -126,7 +139,7 @@ public static class ComputerTools
         };
     }
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change settings, speak, manage Route Watch, stop rerouting or accept a trust proposal.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
@@ -151,11 +164,12 @@ public static class ComputerTools
             var actor = McpAssistant.Actor(server);
             return action.Trim().ToLowerInvariant() switch
             {
-                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, killfeed, chatIntel,
+                "configure" => await Configure(computer, Patch(radius, intelChannels, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct, actor, characterId),
-                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
+                "route_clear" => RouteAcknowledgement(await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor,
+                    AttributionSource: WriteSource.Assistant), ct, characterId)),
                 "reroute_stop" when Guid.TryParse(text, out var id) && id != Guid.Empty => characterId is > 0
                     ? await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId)
                     : throw new ArgumentException("Pass the pilot's ID in characterId."),
@@ -171,7 +185,14 @@ public static class ComputerTools
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId);
+        return RouteAcknowledgement(await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name,
+            WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId));
+    }
+
+    private static async Task<object> Configure(IBoardComputerView computer, JsonObject patch, CancellationToken ct, string actor)
+    {
+        await computer.ConfigureAsync(patch, ct, actor);
+        return new { configured = true, settings = patch.Select(field => field.Key).ToArray() };
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
@@ -218,7 +239,7 @@ public static class ComputerTools
                 if (p.TryGetProperty("id", out var pid) && pid.GetString() == id.Trim() && p.TryGetProperty("setting", out var setting) && p.TryGetProperty("to", out var to))
                 {
                     await computer.ConfigureAsync(new JsonObject { [setting.GetString()!] = JsonNode.Parse(to.GetRawText()) }, ct, actor);
-                    return new { accepted = id.Trim(), setting = setting.GetString(), to = JsonNode.Parse(to.GetRawText()) };
+                    return new { accepted = id.Trim(), setting = setting.GetString() };
                 }
         throw new ArgumentException($"No proposal '{id}' right now (see action 'trust').");
     }
@@ -228,7 +249,7 @@ public static class ComputerTools
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("say needs text.");
         await computer.SayAsync(text, 2, DateTime.UtcNow, ct);
-        return new { speaking = text };
+        return new { speech_requested = true };
     }
 
     [McpServerTool(Name = "eve_session"), Description("Read pilot location, activity, recent sessions and undock briefing.")]

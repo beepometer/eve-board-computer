@@ -48,6 +48,7 @@ For other owned ships, `eve_me_ships(view="eligibility")` checks hull and module
 - `eve_computer(action="status")` · Demo Pilot in Amarr.
 - `eve_fit_stats(fit="current", skills="mine")` · 11k EHP in Defense and 337 paper DPS with Conflag.
 - `eve_duel(ship="Vexor Navy Issue")` · Three recent VNI loss fits, each with a scram.
+- For a recorded encounter, use `eve_computer(action="debrief")` to find its ID, then `eve_computer(action="fight", id=<encounter ID>)`. Use `eve_logs_gamelog(view="summary")` for session totals.
 
 The three sampled fits have 26–30k EHP against the Confessor’s damage mix. One has a neutralizer. The tank-time estimates use constant repair rates. In Amarr, aggressing without a legal PvP flag brings CONCORD.
 

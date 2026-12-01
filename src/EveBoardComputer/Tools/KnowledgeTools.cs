@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using EveBoardComputer.Computer;
 using EveBoardComputer.Sde;
 using ModelContextProtocol.Server;
 
@@ -13,14 +12,16 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static partial class KnowledgeTools
 {
-    [McpServerTool(Name = "eve_news"), Description("Latest official EVE Online news and patch notes from CCP's RSS feed: title, date, link and a short summary. Use to check what changed in the game recently.")]
+    [McpServerTool(Name = "eve_news"), Description("List official CCP news and patch notes from RSS.")]
     public static Task<string> News(
         IHttpClientFactory httpFactory,
-        [Description("How many items (default 8)")] int count = 8,
-        [Description("Optional: only items whose title contains this (e.g. 'Patch Notes')")] string? filter = null,
+        [Description("Case-insensitive title filter.")] string? filter = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            var page = new ReferencePage(new { tool = "eve_news", filter }, limit, cursor, ct);
             using var http = ThirdPartyHttp.Create(httpFactory);
             var xml = await http.GetStringAsync("https://www.eveonline.com/rss", ct);
             var items = Item().Matches(xml).Select(m =>
@@ -34,72 +35,101 @@ public static partial class KnowledgeTools
                     title = Tag("title"),
                     date = DateTime.TryParse(Tag("pubDate"), out var d) ? d.ToUniversalTime().ToString("yyyy-MM-dd") : Tag("pubDate"),
                     link = Tag("link"),
-                    summary = summary.Length > 280 ? summary[..280] + "…" : summary
+                    summary = ToolOutput.Excerpt(summary, 280)
                 };
             })
             .Where(i => filter is null || i.title.Contains(filter, StringComparison.OrdinalIgnoreCase))
-            .Take(Math.Clamp(count, 1, 30)).ToList();
-            return new { source = "https://www.eveonline.com/news", items };
-        });
+            .ToArray();
+            return page.Rows(items, new { source = "https://www.eveonline.com/news" },
+                defaultLimit: 8, untrusted: true, field: "items");
+        }, cancellationToken: ct);
 
     [GeneratedRegex(@"<item>.*?</item>", RegexOptions.Singleline)]
     private static partial Regex Item();
 
-    [McpServerTool(Name = "eve_sde_changes"), Description("What CCP changed in the static data in a build (default: the installed one): counts per category and the names of changed items/ships/modules, from CCP's official change lists. Good after a patch to spot rebalanced ships and modules.")]
-    public static Task<string> SdeChanges(
-        IHttpClientFactory httpFactory,
-        SdeService sdeService,
-        [Description("Optional: build number (default: installed SDE build)")] int? build = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+    internal static async Task<object> ReadSdeChanges(IHttpClientFactory httpFactory, SdeService sdeService,
+        int? build, string? detail, ReferencePage page, CancellationToken ct)
+    {
+        if (detail is not (null or "/types_changed" or "/dogma_changed"))
+            throw new ArgumentException("Use /types_changed or /dogma_changed.", nameof(detail));
+        var sde = await sdeService.GetAsync(ct);
+        var requestedBuild = build ?? sde.Build;
+        using var http = ThirdPartyHttp.Create(httpFactory);
+        var text = await http.GetStringAsync($"https://developers.eveonline.com/static-data/tranquility/changes/{requestedBuild}.jsonl", ct);
+        var categories = new Dictionary<string, (int Count, List<long> NumericIds)>();
+        object? meta = null;
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            var sde = await sdeService.GetAsync(ct);
-            var b = build ?? sde.Build;
-            using var http = ThirdPartyHttp.Create(httpFactory);
-            var text = await http.GetStringAsync($"https://developers.eveonline.com/static-data/tranquility/changes/{b}.jsonl", ct);
-            var categories = new Dictionary<string, List<long>>();
-            object? meta = null;
-            foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            ct.ThrowIfCancellationRequested();
+            using var doc = JsonDocument.Parse(line);
+            var key = doc.RootElement.GetProperty("_key").GetString() ?? "";
+            if (key == "_meta")
             {
-                using var doc = JsonDocument.Parse(line);
-                var key = doc.RootElement.GetProperty("_key").GetString() ?? "";
-                if (key == "_meta")
+                meta = new
                 {
-                    meta = new
-                    {
-                        build = doc.RootElement.GetProperty("buildNumber").GetInt32(),
-                        previous_build = doc.RootElement.TryGetProperty("lastBuildNumber", out var lb) ? lb.GetInt32() : (int?)null,
-                        released = doc.RootElement.TryGetProperty("releaseDate", out var rd) ? rd.GetString() : null
-                    };
-                    continue;
-                }
-                var ids = new List<long>();
-                foreach (var prop in doc.RootElement.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Array))
-                    ids.AddRange(prop.Value.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.Number).Select(v => v.GetInt64()));
-                categories[key] = ids;
+                    build = doc.RootElement.GetProperty("buildNumber").GetInt32(),
+                    previous_build = doc.RootElement.TryGetProperty("lastBuildNumber", out var lb) ? lb.GetInt32() : (int?)null,
+                    released = doc.RootElement.TryGetProperty("releaseDate", out var rd) ? rd.GetString() : null
+                };
+                continue;
             }
-            List<string> Named(string cat) => (categories.GetValueOrDefault(cat) ?? [])
-                .Select(id => sde.Types.GetValueOrDefault(id)).OfType<SdeType>().Where(t => t.Published)
-                .Select(t => $"{t.Name} ({sde.Groups.GetValueOrDefault(t.GroupId)?.Name})").Distinct().Take(60).ToList();
-            return new
+            var ids = new List<long>();
+            var count = 0;
+            foreach (var prop in doc.RootElement.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Array))
             {
-                meta,
-                changed_counts = categories.ToDictionary(c => c.Key, c => c.Value.Count),
-                types_changed = Named("types"),
-                dogma_changed = Named("typeDogma"),
-                note = "typeDogma changes = attribute/bonus changes (rebalances). Compare fits with eve_fit_stats after a patch."
-            };
-        });
+                count += prop.Value.GetArrayLength();
+                foreach (var value in prop.Value.EnumerateArray())
+                    if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var id))
+                        ids.Add(id);
+            }
+            categories[key] = (count, ids);
+        }
 
-    [McpServerTool(Name = "eve_wiki"), Description("Search the EVE University wiki (the community's main guide) and read a page: give a topic to search, or an exact page title to read its text. Good for mechanics, mission walkthroughs, ship guides, exploration and wormhole guides.")]
+        (long Id, SdeType Type, string Kind)[] Named(string category, string kind) =>
+            (categories.GetValueOrDefault(category).NumericIds ?? []).Distinct().Order()
+                .Where(id => sde.Types.TryGetValue(id, out var type) && type.Published)
+                .Select(id => (id, sde.Types[id], kind)).ToArray();
+        var types = Named("types", "type");
+        var dogma = Named("typeDogma", "dogma");
+        var summary = new
+        {
+            requested_build = requestedBuild,
+            names_from_build = sde.Build,
+            meta,
+            changed_counts = categories.ToDictionary(c => c.Key, c => c.Value.Count),
+            detail_fields = new Dictionary<string, int> { ["/types_changed"] = types.Length, ["/dogma_changed"] = dogma.Length },
+            note = "Counts include IDs without a published name in the installed data."
+        };
+        var selected = detail switch
+        {
+            "/types_changed" => types,
+            "/dogma_changed" => dogma,
+            _ => types.Concat(dogma)
+        };
+        var changes = selected.Select(change => new
+        {
+            kind = change.Kind,
+            type_id = change.Id,
+            name = change.Type.Name,
+            group = sde.Groups.GetValueOrDefault(change.Type.GroupId)?.Name
+        }).ToArray();
+        return page.Rows(changes, summary, field: "changes");
+    }
+
+    [McpServerTool(Name = "eve_wiki"), Description("Search EVE University and optionally read the top match.")]
     public static Task<string> Wiki(
         IHttpClientFactory httpFactory,
         [Description("Search terms or an exact page title")] string query,
-        [Description("Read the best match's text (default true)")] bool read = true,
-        [Description("Max characters of page text (default 6000)")] int maxChars = 6000,
+        [Description("Read the top match (default true).")] bool read = true,
+        [Description("Use /results for matches or /page/text for the extract.")] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (detail is not (null or "/results" or "/page/text") || !read && detail == "/page/text")
+                throw new ArgumentException("Use /results, or enable read for /page/text.", nameof(detail));
+            var page = new ReferencePage(new { tool = "eve_wiki", query, read, detail }, limit, cursor, ct);
             using var http = ThirdPartyHttp.Create(httpFactory);
             const string api = "https://wiki.eveuniversity.org/api.php";
             var q = Uri.EscapeDataString(query.Trim());
@@ -113,32 +143,28 @@ public static partial class KnowledgeTools
                 if (search.RootElement.TryGetProperty("query", out var qq))
                     titles.AddRange(qq.GetProperty("search").EnumerateArray().Select(r => r.GetProperty("title").GetString()!));
             titles = titles.Distinct().ToList();
-            if (titles.Count == 0)
-                return new { query, results = Array.Empty<string>() };
-
             string? text = null;
-            if (read)
+            if (read && detail != "/results" && titles.Count > 0)
             {
                 var title = Uri.EscapeDataString(titles[0]);
-                using var page = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=query&prop=extracts&explaintext=1&redirects=1&titles={title}&format=json", ct));
-                foreach (var p in page.RootElement.GetProperty("query").GetProperty("pages").EnumerateObject())
+                using var article = JsonDocument.Parse(await http.GetStringAsync($"{api}?action=query&prop=extracts&explaintext=1&redirects=1&titles={title}&format=json", ct));
+                foreach (var p in article.RootElement.GetProperty("query").GetProperty("pages").EnumerateObject())
                     if (p.Value.TryGetProperty("extract", out var ex))
                         text = ex.GetString();
                 if (text is not null)
-                {
                     text = Regex.Replace(text, @"\n{3,}", "\n\n").Trim();
-                    var cap = Math.Clamp(maxChars, 500, 20000);
-                    if (text.Length > cap) text = text[..cap] + "…";
-                }
             }
-            return new
+            var result = new
             {
-                query,
-                results = titles.Take(8).Select(t => new { title = t, url = "https://wiki.eveuniversity.org/" + t.Replace(' ', '_') }).ToList(),
+                results = titles.Select(t => new { title = t, url = "https://wiki.eveuniversity.org/" + t.Replace(' ', '_') }).ToArray(),
                 page = text is null ? null : new { title = titles[0], text },
                 note = "EVE University wiki (CC BY-SA)."
             };
-        });
+            if (detail == "/page/text" && text is null)
+                throw new ArgumentException("No extract is available.", nameof(detail));
+            return ToolProjection.Decision(result, page, text is null ? null : "/page/text", "results",
+                defaultLimit: 8, untrusted: true, preview: text is null ? null : ["/results"], detailOnly: ["/page/text"]);
+        }, cancellationToken: ct);
 }
 
 /// <summary>Ready-made workflows the user can pick in an MCP client's prompt menu.</summary>
@@ -154,7 +180,7 @@ public static class EvePrompts
     public static string UndockCheck([Description("Destination system (optional)")] string? destination = null) =>
         $"Undock safety check. Use eve_session for where I am and what I fly, eve_briefing with view=overview for pilot status, eve_danger for my system (live kills against its usual level for this hour), eve_hot_systems with scope=nearby (rank by ship and pod kills), " +
         (destination is null ? "" : $"eve_route_danger with view=risk from my system to {destination} (also flag=secure), ") +
-        "and eve_computer alerts for recent intel. Give a go/no-go with the reasons and a safer alternative if no-go.";
+        "and eve_computer with action=alerts for recent intel. Give a go/no-go with the reasons and a safer alternative if no-go.";
 
     [McpServerPrompt(Name = "plan_for_ship"), Description("Plan to fly a ship well: skills, time, fit and cost.")]
     public static string PlanForShip([Description("Ship name")] string ship) =>

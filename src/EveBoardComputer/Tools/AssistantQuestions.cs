@@ -29,7 +29,7 @@ internal static class AssistantQuestions
 
     internal static AskQuestion Fight(Guid shareId) => new("Debrief",
         EvePrompts.PostFight("").TrimEnd()
-        + $"\nRead the shared evidence with eve_computer (action=fight_share, id={shareId:D}). Follow any next_cursor. Use summary.evidence_at when saving."
+        + $"\nRead eve_computer (action=fight_share, id={shareId:D}). Follow next_cursor and use summary.evidence_at when saving."
         + $" If the evidence supports a conclusion, save a short fight_debrief with eve_board_save (objectRef={shareId:D}). Use the share ID as the evidence reference.");
 
     internal static AskQuestion Scan(ScanMemory.ScanResult scan) => scan.Previous is { } previous

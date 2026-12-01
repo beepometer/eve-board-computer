@@ -63,7 +63,7 @@ public class GameplayToolsTests
             new { name = "Basic", cost = 120514.09999999999, payout = 1931999.9999999998 }
         } } });
         using var result = JsonDocument.Parse(await GameplayTools.GetInsurancePrices(_svc, "587"));
-        var level = result.RootElement[0].GetProperty("levels")[0];
+        var level = result.RootElement.GetProperty("prices")[0].GetProperty("levels")[0];
         Assert.Equal("120514.1", level.GetProperty("cost").GetRawText());
         Assert.Equal("1932000", level.GetProperty("payout").GetRawText());
     }
