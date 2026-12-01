@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace EveBoardComputer.Computer;
 
 /// <summary>The fight at one moment, kept for the debrief and the loss autopsy.</summary>
@@ -45,10 +43,10 @@ public sealed record FightSample(DateTime At, double? TankPct, string? Tank, dou
 }
 
 /// <summary>One call made during the fight, and how it turned out.</summary>
-/// <param name="Outcome">right, wrong, untested, unresolved, pending (a loss is still being checked for), fact, followed, not followed, advice.</param>
+/// <param name="Outcome">right, wrong, untested, unresolved, pending (a loss is still being checked for), fact, estimate.</param>
 public sealed record DebriefCall(DateTime At, string Rule, string Said, string Outcome, string? Why, string? PredictionId = null);
 
-/// <summary>After each fight: how long, damage both ways, the closest call, the calls and whether they were right, what to change.</summary>
+/// <summary>After each fight: how long, damage both ways, the closest call, the calls and whether they were right, findings.</summary>
 public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Ship, string? System, long? DamageIn, long? DamageOut,
     double? LowestPct, string? ClosestCall, DateTime? ClosestAt, string Ending, bool Left, DateTime? LeftAt, List<DebriefCall> Calls, List<string> Change)
 {
@@ -66,13 +64,10 @@ public sealed record Debrief(string Id, DateTime Start, DateTime End, string? Sh
 }
 
 /// <summary>Builds the debrief from what the trust feature recorded during the fight. Pure.</summary>
-public static partial class DebriefBuilder
+public static class DebriefBuilder
 {
-    /// <summary>Calls whose claim the ledger scores (their outcome follows later).</summary>
-    public static readonly HashSet<string> Scored = ["fight.leave", "fight.losing", "fight.tackled_fading"];
-
     /// <summary>Calls that state what the log shows.</summary>
-    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.shield_gone", "fight.duel"];
+    private static readonly HashSet<string> Facts = ["fight.tackle", "fight.player", "fight.neut", "fight.wave", "fight.trigger", "fight.duel"];
 
     /// <param name="calls">The fight's alerts (rule IDs starting with "fight."), oldest first.</param>
     /// <param name="leftAt">When a jump or dock was observed, if any.</param>
@@ -80,67 +75,50 @@ public static partial class DebriefBuilder
         IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, bool left, string how, DateTime? leftAt)
     {
         var closest = samples.Where(s => s.TankPct is not null).MinBy(s => s.TankPct);
-        var list = calls.Select(a => Call(a, samples, left, how, leftAt)).ToList();
-        var change = Changes(samples, calls, closest, left, how, leftAt);
-        return new Debrief(id, start, end, ship, system, damageIn, damageOut, closest?.TankPct, closest?.Tank, closest?.At, how, left, leftAt, list, change)
+        var list = calls.Where(a => !FightCallText.Retired(a.RuleId)).Select(a => Call(a, left, how, leftAt)).ToList();
+        var findings = Findings(samples, calls, closest, left, how, leftAt);
+        return new Debrief(id, start, end, ship, system, damageIn, damageOut, closest?.TankPct, closest?.Tank, closest?.At, how, left, leftAt, list, findings)
         {
             Timeline = FightReview.TurningPoints(samples, list),
             Estimate = FightEstimate.From(samples)
         };
     }
 
-    private static DebriefCall Call(Alert a, IReadOnlyList<FightSample> samples, bool left, string how, DateTime? leftAt)
+    private static DebriefCall Call(Alert a, bool left, string how, DateTime? leftAt)
     {
         var rule = a.RuleId ?? a.Kind;
-        var said = a.Speech ?? a.Text;
-        if (Scored.Contains(rule))
+        var said = FightCallText.ForDisplay(rule, a.Speech ?? a.Text);
+        if (PredictionRules.ImpliedConfidence.ContainsKey(rule))
         {
             var why = left && leftAt is { } at && at > a.Time
                 ? $"you {how} {(at - a.Time).TotalSeconds:0} s after it" : "Checking loss evidence";
             return new DebriefCall(a.Time, rule, said, "pending", why, PredictionRules.Open(a)?.Id);
         }
-        if (Facts.Contains(rule)) return new DebriefCall(a.Time, rule, said, "fact", null);
-        if (rule == "fight.kill_order" && Primary().Match(a.Text) is { Success: true } m)
-        {
-            var target = m.Groups[1].Value.Trim();
-            var followed = samples.FirstOrDefault(s => s.At > a.Time && s.At - a.Time <= TimeSpan.FromSeconds(20) && s.Target == target);
-            return followed is not null
-                ? new DebriefCall(a.Time, rule, said, "followed", $"you switched in {(followed.At - a.Time).TotalSeconds:0} s")
-                : new DebriefCall(a.Time, rule, said, "not followed", null);
-        }
-        return new DebriefCall(a.Time, rule, said, "advice", null);
+        return new DebriefCall(a.Time, rule, said, Facts.Contains(rule) ? "fact" : "estimate", null);
     }
 
-    /// <summary>What to change, most important first (at most three).</summary>
-    private static List<string> Changes(IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, FightSample? closest, bool left, string how, DateTime? leftAt)
+    private static List<string> Findings(IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> calls, FightSample? closest,
+        bool left, string how, DateTime? leftAt)
     {
-        var change = new List<string>();
-        var exitCall = calls.FirstOrDefault(c => c.RuleId is "fight.losing" or "fight.leave");
-        var fading = calls.FirstOrDefault(c => c.RuleId == "fight.tackled_fading");
+        var findings = new List<string>();
+        var pressure = calls.FirstOrDefault(c => FightCallText.IsTankWarning(c.RuleId));
+        var fading = calls.FirstOrDefault(c => c.RuleId is "fight.tank_fading_tackled" or "fight.tackled_fading");
         if (fading is not null)
         {
             var tackler = samples.LastOrDefault(s => s.At <= fading.Time && s.Tackler is not null)?.Tackler;
-            change.Add($"Tank fading after a tackle attempt: next time prioritize the tackler{(tackler is null ? "" : $" ({tackler})")} or keep range.");
+            findings.Add(tackler is null ? "Tank fading after a tackle attempt." : $"Tank fading after a tackle attempt from {tackler}.");
         }
-        if (exitCall is not null && left && leftAt is { } at)
+        if (pressure is not null && left && leftAt is { } at)
         {
-            var exit = samples.LastOrDefault(s => s.At <= exitCall.Time)?.Exit ?? samples.LastOrDefault()?.Exit;
-            var waited = (at - exitCall.Time).TotalSeconds;
-            if (exit is { } e && waited > e)
-                change.Add($"You left {waited:0} s after “{exitCall.Speech ?? exitCall.Text}”; getting out takes about {e:0} s. Start aligning at the first call.");
+            var waited = (at - pressure.Time).TotalSeconds;
+            if (waited > 0)
+                findings.Add($"You {how} {waited:0} s after the first tank warning.");
         }
-        if (closest is { TankPct: < 0.25 } low && exitCall is null && fading is null)
-            change.Add($"The tank went down to {low.Tank} with no leave call: pin your HP (“armor sixty”) so the estimate stays honest.");
-        foreach (var c in calls.Where(c => c.RuleId == "fight.kill_order"))
-            if (Primary().Match(c.Text) is { Success: true } m && !samples.Any(s => s.At > c.Time && s.At - c.Time <= TimeSpan.FromSeconds(20) && s.Target == m.Groups[1].Value.Trim()))
-            {
-                change.Add($"Kill order: you kept shooting after “{c.Speech ?? c.Text}”.");
-                break;
-            }
-        if (calls.Any(c => c.RuleId == "fight.range")) change.Add("Your hits were grazing: load a longer-range crystal before the next pocket.");
-        if (calls.Any(c => c.RuleId == "fight.tracking")) change.Add("Many misses: tracking. Slow your orbit or let them come in.");
-        if (calls.Any(c => c.RuleId == "fight.capacitor")) change.Add("Capacitor ran low: pulse the repairer, or fit for longer cap.");
-        return change.Take(3).ToList();
+        if (closest is { TankPct: < 0.25, Tank: { } tank } && pressure is null && fading is null)
+            findings.Add($"Lowest tank estimate: {tank}.");
+        foreach (var call in calls.Where(c => c.RuleId is "fight.range" or "fight.tracking" or "fight.capacitor"))
+            findings.Add(FightCallText.ForDisplay(call.RuleId, call.Text));
+        return findings.Take(3).ToList();
     }
 
     /// <summary>"2 min 12 s", "45 s".</summary>
@@ -153,10 +131,10 @@ public static partial class DebriefBuilder
     /// <summary>The journal line.</summary>
     public static string Text(Debrief d)
     {
-        var scored = d.Calls.Where(c => Scored.Contains(c.Rule)).ToList();
+        var pending = d.Calls.Count(c => c.Outcome == "pending");
         var damage = d.DamageIn is { } incoming && d.DamageOut is { } outgoing ? $", logged {incoming:N0} in, {outgoing:N0} out" : "";
         return $"Debrief: {Duration(d.Duration)}{(d.Ship is null ? "" : $" in the {d.Ship}")}{(d.System is null ? "" : $" in {d.System}")}{damage}; {d.Ending}."
-               + (scored.Count > 0 ? $" {scored.Count} call{(scored.Count == 1 ? "" : "s")} to score." : "");
+               + (pending > 0 ? $" {pending} call{(pending == 1 ? "" : "s")} to score." : "");
     }
 
     /// <summary>Short, for the voice: duration and logged damage.</summary>
@@ -174,7 +152,4 @@ public static partial class DebriefBuilder
 
     /// <summary>Numbers rounded to tens for speech.</summary>
     private static string Round(long n) => n >= 1000 ? $"{Math.Round(n / 100.0) * 100:N0}" : $"{Math.Round(n / 10.0) * 10:0}";
-
-    [GeneratedRegex(@"^Primary: (.+?) \(")]
-    private static partial Regex Primary();
 }

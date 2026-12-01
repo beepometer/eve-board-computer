@@ -15,20 +15,20 @@ public sealed class ReactionLearningTests
     private static Debrief D(string ending, bool left, int leftAt, params DebriefCall[] calls)
         => new("d", T0, T0.AddSeconds(leftAt), "Myrmidon", "Kedama", 1000, 1000, 0.4, "armor about 40%", T0, ending, left, left ? T0.AddSeconds(leftAt) : null, [.. calls], []);
 
-    private static DebriefCall C(int sec, string rule) => new(T0.AddSeconds(sec), rule, "Losing. Plan exit.", "pending", null);
+    private static DebriefCall C(int sec, string rule) => new(T0.AddSeconds(sec), rule, "Tank thinning.", "pending", null);
 
     [Fact]
     public void FromDebriefUsesOnlyObservedExitsAfterActionableCalls()
     {
-        var inferred = D("warped out (inferred)", true, 22, C(10, "fight.losing"));
+        var inferred = D("warped out (inferred)", true, 22, C(10, "fight.tank_thinning"));
         Assert.Null(ReactionLearning.FromDebrief(inferred, [S(0), S(10)]));
-        var jump = D("jumped out", true, 14, C(10, "fight.leave"));
+        var jump = D("jumped out", true, 14, C(10, "fight.hull_soon"));
         Assert.Equal(4.0, ReactionLearning.FromDebrief(jump, [S(0), S(10)])!.Seconds);
         Assert.Null(ReactionLearning.FromDebrief(jump with { Lost = true }, [S(0), S(10)]));
         Assert.Null(ReactionLearning.FromDebrief(jump, [S(0), S(10, tackled: true)]));
         Assert.Null(ReactionLearning.FromDebrief(jump, [S(15)]));
-        Assert.Null(ReactionLearning.FromDebrief(D("docked", true, 9, C(10, "fight.leave")), [S(0)]));
-        Assert.Null(ReactionLearning.FromDebrief(D("jumped out", true, 200, C(10, "fight.leave")), [S(0)]));
+        Assert.Null(ReactionLearning.FromDebrief(D("docked", true, 9, C(10, "fight.hull_soon")), [S(0)]));
+        Assert.Null(ReactionLearning.FromDebrief(D("jumped out", true, 200, C(10, "fight.hull_soon")), [S(0)]));
     }
 
     [Fact]
@@ -37,7 +37,7 @@ public sealed class ReactionLearningTests
         TrustState R(params double[] seconds)
         {
             var state = new TrustState();
-            foreach (var value in seconds) state.AddReaction(new ReactionSample(T0, "fight.leave", value, "jumped out"));
+            foreach (var value in seconds) state.AddReaction(new ReactionSample(T0, "fight.hull_soon", value, "jumped out"));
             return state;
         }
         Assert.Null(ReactionLearning.Propose(R(5, 5, 5, 5), null));
@@ -57,7 +57,7 @@ public sealed class ReactionLearningTests
     public void DismissalExpiresAfterFiveNewReactionsEvenAtRetentionCap()
     {
         using var replay = new ReplayEngine(T0, new ComputerConfig());
-        var sample = new ReactionSample(T0, "fight.leave", 5, "jumped out");
+        var sample = new ReactionSample(T0, "fight.hull_soon", 5, "jumped out");
         for (var i = 0; i < TrustState.KeepReactions; i++) replay.Trust.Learn(sample);
         var proposal = Assert.Single(replay.Trust.Proposals());
         replay.Trust.Dismiss(proposal.Id);
@@ -79,7 +79,7 @@ public sealed class ReactionLearningTests
         fight.Ship = new FightState.ShipProfile("Rifter", 450, 400, 500, 0, 0, 4.5);
         var exitBefore = fight.ExitSeconds;
         foreach (var s in new[] { 5.0, 5.5, 4.5, 6, 5 })
-            replay.Trust.Learn(new ReactionSample(T0, "fight.leave", s, "jumped out"));
+            replay.Trust.Learn(new ReactionSample(T0, "fight.hull_soon", s, "jumped out"));
         var p = Assert.Single(replay.Trust.Proposals());
 
         // Proposed, never applied silently

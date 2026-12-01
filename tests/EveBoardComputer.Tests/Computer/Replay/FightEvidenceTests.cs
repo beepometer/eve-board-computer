@@ -18,7 +18,7 @@ public sealed class FightEvidenceTests
         replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
         replay.Pilot.SetWho(new StoredCharacter(Pilot, "Demo Pilot", "", esi ? [KillmailScope] : [], DateTimeOffset.UtcNow));
         replay.Pilot.SetOnline(true);
-        // Keep the tank healthy so the only exit call is the one the scenario raises.
+        // Keep the tank healthy so the scenario can test a historical loss prediction by itself.
         replay.GameLog.Fight.Ship = new FightState.ShipProfile("Rifter", 4000, 3000, 2000, 0, 0, 4.5);
         _ = replay.Trust;
         return replay;
@@ -111,7 +111,7 @@ public sealed class FightEvidenceTests
         replay.GameLog.HandleCombat($"[ {at:yyyy.MM.dd HH:mm:ss} ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
     }
 
-    private static void LeaveCall(ReplayEngine replay) => replay.Get<AlertBus>().Raise(2, "combat", "Warp out now.", facts: new AlertFacts("fight.leave"));
+    private static void LegacyLossPrediction(ReplayEngine replay) => replay.Get<AlertBus>().Raise(2, "combat", "Legacy ship loss forecast.", facts: new AlertFacts("fight.leave"));
 
     private static Killmail Loss(long id, DateTime when) => new()
     {
@@ -125,7 +125,7 @@ public sealed class FightEvidenceTests
         Hit(replay, 0);
         await At(replay, 0, feed);
         Hit(replay, 10);
-        LeaveCall(replay);
+        LegacyLossPrediction(replay);
         await At(replay, 10, feed);
     }
 
@@ -458,7 +458,7 @@ public sealed class FightEvidenceTests
     {
         using var replay = Create();
         Hit(replay, 0);
-        LeaveCall(replay);
+        LegacyLossPrediction(replay);
         replay.PilotKillmails.Add(Loss(3, T0.AddDays(-7)));
         replay.PilotKillmails.Add(Loss(4, T0));
         await At(replay, 0);

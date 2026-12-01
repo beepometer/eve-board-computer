@@ -82,9 +82,9 @@ public sealed class SpeechArbiterTests
     public void Urgent_IsDueAfterAShortBurstWindow_NotableWaitsLonger()
     {
         var a = new SpeechArbiter();
-        a.Add(new("Warp out now.", 2, "combat", T0), -1);
+        a.Add(new("Scram attempt.", 2, "combat", T0), -1);
         Assert.InRange(a.WaitHint(T0).TotalMilliseconds, 50, 100);
-        Assert.Equal(["Warp out now."], a.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
+        Assert.Equal(["Scram attempt."], a.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
 
         var b = new SpeechArbiter();
         b.Add(new("Skill done.", 1, "skills", T0), -1);

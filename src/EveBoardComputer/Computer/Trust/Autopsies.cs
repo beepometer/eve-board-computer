@@ -37,8 +37,6 @@ public static class AutopsyBuilder
     /// <summary>How far back the timeline reaches before the loss.</summary>
     public static readonly TimeSpan Lookback = TimeSpan.FromMinutes(3);
 
-    private static readonly HashSet<string> ExitCalls = ["fight.losing", "fight.leave"];
-
     /// <param name="samples">The recorded fight (empty when none was seen).</param>
     /// <param name="alerts">The journal around the loss: fight calls, intel, threats, kills.</param>
     public static Autopsy Build(Evidence.Kill loss, string? system, IReadOnlyList<FightSample> samples, IReadOnlyList<Alert> alerts, string? debriefId = null,
@@ -57,13 +55,13 @@ public static class AutopsyBuilder
         var verdict = new List<string>();
         verdict.Add($"Lost{(start is { } s ? $" {(at - s).TotalSeconds:0} s into the fight" : "")}{(loss.Attackers is null ? "" : $" to {loss.Attackers}")}.");
 
-        var exits = calls.Where(c => c.RuleId is { } r && ExitCalls.Contains(r) && c.Time <= at).ToList();
-        if (exits.Count > 0)
-            verdict.Add(string.Join(", ", exits.Select(c => $"“{c.Speech ?? c.Text}” came {(at - c.Time).TotalSeconds:0} s before the loss")) + ".");
+        var warnings = calls.Where(c => FightCallText.IsTankWarning(c.RuleId) && c.Time <= at).ToList();
+        if (warnings.Count > 0)
+            verdict.Add(string.Join(", ", warnings.Select(c => $"“{FightCallText.ForDisplay(c.RuleId, c.Speech ?? c.Text)}” came {(at - c.Time).TotalSeconds:0} s before the loss")) + ".");
         else if (fight.Count > 0)
-            verdict.Add("No leave call came before the loss.");
+            verdict.Add("No tank warning came before the loss.");
 
-        var (counterfactual, pnr) = Counterfactual(at, fight, exits);
+        var (counterfactual, pnr) = Counterfactual(at, fight, warnings);
         return new Autopsy(loss.KillmailId.ToString(), at, loss.VictimShip, system, loss.Attackers, verdict, counterfactual, pnr, timeline,
             start is null
                 ? "No fight was recorded before the loss (the game log was not followed, or it was one volley): the timeline is from the journal only."
@@ -87,7 +85,7 @@ public static class AutopsyBuilder
             if (s.Tackled && prev?.Tackled != true) events.Add(new(s.At, $"Tackle attempt · {s.Tackler ?? "Unknown source"}"));
             if (!s.Tackled && prev?.Tackled == true) events.Add(new(s.At, "Tackle signal expired"));
             if (prev is not null && s.Verdict != prev.Verdict && s.Verdict is FightState.Verdict.Thinning or FightState.Verdict.Leave && said.Add("v" + s.Verdict))
-                events.Add(new AutopsyEvent(s.At, s.Verdict == FightState.Verdict.Leave ? "The numbers say leave now (estimate)" : "The numbers turn against you (estimate)") { Estimated = true });
+                events.Add(new AutopsyEvent(s.At, s.TimeToHull is { } seconds ? $"Estimated time to hull: {Math.Ceiling(seconds):0} s." : "Tank thinning (estimate)") { Estimated = true });
             if (s.Tank is { } tank)
             {
                 var layer = tank.Split(' ')[0];
@@ -101,9 +99,9 @@ public static class AutopsyBuilder
         foreach (var a in calls)
         {
             var rule = a.RuleId ?? a.Kind;
-            if (rule == "fight.duel") continue;
+            if (rule == "fight.duel" || FightCallText.Retired(rule)) continue;
             var isCall = rule.StartsWith("fight.", StringComparison.Ordinal);
-            var text = isCall ? $"Call: {a.Speech ?? a.Text}"
+            var text = isCall ? $"Call: {FightCallText.ForDisplay(rule, a.Speech ?? a.Text)}"
                 : rule.StartsWith("debrief.", StringComparison.Ordinal) ? null
                 : $"{char.ToUpperInvariant(a.Kind[0])}{a.Kind[1..]}: {a.Text}";
             if (text is not null) events.Add(new AutopsyEvent(a.Time, text) { Context = !isCall });
@@ -112,8 +110,8 @@ public static class AutopsyBuilder
         return events.OrderBy(e => e.At).ToList();
     }
 
-    /// <summary>Would leaving at the first exit call have worked? And from when was it too late? (estimate)</summary>
-    private static (string?, DateTime?) Counterfactual(DateTime loss, List<FightSample> fight, List<Alert> exits)
+    /// <summary>Time to warp compared to the warning, tackle and loss times.</summary>
+    private static (string?, DateTime?) Counterfactual(DateTime loss, List<FightSample> fight, List<Alert> warnings)
     {
         if (fight.Count == 0) return (null, null);
         var finalTackle = fight[^1].At == loss && fight[^1].Tackled
@@ -121,29 +119,27 @@ public static class AutopsyBuilder
             : null;
         var pnrText = finalTackle is { } final ? $" Tackle signal from {final.At:HH:mm:ss} UTC through the loss." : "";
 
-        if (exits.FirstOrDefault() is not { } call)
+        if (warnings.FirstOrDefault() is not { } call)
         {
             var said = fight.FirstOrDefault(s => s.Verdict is FightState.Verdict.Leave or FightState.Verdict.Thinning);
             var why = said is not null
                 ? $"Tank pressure rose at {said.At:HH:mm:ss} UTC{(said.Tackled ? " during a tackle signal" : "")}."
-                : "The tank estimate never showed it coming: check the ship profile, pin your HP (\"armor sixty\"), or it was one big volley.";
+                : "The tank estimate showed no rise in pressure before the loss.";
             return ($"Estimate: {why}{pnrText}", finalTackle?.At);
         }
         var atCall = fight.LastOrDefault(s => s.At <= call.Time);
         if (atCall?.Tank is null) return (null, finalTackle?.At);
         var exit = atCall.Exit;
         var lead = (loss - call.Time).TotalSeconds;
-        var name = call.Speech ?? call.Text;
+        var name = FightCallText.ForDisplay(call.RuleId, call.Speech ?? call.Text);
         var nextTackle = fight.FirstOrDefault(s => s.Tackled && s.At > call.Time && s.At < call.Time.AddSeconds(exit));
         string verdict;
         if (atCall is { Tackled: true } held)
             verdict = $"At “{name}” a tackle attempt from {held.Tackler ?? "an unknown source"} was still recent. If it landed, warp was blocked.";
         else if (nextTackle is { } next)
             verdict = $"A tackle attempt from {next.Tackler ?? "an unknown source"} came {(next.At - call.Time).TotalSeconds:0} s after “{name}”, within the estimated {exit:0} s to warp.";
-        else if (lead > exit)
-            verdict = $"Leaving at “{name}” ({lead:0} s before the loss; getting out takes about {exit:0} s) would probably have saved the ship.";
         else
-            verdict = $"Even “{name}” came too late: {lead:0} s before the loss, and getting out takes about {exit:0} s.";
+            verdict = $"“{name}” came {lead:0} s before the loss. Estimated time to warp was {exit:0} s.";
         return ($"Estimate: {verdict}{pnrText}", finalTackle?.At);
     }
 }
