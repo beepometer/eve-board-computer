@@ -1,34 +1,29 @@
 namespace EveBoardComputer.Modules;
 
 /// <summary>
-/// An optional module: a separate assembly the pilot builds and drops into the data folder's
-/// "modules" directory. Releases ship none. It runs inside the board computer with the user's
-/// rights, so only modules the pilot approved in the tray (by the file's SHA-256) are loaded; a
-/// changed file needs approving again. Each module gets its own load context and may reference
-/// only this assembly (plus whatever it ships in its own folder).
+/// An extension installed in the data folder's "modules" directory. The board computer loads
+/// approved modules at startup. Each module has its own load context and shares this API assembly
+/// with the app.
 /// </summary>
 public interface IOptionalModule
 {
-    /// <summary>Short name shown in the tray, e.g. "HUD reader".</summary>
+    /// <summary>Short display name for the module.</summary>
     string Name { get; }
 
     /// <summary>One line on what it does.</summary>
     string Description { get; }
-
-    /// <summary>True when it does something outside the project's clean methods (e.g. reads the screen).</summary>
-    bool GreyArea { get; }
 
     /// <summary>Runs until <paramref name="stop"/> is cancelled.</summary>
     Task RunAsync(IModuleHost host, CancellationToken stop);
 }
 
 /// <summary>
-/// What a module may do: talk to the pilot, report readings, read snapshots of the pilot and the
-/// fight, and keep its own settings. It gets no ESI tokens and no access to the app's settings.
+/// Services for modules to announce events, report readings, read snapshots of the pilot and
+/// fight, and keep their own settings.
 /// </summary>
 public interface IModuleHost
 {
-    /// <summary>The module's own folder (where its DLL lives) for calibration and other files.</summary>
+    /// <summary>The folder that contains the module's DLL and settings.</summary>
     string Folder { get; }
 
     /// <summary>The module's own settings, kept in its folder.</summary>

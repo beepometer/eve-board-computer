@@ -15,9 +15,9 @@
     <Nullable>enable</Nullable>
     <RootNamespace>EveBoardComputer.Modules</RootNamespace>
     <AssemblyName>EveBoardComputer.Modules.Abstractions</AssemblyName>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
-    <Version>1.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <Version>2.0.0</Version>
     <Authors>beepometer</Authors>
     <Description>The API optional modules of EVE Board Computer build against.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

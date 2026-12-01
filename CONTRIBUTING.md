@@ -2,9 +2,9 @@
 
 ## Game client
 
-Use CCP's official ESI for in-game features such as setting and updating waypoints. Use the game's own log files, pilot-copied scans and public community data for evidence. Keep simulated input, game memory reads and screen scraping out of the app.
+Use CCP's official ESI for in-game features such as setting and updating waypoints. Use the game's own log files, pilot-copied scans and public community data for evidence. Input automation, reading game memory and screen scraping are outside this repository's scope.
 
-`optional/` is excluded from releases. It contains the module template and test cross-checks for Pyfa and refine. The same game-client rules apply to modules. See [Optional modules](optional/README.md).
+`optional/` contains the example extension and cross-checks for Pyfa and refine. See [Optional modules](optional/README.md).
 
 ## UI and evidence
 

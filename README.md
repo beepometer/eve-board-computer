@@ -104,7 +104,7 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 
 ## Is it allowed?
 
-The app reads EVE’s own log files and talks to CCP’s official ESI. No input automation, no memory reading, no screen scraping. Waypoints go through ESI’s own endpoint. [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
+The app reads EVE’s own log files and uses CCP’s official ESI for waypoints. [Project scope](CONTRIBUTING.md#game-client) · [CCP’s ESI waypoint example](https://developers.eveonline.com/blog/explore-eves-data-using-the-esi-ui) · [CCP third-party policies](https://support.eveonline.com/hc/en-us/articles/8564030965660-Third-Party-Policies)
 
 ## Privacy
 

@@ -1,5 +1,5 @@
 # Build this module and install it into the board computer's data folder.
-# Then approve it (board computer window, Data page), switch on "Load optional modules" and restart the app.
+# In Settings > Diagnostics > Modules, approve Example, turn on "Enable on restart", then restart the app.
 $ErrorActionPreference = 'Stop'
 $name = 'Example'
 $data = if ($env:EVEBC_DATA) { $env:EVEBC_DATA } else { Join-Path $env:LOCALAPPDATA 'EVE Board Computer' }
