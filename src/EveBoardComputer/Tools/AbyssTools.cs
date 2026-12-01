@@ -100,9 +100,7 @@ public static class AbyssTools
         var pack = AbyssRoomPack.Current;
         var documented = pack.Rooms.Where(r => r.Tier == n).ToArray();
         var pending = pack.Pending.Where(r => r.Tier == n).ToArray();
-        var scope = sde.Build != pack.SdeBuild ? "sde_generation" : null;
-        var observed = telemetry is not null && scope is null
-            ? await telemetry.LookupAsync(n, w, size, sde, ct) : null;
+        var observed = telemetry is not null ? await telemetry.LookupAsync(n, w, size, sde, ct) : null;
         var localRooms = pack.LocalObservations.Where(r => r.Tier == n && r.ObservedWeather == w
             && r.ObservedTrace == size).ToArray();
         var knownRosters = documented.Select(r => Signature(r.Members)).ToHashSet();
@@ -151,28 +149,41 @@ public static class AbyssTools
 
         var scenarios = new List<AbyssScenario>();
         var stats = new List<object>();
+        var unreadable = new SortedSet<string>(StringComparer.Ordinal);
         long filament = 0;
         foreach (var roll in AbyssWeather.Rolls(n))
         {
             var model = AbyssWeather.Resolve(w, n, roll, sde, dogma, zip);
             filament = model.FilamentTypeId;
-            var ship = scope is null ? AbyssFit.Project(context, engine, parsed, model, supplies)
-                : AbyssFit.Read(engine, parsed, model, supplies);
+            var ship = AbyssFit.Project(context, engine, parsed, model, supplies);
             stats.Add(Stats(model, ship));
             gaps.UnionWith(ship.Gaps);
-            if (scope is not null) continue;
 
-            var npcs = new Dictionary<long, AbyssNpc>();
-            var encounters = documented.Concat(extra.Where(r => r.ObservedRoll is null || r.ObservedRoll == roll))
-                .Select(r => new AbyssEncounter(r.Label is null ? r with { Label = Label(r.Members) } : r,
-                    r.Members.Select(member =>
+            // The pack names NPC types; a room whose types the installed SDE no longer carries is reported, not simulated.
+            var npcs = new Dictionary<long, AbyssNpc?>();
+            var encounters = new List<AbyssEncounter>();
+            foreach (var r in documented.Concat(extra.Where(r => r.ObservedRoll is null || r.ObservedRoll == roll)))
+            {
+                var members = r.Members.Select(member =>
+                {
+                    if (!npcs.TryGetValue(member.TypeId, out var npc))
                     {
-                        if (!npcs.TryGetValue(member.TypeId, out var npc))
-                            npcs[member.TypeId] = npc = AbyssNpc.Read(member.TypeId, sde, dogma, model);
-                        return (npc, member.InWeather(w));
-                    }).ToArray())).ToArray();
-            gaps.UnionWith(npcs.Values.SelectMany(npc => npc.Gaps));
-            scenarios.AddRange(AbyssAssessment.Assess(model, ship, encounters, stress, ct));
+                        try { npc = AbyssNpc.Read(member.TypeId, sde, dogma, model); }
+                        catch (InvalidDataException) { npc = null; }
+                        npcs[member.TypeId] = npc;
+                    }
+                    return (Npc: npc, Member: member.InWeather(w));
+                }).ToArray();
+                if (members.Any(m => m.Npc is null))
+                {
+                    unreadable.Add(r.Id);
+                    continue;
+                }
+                encounters.Add(new(r.Label is null ? r with { Label = Label(r.Members) } : r,
+                    members.Select(m => (m.Npc!, m.Member)).ToArray()));
+            }
+            gaps.UnionWith(npcs.Values.OfType<AbyssNpc>().SelectMany(npc => npc.Gaps));
+            scenarios.AddRange(AbyssAssessment.Assess(model, ship, [.. encounters], stress, ct));
         }
         var warnings = AbyssAssessment.Warnings(scenarios).ToArray();
         var knownTypes = documented.Select(r => (r.Family, r.Table)).Distinct().ToArray();
@@ -183,9 +194,11 @@ public static class AbyssTools
         var killEvidence = history?.Losses(size, parsed.ShipTypeId);
         var fresh = WarningSummary(warnings, stress: false);
         var multiRoom = WarningSummary(warnings, stress: true);
+        var rooms = RoomSummary(scenarios);
         var assessment = JsonSerializer.SerializeToElement(new
         {
             dangerous_rooms = fresh.Rows, dangerous_rooms_omitted = fresh.Omitted,
+            hardest_rooms = rooms.Take(6),
             stress_dangerous_rooms = stress ? multiRoom.Rows : null,
             stress_dangerous_rooms_omitted = stress ? multiRoom.Omitted : (int?)null,
             missing_charges = missingCharges.Length > 0 ? missingCharges : null,
@@ -205,9 +218,11 @@ public static class AbyssTools
                 tank = "sustained_modules_active_burst_inactive"
             },
             weather_fit = stats,
+            rooms,
             coverage = new
             {
-                status = scope ?? (scenarios.Count == 0 ? "no_known_rooms" : "partial"),
+                status = scenarios.Count == 0 ? "no_known_rooms" : "partial",
+                unreadable_rooms = unreadable.Count > 0 ? unreadable : null,
                 known_room_types = knownTypes.Length, pending_room_types = pendingTypes.Length,
                 total_listed = knownTypes.Union(pendingTypes).Count(), known_variants = documented.Length,
                 observed_extra_rosters = extra.Count,
@@ -240,7 +255,7 @@ public static class AbyssTools
                 public_runs = observed.Runs.Length
             },
             prediction_id = fingerprint,
-            data = new { sde = sde.Build, rooms_revision = pack.Revision },
+            data = new { sde = sde.Build, rooms_sde = pack.SdeBuild, rooms_revision = pack.Revision },
             resolutions = FitInput.Notes(context.Resolutions),
             review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
         }, CompactJson.Options);
@@ -271,7 +286,7 @@ public static class AbyssTools
     private static object PageAssessment(JsonElement assessment, ReferencePage page, string? detail)
         => ToolProjection.Decision(assessment, page, detail, preview:
         [
-            "/dangerous_rooms", "/stress_dangerous_rooms", "/weather_fit", "/coverage/pending",
+            "/dangerous_rooms", "/hardest_rooms", "/stress_dangerous_rooms", "/coverage/unreadable_rooms", "/weather_fit", "/coverage/pending",
             "/coverage/unmodeled_hazards", "/missing_charges", "/review/comparisons", "/review/gaps",
             "/lethal_evidence", "/resolutions"
         ], previewBudget: 4800, detailOnly: ["/your_runs/first_room_families"]);
@@ -345,6 +360,27 @@ public static class AbyssTools
             };
         }).ToArray(), cases.Length - selected.Length);
     }
+
+    /// <summary>One row per checked room across its fresh-entry cases, hardest first.</summary>
+    internal static object[] RoomSummary(IEnumerable<AbyssScenario> scenarios) => scenarios
+        .Where(s => s.Plan == AbyssPlan.Fresh).GroupBy(s => s.Sequence[0].Room.Id).Select(g =>
+        {
+            var runs = g.Select(s => s.Run.Rooms[0]).ToArray();
+            var cleared = runs.Where(r => r.Outcome == "cleared").ToArray();
+            var room = runs[0].Encounter.Room;
+            var hp = g.First().Run.Rooms[0].Entry?.Hp.Sum() ?? 0;
+            return new
+            {
+                room_id = room.Id, room = ToolOutput.Excerpt(room.Label ?? room.Id, 60),
+                cleared_cases = cleared.Length, tested_cases = runs.Length,
+                incoming_hp_s = R(runs.Max(r => r.CombatDamage / Math.Max(.5, r.Combat ?? r.Elapsed))),
+                clear_s = cleared.Length > 0 ? cleared.Max(r => r.Elapsed) : (double?)null,
+                hp_min_pct = hp > 0 ? R(runs.Min(r => r.MinBuffer) / hp * 100) : 0,
+                cap_min_pct = R(runs.Min(r => r.MinCap) * 100),
+                threats = runs.SelectMany(r => r.Threats).Distinct().Order().ToArray()
+            };
+        }).OrderBy(r => (double)r.cleared_cases / r.tested_cases).ThenBy(r => r.hp_min_pct)
+        .ThenByDescending(r => r.incoming_hp_s).Cast<object>().ToArray();
 
     private static object Stats(AbyssWeather weather, AbyssFit ship)
     {

@@ -14,6 +14,7 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
     AbyssWeapon[] Weapons, AbyssEffect[] Effects, string[] Gaps, double VelocityTime = 1)
 {
     private static readonly int[] DamageAttrs = [114, 118, 117, 116];
+    private const double UnknownOrbit = 15_000;
 
     public static AbyssNpc Read(long id, SdeLite sde, DogmaData data, AbyssWeather weather)
     {
@@ -25,6 +26,7 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
         var weapons = new List<AbyssWeapon>();
         var effects = new List<AbyssEffect>();
         var gaps = new List<string>();
+        var emptyWeapons = 0;
         foreach (var effect in effectIds.Select(e => data.Effects.GetValueOrDefault(e)?.Name ?? $"effect_{e}"))
         {
             switch (effect)
@@ -66,14 +68,27 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
                 default: gaps.Add(effect); break;
             }
         }
+        // Missile hulls carry a turret effect with no turret attributes. Only an unarmed result is a gap.
+        if (emptyWeapons > 0 && weapons.Count == 0) gaps.Add("npc_weapon_dogma");
         if (sde.TypeName(id).Contains(" Vila ", StringComparison.Ordinal))
             gaps.Add("summon_timing");
         var hp = FitStats.Layers.Select(l => W(l.Hp)).ToArray();
         if (hp.Sum() <= 0 || A(552) <= 0) gaps.Add("npc_defense_dogma");
-        var orbitLimit = A(2786, A(665, A(54)));
         // Dogma supplies an orbit ceiling. Use the turret envelope to choose a working radius.
         var attackRange = A(54);
-        var orbit = Math.Min(orbitLimit, attackRange > 0 ? attackRange : orbitLimit * .8);
+        double orbit;
+        if (raw.ContainsKey(2786) || raw.ContainsKey(665))
+        {
+            var orbitLimit = A(2786, A(665));
+            orbit = Math.Min(orbitLimit, attackRange > 0 ? attackRange : orbitLimit * .8);
+        }
+        else
+        {
+            // Without an orbit attribute the weapon range is no working radius: the NPC would back away
+            // to its maximum range. Hold the radius the same faction's hulls with the attribute use.
+            orbit = Math.Min(attackRange > 0 ? attackRange : UnknownOrbit, UnknownOrbit);
+            gaps.Add("npc_orbit_dogma");
+        }
         var motionTime = A(4) * A(70) / 1_000_000;
         return new(id, sde.TypeName(id), hp, FitStats.Layers.Select(l =>
                 l.Res.Select(r => weather.Apply(r, A(r, 1))).ToArray()).ToArray(), A(479) / 1000,
@@ -83,10 +98,12 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
         void AddWeapon(AbyssWeapon weapon)
         {
             if (weapon.Cycle > 0 && weapon.Volley.Sum() > 0) weapons.Add(weapon);
-            else gaps.Add("npc_weapon_dogma");
+            else emptyWeapons++;
         }
         void Add(string kind, int amount, int range = 0, int falloff = 0, int cycle = 0, int secondary = 0, int tertiary = 0)
         {
+            // A local repairer with a zero amount repairs nothing: there is no effect to model.
+            if (kind is "armor_rep" or "shield_rep" && A(amount) == 0) return;
             if (A(amount) == 0 || range != 0 && A(range) <= 0 || cycle != 0 && A(cycle) <= 0)
                 gaps.Add(kind + "_dogma");
             else effects.Add(new(kind, A(amount), A(range), A(falloff), A(cycle) / 1000, A(secondary), A(tertiary)));

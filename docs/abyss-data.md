@@ -1,9 +1,10 @@
 # Abyss encounter data
 
 The tool reads combat dogma, weathers and hull eligibility from the installed
-Tranquility JSONL export. The room pack is tied to build 3754864. A different
-build returns an unknown assessment until the encounter pack is reviewed against
-that export.
+Tranquility JSONL export. The room pack was built against build 3754864 and
+runs on any later build: a room is simulated when every NPC type it names still
+reads as an Abyssal NPC with combat dogma. Rooms that fail that read are listed
+in `coverage.unreadable_rooms` and left out. The result reports both builds.
 
 ## Rebuilding the pack
 
@@ -105,6 +106,11 @@ events, and timestamps relative to the pocket or run as labeled. An empty
 warning list means the tested fresh entries did not trigger either failure.
 Solo viability remains unknown.
 
+`rooms` has one row for every checked room, hardest first: cleared and tested
+cases, worst incoming damage per second after resists, slowest clear, and the
+lowest hit points and capacitor reached. `hardest_rooms` previews the first six.
+Compare incoming damage with `weather_fit.tank_repair_hp_s`.
+
 Set `stress: true` to also see separate warnings from hypothetical repeated
 and mixed three-pocket sequences. Their entry snapshots include carry-over
 from earlier pockets. The tool also reports hull eligibility, the filament
@@ -116,8 +122,7 @@ Coverage counts distinct EVE University family/table keys and known variants.
 Pending entries can include partially filled tables that also contribute to
 the known count. Runtime roster observations are counted separately.
 Unmodeled hazards and simulation limitations appear in coverage, even when
-there are no warnings. A newer SDE generation without a matching room pack
-still supplies fit stats and entry rules. Fit stats show sustained tank with
+there are no warnings. Fit stats show sustained tank with
 the Assault Damage Control burst inactive. In the encounter model each
 hardener has its own paid cycle, and Assault Damage Control uses its dogma
 duration and reactivation delay.
@@ -218,7 +223,8 @@ weather and tier attributes 2760 and 2761. [CCP support](https://support.eveonli
 
 The simulation steers the fit and the NPCs independently, applies relative
 angular velocity, and uses NPC dogma for approach speed, orbit speed, weapon
-range and EWAR range. The initial NPC positions and short aggro delays are
+range and EWAR range. An NPC with no orbit attribute holds 15 km, the radius of
+EDENCOM battleships that carry one, and reports `npc_orbit_dogma`. The initial NPC positions and short aggro delays are
 scenario assumptions. Roster data does not establish per-NPC activation or
 respawn schedules. The fit kites where its weapon range and speed allow,
 spirals into a close orbit against suitable slow-tracking weapons and
@@ -249,7 +255,8 @@ The samples cannot establish population loss rates. The source records do
 not pair skills, piloting, loot travel, room sequence or weather strength
 with the fit and outcome. The two high-tier Retribution exports carry remote
 armor repairers and lack local repairs. Their one-ship labels do not establish
-that those runs received no fleet repairs. The public Abyssal.Space sample
+that those runs received no fleet repairs, so the harness reports a fit with a
+remote repairer and no local repair as a fleet fit and leaves it unscored. The public Abyssal.Space sample
 returned no paired solo Firestorm Confessor fit and outcome. The T1
 public listing independently showed frigate hulls in results with cruiser and
 destroyer trace labels, so those labels alone cannot establish solo evidence.

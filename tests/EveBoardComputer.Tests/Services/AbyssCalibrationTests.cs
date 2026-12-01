@@ -76,6 +76,7 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
         using var zip = ZipFile.OpenRead(TestData.SdeZip);
         var pack = AbyssRoomPack.Current;
         var outside = new List<string>();
+        var fleet = 0;
         Assert.Equal(19, fixture.Cohorts.Length);
         foreach (var cohort in fixture.Cohorts)
         {
@@ -98,6 +99,16 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
             var engine = context.BuildChosen(context.Fit);
             Assert.Equal(cohort.Hull, engine.Ship.Name);
             var trace = Assert.Single(AbyssData.AllowedTraces(zip, context.Fit.ShipTypeId, engine.Ship.GroupId));
+            // A remote repairer with no local repair is a fleet fit. A one-ship label on it is not a solo run.
+            if (cohort.Eft.Any(line => line.Contains("Remote Armor Repairer", StringComparison.Ordinal) ||
+                    line.Contains("Remote Shield Booster", StringComparison.Ordinal)) &&
+                !cohort.Eft.Any(line => line.Contains(" Armor Repairer", StringComparison.Ordinal) && !line.Contains("Remote", StringComparison.Ordinal) ||
+                    line.Contains("Shield Booster", StringComparison.Ordinal) && !line.Contains("Remote", StringComparison.Ordinal)))
+            {
+                fleet++;
+                output.WriteLine($"BENCH | {label} | {trace} | {observed} | fleet fit, not scored");
+                continue;
+            }
             var runs = new List<AbyssSimulation.RunResult>();
             foreach (var roll in AbyssWeather.Rolls(cohort.Tier))
             {
@@ -132,8 +143,15 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
                 .Select(g => $"{g.Key}={g.Count()}"));
             output.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"BENCH | {label} | {trace} | {observed} | {clear.Length}/{runs.Count} {median:F1}s | {outcome} {timing} | {failures}"));
+            foreach (var failed in runs.Where(r => r.Outcome != "cleared")
+                .GroupBy(r => (r.Rooms[^1].Encounter.Room.Id, r.Outcome, Pocket: r.Rooms.Count)).OrderByDescending(g => g.Count()))
+            {
+                var worst = failed.First().Rooms[^1];
+                output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"  FAIL | {failed.Key.Id} {failed.Key.Outcome} pocket {failed.Key.Pocket} x{failed.Count()} | {worst.Encounter.Room.Label ?? string.Join(", ", worst.Encounter.Members.Select(m => $"{m.Member.Count}x {m.Npc.Name}"))} | {worst.Elapsed}s in {worst.CombatDamage / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s rep {worst.CombatRepair / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s cap min {worst.MinCap:P0} kills {worst.Kills.Count}/{worst.Encounter.Members.Sum(m => m.Member.Count)} entry hp {worst.Entry?.Hp.Sum():F0} range {worst.LastRangeM:F0} threats {string.Join(",", worst.Threats)}"));
+            }
         }
-        output.WriteLine($"CALIBRATION | {fixture.Cohorts.Length - outside.Count}/{fixture.Cohorts.Length} within both outcome and timing tolerance");
+        output.WriteLine($"CALIBRATION | {fixture.Cohorts.Length - fleet - outside.Count}/{fixture.Cohorts.Length - fleet} within both outcome and timing tolerance, {fleet} fleet fits not scored");
         if (Environment.GetEnvironmentVariable("ABYSS_REQUIRE_CALIBRATION") == "1")
             Assert.True(outside.Count == 0, $"Outside calibration tolerance: {string.Join(", ", outside)}");
     }

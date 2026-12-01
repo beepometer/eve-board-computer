@@ -578,6 +578,31 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
+    public async Task ToolSummarizesEveryCheckedRoomHardestFirstOnAnySdeBuild()
+    {
+        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+        var (raw, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,
+            null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "destroyer", skills: "all5"));
+        Assert.False(failed);
+        Console.WriteLine(raw);
+        using var document = JsonDocument.Parse(raw);
+        var result = document.RootElement;
+        var coverage = result.GetProperty("coverage");
+        Assert.Equal("partial", coverage.GetProperty("status").GetString());
+        Assert.False(coverage.TryGetProperty("unreadable_rooms", out _));
+        var hardest = result.GetProperty("hardest_rooms").EnumerateArray().ToArray();
+        Assert.InRange(hardest.Length, 1, 6);
+        Assert.Equal(coverage.GetProperty("checked_rosters").GetInt32(), result.GetProperty("detail_fields").GetProperty("/rooms").GetInt32());
+        var share = hardest.Select(r => r.GetProperty("cleared_cases").GetDouble() / r.GetProperty("tested_cases").GetInt32()).ToArray();
+        Assert.Equal(share.Order(), share);
+        Assert.All(hardest, r => Assert.True(r.GetProperty("incoming_hp_s").GetDouble() >= 0));
+        Assert.Equal(hardest[0].GetProperty("room_id").GetString(),
+            result.GetProperty("dangerous_rooms")[0].GetProperty("room_id").GetString());
+    }
+
+    [SdeFact]
     public async Task AssessmentDetailPagesReuseTheCachedPredictionWithoutRerunningSimulations()
     {
         var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
