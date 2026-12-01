@@ -50,7 +50,7 @@ internal sealed class EveKillFeed(HttpClient http, TimeProvider time) : IEveKill
                         {
                             Hash = entry.Hash,
                             Npc = esi.Attackers is { Count: > 0 }
-                                && esi.Attackers.All(a => a is not null && a.CharacterId is not > 0 && a.CorporationId is not >= 98_000_000)
+                                && esi.Attackers.All(a => a is not null && !a.Player)
                         }
                     };
             }

@@ -283,7 +283,7 @@ public sealed class RouteWatchTests
 
     private static ThreatField.Kill GateKill(DateTime at, long system, long gate, bool pod = false) =>
         new(at, system, gate, pod ? ThreatField.CapsuleGroup : 25, pod ? "Capsule" : "Rifter", pod,
-            [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]);
+            [new(11, 900, 99, 420, "Catalyst", false), new(12, 900, 99, 420, "Catalyst", false), new(13, 900, 99, 420, "Catalyst", false)]) { VictimId = at.Ticks };
 
     [Theory]
     [InlineData(false)]
@@ -859,7 +859,7 @@ public sealed class RouteWatchTests
         // The same three Catalysts kill on Charlie's gate to Bravo, where the pilot will arrive
         var threats = replay.Killfeed.Threats;
         threats.Add(GateKill(T0.AddMinutes(-9), Charlie, CharlieToBravo));
-        threats.Add(GateKill(T0.AddMinutes(-9).AddSeconds(20), Charlie, CharlieToBravo, pod: true));
+        threats.Add(GateKill(T0.AddMinutes(-9).AddSeconds(20), Charlie, CharlieToBravo, pod: true) with { VictimId = T0.AddMinutes(-9).Ticks });
         threats.Add(GateKill(T0.AddMinutes(-3), Charlie, CharlieToBravo));
         // One kill on Delta's gate to Charlie
         threats.Add(GateKill(T0.AddMinutes(-5), Delta, DeltaToCharlie));

@@ -17,7 +17,7 @@ using SystemKills = EveBoardComputer.Models.SystemKills;
 
 namespace EveBoardComputer.Tests.Computer;
 
-public sealed class RerouteTests(ITestOutputHelper output)
+public sealed partial class RerouteTests(ITestOutputHelper output)
 {
     private const long Start = 11, Next = 12, Camp = 13, End = 14, Bypass = 15, Rejoin = 16, Spare = 17;
     private const long ArrivalGate = 50_000_001, DepartureGate = 50_000_002, CommittedGate = 50_000_003, BypassGate = 50_000_004, ReverseCommittedGate = 50_000_005;
@@ -149,7 +149,7 @@ public sealed class RerouteTests(ITestOutputHelper output)
         static LiveKill CampKill(long id, DateTime at) => new()
         {
             KillmailId = id,
-            Esi = new() { KillmailTime = at, SolarSystemId = Camp, Attackers = [new() { CharacterId = 99 }] },
+            Esi = new() { KillmailTime = at, SolarSystemId = Camp, Victim = new() { CharacterId = id + 90000 }, Attackers = [new() { CharacterId = 99 }] },
             Zkb = new() { LocationId = ArrivalGate }
         };
 
@@ -2029,8 +2029,8 @@ public sealed class RerouteTests(ITestOutputHelper output)
         {
             var now = Engine.Time.GetUtcNow().UtcDateTime;
             var attackers = new List<ThreatField.Attacker> { new(9, 8, null, 27, "Battleship", false) };
-            Engine.Killfeed.Threats.Add(new(now.AddSeconds(-50), system, gate, 25, "Frigate", false, attackers, now));
-            Engine.Killfeed.Threats.Add(new(now.AddSeconds(-20), system, gate, 26, "Cruiser", false, attackers, now));
+            Engine.Killfeed.Threats.Add(new(now.AddSeconds(-50), system, gate, 25, "Frigate", false, attackers, now) { VictimId = 101 });
+            Engine.Killfeed.Threats.Add(new(now.AddSeconds(-20), system, gate, 26, "Cruiser", false, attackers, now) { VictimId = 102 });
             if (catchUp) await Engine.Killfeed.StepAsync(default);
         }
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -8,7 +9,28 @@ public sealed partial class KillfeedFeature
     private sealed record SourceCursor(long Cursor, DateTime? From, DateTime? Through, SequenceProgress? Progress,
         DateTime? SequenceThrough);
     private sealed record Checkpoint(SourceCursor R2z2, SourceCursor EveKill, DateTime? Started,
-        List<Window> Live, List<Window>? Sequences, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings);
+        List<Window> Live, List<Window>? Sequences, Dictionary<long, List<Window>> Systems, List<ThreatField.Kill> Sightings, GateCampHistory.Snapshot History);
+
+    private const string CheckpointFile = "killfeed-checkpoint.json";
+
+    // A manual route check can run in a different process from the engine. Read only
+    // its historical evidence once per check; the caller supplies its own live mails.
+    private sealed record HistoricalEvidence(GateCampHistory.Snapshot? History);
+
+    internal static ThreatField RouteField(HazardPriorStore hazard, DateTime now)
+    {
+        var field = new ThreatField(hazard.LogitShift);
+        var path = Path.Combine(Path.GetDirectoryName(hazard.FilePath)!, CheckpointFile);
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (JsonSerializer.Deserialize<HistoricalEvidence>(file)?.History is { Groups: not null, Hours: not null } history)
+                field.RestoreHistory(history, now);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        { /* System profiles remain available when the engine has no readable checkpoint. */ }
+        return field;
+    }
 
     private readonly string? _checkpointPath;
     private bool _restorePending = true;
@@ -31,6 +53,7 @@ public sealed partial class KillfeedFeature
                 if (saved is not { R2z2: not null, EveKill: not null, Live: not null, Systems: not null, Sightings: not null }) return;
                 if (saved.Started > now || !ValidCursor(saved.R2z2) || !ValidCursor(saved.EveKill)) return;
 
+                if (saved.History is { Groups: not null, Hours: not null }) _threats.RestoreHistory(saved.History, now);
                 Restore(_r2z2, saved.R2z2);
                 Restore(_eveKillSource, saved.EveKill);
                 _coverageStarted = saved.Started;
@@ -44,7 +67,7 @@ public sealed partial class KillfeedFeature
                 {
                     if (kill.KillmailId > 0 && kill.Attackers is not null && kill.Time <= now && now - kill.Time <= ThreatField.Memory
                         && kill.Received is { } received && received >= kill.Time && received <= now && FirstReceipt(kill.KillmailId, received))
-                        _threats.Add(kill);
+                        _threats.Add(kill, learn: false);
                 }
 
                 bool Recent(Window window) => window.Through <= now && window.Through >= now - ThreatField.Memory
@@ -94,11 +117,12 @@ public sealed partial class KillfeedFeature
                     windows.RemoveAll(window => window.Through < cutoff);
                     if (windows.Count == 0) _systemWindows.Remove(system);
                 }
+                var evidence = _threats.Checkpoint(Now);
                 snapshot = new(Cursor(_r2z2), Cursor(_eveKillSource), _coverageStarted,
                     _liveWindows.Where(window => window.Through >= cutoff).ToList(),
                     _sequenceWindows.Where(window => window.Through >= cutoff).ToList(),
                     _systemWindows.ToDictionary(pair => pair.Key, pair => pair.Value.ToList()),
-                    _threats.Recent(cutoff).FindAll(kill => kill.KillmailId > 0));
+                    evidence.Sightings, evidence.History);
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -45,7 +45,9 @@ public sealed class HazardProfile
     /// The prior as a shift of a log-odds score: busier than an ordinary low-sec hour raises it, a
     /// quiet hour lowers it, by at most one (a factor of about 2.7 on the odds).
     /// </summary>
-    public double LogitShift(DateTime utc) => Math.Clamp(0.6 * Math.Log((At(utc) + 0.05) / (Reference + 0.05)), -1, 1);
+    public double LogitShift(DateTime utc) => ShiftForRate(At(utc));
+
+    internal static double ShiftForRate(double rate) => Math.Clamp(0.6 * Math.Log((rate + 0.05) / (Reference + 0.05)), -1, 1);
 
     /// <summary>"usually busy at this hour", "usually quiet at this hour", or null for an ordinary hour.</summary>
     public string? Usually(DateTime utc)

@@ -163,7 +163,7 @@ public sealed class RouteDangerTests
 
         static ZkillKill Kill(int minutesAgo, long gate) => new()
         {
-            KillmailId = minutesAgo, KillmailTime = Now.AddMinutes(-minutesAgo), Zkb = new() { LocationId = gate },
+            KillmailId = minutesAgo, Victim = new() { CharacterId = minutesAgo + 100 }, KillmailTime = Now.AddMinutes(-minutesAgo), Zkb = new() { LocationId = gate },
             Attackers = [new() { CharacterId = 42 }]
         };
     }

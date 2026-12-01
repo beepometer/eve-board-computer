@@ -277,9 +277,9 @@ public sealed class ReplayTests(ITestOutputHelper output)
 
         (DateTime, int, string, string)[] expected =
         [
-            // Killfeed: the first gate kill; the pod 15 s later is held back by the 3-minute kill cooldown, but makes it a camp
+            // The pod belongs to the Venture pilot. The next independent loss triggers the camp warning.
             (At(20, 58, 31), 2, "killfeed.kill", "Kill in your system in Tama: Venture (1.2M ISK) by 4 pilots in Catalyst, on a stargate."),
-            (At(20, 58, 46), 2, "threat.camp", "Likely camp on the Nourvukaiken gate in Tama · 2 observed kills · 1 min span · same attackers · pod losses · interdictor"),
+            (At(21, 2, 1), 2, "threat.camp", "Likely camp on the Nourvukaiken gate in Tama · 3 observed kills · 4 min span · distinct intercepted pilots · same attackers · interdictor"),
             (At(21, 2, 1), 2, "killfeed.kill", "Kill in your system in Tama: Rifter (3.5M ISK) by 4 pilots in Catalyst, on a stargate."),
             // Intel: the repeat 15 s later is held back, the MOTD and the corp channel are not intel
             (At(21, 2, 6), 2, "intel.report", "Tama Intel: Tama (in your system) — Scout Alpha: Nourvukaiken gate in tama +4 red"),
@@ -311,7 +311,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
 
         // The structured side the journal keeps
         var camp = alerts.Single(a => a.RuleId == "threat.camp");
-        Assert.Equal((0.95, ReplayEngine.Tama, "the Nourvukaiken gate"), (camp.Confidence!.Value, camp.SystemId!.Value, camp.Subject));
+        Assert.Equal((0.94, ReplayEngine.Tama, "the Nourvukaiken gate"), (camp.Confidence!.Value, camp.SystemId!.Value, camp.Subject));
         Assert.Equal(ReplayEngine.TamaNourvukaikenGate, camp.Payload!.Value.GetProperty("gate_id").GetInt64());
         var kill = alerts.First(a => a.RuleId == "killfeed.kill");
         Assert.Equal(131000101, kill.Payload!.Value.GetProperty("killmail_id").GetInt64());
@@ -356,7 +356,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
             KillmailId = id,
             Esi = new()
             {
-                KillmailTime = at, SolarSystemId = ReplayEngine.Tama, Victim = new() { ShipTypeId = 587 },
+                KillmailTime = at, SolarSystemId = ReplayEngine.Tama, Victim = new() { ShipTypeId = 587, CharacterId = 100 + id },
                 Attackers = [new() { CharacterId = 1, AllianceId = 99, ShipTypeId = 16240 }]
             },
             Zkb = new() { LocationId = ReplayEngine.TamaNourvukaikenGate }

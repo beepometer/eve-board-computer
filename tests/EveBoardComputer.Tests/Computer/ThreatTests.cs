@@ -15,7 +15,7 @@ public sealed class ThreatTests
         => new(id, corp, alliance, group, ship, smart);
 
     private static ThreatField.Kill K(int minute, long system, long? gate, long victimGroup, List<ThreatField.Attacker> attackers, bool pod = false)
-        => new(T0.AddMinutes(minute), system, gate, victimGroup, pod ? "Capsule" : "ship", pod, attackers);
+        => new(T0.AddMinutes(minute), system, gate, victimGroup, pod ? "Capsule" : "ship", pod, attackers) { VictimId = 100 + minute };
 
     [Fact]
     public void SameAttackers_KillingOnOneGate_IsACamp()
@@ -23,7 +23,7 @@ public sealed class ThreatTests
         var f = new ThreatField();
         var campers = new List<ThreatField.Attacker> { A(1), A(2), A(3, group: 27, ship: "Typhoon"), A(4) };
         f.Add(K(0, Osoggur, Gate, 28, campers));             // an industrial
-        f.Add(K(1, Osoggur, Gate, ThreatField.CapsuleGroup, campers, pod: true));
+        f.Add(K(1, Osoggur, Gate, ThreatField.CapsuleGroup, campers, pod: true) with { VictimId = 100 });
         f.Add(K(9, Osoggur, Gate, 25, campers));             // a frigate
         var camp = Assert.Single(f.Camps(T0.AddMinutes(10)));
         Assert.True(camp.Probability >= 0.7, $"p = {camp.Probability}");

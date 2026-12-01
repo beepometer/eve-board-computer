@@ -218,7 +218,7 @@ public sealed class AssistantWatchesTests
     private static void Camp(ReplayEngine flight, long system, long gate, DateTime at)
     {
         List<ThreatField.Attacker> campers = [new(123, 456, null, 419, "Hurricane", false)];
-        flight.Killfeed.Threats.Add(new(at.AddSeconds(-1), system, gate, 25, "Rifter", false, campers));
-        flight.Killfeed.Threats.Add(new(at, system, gate, 25, "Rifter", false, campers));
+        flight.Killfeed.Threats.Add(new(at.AddSeconds(-1), system, gate, 25, "Rifter", false, campers) { VictimId = 101 });
+        flight.Killfeed.Threats.Add(new(at, system, gate, 25, "Rifter", false, campers) { VictimId = 102 });
     }
 }
