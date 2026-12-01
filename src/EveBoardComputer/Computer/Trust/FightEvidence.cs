@@ -42,7 +42,7 @@ internal sealed class FightRecording
     internal PilotFix? Site { get; init; }
     internal DateTime Start { get; init; }
     internal DateTime? AbyssEntry { get; init; }
-    internal (DateTime At, bool Lost)? AbyssExit { get; set; }
+    internal AbyssExit? AbyssExit { get; set; }
     internal string? Ship { get; set; }
     internal DateTime? DockedAt { get; set; }
     internal readonly FightGaps LogGaps = new();
@@ -97,6 +97,14 @@ internal sealed class FightRecording
         if (ending is not null) marks.Add(new(end, ending));
         return new(start, end, damage, marks.OrderBy(m => m.At).ToList());
     }
+}
+
+internal enum AbyssOutcome { Left, LikelyLost, Lost }
+
+internal sealed record AbyssExit(DateTime At, AbyssOutcome Outcome, Task<bool>? ShipSurvived)
+{
+    internal static readonly TimeSpan LossWindow = TimeSpan.FromMinutes(15);
+    internal const string LikelyLost = "likely lost", Left = "left the Abyss";
 }
 
 internal sealed class FightGaps
