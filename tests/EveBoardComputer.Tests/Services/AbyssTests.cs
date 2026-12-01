@@ -261,6 +261,34 @@ public sealed class AbyssTests
     }
 
     [SdeFact]
+    public void AutoTargeterKeepsPassiveLockSlotsWithoutCycling()
+    {
+        var (sde, dogma) = Data.Value;
+        const string eft = """
+            [Retribution, Utility fixture]
+            Auto Targeting System I
+            """;
+        var parsed = FitParser.Parse(eft, sde, dogma);
+        Assert.Empty(parsed.Unknown);
+        var (engine, _) = AllFive(parsed, sde, dogma);
+        var utility = Assert.Single(engine.Modules);
+        Assert.Equal(ModuleState.Active, utility.State);
+        Assert.True(engine.Get(utility, 6) > 0);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve("firestorm", 2, 50, sde, dogma, zip);
+        var fit = AbyssFit.Read(engine, parsed, weather, null);
+        Assert.Empty(fit.Modules);
+        Assert.Equal(engine.Get(engine.Ship, 192), fit.LockSlots);
+        var (bare, _) = AllFive(parsed with { Modules = [] }, sde, dogma);
+        Assert.True(fit.LockSlots > bare.Get(bare.Ship, 192));
+
+        var policy = new AbyssSimulation.Policy(1000, 0, 0, 20, false, Maneuver: false);
+        var result = AbyssSimulation.Run(fit with { CapRecharge = 0 }, [new(new("empty", 2, "fixture", 1, []), [])], policy);
+        Assert.Equal("cleared", result.Outcome);
+        Assert.Equal(fit.Cap, Assert.Single(result.Rooms).EndCap);
+    }
+
+    [SdeFact]
     public void PinnedSleeperRoomMatchesProbeAndSharedCatalog()
     {
         var (sde, dogma) = Data.Value;
@@ -292,6 +320,33 @@ public sealed class AbyssTests
         Assert.Equal(new[] { ("frigate", 3, 3, true), ("destroyer", 2, 2, true), ("cruiser", 1, 1, false) },
             AbyssTrace.All.Select(t => (t.Name, t.Filaments, t.MaxShips, t.RequiresFleet)));
         Assert.Contains(AbyssRoomPack.Current.Pending, g => g.Tier == 2 && g.Family == "sansha" && g.Reason == "empty_family");
+    }
+
+    [SdeTheory]
+    [InlineData("t5-edencom-1-1", 56177, "dark", 0, 2100, 5200)]
+    [InlineData("t5-edencom-1-1", 56177, "firestorm", 0, 5850, 5200)]
+    [InlineData("t5-edencom-1-1", 56200, "dark", 0, 0, 3461)]
+    [InlineData("t5-edencom-1-1", 56200, "firestorm", 0, 2550, 3461)]
+    [InlineData("t2-edencom-1-2", 56200, "firestorm", 920, 0, 2960)]
+    [InlineData("t1-sleepers-3-1", 47959, "firestorm", 2400, 3750, 2250)]
+    [InlineData("t1-angels-2-1", 56295, "gamma", 4368, 1460, 1460)]
+    public void NpcSpawnsAtDogmaHpUnlessRoomOverridesIt(string roomId, long typeId, string name,
+        double shield, double armor, double hull)
+    {
+        var (sde, dogma) = Data.Value;
+        var room = Assert.Single(AbyssRoomPack.Current.Rooms, r => r.Id == roomId);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        var weather = AbyssWeather.Resolve(name, room.Tier, 50, sde, dogma, zip);
+        var member = Assert.Single(room.Members, m => m.TypeId == typeId).InWeather(name) with { Count = 1 };
+        double[][] res = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+        var npc = AbyssNpc.Read(typeId, sde, dogma, weather) with { Resonance = res, Recharge = 0, Weapons = [], Effects = [] };
+        var fit = new AbyssFit([100, 100, 100], res, res, 0, 100, 0, 1, 1, 100, 100, 50, 50, false, 10_000, 10_000,
+            [new("HiSlot0", 5, 0, AreaVolley: [100_000, 0, 0, 0], AreaRange: 10_000)], new Dictionary<long, long>(), []);
+        var policy = new AbyssSimulation.Policy(1000, 1000, 0, 2, false, Maneuver: false);
+        var result = AbyssSimulation.Run(fit, [new(room, [(npc, member)])], policy);
+        Assert.Equal("cleared", result.Outcome);
+        Assert.Equal(shield + armor + hull, Assert.Single(result.Rooms).AppliedDamage, 5);
+        if (member.Start is null) Assert.Equal(new[] { shield, armor, hull }, npc.StartingHp);
     }
 
     [Fact]

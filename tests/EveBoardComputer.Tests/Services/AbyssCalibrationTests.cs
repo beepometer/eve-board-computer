@@ -12,6 +12,8 @@ namespace EveBoardComputer.Tests.Services;
 
 public sealed class AbyssCalibrationTests(ITestOutputHelper output)
 {
+    private const int CacheAndLootSecondsPerRoom = 26;
+
     private sealed record Tolerance(double AbsoluteSeconds, double RelativeFraction);
     private sealed record Cohort(string Hull, string Weather, int Tier, string FitId, string[] Eft,
         int Starts, int Survived, int Timed, double? MedianSeconds, string[] PagesSha256);
@@ -110,6 +112,7 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
                 continue;
             }
             var runs = new List<AbyssSimulation.RunResult>();
+            var withoutEdencom = new List<AbyssSimulation.RunResult>();
             foreach (var roll in AbyssWeather.Rolls(cohort.Tier))
             {
                 var weather = AbyssWeather.Resolve(cohort.Weather, cohort.Tier, roll, context.Sde, context.Dogma, zip);
@@ -119,40 +122,62 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
                     .GroupBy(r => r.Family).Select(group => group.Select(room => new AbyssEncounter(room,
                         room.Members.Select(member => (AbyssNpc.Read(member.TypeId, context.Sde, context.Dogma, weather),
                             member.InWeather(cohort.Weather))).ToArray())).ToArray()).ToArray();
-                // Equal family weights are a sensitivity sample. The source has no encounter sequence or roll.
-                for (var sample = 0; sample < 12; sample++)
+                Sample(families, runs);
+                Sample(families.Where(f => f[0].Room.Family != "edencom").ToArray(), withoutEdencom);
+
+                void Sample(AbyssEncounter[][] included, List<AbyssSimulation.RunResult> samples)
                 {
-                    var sequence = Enumerable.Range(0, 3).Select(pocket =>
+                    for (var sample = 0; sample < 12; sample++)
                     {
-                        var index = sample + pocket;
-                        var family = families[index % families.Length];
-                        return family[(sample / families.Length + pocket) % family.Length];
-                    }).ToArray();
-                    var distance = 35_000 + (sample % 3) * 17_500;
-                    var policy = AbyssSimulation.Policies[0] with { EntryM = distance, GateM = distance };
-                    runs.Add(AbyssSimulation.Run(fit, sequence, policy));
+                        var sequence = Enumerable.Range(0, 3).Select(pocket =>
+                        {
+                            var family = included[(sample + pocket) % included.Length];
+                            return family[(sample / included.Length + pocket) % family.Length];
+                        }).ToArray();
+                        var distance = 35_000 + (sample % 3) * 17_500;
+                        var policy = AbyssSimulation.Policies[0] with { EntryM = distance, GateM = distance };
+                        samples.Add(WithLootAllowance(AbyssSimulation.Run(fit, sequence, policy)));
+                    }
                 }
             }
-            var clear = runs.Where(r => r.Outcome == "cleared").Select(r => r.Elapsed).Order().ToArray();
-            double? median = clear.Length == 0 ? null : (clear[(clear.Length - 1) / 2] + clear[clear.Length / 2]) / 2;
-            var outcome = (clear.Length * 2 > runs.Count) == (cohort.Survived * 2 > cohort.Starts);
-            var tolerance = Math.Max(fixture.Tolerance.AbsoluteSeconds, cohort.MedianSeconds!.Value * fixture.Tolerance.RelativeFraction);
-            var timing = median is { } predicted && Math.Abs(predicted - cohort.MedianSeconds.Value) <= tolerance;
-            if (!outcome || !timing) outside.Add(label);
-            var failures = string.Join(", ", runs.Where(r => r.Outcome != "cleared").GroupBy(r => r.Outcome)
-                .Select(g => $"{g.Key}={g.Count()}"));
-            output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"BENCH | {label} | {trace} | {observed} | {clear.Length}/{runs.Count} {median:F1}s | {outcome} {timing} | {failures}"));
-            foreach (var failed in runs.Where(r => r.Outcome != "cleared")
-                .GroupBy(r => (r.Rooms[^1].Encounter.Room.Id, r.Outcome, Pocket: r.Rooms.Count)).OrderByDescending(g => g.Count()))
+            if (!WriteBenchmark(runs, "")) outside.Add(label);
+            WriteBenchmark(withoutEdencom, " NO EDENCOM");
+
+            bool WriteBenchmark(List<AbyssSimulation.RunResult> samples, string suffix)
             {
-                var worst = failed.First().Rooms[^1];
+                var clear = samples.Where(r => r.Outcome == "cleared").Select(r => r.Elapsed).Order().ToArray();
+                double? median = clear.Length == 0 ? null : (clear[(clear.Length - 1) / 2] + clear[clear.Length / 2]) / 2;
+                var outcome = (clear.Length * 2 > samples.Count) == (cohort.Survived * 2 > cohort.Starts);
+                var tolerance = Math.Max(fixture.Tolerance.AbsoluteSeconds, cohort.MedianSeconds!.Value * fixture.Tolerance.RelativeFraction);
+                var timing = median is { } predicted && Math.Abs(predicted - cohort.MedianSeconds.Value) <= tolerance;
+                var failures = samples.Where(r => r.Outcome != "cleared").ToArray();
                 output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"  FAIL | {failed.Key.Id} {failed.Key.Outcome} pocket {failed.Key.Pocket} x{failed.Count()} | {worst.Encounter.Room.Label ?? string.Join(", ", worst.Encounter.Members.Select(m => $"{m.Member.Count}x {m.Npc.Name}"))} | {worst.Elapsed}s in {worst.CombatDamage / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s rep {worst.CombatRepair / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s cap min {worst.MinCap:P0} kills {worst.Kills.Count}/{worst.Encounter.Members.Sum(m => m.Member.Count)} entry hp {worst.Entry?.Hp.Sum():F0} range {worst.LastRangeM:F0} threats {string.Join(",", worst.Threats)}"));
+                    $"BENCH{suffix} | {label} | {trace} | {observed} | {clear.Length}/{samples.Count} {median:F1}s | {outcome} {timing} | {string.Join(", ", failures.GroupBy(r => r.Outcome).Select(g => $"{g.Key}={g.Count()}"))}"));
+                foreach (var failed in failures.GroupBy(r => (r.Rooms[^1].Encounter.Room.Id, r.Outcome, Pocket: r.Rooms.Count))
+                    .OrderByDescending(g => g.Count()))
+                {
+                    var worst = failed.First().Rooms[^1];
+                    output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"  FAIL{suffix} | {failed.Key.Id} {failed.Key.Outcome} pocket {failed.Key.Pocket} x{failed.Count()} | {worst.Encounter.Room.Label ?? string.Join(", ", worst.Encounter.Members.Select(m => $"{m.Member.Count}x {m.Npc.Name}"))} | {worst.Elapsed}s simulated in {worst.CombatDamage / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s rep {worst.CombatRepair / Math.Max(.5, worst.Combat ?? worst.Elapsed):F0} hp/s cap min {worst.MinCap:P0} kills {worst.Kills.Count}/{worst.Encounter.Members.Sum(m => m.Member.Count)} entry hp {worst.Entry?.Hp.Sum():F0} range {worst.LastRangeM:F0} threats {string.Join(",", worst.Threats)}"));
+                }
+                return outcome && timing;
             }
         }
         output.WriteLine($"CALIBRATION | {fixture.Cohorts.Length - fleet - outside.Count}/{fixture.Cohorts.Length - fleet} within both outcome and timing tolerance, {fleet} fleet fits not scored");
         if (Environment.GetEnvironmentVariable("ABYSS_REQUIRE_CALIBRATION") == "1")
             Assert.True(outside.Count == 0, $"Outside calibration tolerance: {string.Join(", ", outside)}");
+    }
+
+    private static AbyssSimulation.RunResult WithLootAllowance(AbyssSimulation.RunResult run)
+    {
+        double elapsed = 0;
+        for (var i = 0; i < run.Rooms.Count; i++)
+        {
+            var room = run.Rooms[i];
+            elapsed += room.Elapsed + (room.Outcome == "cleared" ? CacheAndLootSecondsPerRoom : 0);
+            if (!AbyssSimulation.BeforeDeadline(elapsed))
+                return run with { Outcome = "timeout", Elapsed = AbyssSimulation.Budget, Rooms = run.Rooms.GetRange(0, i + 1) };
+        }
+        return run with { Elapsed = elapsed };
     }
 }

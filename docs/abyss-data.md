@@ -41,8 +41,13 @@ Each recovered roster records its revision and the ordinal of its source table
 within the tier. Member starting states link to the corresponding profile in
 the manifest. Starting percentages are approximate guide values. The
 Firestorm-specific percentages apply only to members with a documented
-Firestorm value. Recorded structures in archived tables are evidence for the
-hazard gap.
+Firestorm value. An explicit room fraction applies to weather-adjusted maximum
+HP and takes precedence over dogma. Otherwise the NPC starts with its SDE shield
+charge (264), or full weather-adjusted shields if the attribute is absent.
+Absolute armor damage (266) and hull damage (3) are subtracted once from the
+weather-adjusted maxima. Each starting value is clamped to its layer's maximum
+and zero. Shield recharge and repairs use the weather-adjusted maxima.
+Recorded structures in archived tables are evidence for the hazard gap.
 
 ## Coverage audit, 2026-12-01
 
@@ -244,13 +249,23 @@ hashes, submission dates and reported loot categories. Fit labels, character nam
 Abyssal.Space rosters are excluded. A fitting's equipment and ammunition are
 reported facts. The public API does not publish a data licence. [Abyss Tracker](https://developers.eveonline.com/docs/community/abyss-tracker/) · [EVE Workbench API](https://api.eveworkbench.com/swagger/v1/swagger.json)
 
-The harness evaluates 24 equally sampled documented three-room sequences
+The harness evaluates 24 documented three-room sequences with equal family weight
 across both permitted weather strengths and initial distances from 35 to 70
 km. It models all-V skills and the
 published EFT's fitted implants. Timing uses the median of simulated clears
 and compares it with the reported median for survives with durations in
-1–1,200 seconds. The acceptance band is the greater of 90 seconds and 25%
-of the source median. A cohort also requires agreement on majority survival.
+1–1,200 seconds. The benchmark adds `CacheAndLootSecondsPerRoom` (26 seconds)
+per cleared pocket to the elapsed time and counts it against the 1,200-second
+deadline. This is the median destruction-to-loot interval for 100 matched cache
+events sampled from public T4–T6 Abyssal.Space telemetry. Combat can overlap
+that interval. [Example telemetry timeline](https://abyssal.space/telemetry/62a10c9146cf5233d0f35536)
+
+The acceptance band is the greater of 90 seconds and 25% of the source median.
+A cohort also requires agreement on majority survival. The scored `BENCH`
+line uses all documented room families. `BENCH NO EDENCOM` repeats the sampling
+with EDENCOM excluded to show sensitivity to its inclusion. QSNA reports
+CONCORD/EDENCOM in 4.65–4.76% of classified T4–T6 pockets. [QSNA statistics](https://www.qsna.eu/api/eve/custom/abyss/stats)
+
 The samples cannot establish population loss rates. The source records do
 not pair skills, piloting, loot travel, room sequence or weather strength
 with the fit and outcome. The two high-tier Retribution exports carry remote

@@ -46,7 +46,9 @@ internal static class AbyssSimulation
     {
         public AbyssNpc Npc { get; } = npc;
         public bool Blocks { get; } = !member.NonBlocking;
-        public double[] Hp { get; } = npc.Hp.Select((hp, i) => hp * (member.Start?[i] ?? 1)).ToArray();
+        public double[] Hp { get; } = member.Start is { } start
+            ? npc.Hp.Select((hp, i) => hp * start[i]).ToArray()
+            : [.. (npc.StartingHp ?? npc.Hp)];
         public bool Alive => Hp[2] > 0;
         public double Range = entry;
         public double Speed;

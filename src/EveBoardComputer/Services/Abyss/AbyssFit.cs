@@ -319,7 +319,7 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             var targeted = engine.HasActiveTargetEffect(m);
             var supportedTarget = weapon is not null || web != 0;
             if (targeted && !supportedTarget) gaps.Add("targeted_module_unassessed");
-            if (cycle > 0 && (supportedTarget || area is not null || repair > 0 || inject > 0 || prop || cap > 0 && !targeted))
+            if (cycle > 0 && (supportedTarget || area is not null || repair > 0 || inject > 0 || prop || hardener))
                 modules.Add(new(m.Flag, cycle, cap, clip, reload, chargeId,
                     p.LoadedQuantity is { } loaded ? (int)Math.Min(loaded, clip) : clip,
                     perCycle, wear, crystal, weapon, repairLayer, repair, loadedRepair, inject, prop, hardener, Has("fueledShieldBoosting"), M(1211), M(9),
