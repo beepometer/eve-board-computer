@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Time.Testing;
@@ -117,23 +119,48 @@ public sealed class RouteDangerTests
         foreach (var id in new[] { 1, 2, 22 })
         {
             Assert.Null(results[id].KillCount);
-            Assert.Equal("unknown", StrategyTools.RouteRisk(0, [], results[id].Coverage == "complete", zeroLastHour, Now));
+            Assert.Equal("unknown", StrategyTools.RouteRisk(0, [], results[id].Coverage == "complete", zeroLastHour));
         }
         Assert.Equal(0, results[3].KillCount);
-        Assert.Equal("quiet", StrategyTools.RouteRisk(0, [], results[3].Coverage == "complete", zeroLastHour, Now));
+        Assert.Equal("quiet", StrategyTools.RouteRisk(0, [], results[3].Coverage == "complete", zeroLastHour));
     }
 
     [Fact]
-    public void OnlyFreshKillsOnTheSameGateCanMakeACurrentCamp()
+    public void OnlyFreshEvidenceOnThePlannedCrossingCanMakeARouteCamp()
     {
-        ZkillKill Kill(int minutesAgo, long? gate) => new() { KillmailTime = Now.AddMinutes(-minutesAgo), Zkb = new() { LocationId = gate } };
-        var pvp = new List<ZkillKill> { Kill(120, 50_000_001), Kill(100, 50_000_001), Kill(5, null) };
-        string Risk() => StrategyTools.RouteRisk(pvp.Count, pvp.Where(k => k.Zkb?.LocationId is not null).ToList(), true, null, Now);
+        const long arrival = 50_000_001, departure = 50_000_002, offRoute = 50_000_003, unknown = 50_000_004;
+        var sde = new SdeLite
+        {
+            Systems = { [1] = new("Alpha", .5, 1, 1), [2] = new("Bravo", .5, 1, 1),
+                [3] = new("Charlie", .5, 1, 1), [4] = new("Delta", .5, 1, 1) },
+            GateDestinations = { [arrival] = 1, [departure] = 3, [offRoute] = 4 }
+        };
+        var leg = Assert.Single(RouteWatch.TravelLegs([1, 2, 3], 0, 2), leg => leg.System == 2);
 
-        Assert.Equal("some activity", Risk());
-        pvp.Add(Kill(4, 50_000_002));
-        Assert.Equal("some activity", Risk());
-        pvp.Add(Kill(3, 50_000_001));
-        Assert.Equal("likely gate camp", Risk());
+        var pvp = new List<ZkillKill> { Kill(120, arrival), Kill(100, arrival), Kill(5, offRoute), Kill(4, offRoute) };
+        var first = Gates();
+        Assert.Equal("some activity", StrategyTools.RouteRisk(pvp.Count, first, true, null));
+        Assert.Equal(new(offRoute, "the Delta gate", null, 2, Now.AddMinutes(-4), 4, "likely_camp"),
+            Assert.Single(first, gate => !gate.OnCrossing));
+        Assert.Equal("gate_kill", Assert.Single(first, gate => gate.OnCrossing).Kind);
+
+        pvp.AddRange([Kill(3, departure), Kill(2, departure), Kill(1, unknown)]);
+        var next = Gates();
+        Assert.Equal("likely gate camp", StrategyTools.RouteRisk(pvp.Count, next, true, null));
+        Assert.Equal(new(departure, "the Charlie gate", "departure", 2, Now.AddMinutes(-2), 2, "likely_camp"),
+            Assert.Single(next, gate => gate.Side == "departure"));
+        Assert.DoesNotContain(next, gate => gate.Id == unknown);
+
+        StrategyTools.RouteGate[] Gates()
+        {
+            var coverage = new Dictionary<long, StrategyTools.RouteKills> { [2] = new("complete", new(pvp, false, Now)) };
+            return StrategyTools.RouteGates(sde, leg, pvp, StrategyTools.RouteGateCamps(sde, coverage, Now), Now);
+        }
+
+        static ZkillKill Kill(int minutesAgo, long gate) => new()
+        {
+            KillmailId = minutesAgo, KillmailTime = Now.AddMinutes(-minutesAgo), Zkb = new() { LocationId = gate },
+            Attackers = [new() { CharacterId = 42 }]
+        };
     }
 }

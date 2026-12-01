@@ -90,7 +90,9 @@
         "Detail": "3 ahead",
         "ExtraJumps": 5
       },
-      "StopRouteId": "16700000-0000-0000-0000-000000000011"
+      "RouteControl": {
+        "PilotId": 1, "Pilot": "Demo Pilot", "Destination": "Hek", "StopRouteId": "16700000-0000-0000-0000-000000000011", "ExtraJumps": 5
+      }
     },
     "alt-tackle": {
       "Cue": {
@@ -106,9 +108,11 @@
           "Title": "Rerouted",
           "Pilot": "Demo Scout",
           "PilotId": 2,
-          "ExtraJumps": 2,
-          "StopRouteId": "16700000-0000-0000-0000-000000000012"
+          "ExtraJumps": 2
         }
+      ],
+      "OtherRouteControls": [
+        {"PilotId": 2, "Pilot": "Demo Scout", "Destination": "Kari", "StopRouteId": "16700000-0000-0000-0000-000000000012"}
       ]
     },
     "alt-reroute": {
@@ -119,9 +123,18 @@
         "Detail": "2 ahead",
         "Pilot": "Demo Scout",
         "PilotId": 2,
-        "ExtraJumps": 2,
-        "StopRouteId": "16700000-0000-0000-0000-000000000012"
-      }
+        "ExtraJumps": 2
+      },
+      "OtherRouteControls": [
+        {"PilotId": 2, "Pilot": "Demo Scout", "Destination": "Kari", "StopRouteId": "16700000-0000-0000-0000-000000000012"}
+      ]
+    },
+    "alt-watch": {
+      "Cue": {
+        "Tone": "watch-warning", "Title": "Likely camp", "Pilot": "Demo Hauler", "PilotId": 2,
+        "Place": "Auga / Amamake gate", "Crossing": 2, "Source": "Killmails", "At": "@-60"
+      },
+      "Watch": null
     },
     "camp": {
       "At": "2026-11-30T09:58:00Z",
@@ -133,7 +146,7 @@
         "JumpsLeft": 13,
         "Passed": 1,
         "Gates": [
-          {"System": "Kronsur", "State": "camp", "Camp": {"Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
+          {"System": "Kronsur", "State": "camp", "Evidence": {"Kind": "likely_camp", "Source": "Killmails", "System": "Dumkirinur", "Gate": "the Kronsur gate", "Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
           {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
           {"System": "Hulm", "State": "clear", "Checked": true},
           {"System": "Ameinaka", "State": "unreported"},
@@ -187,11 +200,30 @@
         "Source": "Hostile Pilot · Demo Ship"
       }
     },
+    "reroute-tackle": {
+      "Cue": {"Tone": "scram", "Title": "Scrambled", "Source": "Hostile Pilot · Demo Ship"}
+    },
     "stopped": {
-      "StopRouteId": null,
+      "RouteControl": {"PilotId": 1, "Pilot": "Demo Pilot", "Destination": "Hek", "Stopped": true},
       "Cue": null
     },
     "failed": {
+      "At": "2026-11-30T09:58:00Z",
+      "System": "Dumkirinur",
+      "Route": {
+        "Destination": "Hek",
+        "State": "unavailable",
+        "Issue": "Waypoints unconfirmed",
+        "Gates": []
+      },
+      "Cue": {
+        "Tone": "waypoint-warning",
+        "Title": "Waypoints unconfirmed",
+        "Detail": "WAYPOINT ACCESS",
+        "Place": "Dumkirinur / Kronsur gate"
+      }
+    },
+    "restored": {
       "At": "2026-11-30T09:58:00Z",
       "System": "Dumkirinur",
       "Route": {
@@ -201,7 +233,7 @@
         "JumpsLeft": 13,
         "Passed": 1,
         "Gates": [
-          {"System": "Kronsur", "State": "camp", "Camp": {"Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
+          {"System": "Kronsur", "State": "camp", "Evidence": {"Kind": "likely_camp", "Source": "Killmails", "System": "Dumkirinur", "Gate": "the Kronsur gate", "Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
           {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
           {"System": "Hulm", "State": "clear", "Checked": true},
           {"System": "Ameinaka", "State": "unreported"},
@@ -217,13 +249,21 @@
         ]
       },
       "Cue": {
-        "Tone": "warning",
-        "Title": "Reroute failed",
+        "Tone": "waypoint-warning",
+        "Title": "Waypoints restored",
         "Detail": "WAYPOINT ACCESS",
-        "Place": "Kronsur",
+        "Place": "Dumkirinur / Kronsur gate",
         "Crossing": 1
       }
     }
+  },
+  "phone-reported-gate": {
+    "System": "Edmalbrurdus", "State": "camp",
+    "Evidence": {"Kind": "intel_report", "Source": "Ink Intel", "System": "Kronsur", "Gate": "the Edmalbrurdus gate", "At": "@-120", "Side": "departure"}
+  },
+  "phone-kill-gate": {
+    "System": "Ivar", "State": "kill",
+    "Evidence": {"Kind": "gate_kill", "Source": "Killmails", "System": "Ivar", "Gate": "the Ameinaka gate", "At": "@-180", "Side": "arrival"}
   },
   "phone-combat-cues": {
     "pointed": {

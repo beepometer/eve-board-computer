@@ -43,9 +43,13 @@ internal sealed class RerouteNotification : Form
         close.Click += (_, _) => Close();
         header.Controls.Add(close, 1, 0);
         content.Controls.Add(header);
-        if (cue.Place is { } place)
+        if (cue.Reason is { } reason)
+            content.Controls.Add(Theme.Label(reason, Theme.Body, Theme.Warn).Also(label => label.MaximumSize = new Size(310, 0)));
+        var declined = cue.Title == RouteFeature.NotRerouted;
+        if (!declined && cue.Place is { } place)
             content.Controls.Add(Theme.Label(place, Theme.Body).Also(label => label.MaximumSize = new Size(310, 0)));
-        var detail = Theme.Label(string.Join(" · ", new[] { cue.Pilot, cue.Detail }.OfType<string>()), Theme.Body, Theme.Dim)
+        var detail = Theme.Label(string.Join(" · ", new[] { declined ? cue.Place : null, cue.Pilot, cue.Detail }.OfType<string>()),
+            declined ? Theme.Small : Theme.Body, Theme.Dim)
             .Also(label => label.MaximumSize = new Size(310, 0));
         content.Controls.Add(detail);
         if (CanStop)

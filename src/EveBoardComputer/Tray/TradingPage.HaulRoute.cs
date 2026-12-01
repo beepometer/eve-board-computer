@@ -83,7 +83,7 @@ internal sealed partial class MainWindow
                 new(trip.Destination.StationId, path[^1].Id, trip.Destination.Name),
                 shortest, safer);
         }
-        ShowRoute();
+        ShowRoute(plan: true);
     }
 
     private void BackToHaul()
@@ -100,6 +100,7 @@ internal sealed partial class MainWindow
             option.Stops.Skip(1).Take(3).Select(s => s.Name).ToList(), [], null, WatchOnly: true);
         _haulWatchedRoute = (preview, baseline, option);
         _routeResult = null;
+        _routePlannerOpen = false;
         ShowPage("Route");
     }
 
