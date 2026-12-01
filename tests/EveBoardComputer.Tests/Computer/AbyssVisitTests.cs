@@ -89,4 +89,29 @@ public sealed class AbyssVisitTests
         Assert.Equal(Entry, fight.Started);
         Assert.Equal(later, recording.LastCombat);
     }
+
+    [Fact]
+    public void LateFirstTimerSaysTheRealMinutesLeft()
+    {
+        var visit = Visit();
+        Assert.Equal((3, 0, Entry.AddMinutes(18)), visit.Timer(Entry.AddMinutes(17)));
+        Assert.Equal((2, 1, Entry.AddMinutes(19)), visit.Timer(Entry.AddMinutes(18)));
+    }
+
+    [Fact]
+    public void ResumedVisitKeepsRecordedEntryAndRoom()
+    {
+        var roomStart = Entry.AddMinutes(9);
+        var visit = new GameLogFeature.AbyssVisit(32000042, Entry, 2, roomStart);
+        Assert.Equal(Entry.AddMinutes(20), visit.Deadline);
+        Assert.Equal(2, visit.Room);
+        Assert.Equal((5, 0, Entry.AddMinutes(18)), visit.Timer(Entry.AddMinutes(15)));
+    }
+
+    [Fact]
+    public void UnknownRecordedRoomStartsAtRoomOne()
+    {
+        var visit = new GameLogFeature.AbyssVisit(32000042, Entry, 0, null);
+        Assert.Equal(1, visit.Room);
+    }
 }
