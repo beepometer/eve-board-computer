@@ -15,6 +15,7 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
 {
     private static readonly int[] DamageAttrs = [114, 118, 117, 116];
     private const double UnknownOrbit = 15_000;
+    public double[]? StartingHp { get; init; }
 
     public static AbyssNpc Read(long id, SdeLite sde, DogmaData data, AbyssWeather weather)
     {
@@ -73,6 +74,9 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
         if (sde.TypeName(id).Contains(" Vila ", StringComparison.Ordinal))
             gaps.Add("summon_timing");
         var hp = FitStats.Layers.Select(l => W(l.Hp)).ToArray();
+        // Shield charge is current HP; subtract absolute armor and hull damage once from weather-scaled maxima.
+        double[] startingHp = [Math.Clamp(A(264, hp[0]), 0, hp[0]),
+            Math.Clamp(hp[1] - A(266), 0, hp[1]), Math.Clamp(hp[2] - A(3), 0, hp[2])];
         if (hp.Sum() <= 0 || A(552) <= 0) gaps.Add("npc_defense_dogma");
         // Dogma supplies an orbit ceiling. Use the turret envelope to choose a working radius.
         var attackRange = A(54);
@@ -93,7 +97,8 @@ internal sealed record AbyssNpc(long Id, string Name, double[] Hp, double[][] Re
         return new(id, sde.TypeName(id), hp, FitStats.Layers.Select(l =>
                 l.Res.Select(r => weather.Apply(r, A(r, 1))).ToArray()).ToArray(), A(479) / 1000,
             A(552), W(37), A(508, A(37)), orbit,
-            A(76), W(564), [.. weapons], [.. effects], [.. gaps], motionTime > 0 ? motionTime : 1);
+            A(76), W(564), [.. weapons], [.. effects], [.. gaps], motionTime > 0 ? motionTime : 1)
+        { StartingHp = startingHp };
 
         void AddWeapon(AbyssWeapon weapon)
         {

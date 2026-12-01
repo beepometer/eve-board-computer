@@ -19,6 +19,26 @@ internal static class AbyssMovement
         return (heading * radial + Tangent(heading) * ((evade ? .98f : .72f) * MathF.Sqrt(1 - radial * radial))) * (float)speed;
     }
 
+    internal static Vector2 HoldSeparation(Vector2 offset, Vector2 contactVelocity, Vector2 currentVelocity, double speed, double range, double seconds)
+    {
+        var heading = Direction(offset);
+        var radial = (float)Math.Clamp(Vector2.Dot(contactVelocity, heading) + (offset.Length() - range) / seconds, -speed, speed);
+        var tangent = Tangent(heading);
+        var tangential = (float)Math.Sqrt(Math.Max(0, speed * speed - radial * radial));
+        return heading * radial + tangent * MathF.CopySign(tangential, Vector2.Dot(currentVelocity, tangent));
+    }
+
+    internal static Vector2 KeepInReach(Vector2 velocity, Vector2 offset, Vector2 contactVelocity, double speed, double reach, double seconds)
+    {
+        if (reach <= 0) return velocity;
+        var heading = Direction(offset);
+        var radial = (float)Math.Clamp(Vector2.Dot(contactVelocity, heading) + (offset.Length() - reach) / seconds, -speed, speed);
+        if (Vector2.Dot(velocity, heading) >= radial) return velocity;
+        var tangential = (float)Math.Sqrt(Math.Max(0, speed * speed - radial * radial));
+        var tangent = Tangent(heading);
+        return heading * radial + tangent * MathF.CopySign(tangential, Vector2.Dot(velocity, tangent));
+    }
+
     internal static Vector2 Npc(Vector2 offset, AbyssNpc npc, int direction)
     {
         var heading = Direction(offset);
