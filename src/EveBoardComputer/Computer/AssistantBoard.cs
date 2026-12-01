@@ -229,16 +229,14 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
         MarketQuotes.Quote origin, MarketQuotes.Quote destination, DateTimeOffset now)
     {
         if (draft.ExpiresAt <= now || !HasThresholds(draft)) return ("stale", null);
-        if (origin.Coverage != "complete" || destination.Coverage != "complete"
-            || origin.ObservedAt is null || destination.ObservedAt is null
-            || origin.FreshUntil is not { } originUntil || originUntil <= now
-            || destination.FreshUntil is not { } destinationUntil || destinationUntil <= now)
+        if (!origin.Fresh(now, requireBids: false) || !destination.Fresh(now)
+            || origin.FreshUntil is not { } originUntil || destination.FreshUntil is not { } destinationUntil)
             return (null, null);
 
         var units = draft.HaulRoute!.Units;
         var buy = origin.BuyNow(units);
         var sell = destination.InstantSell(units);
-        if (sell.Quantity == units && sell.ExactTotal is { } proceeds && proceeds / units < draft.FloorPrice!.Value)
+        if (sell.Quantity == units && destination.InstantSell(units, draft.FloorPrice).Quantity < units)
             return ("below_floor", null);
         if (buy.Quantity != units || sell.Quantity != units || buy.ExactTotal is not { } cost
             || sell.ExactTotal is null || cost > draft.MaxSpend!.Value)

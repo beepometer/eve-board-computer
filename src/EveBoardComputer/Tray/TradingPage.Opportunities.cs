@@ -14,6 +14,8 @@ namespace EveBoardComputer.Tray;
 
 internal sealed partial class MainWindow
 {
+    internal static bool CanRefreshHaulPlan(BoardResultView plan) => plan.State is "below_floor" or "stale";
+
     private enum OpportunityMode { Hubs, Haul, Contracts }
     private OpportunityMode _opportunityMode;
     private ContractMatch? _opportunityContract;
@@ -134,12 +136,15 @@ internal sealed partial class MainWindow
         var planSelect = TradingPicker("Saved haul plans", 350);
         var planMeta = Caption("").Also(l => l.Margin = new Padding(0, 0, 12, 4));
         var planState = Caption("", color: Theme.Warn).Also(l => l.Margin = new Padding(0, 0, 0, 4));
-        var planText = Caption("", color: Theme.Text).Also(l => l.Margin = new Padding(0, 0, 0, 3));
+        var planRefresh = ActionButton("Refresh quote");
+        planRefresh.Name = "haul-plan-refresh";
+        planRefresh.Height = 28;
+        planRefresh.Margin = Padding.Empty;
         var planReview = ActionButton("Review route");
         planReview.Name = "haul-plan-route";
         planReview.Height = 28;
         planReview.Margin = Padding.Empty;
-        planCard.Controls.AddRange([Row(planTitle, planSelect, planReview), Row(planMeta, planState), planText]);
+        planCard.Controls.AddRange([Row(planTitle, planSelect, planReview, planRefresh), Row(planMeta, planState)]);
         pane.Controls.Add(planCard, 0, 2);
         var board = _computer.Feature<AssistantBoard>();
         (long Pilot, long Revision, long Minute)? loadedPlans = null;
@@ -170,6 +175,7 @@ internal sealed partial class MainWindow
         Button search = null!;
         OpportunityResult? result = null;
         BindAction(planReview, ReviewPlan);
+        BindAction(planRefresh, RefreshPlanQuote);
         planSelect.SelectedIndexChanged += (_, _) =>
         {
             if (planPickerBusy || planSelect.SelectedItem is not PlanChoice choice) return;
@@ -291,7 +297,7 @@ internal sealed partial class MainWindow
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 73));
             layout.Controls.Add(search);
             layout.ColumnCount = layout.Controls.Count;
-            BindAction(search, Search);
+            BindAction(search, () => Search());
             foreach (var text in layout.Controls.Cast<Control>().SelectMany(c => c.Controls.OfType<TextBox>()))
                 text.KeyDown += (_, e) =>
                 {
@@ -373,7 +379,7 @@ internal sealed partial class MainWindow
             }
         }
 
-        async Task Search()
+        async Task Search(HaulBoardRoute? savedLoad = null)
         {
             if (busy || _computer.IsDemo || pane.IsDisposed) return;
             var mode = _opportunityMode;
@@ -403,7 +409,7 @@ internal sealed partial class MainWindow
                             return new OpportunityResult((await lookup.HubsAsync(item, from, to, ct)).Select(GapRow).ToArray());
                         case OpportunityMode.Haul:
                             var haul = await lookup.HaulAsync(item, from, to, Read(budget, "Budget", positive: true),
-                                Read(cargo, "Cargo", positive: true), Read(freight, "Freight"), who, ct);
+                                savedLoad is null ? Read(cargo, "Cargo", positive: true) : 0, Read(freight, "Freight"), who, ct, savedLoad);
                             return new OpportunityResult(haul.Rows.Select(row => HaulRow(row, from, to, who)).ToArray(), haul.Coverage);
                         case OpportunityMode.Contracts:
                             var sde = await _services.GetRequiredService<SdeService>().GetAsync(ct);
@@ -572,9 +578,8 @@ internal sealed partial class MainWindow
             planMeta.Text = $"Quote {EveTime.Age(saved.Draft.EvidenceAt.UtcDateTime, now)} · {saved.Actor}";
             planState.Text = plan.Label ?? "Current";
             planState.ForeColor = plan.Label is null ? Theme.Good : Theme.Warn;
-            var conclusion = saved.Draft.Conclusion;
-            planText.Text = conclusion.Length <= 160 ? conclusion : conclusion[..159].TrimEnd() + "…";
-            tip.SetToolTip(planText, conclusion);
+            planRefresh.Visible = CanRefreshHaulPlan(plan);
+            planRefresh.Enabled = !busy;
         }
 
         Task ReviewPlan()
@@ -590,9 +595,24 @@ internal sealed partial class MainWindow
                             null, null, null, new Books(load.QuotedAt(draft.ObjectRef), null, "Quote stale"),
                             QuoteId: draft.ObjectRef, HaulRoute: load), owner.CharacterId, owner.Name, PlanStatus: plan.Label);
                 _haulReturn = (result, live ?? trip, plan.Result.Id);
-                OpenHaulRoute(trip);
+                OpenHaulRoute(trip with { SavedPlan = draft });
             }
             return Task.CompletedTask;
+        }
+
+        async Task RefreshPlanQuote()
+        {
+            if (_computer.IsDemo || selectedPlan is not { Result.Draft: { HaulRoute: { } load } draft } plan
+                || !CanRefreshHaulPlan(plan) || pilot()?.CharacterId != draft.PilotId) return;
+            var haul = OpportunityInputs(OpportunityMode.Haul, draft.PilotId);
+            haul.HubsEdited = true;
+            haul.Items = PlanItem(load.TypeId, Selected()?.Trip);
+            haul.Origin = Array.IndexOf(TradeHubs.All, TradeHubs.Resolve(load.From));
+            haul.Destination = Array.IndexOf(TradeHubs.All, TradeHubs.Resolve(load.To));
+            if (draft.MaxSpend is { } budget) haul.Budget = budget.ToString(System.Globalization.CultureInfo.CurrentCulture);
+            cache.Remove(OpportunityMode.Haul);
+            SelectMode(OpportunityMode.Haul);
+            await Search(load);
         }
 
         string PlanItem(long typeId, HaulTrip? trip) => trip?.Quote.TypeId == typeId ? trip.Quote.Item

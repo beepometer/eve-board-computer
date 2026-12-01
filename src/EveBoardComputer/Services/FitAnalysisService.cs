@@ -171,7 +171,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
         return async eft =>
         {
             var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
-                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct, requireComplete: requireLogin)
+                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct)
                 : FitParser.Parse(eft, sde, dogma);
             var unknown = parsed.Unknown.Concat(boosterInputs.Where(b => b.Item is null).Select(b => b.Name)).ToList();
             var resolutions = parsed.Resolutions.Concat(boosterInputs.Select(b => b.Item?.Describe(b.Name)).OfType<FitItemResolution>()).ToList();

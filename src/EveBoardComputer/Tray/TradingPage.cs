@@ -587,6 +587,7 @@ internal sealed partial class MainWindow
         {
             var now = DateTimeOffset.UtcNow;
             var previous = grid.FirstDisplayedScrollingRowIndex;
+            grid.Columns[1].HeaderText = _allTraders ? "Station / pilot" : "Station";
             shown = TradingOrderService.Sort(review?.Orders ?? [], now)
                 .Where(o => _allOrders || TradingOrderService.NeedsReview(o, now)).ToArray();
             var index = Array.FindIndex(shown, r => (r.PilotId, r.OrderId) == _tradingSelection);
@@ -734,17 +735,22 @@ internal sealed partial class MainWindow
             };
             var left = row.ExpiresAt - now;
             Set(0, row.Item, row.Buy ? "Buy" : "Sell", secondaryColor: row.Buy ? Theme.Cyan : Theme.Gold);
-            Set(1, station, row.Pilot, tooltip: $"{row.Station}\n{row.Pilot}");
+            Set(1, _allTraders ? station : row.Station, _allTraders ? row.Pilot : "",
+                tooltip: _allTraders ? $"{row.Station}\n{row.Pilot}" : row.Station);
             if (row.Status == TradingOrderStatus.Unknown && coverage.Length > 0)
                 Set(2, coverage, "", Theme.Warn, tooltip: row.BookAt is null ? coverage : $"Book · {bookAge}");
             else
                 Set(2, status, coverage, tone, Theme.Warn, row.BookAt is null ? coverage : $"Book · {bookAge}");
-            Set(3, GridPrice(row.Price), GridPrice(row.RivalPrice), tooltip: $"Yours · {Price(row.Price)} ISK\nRival · {Price(row.RivalPrice)} ISK");
+            var otherPrice = row.OwnershipComplete ? row.RivalPrice : row.PublicPrice;
+            var otherLabel = row.OwnershipComplete ? "Rival" : "Public";
+            var secondaryPrice = otherPrice is not null && !row.OwnershipComplete ? $"Public {GridPrice(otherPrice)}" : GridPrice(otherPrice);
+            Set(3, GridPrice(row.Price), secondaryPrice, tooltip: $"Yours · {Price(row.Price)} ISK\n{otherLabel} · {Price(otherPrice)} ISK");
             Set(4, row.Remaining.ToString("N0"), TimeLeft(left), secondaryColor: left <= TimeSpan.FromDays(1) ? Theme.Warn : Theme.Dim,
                 tooltip: $"{row.Remaining:N0} remaining\n{EveTime.Stamp(row.ExpiresAt.UtcDateTime)} UTC");
-            Set(5, suggestion.Verdict.ToString(), suggestion.Price is { } price ? GridPrice(price) : "",
+            var verdict = suggestion.Verdict == TradingVerdict.Unchecked ? "" : suggestion.Verdict.ToString();
+            Set(5, verdict, suggestion.Price is { } price ? GridPrice(price) : "",
                 suggestion.Verdict switch { TradingVerdict.Reprice => Theme.Good, TradingVerdict.Hold => Theme.Warn, _ => Theme.Text },
-                tooltip: suggestion.Price is { } suggested ? $"{Price(suggested)} ISK" : suggestion.Verdict.ToString());
+                tooltip: suggestion.Price is { } suggested ? $"{Price(suggested)} ISK" : verdict);
 
             void Set(int column, string top, string bottom, Color? color = null, Color? secondaryColor = null, string? tooltip = null)
             {
@@ -1016,7 +1022,7 @@ internal sealed partial class MainWindow
             "ownership" =>
             [
                 Row(5, "Scourge Heavy Missile", true, 58.33m, null, 124_000, 120, TradingOrderStatus.Unknown)
-                    with { OwnershipComplete = false, UnitsAhead = null, RecentFills = null }
+                    with { OwnershipComplete = false, PublicPrice = 58.35m, UnitsAhead = null, RecentFills = null }
             ],
             "alt" =>
             [

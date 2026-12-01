@@ -296,8 +296,19 @@ public sealed class UniverseService
 
     // ---- live (ESI) ----
 
-    public Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
-        => _client.GetAsync<List<SystemJumps>>("/universe/system_jumps/", ct);
+    public async Task<List<SystemJumps>?> GetSystemJumpsAsync(CancellationToken ct = default)
+        => (await GetSystemJumpsPageAsync(ct)).Data;
+
+    internal Task<EsiPage<List<SystemJumps>>> GetSystemJumpsPageAsync(CancellationToken ct)
+        => _client.GetPageAsync<List<SystemJumps>>("/universe/system_jumps/", ct);
+
+    internal static async Task<Dictionary<long, T>?> ActivityAsync<T>(Func<Task<EsiPage<List<T>>>> read,
+        Func<T, long> systemId, CancellationToken ct)
+    {
+        var page = await CharacterDataService.TryReadAsync(read, ct);
+        return page?.Data is { } rows && CharacterDataService.IsFresh(page)
+            ? rows.DistinctBy(systemId).ToDictionary(systemId) : null;
+    }
 
     public async Task<List<SystemKills>?> GetSystemKillsAsync(CancellationToken ct = default)
         => (await GetSystemKillsPageAsync(ct)).Data;

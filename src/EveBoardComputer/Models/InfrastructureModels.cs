@@ -44,7 +44,7 @@ public sealed class CostIndex
     public string Activity { get; set; } = string.Empty;
 
     [JsonPropertyName("cost_index")]
-    public double CostIndexValue { get; set; }
+    public double? CostIndexValue { get; set; }
 }
 
 /// <summary>GET /sovereignty/systems (compatibility date 2026-05-19+), which replaced /sovereignty/map and /sovereignty/structures.</summary>

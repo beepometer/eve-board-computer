@@ -113,7 +113,9 @@ public sealed class TradingLedgerTests
             var sale = Fill(2, 1, false, 3, 20);
             sale.LocationId = 60008494;
             var span = new LedgerSpan(From.AddDays(-2), Until);
-            var archive = history.MergeTradingArchive(42, [purchase, sale], span, span);
+            history.Wallet(42).Merge([purchase, sale], span, [Market(sale)], span);
+            var archive = history.Wallet(42).Report(From, Until).Archive;
+            Assert.False(archive.Transactions.ContainsKey(purchase.Id));
             var report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
             var gap = Assert.Single(report.BasisGaps);
             Assert.Equal(3, gap.Units);
@@ -123,13 +125,13 @@ public sealed class TradingLedgerTests
             await Assert.ThrowsAsync<InvalidOperationException>(
                 () => ledger.AddBasisAsync(gap, 2, 5, TradingLotSource.Transfer, default));
 
-            archive = new HistoryStore(options).ReadTradingArchive(42);
+            archive = new HistoryStore(options).Wallet(42).Report(From, Until).Archive;
             Assert.Equal(TradingLotSource.Transfer, Assert.Single(archive.BasisLots).Source);
             report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
             gap = Assert.Single(report.BasisGaps);
             Assert.Equal(1, gap.Units);
             await ledger.AddBasisAsync(gap, 1, 8, TradingLotSource.Manufactured, default);
-            archive = new HistoryStore(options).ReadTradingArchive(42);
+            archive = new HistoryStore(options).Wallet(42).Report(From, Until).Archive;
             report = TradingLedger.Analyze(archive, [Market(sale)], From, Until, 42);
             Assert.Empty(report.BasisGaps);
             Assert.Equal(42m, Assert.Single(report.Items).Gross);

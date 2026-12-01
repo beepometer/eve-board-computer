@@ -105,6 +105,27 @@ public class MarketToolsTests
     }
 
     [Fact]
+    public async Task GlobalOrdersAndMixedSummaryIdentifyTheirBooksAndOriginFilter()
+    {
+        const long forge = 10000002, jita = 60003760;
+        var plex = new[] { new { order_id = 1, type_id = 44992, location_id = 60008494, price = 50, volume_remain = 1 } };
+        _handler.QueueJsonResponse(plex);
+        using var list = JsonDocument.Parse(await MarketTools.GetMarketOrders(_svc, forge, typeId: 44992, locationId: jita));
+        Assert.Equal(MarketService.GlobalPlexRegion, list.RootElement.GetProperty("region_id").GetInt64());
+        Assert.Equal("global", list.RootElement.GetProperty("market").GetString());
+        Assert.Equal(jita, list.RootElement.GetProperty("order_origin_location_id").GetInt64());
+        Assert.Empty(list.RootElement.GetProperty("orders").EnumerateArray());
+
+        _handler.QueueJsonResponse(plex).QueueJsonResponse(Array.Empty<object>()).QueueJsonResponse(Array.Empty<object>());
+        using var summary = JsonDocument.Parse(await MarketTools.GetMarketSummary(_svc, _search, forge, "44992,34", jita));
+        var root = summary.RootElement;
+        Assert.Equal(jita, root.GetProperty("order_origin_location_id").GetInt64());
+        Assert.Equal(MarketService.GlobalPlexRegion, root.GetProperty("items")[0].GetProperty("region_id").GetInt64());
+        Assert.Equal(forge, root.GetProperty("items")[1].GetProperty("region_id").GetInt64());
+        Assert.Equal("regional", root.GetProperty("items")[1].GetProperty("market").GetString());
+    }
+
+    [Fact]
     public async Task GetMarketOrders_PassesParametersAndReportsPages()
     {
         _handler.QueueJsonResponse(Array.Empty<object>(), pages: 7);

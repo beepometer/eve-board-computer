@@ -19,23 +19,26 @@ public static class StrategyTools
 
     // ---- ships the character can use ----
 
-    [McpServerTool(Name = "eve_me_can_fly"), Description("For every ship the character owns: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
+    [McpServerTool(Name = "eve_me_can_fly"), Description("For ships in the character inventory: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
     public static Task<string> CanFly(
         SdeService sdeService,
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("Number of ship stacks to skip")] int offset = 0,
+        [Description("Max stacks (default 60, max 300)")] int limit = 60)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
             var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            var inventory = await me.GetAssetsAsync(who, ct);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
-            var ships = assets.Where(a => IsShip(a.TypeId)).ToList();
-            var names = await me.LookupNamesAsync(who, ships.Select(s => s.LocationId), ct);
+            var ships = inventory.Ships(IsShip);
+            var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo").ToLookup(a => a.LocationId);
 
             object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
             {
@@ -48,7 +51,7 @@ public static class StrategyTools
             var rows = ships.Select(s =>
             {
                 var shipMissing = planner.MissingFor(s.TypeId, levels);
-                var modules = assets.Where(a => a.LocationId == s.ItemId && Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo")
+                var modules = fitItems[s.ItemId]
                     .Select(a => a.TypeId).Distinct()
                     .Select(t => (Type: t, Missing: planner.MissingFor(t, levels)))
                     .Where(x => x.Missing.Count > 0)
@@ -56,22 +59,29 @@ public static class StrategyTools
                 return new
                 {
                     ship = planner.Name(s.TypeId),
-                    location = names.DisplayName(s.LocationId),
+                    location_id = s.LocationId,
+                    quantity = s.Quantity,
                     can_fly_now = shipMissing.Count == 0,
                     ship_blockers = shipMissing.Count > 0 ? Blockers(shipMissing) : null,
-                    unusable_modules = modules.Count > 0
+                    unusable_modules = inventory.Complete && modules.Count > 0
                         ? modules.Select(m => new { module = planner.Name(m.Type), blockers = Blockers(m.Missing) }).ToList()
                         : null
                 };
             }).OrderByDescending(r => r.can_fly_now).ToList();
 
+            var listed = rows.Skip(offset).Take(Math.Clamp(limit, 1, 300)).ToArray();
+            var names = await me.LookupNamesAsync(who, listed.Select(s => s.location_id), ct);
             return new
             {
                 character = who.Name,
                 alpha_clone = SkillService.LooksAlpha(levels),
-                flyable = rows.Count(r => r.can_fly_now),
-                total = rows.Count,
-                ships = rows,
+                inventory_complete = inventory.Complete,
+                pages_read = inventory.PagesRead,
+                total_pages = inventory.TotalPages,
+                flyable = inventory.Complete ? rows.Where(r => r.can_fly_now).Sum(r => r.quantity) : (long?)null,
+                total = inventory.Complete ? rows.Sum(r => r.quantity) : (long?)null,
+                next_offset = (long)offset + listed.Length < rows.Count ? offset + listed.Length : (int?)null,
+                ships = listed.Select(r => new { r.ship, location = names.DisplayName(r.location_id), r.quantity, r.can_fly_now, r.ship_blockers, r.unusable_modules }),
                 unavailable = names.Unavailable
             };
         });
@@ -185,9 +195,9 @@ public static class StrategyTools
                         ?? throw new ArgumentException("No route between those systems.");
             var window = Math.Clamp(hours, 1, 24);
 
-            var hourly = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
+            var hourly = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var coverage = await CheckRouteKillsAsync(zkill, route,
-                id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly.GetValueOrDefault(id)), window, ct);
+                id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly?.GetValueOrDefault(id)), window, ct);
             // Weekly hour-of-week profiles share the REST cooldown.
             var throttled = coverage.Values.Any(result => result.Coverage == "throttled");
             if (!throttled)
@@ -206,7 +216,8 @@ public static class StrategyTools
             {
                 var s = sde.Systems.GetValueOrDefault(id);
                 var row = coverage[id];
-                var hour = hourly.GetValueOrDefault(id);
+                var hour = hourly?.GetValueOrDefault(id);
+                var hasHourly = s is not null && hourly is not null;
                 var pvp = row.PlayerKills;
                 var onGates = pvp.Where(k => k.Zkb?.LocationId is >= 50_000_000 and < 60_000_000).ToList();
                 var recent = pvp.Count > 0 ? pvp.Max(k => k.KillmailTime) : (DateTime?)null;
@@ -220,8 +231,8 @@ public static class StrategyTools
                     risk,
                     usually = prior?.Usually(now),
                     usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
-                    ship_kills_last_hour = hour?.ShipKills,
-                    pod_kills_last_hour = hour?.PodKills,
+                    ship_kills_last_hour = hasHourly ? hour?.ShipKills ?? 0 : (long?)null,
+                    pod_kills_last_hour = hasHourly ? hour?.PodKills ?? 0 : (long?)null,
                     window_coverage = row.Coverage,
                     totals_are_lower_bounds = row.TotalsAreLowerBounds,
                     pvp_kills_window = row.KillCount,
@@ -245,6 +256,7 @@ public static class StrategyTools
                 flag,
                 jumps = route.Count - 1,
                 window_hours = window,
+                kill_feed = hourly is null ? "unavailable" : "available",
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
                 usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
                 systems,

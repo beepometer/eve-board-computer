@@ -45,33 +45,32 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
         finally { gate.Release(); }
     }
 
-    internal async Task<TradingArchive> RefreshAsync(StoredCharacter who, CancellationToken ct)
+    internal async Task CaptureAsync(StoredCharacter who, CancellationToken ct)
     {
+        if (!who.Scopes.Contains(WalletScope)) return;
         var gate = history.TradeSync(who.CharacterId);
         await gate.WaitAsync(ct);
         try
         {
-            var archive = history.ReadTradingArchive(who.CharacterId);
-            if (!who.Scopes.Contains(WalletScope)) return archive;
-
-            var fills = await ReadFillsAsync(who, archive, ct);
+            var storage = history.Wallet(who.CharacterId);
+            var fills = await ReadFillsAsync(who, storage, ct);
             var journal = await TryReadAsync(() => me.GetCompletePagesAsync<WalletJournalEntry>(who, "wallet/journal", j => j.Id, ct), ct);
             LedgerSpan? journalSpan = null;
             if (journal?.Data is { } entries && IsFresh(journal) && (journal.ModifiedAt ?? journal.ObservedAt) is { } observed)
             {
-                history.MergeJournal(who.CharacterId, entries);
                 // ESI may cap a wallet journal by record count within the rolling window.
                 var from = entries.Count >= 10_000 ? entries.Min(j => j.Date).AddTicks(1) : observed.UtcDateTime.AddDays(-JournalDays);
                 if (from < observed.UtcDateTime) journalSpan = new(from, observed.UtcDateTime);
             }
 
-            return history.MergeTradingArchive(who.CharacterId, fills.Rows, fills.Span, journalSpan);
+            if (fills.Span is not null || fills.Rows.Count > 0 || journalSpan is not null)
+                storage.Merge(fills.Rows, fills.Span, journalSpan is null ? [] : journal!.Data!, journalSpan);
         }
         finally { gate.Release(); }
     }
 
-    private async Task<(IEnumerable<WalletTransaction> Rows, LedgerSpan? Span)> ReadFillsAsync(StoredCharacter who,
-        TradingArchive archive, CancellationToken ct)
+    private async Task<(IReadOnlyCollection<WalletTransaction> Rows, LedgerSpan? Span)> ReadFillsAsync(StoredCharacter who,
+        TradingHistoryStorage storage, CancellationToken ct)
     {
         var first = await TryReadAsync(() => me.GetPageAsync<List<WalletTransaction>>(who, "wallet/transactions", ct), ct);
         if (first?.Data is not { } data || (first.ModifiedAt ?? first.ObservedAt) is not { } observed || !IsFresh(first)
@@ -82,10 +81,14 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
         var until = observed.UtcDateTime;
         var from = until.AddDays(-JournalDays);
         var cursor = found.Values.MinBy(t => t.Id);
+        var spans = storage.FillSpans();
+        IEnumerable<WalletTransaction> latestPage = data;
         while (cursor is not null)
         {
-            var overlap = found.Values.FirstOrDefault(t => archive.Transactions.ContainsKey(t.Id)
-                && archive.Fills.Any(span => span.From <= t.Date.UtcDateTime && t.Date.UtcDateTime < span.Until));
+            var candidates = latestPage.Where(t =>
+                spans.Any(span => span.From <= t.Date.UtcDateTime && t.Date.UtcDateTime < span.Until)).ToArray();
+            var storedIds = candidates.Length == 0 ? [] : storage.ExistingFills(candidates.Select(t => t.Id));
+            var overlap = candidates.FirstOrDefault(t => storedIds.Contains(t.Id));
             if (overlap is not null)
             {
                 // The inclusive page overlaps data already verified on a previous pass.
@@ -98,6 +101,7 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
             if (next?.Data is not { } page || !IsFresh(next) || page.Any(t => !Valid(t) || t.Id > cursor.Id)
                 || !page.Any(t => t.Id == cursor.Id))
                 return (found.Values, null);
+            latestPage = page;
             foreach (var row in page) found.TryAdd(row.Id, row);
             var older = page.MinBy(t => t.Id)!;
             if (older.Id == cursor.Id)
@@ -113,27 +117,31 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
     private static bool Valid(WalletTransaction row) =>
         row.Id > 0 && row.TypeId > 0 && row.Quantity > 0 && row.UnitPrice > 0 && row.Date != default;
 
-    public async Task<TradingPerformance> GetPerformanceAsync(IReadOnlyList<StoredCharacter> pilots, DateTime from,
+    public Task<TradingPerformance> GetPerformanceAsync(IReadOnlyList<StoredCharacter> pilots, DateTime from,
         DateTime until, CancellationToken ct)
     {
-        var reports = await Task.WhenAll(pilots.Select(async who =>
+        var reports = pilots.Select(who =>
         {
-            var archive = await TryReadAsync(() => RefreshAsync(who, ct), ct);
-            return ReadPerformance(who.CharacterId, archive, from, until);
-        }));
-        return Combine(reports, from, until);
+            ct.ThrowIfCancellationRequested();
+            return ReadPerformance(who.CharacterId, from, until);
+        }).ToArray();
+        return Task.FromResult(Combine(reports, from, until));
     }
 
-    internal PilotPerformance ReadPerformance(long characterId, TradingArchive? archive, DateTime from, DateTime until)
+    internal TradingArchive ReadSellBasis(StoredCharacter pilot, IEnumerable<CharOrder> orders)
+        => history.Wallet(pilot.CharacterId).OrderBasis(orders);
+
+    internal PilotPerformance ReadPerformance(long characterId, DateTime from, DateTime until)
     {
-        if (archive is null) return Analyze(new([], [], [], []), [], from, until, characterId);
-        List<WalletJournalEntry> journal;
-        try { journal = history.Journal(characterId, from); }
+        try
+        {
+            var (archive, journal) = history.Wallet(characterId).Report(from, until);
+            return Analyze(archive, journal, from, until, characterId);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Analyze(archive with { Journal = [] }, [], from, until, characterId);
+            return Analyze(new([], [], [], []), [], from, until, characterId);
         }
-        return Analyze(archive, journal, from, until, characterId);
     }
 
     internal sealed record ItemTotals(long TypeId, long Bought, long Sold, long Unmatched,
@@ -149,7 +157,7 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
         var fills = archive.Transactions.Values.Where(t => t.Date.UtcDateTime < until).ToArray();
         var period = fills.Where(t => t.Date.UtcDateTime >= from).ToArray();
         var entries = journal.Where(j => j.Date >= from && j.Date < until).DistinctBy(j => j.Id).ToArray();
-        var fees = AttributeFees(archive.Transactions.Values, entries);
+        var fees = AttributeFees((IEnumerable<WalletTransaction>?)archive.FeeFills ?? archive.Transactions.Values, entries);
 
         var journalCovered = archive.Journal.Any(span => span.From <= from && span.Until >= until);
         var feesCovered = journalCovered && fees.Complete;
@@ -164,7 +172,7 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
                 || fees.DirectlyLinkedFills.Contains(t.Id));
         }
         else
-            fillsCovered &= window is not null && fills.Any(t => window.From <= t.Date.UtcDateTime && t.Date.UtcDateTime <= from);
+            fillsCovered &= archive.FillAnchor ?? (window is not null && fills.Any(t => window.From <= t.Date.UtcDateTime && t.Date.UtcDateTime <= from));
 
         var personal = fills.Where(t => t.IsPersonal).ToArray();
         var observed = period.Where(t => t.IsPersonal).ToLookup(t => t.TypeId);
@@ -195,7 +203,7 @@ public sealed class TradingLedger(CharacterDataService me, HistoryStore history)
                 fees.ByType.GetValueOrDefault(type));
         }).ToArray();
         return new(fillsCovered, feesCovered, fees.HasUnallocated, fees.Unallocated, items, gaps,
-            personal.Min(t => (DateTime?)t.Date.UtcDateTime));
+            archive.OldestPersonalFill ?? personal.Min(t => (DateTime?)t.Date.UtcDateTime));
     }
 
     private sealed record FeeTotals(Dictionary<long, decimal> ByType, HashSet<long> DirectlyLinkedFills,
