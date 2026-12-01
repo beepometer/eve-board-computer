@@ -63,6 +63,7 @@ public sealed class ZkillAttacker
     [JsonPropertyName("ship_type_id")] public long? ShipTypeId { get; set; }
     [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
     [JsonPropertyName("weapon_type_id")] public long? WeaponTypeId { get; set; }
+    [JsonPropertyName("final_blow")] public bool? FinalBlow { get; set; }
 }
 
 public sealed class ZkillMeta

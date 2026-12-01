@@ -117,7 +117,7 @@ public sealed partial class GameLogFeature : IBoardFeature
             try
             {
                 _abyss.RememberFollowed(followed.CharacterId);
-                if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, Now) is { } opened)
+                if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, fix.PositionAt ?? Now) is { } opened)
                     CaptureAbyssFit(followed.CharacterId, opened);
                 _abyss.MarkIdle(followed.CharacterId, Now);
             }
@@ -164,7 +164,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 try
                 {
                     _abyss.RememberFollowed(characterId);
-                    if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now)
+                    if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now, fix.PositionAt)
                         is { } opened)
                         CaptureAbyssFit(characterId, opened);
                 }

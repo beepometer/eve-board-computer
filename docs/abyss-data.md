@@ -134,9 +134,16 @@ duration and reactivation delay.
 
 The engine keeps a local ledger for the followed pilot. It uses confirmed
 entry, exit and transfer messages from the gamelog, plus the SDE-mapped
-in-pocket ESI position as a fallback for a late or missed entry. A filament
-label can come from a matching activation message or an unambiguous cargo delta
-on a ship loss. Fleet activation and
+in-pocket ESI position as a fallback for a late or missed entry. NPC combat
+in the same batch as the first pocket fix can bound the entry too. An ESI
+location or the first NPC event establishes that the run had started by then.
+A filament label can come from a matching activation message or an unambiguous
+cargo delta on a ship loss. The two-minute activation window allows for
+entry and log delivery latency. Activation identifies the filament but only an
+entry message marks the start of the run timer. A cargo delta requires a
+captured stack and an exact decrease of the number of filaments the trace uses.
+When the snapshot has no filament stack and the log has no activation,
+tier and weather remain unknown. Fleet activation and
 occupancy are separate. A one-seat cruiser trace establishes one entrant.
 Lower-class entries stay unknown without occupancy evidence. This also
 applies to old lower-class records labeled from activation wording. Each
@@ -153,10 +160,32 @@ bounds the preceding station refit. Missing or stale generation timestamps
 leave the warning silent. Optional scripts are kept in the fit. An unscripted
 module can still operate. [CCP ESI caching guidance](https://developers.eveonline.com/docs/services/esi/best-practices/)
 
-Repeated combat lines establish at least one NPC with that name. Damage
-and timing are recorded for each marked room. Optional HP anchors supply
-per-layer sampled minima. A confirmed ship loss establishes zero hull.
-A missing transfer or exit marker leaves timing or outcome unresolved.
+Hits, misses and effects establish at least one NPC with that name. ESI
+location supplies a solar system, which can stay the same across all three
+rooms. When a transfer message is missing, the recorder looks for a new NPC
+name within the first 15 seconds of resumed NPC combat after at least one minute
+of NPC silence. The minute allows for missed or interrupted volleys, and the
+short resumption window allows a shared NPC to appear before a new one. The
+inferred room starts at the first NPC event in that burst. Its predecessor ends
+at the last logged activity, including cache hits and automatic cargo approach.
+Those timestamps bound the unobserved transfer. The recorder keeps at most
+three rooms, with the damage assigned to each and evidence sources for their
+boundaries. Optional HP anchors supply per-layer sampled minima. A confirmed
+ship loss establishes zero hull.
+
+`eve_abyss_last_run` reopens the tray's atomically written pilot ledger on every
+call. Until loss or exit evidence is saved it reports `end_unobserved`.
+It includes observed room sequence, boundaries, NPCs and damage even without
+exact splits. The live killfeed writes the ledger before publishing the loss
+to the other features. ESI can reconcile a late loss and retry a failed
+ledger write. For a loss, a final blow from Unstable Abyssal Depths (CCP type
+47465) identifies `timer_expired`. A known combat final blow takes precedence
+over the clock. With a confirmed loss and no known finisher, at least 20 minutes
+of observed time supports collapse. With an unmarked entry and a shorter
+interval, the cause remains unknown without direct evidence. The tool labels
+the source and gives `ObservedElapsedS` for an unmarked entry as a lower bound.
+[CCP Abyssal Deadspace support](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace)
+
 The history result includes observed first-room family labels and the
 denominator of reached rooms. These are local observations of partial logs.
 

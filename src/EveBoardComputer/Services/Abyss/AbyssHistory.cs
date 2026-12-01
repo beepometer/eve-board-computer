@@ -12,7 +12,9 @@ namespace EveBoardComputer.Services.Abyss;
 
 internal sealed record AbyssLogRoom(int Index, DateTime Start, DateTime? End, Dictionary<string, int> MinimumCounts,
     long DamageTaken = 0, double? MinHullPct = null, double? MinArmorPct = null,
-    double? MinShieldPct = null, string? HpSource = null);
+    double? MinShieldPct = null, string? HpSource = null, string? StartSource = null, string? EndSource = null,
+    DateTime? LastNpcAt = null);
+internal sealed record AbyssRoomResumption(AbyssLogRoom Previous, DateTime PreviousEnd, AbyssLogRoom Next);
 internal sealed record AbyssLoadout(string Key, long Hull, int Build, string Trace, string? Mode,
     FitParser.ParsedModule[] Modules, FitParser.ParsedDrone[] Drones, Dictionary<long, long> Cargo,
     DateTimeOffset? AssetSnapshotAt = null, DateTimeOffset? ChargeSnapshotAt = null)
@@ -41,10 +43,12 @@ internal sealed record AbyssLoadout(string Key, long Hull, int Build, string Tra
 internal sealed record AbyssLogRun(DateTime Start, int? Tier, string? Weather, long? SystemId, bool EntryMarked, bool? Solo,
     string? Mode, string Outcome, DateTime LastEvidence, DateTime? End, List<AbyssLogRoom> Rooms, AbyssLoadout? Fit = null,
     bool? FleetActivation = null, int? Entrants = null, string? FilamentSource = null,
-    long? LossKillmailId = null);
+    long? LossKillmailId = null, string? LossCause = null, string? LossCauseEvidence = null,
+    AbyssRoomResumption? Resumption = null);
 
 internal sealed record AbyssRunReview(DateTime ObservedAt, int? Tier, string? Weather, string Outcome,
-    double? ElapsedS, AbyssRoomSplit[] Rooms)
+    double? ElapsedS, AbyssRoomSplit[] Rooms, bool EntryMarked, DateTime LastEvidence, double? ObservedElapsedS,
+    string? FilamentSource, long? LossKillmailId, string? LossCause, string? LossCauseEvidence)
 {
     internal static AbyssRunReview From(AbyssLogRun run)
     {
@@ -52,14 +56,18 @@ internal sealed record AbyssRunReview(DateTime ObservedAt, int? Tier, string? We
         var finished = run.Outcome is "completed" or "escaped" or "lost";
         // An exit or loss can close the log record even if a room transition was missed.
         var rooms = run.Rooms.Select((room, i) => new AbyssRoomSplit(room.Index > 0 ? room.Index : null,
-            room.Index > 0 && (i < run.Rooms.Count - 1 || room.Index == 3 && finished)
-                ? Split(room.Start, room.End) : null)).ToArray();
+            room.Index > 0 && room.StartSource != "combat_gap" && room.EndSource != "last_room_evidence" &&
+                (i < run.Rooms.Count - 1 || room.Index == 3 && finished) ? Split(room.Start, room.End) : null,
+            room.Start, room.End, room.StartSource, room.EndSource, room.MinimumCounts, room.DamageTaken, i + 1)).ToArray();
         return new(run.Start, run.Tier, run.Weather, finished ? run.Outcome : "end_unobserved",
-            run.EntryMarked && finished ? Split(run.Start, run.End) : null, rooms);
+            run.EntryMarked && finished ? Split(run.Start, run.End) : null, rooms, run.EntryMarked, run.LastEvidence,
+            finished && !run.EntryMarked ? Split(run.Start, run.End) : null, run.FilamentSource, run.LossKillmailId,
+            run.LossCause, run.LossCauseEvidence);
     }
 }
 
-internal sealed record AbyssRoomSplit(int? Room, double? ElapsedS);
+internal sealed record AbyssRoomSplit(int? Room, double? ElapsedS, DateTime Start, DateTime? End,
+    string? StartSource, string? EndSource, IReadOnlyDictionary<string, int> MinimumCounts, long DamageTaken, int Sequence);
 
 internal sealed record AbyssLoss(long KillId, DateTime At, long Hull, string Trace, long[] Npcs, string Source);
 internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictionary<string, int> Outcomes,
@@ -68,6 +76,18 @@ internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictiona
 /// <summary>Local-only evidence shared by the engine writer and the read-only MCP process.</summary>
 public sealed partial class AbyssHistory(ComputerOptions options)
 {
+    private static readonly TimeSpan RunLimit = TimeSpan.FromMinutes(20);
+    // Keep recordings eligible for late log evidence, and avoid reopening on a lingering pocket fix.
+    private static readonly TimeSpan RunEvidenceWindow = RunLimit + TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan PositionReopenDelay = RunLimit + TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ActivationWindow = TimeSpan.FromMinutes(2);
+    // NPC volleys normally recur within seconds. Allow a full minute of silence before looking for a new roster.
+    private static readonly TimeSpan RoomCombatGap = TimeSpan.FromMinutes(1);
+    // The opening volleys can name a shared NPC before showing a new one. Bound how far back to move damage.
+    private static readonly TimeSpan ResumeWindow = TimeSpan.FromSeconds(15);
+    // CCP SDE type for the environmental final blow on a warp-field collapse.
+    private const long UnstableAbyssalDepths = 47465;
+
     private readonly object _gate = new();
     private readonly Dictionary<long, List<AbyssLogRun>> _runs = [];
     private readonly Dictionary<long, string> _lastFile = [];
@@ -113,7 +133,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
 
     internal DateTime? TrackPosition(long pilot, SdeLite? sde, long system, DateTime now)
     {
-        if (system <= 0) return null;
+        if (sde is null || system <= 0) return null;
         lock (_gate)
         {
             if (_lastSystem.GetValueOrDefault(pilot) == system) return null;
@@ -122,7 +142,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         }
     }
 
-    internal DateTime? Observe(long pilot, string? file, IReadOnlyList<string> raw, SdeLite? sde, long? system, DateTime now)
+    internal DateTime? Observe(long pilot, string? file, IReadOnlyList<string> raw, SdeLite? sde, long? system, DateTime now,
+        DateTime? positionAt = null)
     {
         if (sde is null) return null;
         lock (_gate)
@@ -144,11 +165,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             foreach (var line in raw.Select(EveLogService.ParseGameLine).OfType<LogLine>())
             {
                 var text = line.Text;
-                if (run is not null && line.Time < run.LastEvidence ||
-                    run is null && rows.LastOrDefault()?.End is { } savedEnd && line.Time <= savedEnd)
+                if (rows.LastOrDefault()?.End is { } savedEnd && line.Time <= savedEnd)
                     continue;
-                if (run is not null && line.Time > run.Start.AddMinutes(23))
-                    End("unfinished", run.LastEvidence);
 
                 if (line.Category != "combat" && ConfirmedActivation().IsMatch(text) &&
                     Filament().Match(text) is { Success: true } filament)
@@ -158,9 +176,17 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     {
                         bool? fleet = text.Contains("fleet", StringComparison.OrdinalIgnoreCase) ? true
                             : text.Contains("solo", StringComparison.OrdinalIgnoreCase) ? false : null;
-                        _filaments[pilot] = (line.Time, tier.Value, filament.Groups[2].Value.ToLowerInvariant(), fleet);
+                        var weather = filament.Groups[2].Value.ToLowerInvariant();
+                        if (run is null || line.Time - run.Start > RunEvidenceWindow)
+                            _filaments[pilot] = (line.Time, tier.Value, weather, fleet);
+                        else if (run.Tier is null && line.Time <= run.Start && run.Start - line.Time <= ActivationWindow)
+                            run = run with { Tier = tier, Weather = weather, FleetActivation = fleet, FilamentSource = "activation_log" };
                     }
                 }
+                if (run is not null && line.Time < run.LastEvidence) continue;
+                if (run is not null && line.Time - run.Start > RunEvidenceWindow)
+                    End("unfinished", run.LastEvidence);
+
                 if (line.Category != "combat" && TacticalMode().Match(text) is { Success: true } tactical)
                 {
                     var mode = tactical.Groups[1].Value.ToLowerInvariant();
@@ -179,51 +205,42 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                     continue;
                 }
 
-                if (run is null && _filaments.TryGetValue(pilot, out var activation) &&
-                    line.Time >= activation.At && line.Time - activation.At <= TimeSpan.FromMinutes(2) &&
-                    (line.Category == "combat" && IsPocket(sde, system ?? 0) || Entry().IsMatch(text)))
-                    Open(activation.At, IsPocket(sde, system ?? 0) ? system : null, marked: true);
-
                 if (run is null && line.Category != "combat" && Entry().IsMatch(text))
                     Open(line.Time, IsPocket(sde, system ?? 0) ? system : null, marked: true);
+                if (line.Category == "combat")
+                {
+                    if (GamelogAnalyzer.TryReadHit(text) is { } hit)
+                        RecordCombat(line.Time, hit.Incoming ? hit.Amount : 0, hit.Actor);
+                    else if (CombatLogEffect.Parse(text) is { } effect)
+                        RecordCombat(line.Time, 0, effect.Source, effect.Target);
+                    else if (IncomingMiss().Match(text) is { Success: true } incoming && IsKnownNpc(incoming.Groups[1].Value))
+                        RecordCombat(line.Time, 0, incoming.Groups[1].Value);
+                    else if (OutgoingMiss().Match(text) is { Success: true } outgoing && IsKnownNpc(outgoing.Groups[1].Value))
+                        RecordCombat(line.Time, 0, outgoing.Groups[1].Value);
+                    continue;
+                }
                 if (run is null) continue;
                 if (EnterRoom().IsMatch(text))
                 {
                     var last = run.Rooms[^1];
                     if (run.Rooms.Count < 3 && line.Time > last.Start)
                     {
-                        run.Rooms[^1] = last with { End = line.Time };
-                        run.Rooms.Add(new(last.Index == 0 ? 0 : last.Index + 1, line.Time, null, []));
-                        run = run with { LastEvidence = line.Time };
+                        run.Rooms[^1] = last with { End = line.Time, EndSource = "transfer_log" };
+                        run.Rooms.Add(new(last.Index == 0 ? 0 : last.Index + 1, line.Time, null, [], StartSource: "transfer_log"));
+                        run = run with { LastEvidence = line.Time, Resumption = null };
                     }
                 }
                 else if (Completed().IsMatch(text))
                     End("completed", line.Time);
                 else if (Lost().IsMatch(text))
                     End("lost", line.Time);
-                else if (line.Category == "combat" && GamelogAnalyzer.TryReadHit(text) is { } hit)
-                {
-                    var current = run.Rooms[^1];
-                    Remember(hit.Actor);
-                    run.Rooms[^1] = current with { DamageTaken = current.DamageTaken + (hit.Incoming ? hit.Amount : 0) };
+                else if (line.Category == "notify" && text.StartsWith("Cargo is too far away. Ship is on automatic approach to cargo.",
+                    StringComparison.OrdinalIgnoreCase))
                     run = run with { LastEvidence = line.Time };
-                }
-                else if (line.Category == "combat" && CombatLogEffect.Parse(text) is { } effect)
-                {
-                    Remember(effect.Source);
-                    Remember(effect.Target);
-                    run = run with { LastEvidence = line.Time };
-                }
             }
 
-            if (run is null && opened is null && IsPocket(sde, system ?? 0))
-            {
-                if (_filaments.TryGetValue(pilot, out var activation) && now >= activation.At &&
-                    now - activation.At <= TimeSpan.FromMinutes(2))
-                    Open(activation.At, system, marked: true);
-                else if (rows.LastOrDefault()?.End is not { } lastEnd || now - lastEnd > TimeSpan.FromMinutes(22))
-                    Open(now, system, marked: false);
-            }
+            if (CanOpenFromPosition())
+                Open(positionAt ?? now, system, marked: false);
             if (run is { SystemId: null } && IsPocket(sde, system ?? 0))
                 run = run with { SystemId = system };
             if (run is not null && (changed || original != run))
@@ -235,25 +252,61 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             if (changed) Save(RunPath(pilot), rows);
             return opened;
 
-            void Remember(string name)
+            bool IsKnownNpc(string name) => names.Contains(name) || name is "Karybdis Tyrannos" or "Scylla Tyrannos";
+
+            bool CanOpenFromPosition() => run is null && opened is null && IsPocket(sde, system ?? 0) &&
+                (rows.LastOrDefault()?.End is not { } lastEnd || now - lastEnd > PositionReopenDelay);
+
+            void RecordCombat(DateTime at, long damageTaken, params string[] actors)
             {
-                if (names.Contains(name) || name is "Karybdis Tyrannos" or "Scylla Tyrannos")
-                    run!.Rooms[^1].MinimumCounts.TryAdd(name, 1);
+                var npcs = actors.Where(IsKnownNpc).ToArray();
+                if (npcs.Length > 0 && CanOpenFromPosition() && now - at < RunLimit)
+                {
+                    // The first NPC event can reach the log in the same poll as the first pocket fix.
+                    if (positionAt is { } observed && observed <= at)
+                        Open(observed, system, marked: false);
+                    else
+                        Open(at, system, marked: false, inferredSource: "first_npc");
+                }
+                if (run is null) return;
+                var current = run.Rooms[^1];
+                var resumed = run.Resumption;
+                if (resumed is not null && at - resumed.Next.Start > ResumeWindow) resumed = null;
+                if (npcs.Length > 0 && run.Rooms.Count < 3 && current.LastNpcAt is { } last && at - last >= RoomCombatGap)
+                    resumed = new(current with { MinimumCounts = new(current.MinimumCounts, StringComparer.OrdinalIgnoreCase) },
+                        run.LastEvidence, new(current.Index == 0 ? 0 : current.Index + 1, at, null,
+                            new(StringComparer.OrdinalIgnoreCase), StartSource: "combat_gap"));
+                if (resumed is not null)
+                {
+                    foreach (var npc in npcs) resumed.Next.MinimumCounts.TryAdd(npc, 1);
+                    if (npcs.Any(npc => !resumed.Previous.MinimumCounts.Keys.Contains(npc, StringComparer.OrdinalIgnoreCase)))
+                    {
+                        run.Rooms[^1] = resumed.Previous with { End = resumed.PreviousEnd, EndSource = "last_room_evidence" };
+                        current = resumed.Next with { DamageTaken = current.DamageTaken - resumed.Previous.DamageTaken };
+                        run.Rooms.Add(current);
+                        resumed = null;
+                    }
+                }
+                foreach (var npc in npcs) current.MinimumCounts.TryAdd(npc, 1);
+                if (npcs.Length > 0) current = current with { LastNpcAt = at };
+                run.Rooms[^1] = current with { DamageTaken = current.DamageTaken + damageTaken };
+                run = run with { LastEvidence = at, Resumption = resumed };
             }
 
-            void Open(DateTime at, long? location, bool marked)
+            void Open(DateTime at, long? location, bool marked, string inferredSource = "pocket_position")
             {
                 if (run?.Start == at || rows.Any(r => r.Start == at)) return;
                 if (run is not null) End("unfinished", run.LastEvidence);
-                var hasLabel = marked && _filaments.TryGetValue(pilot, out var hint)
-                    && hint.At <= at && at - hint.At <= TimeSpan.FromMinutes(2);
+                var hasLabel = _filaments.TryGetValue(pilot, out var hint)
+                    && hint.At <= at && at - hint.At <= ActivationWindow;
                 var label = hasLabel ? _filaments[pilot] : default;
                 _filaments.Remove(pilot);
                 var mode = _modes.Remove(pilot, out var observed) && observed.At <= at &&
                     at - observed.At <= TimeSpan.FromMinutes(2) ? observed.Mode : null;
                 run = new(at, hasLabel ? label.Tier : null, hasLabel ? label.Weather : null, location, marked,
                     null, mode, "unfinished", at, null,
-                    [new(marked ? 1 : 0, at, null, [])], FleetActivation: hasLabel ? label.Fleet : null,
+                    [new(marked ? 1 : 0, at, null, [], StartSource: marked ? "entry_log" : inferredSource)],
+                    FleetActivation: hasLabel ? label.Fleet : null,
                     FilamentSource: hasLabel ? "activation_log" : null);
                 opened = at;
                 changed = true;
@@ -262,9 +315,15 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             void End(string outcome, DateTime at)
             {
                 if (run is null) return;
-                run.Rooms[^1] = run.Rooms[^1] with { End = at, MinHullPct = outcome == "lost" ? 0 : run.Rooms[^1].MinHullPct,
+                run.Rooms[^1] = run.Rooms[^1] with { End = at, EndSource = outcome == "unfinished" ? "last_room_evidence" : "end_log",
+                    MinHullPct = outcome == "lost" ? 0 : run.Rooms[^1].MinHullPct,
                     HpSource = outcome == "lost" ? "ship_loss" : run.Rooms[^1].HpSource };
-                var stopped = run with { End = at, LastEvidence = at, Outcome = outcome };
+                var stopped = run with { End = at, LastEvidence = at, Outcome = outcome, Resumption = null };
+                if (outcome == "lost")
+                {
+                    var (cause, evidence) = ClassifyLoss(run, at, false, false, "loss_log");
+                    stopped = stopped with { LossCause = cause, LossCauseEvidence = evidence };
+                }
                 if (rows.LastOrDefault()?.Start == stopped.Start) rows[^1] = stopped;
                 else rows.Add(stopped);
                 run = null;
@@ -298,17 +357,21 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         lock (_gate)
         {
             var rows = RunsForWrite(pilot);
-            if (rows.LastOrDefault() is not { End: null } run || at > run.Start.AddMinutes(20) ||
+            if (rows.LastOrDefault() is not { End: null } run || at > run.Start + RunLimit ||
                 run.Rooms.LastOrDefault() is not { } room || at < room.Start)
                 return;
             double? Floor(double? previous, double? sample) => sample is >= 0 and <= 1
                 ? Math.Min(previous ?? 100, sample.Value * 100) : previous;
-            run.Rooms[^1] = room with
-            {
-                MinShieldPct = Floor(room.MinShieldPct, shield), MinArmorPct = Floor(room.MinArmorPct, armor),
-                MinHullPct = Floor(room.MinHullPct, hull), HpSource = "pilot_anchor"
-            };
+            run.Rooms[^1] = Sample(room);
+            if (run.Resumption is { } resumed && at >= resumed.Next.Start && at - resumed.Next.Start <= ResumeWindow)
+                rows[^1] = run with { Resumption = resumed with { Next = Sample(resumed.Next) } };
             Save(RunPath(pilot), rows);
+
+            AbyssLogRoom Sample(AbyssLogRoom target) => target with
+            {
+                MinShieldPct = Floor(target.MinShieldPct, shield), MinArmorPct = Floor(target.MinArmorPct, armor),
+                MinHullPct = Floor(target.MinHullPct, hull), HpSource = "pilot_anchor"
+            };
         }
     }
 
@@ -317,8 +380,8 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         lock (_gate)
         {
             var rows = RunsForWrite(pilot);
-            if (rows.LastOrDefault() is not { End: null } run || now <= run.Start.AddMinutes(23)) return;
-            rows[^1] = run with { End = run.LastEvidence };
+            if (rows.LastOrDefault() is not { End: null } run || now - run.Start <= RunEvidenceWindow) return;
+            rows[^1] = run with { End = run.LastEvidence, Resumption = null };
             Save(RunPath(pilot), rows);
         }
     }
@@ -327,7 +390,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
     {
         if (kill.Esi is not { Victim: { } victim } mail) return;
         ObserveKill(kill.KillmailId, mail.KillmailTime, mail.SolarSystemId, victim.ShipTypeId, victim.CharacterId,
-            mail.Attackers.Select(a => (a.CharacterId, a.ShipTypeId)), victim.Items, sde, followed,
+            mail.Attackers.Select(a => (a.CharacterId, a.ShipTypeId, a.FinalBlow)), victim.Items, sde, followed,
             $"CCP / {kill.FeedName}");
     }
 
@@ -335,11 +398,11 @@ public sealed partial class AbyssHistory(ComputerOptions options)
     {
         if (mail.Victim is not { } victim || victim.CharacterId != pilot) return;
         ObserveKill(mail.KillmailId, mail.KillmailTime, mail.SolarSystemId, victim.ShipTypeId, victim.CharacterId,
-            (mail.Attackers ?? []).Select(a => (a.CharacterId, a.ShipTypeId)), victim.Items, sde, pilot, "CCP / ESI");
+            (mail.Attackers ?? []).Select(a => (a.CharacterId, a.ShipTypeId, (bool?)a.FinalBlow)), victim.Items, sde, pilot, "CCP / ESI");
     }
 
     private void ObserveKill(long id, DateTime at, long system, long hull, long? victim,
-        IEnumerable<(long? CharacterId, long? ShipTypeId)> attackers, List<KillmailItem>? items,
+        IEnumerable<(long? CharacterId, long? ShipTypeId, bool? FinalBlow)> attackers, List<KillmailItem>? items,
         SdeLite? sde, long? followed, string source)
     {
         if (sde is null || !IsPocket(sde, system) || Trace(sde, hull) is not { } trace) return;
@@ -354,36 +417,62 @@ public sealed partial class AbyssHistory(ComputerOptions options)
                 _losses ??= Read<AbyssLoss>(LossPath);
                 if (!_losses.Any(k => k.KillId == id))
                 {
-                    _losses.Add(new(id, at, hull, trace, npcs, source));
-                    Save(LossPath, _losses);
+                    var loss = new AbyssLoss(id, at, hull, trace, npcs, source);
+                    Save(LossPath, [.. _losses, loss]);
+                    _losses.Add(loss);
                 }
             }
 
-            if (followed is not { } pilot || victim != pilot) return;
+            // A loss can arrive after the pilot selection has changed.
+            if (victim is not { } pilot || pilot != followed && !_runs.ContainsKey(pilot)) return;
             var rows = RunsForWrite(pilot);
             var i = rows.FindLastIndex(r => r.SystemId == system &&
                 (r.Outcome == "unfinished" || r.Outcome == "escaped" && r.End >= at
-                    || r.Outcome == "lost" && (r.LossKillmailId == id || r.LossKillmailId is null && r.End == at)) &&
-                at >= r.Start && at <= r.Start.AddMinutes(23) && (r.Fit is null || r.Fit.Hull == hull));
+                    || r.Outcome == "lost" && (r.LossKillmailId == id || r.LossKillmailId is null && r.End is { } logEnd &&
+                        (logEnd - at).Duration() <= AbyssLossRecording.ClockTolerance)) &&
+                at >= r.Start && at - r.Start <= RunEvidenceWindow && (r.Fit is null || r.Fit.Hull == hull));
             if (i < 0) return;
 
             var run = rows[i];
             var label = run.Tier is null && run.Weather is null && items is not null
                 ? ConsumedFilament(run.Fit, items, sde, trace) : null;
-            var evidenceEnd = run.LastEvidence > at && run.LastEvidence <= at.AddSeconds(15) ? run.LastEvidence : at;
+            var evidenceEnd = run.LastEvidence > at && run.LastEvidence - at <= AbyssLossRecording.ClockTolerance ? run.LastEvidence : at;
+            var finisher = participants.FirstOrDefault(a => a.FinalBlow == true);
+            if (finisher.FinalBlow != true && participants is [{ FinalBlow: not false } only]) finisher = only;
+            var collapse = finisher is { CharacterId: null, ShipTypeId: UnstableAbyssalDepths };
+            var combatFinisher = !collapse && (finisher.CharacterId is > 0 || finisher.ShipTypeId is > 0);
+            var (cause, evidence) = ClassifyLoss(run, at, collapse, combatFinisher, "killmail");
+            // A later feed can have fewer attacker fields than the first one.
+            if (run.LossCauseEvidence == "killmail_unstable_abyssal_depths" ||
+                evidence is null or "killmail" && run.LossCauseEvidence == "killmail_final_blow")
+                (cause, evidence) = (run.LossCause, run.LossCauseEvidence);
             var rooms = run.Rooms.ToList();
             var roomIndex = rooms.FindLastIndex(r => r.Start <= at);
             if (roomIndex >= 0)
-                rooms[roomIndex] = rooms[roomIndex] with { End = evidenceEnd, MinHullPct = 0, HpSource = "ship_loss" };
-            rows[i] = run with
+                rooms[roomIndex] = rooms[roomIndex] with { End = evidenceEnd, EndSource = "killmail", MinHullPct = 0, HpSource = "ship_loss" };
+            var updated = run with
             {
                 Outcome = "lost", End = at, LastEvidence = evidenceEnd, Rooms = rooms, LossKillmailId = id,
+                LossCause = cause, LossCauseEvidence = evidence, Resumption = null,
                 Tier = run.Tier ?? label?.Tier, Weather = run.Weather ?? label?.Weather,
                 FilamentSource = label is null ? run.FilamentSource : "cargo_delta",
                 Fit = run.Fit is null ? null : run.Fit with { Mode = run.Mode }
             };
-            Save(RunPath(pilot), rows);
+            var saved = rows.ToArray();
+            saved[i] = updated;
+            Save(RunPath(pilot), saved);
+            rows[i] = updated;
         }
+    }
+
+    private static (string? Cause, string? Evidence) ClassifyLoss(AbyssLogRun run, DateTime at, bool collapse,
+        bool combatFinisher, string source)
+    {
+        if (collapse) return ("timer_expired", "killmail_unstable_abyssal_depths");
+        if (combatFinisher) return ("destroyed", "killmail_final_blow");
+        // An ESI entry is an upper bound on when the run started. The measured interval is a lower bound.
+        if (at - run.Start >= RunLimit) return ("timer_expired", run.EntryMarked ? "entry_clock" : "observed_clock_lower_bound");
+        return run.EntryMarked ? ("destroyed", source) : (null, null);
     }
 
     private static (int Tier, string Weather)? ConsumedFilament(AbyssLoadout? fit, List<KillmailItem> items,
@@ -442,7 +531,12 @@ public sealed partial class AbyssHistory(ComputerOptions options)
 
     internal static List<T> Read<T>(string path)
     {
-        try { return JsonSerializer.Deserialize<List<T>>(File.ReadAllText(path)) ?? []; }
+        try
+        {
+            // A concurrent tray write atomically replaces the file, including while Windows has a reader open.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return JsonSerializer.Deserialize<List<T>>(stream) ?? [];
+        }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return []; }
     }
 
@@ -481,4 +575,10 @@ public sealed partial class AbyssHistory(ComputerOptions options)
 
     [GeneratedRegex(@"^(?:You (?:have )?activated (?:the )?|Switched to )(Defense|Sharpshooter|Propulsion) Mode[.!]?$", RegexOptions.IgnoreCase)]
     private static partial Regex TacticalMode();
+
+    [GeneratedRegex(@"^(.+?) misses you completely\b", RegexOptions.IgnoreCase)]
+    private static partial Regex IncomingMiss();
+
+    [GeneratedRegex(@"^Your .+? misses (.+?) completely\b", RegexOptions.IgnoreCase)]
+    private static partial Regex OutgoingMiss();
 }

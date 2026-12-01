@@ -324,7 +324,7 @@ public static class AbyssTools
             return Task.FromResult<object?>(output);
         }, "No modeled failure matches this room and case.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the pilot’s latest observed Abyss run and room splits.")]
+    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the pilot’s latest Abyss observation, room evidence and known loss cause.")]
     public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
         [Description("Optional character name or ID, required when several are logged in")] string? character = null,
         [Description(ToolProjection.DetailParam)] string? detail = null,

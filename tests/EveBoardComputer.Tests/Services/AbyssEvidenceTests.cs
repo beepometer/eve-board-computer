@@ -153,6 +153,83 @@ public sealed class AbyssEvidenceTests : IDisposable
         Assert.Null(repaired.Fit!.Mode);
     }
 
+    [Theory]
+    [InlineData("Exotic")]
+    [InlineData("Dark")]
+    public void ActivationLabelsAPositionEntryEvenWhenTheLogArrivesAfterTheFirstHit(string weather)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        var observed = Start.AddSeconds(4);
+        history.Observe(Pilot, "a", [Log(5, "20 from Ephialtes Lancer - Hits", "combat")],
+            map, Abyss, Start.AddSeconds(6), observed);
+        history.Observe(Pilot, "a", [Log(2, $"You activated a Calm {weather} Filament")],
+            map, Abyss, Start.AddSeconds(7), observed);
+
+        var run = Assert.Single(history.Runs(Pilot));
+        Assert.Equal((1, weather.ToLowerInvariant(), "activation_log"), (run.Tier, run.Weather, run.FilamentSource));
+        Assert.False(run.EntryMarked);
+        Assert.Equal(observed, run.Start);
+        Assert.Equal(20, Assert.Single(run.Rooms).DamageTaken);
+    }
+
+    [Theory]
+    [InlineData(true, 1198, false, "destroyed", "killmail")]
+    [InlineData(false, 1198, false, null, null)]
+    [InlineData(true, 1200, false, "timer_expired", "entry_clock")]
+    [InlineData(false, 1200, false, "timer_expired", "observed_clock_lower_bound")]
+    [InlineData(false, 1200, true, "destroyed", "killmail_final_blow")]
+    public void LossClockDoesNotRoundUpOrOverrideAKnownFinisher(bool entryMarked, int seconds, bool finalBlow,
+        string? cause, string? evidence)
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        if (entryMarked)
+            history.Observe(Pilot, "a", [Log(0, "Jumping from Normal to AD001")], map, Abyss, Start);
+        else
+            history.TrackPosition(Pilot, map, Abyss, Start);
+        history.ObserveKill(new Killmail
+        {
+            KillmailId = 4, KillmailTime = Start.AddSeconds(seconds), SolarSystemId = Abyss,
+            Attackers = finalBlow ? [new() { ShipTypeId = 48234, FinalBlow = true }] : [],
+            Victim = new() { CharacterId = Pilot, ShipTypeId = Hull }
+        }, map, Pilot);
+        Assert.Equal((cause, evidence), (history.LastRun(Pilot)!.LossCause, history.LastRun(Pilot)!.LossCauseEvidence));
+    }
+
+    [Fact]
+    public void ResumingCombatWithKnownNpcsOrMeetingANewNpcMidFightDoesNotSplitTheRoom()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "Jumping from Normal to AD001"),
+            Log(1, "10 from Ephialtes Lancer - Hits", "combat"),
+            Log(65, "10 from Ephialtes Lancer - Hits", "combat"),
+            Log(80, "10 from Ephialtes Lancer - Hits", "combat"),
+            Log(81, "10 from Ephialtes Dissipator - Hits", "combat")], map, Abyss, Start.AddSeconds(81));
+        var room = Assert.Single(Assert.Single(history.Runs(Pilot)).Rooms);
+        Assert.Equal(40, room.DamageTaken);
+        Assert.Equal(2, room.MinimumCounts.Count);
+    }
+
+    [Fact]
+    public void PendingSplitKeepsDamageAndHpSamplesAcrossAnEngineRestart()
+    {
+        var history = new AbyssHistory(Options);
+        var map = Map();
+        history.Observe(Pilot, "a", [Log(0, "Jumping from Normal to AD001"),
+            Log(1, "10 from Ephialtes Lancer - Hits", "combat"),
+            Log(65, "20 from Ephialtes Lancer - Hits", "combat")], map, Abyss, Start.AddSeconds(65));
+        history.SampleHp(Pilot, Start.AddSeconds(65), null, .75, null);
+
+        history = new AbyssHistory(Options);
+        history.Observe(Pilot, "a", [Log(66, "30 from Ephialtes Dissipator - Hits", "combat")], map, Abyss, Start.AddSeconds(66));
+        var rooms = Assert.Single(history.Runs(Pilot)).Rooms;
+        Assert.Collection(rooms,
+            r => Assert.Equal((10L, (double?)null), (r.DamageTaken, r.MinArmorPct)),
+            r => Assert.Equal((50L, (double?)75, Start.AddSeconds(65)), (r.DamageTaken, r.MinArmorPct, r.Start)));
+    }
+
     private static LiveKill Mail(long id, long system, long npc, long hull = Hull, long? secondNpc = null)
     {
         var attackers = new List<ZkillAttacker> { new() { ShipTypeId = npc } };

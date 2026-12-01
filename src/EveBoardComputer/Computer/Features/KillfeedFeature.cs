@@ -213,12 +213,12 @@ public sealed partial class KillfeedFeature : IBoardFeature
 
     private void PublishKill(LiveKill kill, LiveKillEsi esi, DateTime observed, bool notify)
     {
-        KillSeen?.Invoke(kill);
         var fix = _pilot.Now;
-        if (fix.Sde is not { } sde) return;
-        try { _abyss?.ObserveKill(kill, sde, fix.Who?.CharacterId); }
+        try { _abyss?.ObserveKill(kill, fix.Sde, fix.Who?.CharacterId); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
+        KillSeen?.Invoke(kill);
+        if (fix.Sde is not { } sde) return;
         // A player kill confirms the intel reports on its system
         if (ZkillAttacker.NpcOnly(esi.Attackers, kill.Zkb)) return;
         _reporters?.Kill(esi.SolarSystemId, esi.KillmailTime.ToUniversalTime(), Now);

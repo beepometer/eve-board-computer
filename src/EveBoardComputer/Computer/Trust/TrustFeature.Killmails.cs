@@ -143,8 +143,13 @@ public sealed partial class TrustFeature
             var fix = _pilot.FixFor(who.CharacterId);
             foreach (var k in batch.Mails.OrderBy(k => k.KillmailTime))
             {
-                if (!_esiKills.Add((k.KillmailId, who.CharacterId))) continue;
-                try { _abyss?.ObserveKill(k, fix.Sde, who.CharacterId); }
+                var key = (k.KillmailId, who.CharacterId);
+                if (_esiKills.Contains(key)) continue;
+                try
+                {
+                    _abyss?.ObserveKill(k, fix.Sde, who.CharacterId);
+                    _esiKills.Add(key);
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
                 var attackers = k.Attackers ?? [];
