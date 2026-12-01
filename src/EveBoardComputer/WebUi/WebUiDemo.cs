@@ -1,4 +1,6 @@
+#if WINDOWS
 using System.Diagnostics;
+#endif
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -28,8 +30,6 @@ internal static class WebUiDemo
     /// </summary>
     internal const int Width = 400, Height = 860;
     internal static readonly Guid DemoEventId = new("36aacdca-8a36-4867-a0a1-b76d8d5cae97");
-
-    private const int WindowWidth = 640, WindowHeight = 1000;
 
     /// <summary>How long the page's load event is held so its data is drawn before the picture.</summary>
     internal static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2.5);
@@ -223,6 +223,9 @@ internal static class WebUiDemo
         return 0;
     }
 
+#if WINDOWS
+    private const int WindowWidth = 640, WindowHeight = 1000;
+
     /// <summary>Render every shot into <paramref name="dir"/>; 0 when all were written.</summary>
     internal static int Render(IServiceProvider services, string dir)
     {
@@ -331,4 +334,5 @@ internal static class WebUiDemo
             .SelectMany(r => new[] { Path.Combine(r, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(r, "Microsoft", "Edge", "Application", "msedge.exe") })
             .FirstOrDefault(File.Exists);
     }
+#endif
 }

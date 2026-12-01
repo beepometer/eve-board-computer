@@ -257,8 +257,17 @@ public class SettingsStoreTests
             var before = store.Update(c => { c.ApprovedModules["reader"] = "AA"; c.Radius = 4; });
             var changed = 0;
             store.Changed += () => changed++;
+#if WINDOWS
             using (File.Open(store.PrivatePath!, FileMode.Open, FileAccess.Read, FileShare.Read))
-                Assert.Throws<IOException>(() => store.Update(c => { c.ApprovedModules.Remove("reader"); c.Radius = 10; }));
+                Assert.Throws<IOException>(SaveRevocation);
+#else
+            // Unix can replace an open file. Block the private stage after the public write.
+            var blocked = Directory.CreateDirectory($"{store.PrivatePath}.{Environment.ProcessId}.tmp");
+            try { Assert.Throws<IOException>(SaveRevocation); }
+            finally { blocked.Delete(); }
+#endif
+
+            void SaveRevocation() => store.Update(c => { c.ApprovedModules.Remove("reader"); c.Radius = 10; });
 
             Assert.Same(before, store.Current);
             Assert.Equal(0, changed);
@@ -307,7 +316,7 @@ public class SettingsStoreTests
             Assert.Equal("""{"Radius":10}""", File.ReadAllText(path));
             Assert.True(File.Exists(journalPath));
 
-            Assert.True(await restarted.Ownership.RunAsync($@"Local\evebc-settings-test-{Guid.NewGuid():N}",
+            Assert.True(await restarted.Ownership.RunAsync(ProcessMutex.LocalName($"evebc-settings-test-{Guid.NewGuid():N}"),
                 TimeSpan.FromSeconds(30), restarted.LoadForOwner, _ =>
                 {
                     Assert.Equal(privateWriteFinished ? 10 : 4, restarted.Current.Radius);

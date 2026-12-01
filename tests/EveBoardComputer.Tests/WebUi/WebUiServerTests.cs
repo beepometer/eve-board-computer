@@ -271,23 +271,29 @@ public sealed class WebUiServerTests : IDisposable
     {
         using var services = CreateServices();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var lan = IPAddress.Parse("127.0.0.2");
-        const string tailnet = "127.0.0.3";
-        using var occupied = new TcpListener(lan, 0) { ExclusiveAddressUse = true };
+        using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         occupied.Start();
-        var port = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        using var loopback = new TcpListener(IPAddress.Loopback, 0);
+        using var tailnet = new TcpListener(IPAddress.Loopback, 0);
+        loopback.Start();
+        tailnet.Start();
+        var port = ((IPEndPoint)loopback.LocalEndpoint).Port;
+        var lanUrl = $"http://{occupied.LocalEndpoint}";
+        var tailnetUrl = $"http://{tailnet.LocalEndpoint}";
+        loopback.Stop();
+        tailnet.Stop();
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance)
         {
             Clock = clock,
-            Discover = port => [($"http://{lan}:{port}", "local network"), ($"http://{tailnet}:{port}", "Tailscale")]
+            Discover = _ => [(lanUrl, "local network"), (tailnetUrl, "Tailscale")]
         };
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
         try
         {
             await server.UpdateListenerAsync(true, port, stop.Token);
             Assert.Empty(server.CurrentListener!.PhoneAddresses);
-            Assert.Contains(lan.ToString(), server.Problem);
+            Assert.Contains(new Uri(lanUrl).Authority, server.Problem);
             var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
             using var events = await Connect(client, session, stop.Token);
             using var stream = new StreamReader(await events.Content.ReadAsStreamAsync(stop.Token));
@@ -302,9 +308,9 @@ public sealed class WebUiServerTests : IDisposable
 
             await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
             Assert.Equal("Tailscale", Assert.Single(server.CurrentListener!.PhoneAddresses).Kind);
-            using var actual = await client.GetAsync($"http://{tailnet}:{port}", stop.Token);
+            using var actual = await client.GetAsync(tailnetUrl, stop.Token);
             Assert.Equal(HttpStatusCode.OK, actual.StatusCode);
-            await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync($"http://{lan}:{port}", stop.Token));
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(lanUrl, stop.Token));
         }
         finally { await server.StopAppAsync(); }
     }

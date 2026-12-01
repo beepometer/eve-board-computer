@@ -3,6 +3,7 @@ using EveBoardComputer.Tray;
 
 namespace EveBoardComputer.Tests.Tray;
 
+[Trait("Platform", "Windows")]
 public sealed class CharacterRosterTests
 {
     [Fact]

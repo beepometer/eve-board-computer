@@ -1,22 +1,26 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
-using System.Security.Principal;
-using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+#if WINDOWS
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
+#else
+using System.Net.Sockets;
+using System.Reflection;
+#endif
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The engine channel: how the MCP process reaches the board computer running in the tray
-/// (or --computer). A named pipe per Windows user (<c>\\.\pipe\EveBoardComputer-&lt;SID&gt;</c>), created
-/// with an ACL limited to this user's local processes. The client checks pipe ownership and
+/// (or --computer). A local pipe restricted to the current user. The client checks peer ownership and
 /// the server checks the configured data folders before dispatch. One request per connection, one line of JSON
 /// each way: <c>{"m":"status","p":{…}}</c> → <c>{"ok":true,"r":…}</c> or <c>{"ok":false,"kind":"argument","error":"…"}</c>.
 /// </summary>
@@ -33,14 +37,24 @@ public static class EngineChannel
     {
         get
         {
-            using var identity = OperatingSystem.IsWindows() ? WindowsIdentity.GetCurrent() : null;
-            var sid = identity?.User?.Value;
-            return $"EveBoardComputer-{sid ?? Environment.UserName}";
+#if WINDOWS
+            using var identity = WindowsIdentity.GetCurrent();
+            return $"EveBoardComputer-{identity.User?.Value ?? Environment.UserName}";
+#else
+            var path = Path.Combine(DataPathOptions.UserRoot, "ipc", "e.sock");
+            try { _ = new UnixDomainSocketEndPoint(path); }
+            catch (ArgumentException ex)
+            {
+                throw new IOException($"Engine socket path is too long. Use a shorter macOS home directory. Path: {path}", ex);
+            }
+            return path;
+#endif
         }
     }
 
     // ---- server ----
 
+#if WINDOWS
     /// <summary>
     /// Only this Windows user may open the pipe, and the user (not the Administrators group, which an
     /// elevated process would make the default owner) owns it: the client's current-user check then
@@ -103,6 +117,12 @@ public static class EngineChannel
     private static extern SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances,
         uint outBufferSize, uint inBufferSize, uint defaultTimeout, ref SecurityAttributes securityAttributes);
 
+#else
+    internal static NamedPipeServerStream CreateLocalServer(string pipeName)
+        => new(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+#endif
+
     /// <summary>Answer requests on <paramref name="pipeName"/> until cancelled.</summary>
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
     internal static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra,
@@ -110,6 +130,12 @@ public static class EngineChannel
     {
         const int maxHandlers = 8;
         var handlers = new List<Task>(maxHandlers);
+#if !WINDOWS
+        DataPathOptions.EnsurePrivateRoot(Path.GetDirectoryName(pipeName)!);
+        // Keep the shared Unix listener bound even when every request completes between accepts.
+        using var listener = CreateLocalServer(pipeName);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(pipeName, DataPathOptions.PrivateFileMode);
+#endif
         try
         {
             while (!stop.IsCancellationRequested)
@@ -267,10 +293,15 @@ public static class EngineChannel
     /// <summary>One request to the engine host, with connection failures distinguished from lost replies.</summary>
     internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct, EngineScope? scope = null)
     {
-        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var options = PipeOptions.Asynchronous;
+#if !WINDOWS
+        options |= PipeOptions.CurrentUserOnly;
+#endif
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, options);
         // The pipe wait enforces the deadline even when a thread-pool timer is delayed.
         try { await pipe.ConnectAsync(checked((int)connectTimeout.TotalMilliseconds), ct); }
         catch (Exception ex) when (ex is TimeoutException or IOException) { throw new EngineConnectionException(ex); }
+#if WINDOWS
         // Talk only to a pipe this user created (another user could squat the name): owned by our user
         // account, or by our own default owner (the Administrators group when this process is elevated).
         // .NET's CurrentUserOnly checks only the latter, which fails across elevation levels.
@@ -278,6 +309,7 @@ public static class EngineChannel
         using (var me = WindowsIdentity.GetCurrent())
             if (owner is null || (owner != me.User && owner != me.Owner))
                 throw new UnauthorizedAccessException("The engine channel is not owned by this Windows user.");
+#endif
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
         call.CancelAfter(callTimeout);
         var request = new JsonObject
@@ -327,8 +359,8 @@ internal sealed record EngineScope(string DataRoot, string SettingsFolder)
     private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
     internal bool Matches(EngineScope? other)
-        => other is not null && StringComparer.OrdinalIgnoreCase.Equals(DataRoot, other.DataRoot)
-           && StringComparer.OrdinalIgnoreCase.Equals(SettingsFolder, other.SettingsFolder);
+        => other is not null && DataPathOptions.PathComparer.Equals(DataRoot, other.DataRoot)
+           && DataPathOptions.PathComparer.Equals(SettingsFolder, other.SettingsFolder);
 }
 
 internal sealed class EngineConnectionException(Exception cause) : IOException("Could not connect to the engine.", cause) { }
@@ -339,7 +371,7 @@ public sealed class EngineOutcomeUncertainException(Exception cause)
 
 /// <summary>
 /// The board computer as the MCP process sees it: every call goes to the engine host over the
-/// engine channel. When none answers, it starts <c>eve-board-computer.exe --computer --on-demand</c>
+/// engine channel. When none answers, it starts the application with <c>--computer --on-demand</c>
 /// (detached, at most once a minute) and retries, so MCP clients work with the tray closed. It never runs the engine itself.
 /// </summary>
 public sealed class RemoteBoardComputer : IBoardComputerView
@@ -365,8 +397,10 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     public static bool StartEngineProcess(DataPathOptions paths, ComputerOptions options)
     {
         var exe = Environment.ProcessPath;
-        if (exe is null || !Path.GetFileNameWithoutExtension(exe).Equals("eve-board-computer", StringComparison.OrdinalIgnoreCase))
-            return false;
+        if (exe is null) return false;
+        var name = Path.GetFileNameWithoutExtension(exe);
+#if WINDOWS
+        if (!name.Equals("eve-board-computer", StringComparison.OrdinalIgnoreCase)) return false;
         // Shell execute: the child inherits no handles, so it never holds the MCP process's stdin/stdout open
         var start = new ProcessStartInfo(exe)
         {
@@ -374,6 +408,20 @@ public sealed class RemoteBoardComputer : IBoardComputerView
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = AppContext.BaseDirectory
         };
+#else
+        var entry = name == "dotnet" ? Assembly.GetEntryAssembly()?.Location : null;
+        if (name != "eve-board-computer" && (entry is null || !Path.IsPathFullyQualified(entry)
+            || Path.GetFileName(entry) != "eve-board-computer.dll"))
+            return false;
+
+        var start = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory };
+        // The exec'd engine must not hold any of the MCP transport's stdio descriptors open.
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("exec \"$@\" </dev/null >/dev/null 2>&1");
+        start.ArgumentList.Add("eve-board-computer");
+        start.ArgumentList.Add(exe);
+        if (entry is not null) start.ArgumentList.Add(entry);
+#endif
         start.ArgumentList.Add("--computer");
         start.ArgumentList.Add("--on-demand");
         start.ArgumentList.Add($"--DataPath={paths.Root}");
@@ -393,7 +441,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         catch (EngineConnectionException)
         {
             if (!TryStartEngine())
-                throw new InvalidOperationException("The board computer is not running. Start EVE Board Computer (the tray app) and try again.");
+                throw new InvalidOperationException("The board computer is not running. Start EVE Board Computer and try again.");
         }
         // Started (or starting): give it time to take the engine role and open the channel
         var until = DateTime.UtcNow + _startWait;
@@ -519,7 +567,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
             {
                 await EngineChannel.ServeAsync(EngineChannel.PipeName, view, Extra, logger, stop, AfterRequest, EngineScope.For(paths, options));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
             {
                 logger.LogWarning(ex, "Engine channel failed; reopening in 5 s");
                 await Task.Delay(TimeSpan.FromSeconds(5), stop);

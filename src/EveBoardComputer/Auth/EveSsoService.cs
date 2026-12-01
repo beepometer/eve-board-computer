@@ -21,7 +21,7 @@ public sealed class SsoOptions
     /// <summary>Space-separated sign-in scopes. Default: pilot tracking.</summary>
     public string? Scopes { get; set; }
 
-    /// <summary>Encrypted token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
+    /// <summary>Refresh token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
     public string? TokenFile { get; set; }
 
     public string CallbackUrl => $"http://localhost:{CallbackPort}/callback";

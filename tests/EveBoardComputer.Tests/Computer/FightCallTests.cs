@@ -1,5 +1,7 @@
 using EveBoardComputer.Computer;
+#if WINDOWS
 using EveBoardComputer.Tray;
+#endif
 
 namespace EveBoardComputer.Tests.Computer;
 
@@ -80,7 +82,9 @@ public sealed class FightCallTests
         Assert.Empty(f.Feed($"[ {at:yyyy.MM.dd HH:mm:ss} ] (notify) {line}", at));
     }
 
+#if WINDOWS
     [Theory]
+    [Trait("Platform", "Windows")]
     [InlineData("rep on")]
     [InlineData("rep off")]
     [InlineData("repairer on")]
@@ -88,6 +92,8 @@ public sealed class FightCallTests
     [InlineData("cap modules on")]
     [InlineData("cap modules off")]
     public void CapacitorCommandsAreGone(string words) => Assert.Null(VoiceCommands.Command(words));
+
+#endif
 
     private static List<FightState.Call> Feed(FightState fight, int seconds, string text)
     {

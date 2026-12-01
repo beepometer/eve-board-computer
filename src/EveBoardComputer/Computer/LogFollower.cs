@@ -26,7 +26,7 @@ internal sealed class LogFollower : IDisposable
 
     private readonly string _folder;
     private readonly string _pattern;
-    private readonly Dictionary<string, Tracked> _files = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Tracked> _files = new(DataPathOptions.PathComparer);
     private FileSystemWatcher? _watcher;
     private volatile bool _created;
     private bool _watcherFailed;
@@ -77,7 +77,7 @@ internal sealed class LogFollower : IDisposable
         var previous = _scannedAt;
         _scannedAt = now;
         Scans++;
-        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var present = new HashSet<string>(DataPathOptions.PathComparer);
         try
         {
             foreach (var file in new DirectoryInfo(_folder).EnumerateFiles(_pattern))

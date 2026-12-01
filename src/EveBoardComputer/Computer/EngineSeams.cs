@@ -136,7 +136,7 @@ public sealed class FolderLogSource : ILogSource, IDisposable
     private readonly Encoding _encoding;
     private readonly Func<FileInfo, (string? Channel, string? Listener)>? _describe;
     private readonly Func<FileInfo, string?>? _gameListener;
-    private readonly Dictionary<string, LogTail> _tails = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LogTail> _tails = new(DataPathOptions.PathComparer);
     private readonly List<LogFollower.Tracked> _added = [];
     private readonly List<string> _dropped = [];
     private readonly object _lock = new();
@@ -167,7 +167,7 @@ public sealed class FolderLogSource : ILogSource, IDisposable
                 opened.Add(new LogOpened(t.File.Name, t.FromStart));
             }
             var lines = new List<LogLines>();
-            var available = _describe is null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+            var available = _describe is null ? new HashSet<string>(DataPathOptions.PathComparer) : null;
             foreach (var t in files)
             {
                 if (!_tails.TryGetValue(t.File.FullName, out var tail))

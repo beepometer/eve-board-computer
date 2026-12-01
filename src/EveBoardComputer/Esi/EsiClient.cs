@@ -90,7 +90,7 @@ public sealed partial class EsiClient : IDisposable
         if (sharedRateFolder is not null)
         {
             _rateFile = Path.Combine(Path.GetFullPath(sharedRateFolder), $"esi-limits-{RateStateId(_options.BaseUrl)}.json");
-            _rateMutex = $@"Local\EveBoardComputer.ESI.{RateStateId(_rateFile.ToUpperInvariant())}";
+            _rateMutex = ProcessMutex.LocalName($"EveBoardComputer.ESI.{RateStateId(_rateFile.ToUpperInvariant())}");
         }
 
         _httpClient.BaseAddress = new Uri(_options.BaseUrl);

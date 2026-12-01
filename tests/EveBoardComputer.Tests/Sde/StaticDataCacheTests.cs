@@ -52,8 +52,10 @@ public sealed class StaticDataCacheTests : IDisposable
         var sdeDir = Path.Combine(_dir, "sde");
         Directory.CreateDirectory(sdeDir);
         var zip = Path.Combine(sdeDir, "sde.zip");
+        var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         WriteArcs(zip, "Arc A");
-        var stamp = File.GetLastWriteTimeUtc(zip);
+        File.SetLastWriteTimeUtc(zip, stamp);
+        var originalStamp = FileStamp.Of(zip);
         var sde = new SdeService(new SdeOptions { Path = sdeDir }, NullLogger<SdeService>.Instance);
         var arcs = new EpicArcStore(sde);
 
@@ -62,6 +64,7 @@ public sealed class StaticDataCacheTests : IDisposable
         // Same size, same time: the stamp cannot tell, only the update event can
         WriteArcs(zip, "Arc B");
         File.SetLastWriteTimeUtc(zip, stamp);
+        Assert.Equal(originalStamp, FileStamp.Of(zip));
         Assert.Equal("Arc A", (await arcs.GetAsync(default)).Single().Name);
 
         sde.Invalidate(); // what DataSetup does after downloading a new sde.zip
@@ -138,7 +141,7 @@ public sealed class StaticDataCacheTests : IDisposable
     {
         File.Delete(zipPath);
         using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-        using var w = new StreamWriter(zip.CreateEntry("epicArcs.jsonl").Open());
+        using var w = new StreamWriter(zip.CreateEntry("epicArcs.jsonl", CompressionLevel.NoCompression).Open());
         w.WriteLine($$"""{"_key": 1, "name": {"en": "{{name}}"}, "factionID": 500001, "missions": [{"agentID": 3008416}]}""");
     }
 

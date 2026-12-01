@@ -1,8 +1,8 @@
 namespace EveBoardComputer;
 
 /// <summary>
-/// Where EVE Board Computer keeps its data: one folder per Windows user.
-/// Default %LOCALAPPDATA%\EVE Board Computer; override with the EVEBC_DATA
+/// Where EVE Board Computer keeps its data: one folder per user.
+/// Override the platform default with the EVEBC_DATA
 /// environment variable or "DataPath" in appsettings.json.
 /// Registered as a singleton (see Program.cs): new code takes it injected.
 /// </summary>
@@ -16,9 +16,32 @@ public sealed class DataPathOptions
     public string Root { get; }
 
     internal static string DefaultRoot()
-        => Environment.GetEnvironmentVariable("EVEBC_DATA") is { Length: > 0 } env
-            ? env
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EVE Board Computer");
+        => Environment.GetEnvironmentVariable("EVEBC_DATA") is { Length: > 0 } env ? env : UserRoot;
+
+    internal static string UserRoot => Path.Combine(OperatingSystem.IsMacOS()
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support")
+        : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EVE Board Computer");
+
+    internal static StringComparer PathComparer { get; } = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode PrivateDirectoryMode = PrivateFileMode | UnixFileMode.UserExecute;
+
+    internal static void CreatePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            Directory.CreateDirectory(path);
+        else
+            Directory.CreateDirectory(path, PrivateDirectoryMode);
+    }
+
+    internal static void EnsurePrivateRoot(string path)
+    {
+        CreatePrivateDirectory(path);
+        if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != PrivateDirectoryMode)
+            throw new UnauthorizedAccessException($"Set permissions to 0700 on '{path}' or choose a private data folder.");
+    }
 
     /// <summary>CCP static data export (sde.zip) and its caches.</summary>
     public string Sde => Path.Combine(Root, "sde");
@@ -30,8 +53,8 @@ public sealed class DataPathOptions
     /// <summary>Long-term snapshots and wallet journal per character.</summary>
     public string History => Path.Combine(Root, "history");
 
-    /// <summary>EVE SSO refresh tokens, encrypted with Windows DPAPI.</summary>
-    public string Tokens => Path.Combine(Root, "tokens.bin");
+    /// <summary>EVE SSO refresh tokens: Windows DPAPI or a private Unix file.</summary>
+    public string Tokens => Path.Combine(Root, OperatingSystem.IsWindows() ? "tokens.bin" : "tokens.json");
 
     /// <summary>Board computer settings.</summary>
     public string Config => Path.Combine(Root, "computer.json");

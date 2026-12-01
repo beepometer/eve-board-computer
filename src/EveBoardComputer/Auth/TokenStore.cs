@@ -13,14 +13,15 @@ public sealed record StoredCharacter(long CharacterId, string Name, string Refre
 }
 
 /// <summary>
-/// Refresh tokens on disk, encrypted with Windows DPAPI for the current user
-/// (only this Windows account on this machine can decrypt them).
-/// The tray app and the MCP process share the file, so every
+/// Refresh tokens use current-user DPAPI on Windows and a 0600 JSON file on macOS.
+/// The engine and MCP process share the file, so every
 /// read-modify-write holds a cross-process mutex.
 /// </summary>
 public sealed class TokenStore
 {
+#if WINDOWS
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1");
+#endif
     private readonly string _path;
     private readonly object _lock = new();
 
@@ -30,7 +31,7 @@ public sealed class TokenStore
     {
         _path = Path.GetFullPath(options.TokenFile ?? DataPaths.Tokens);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToLowerInvariant())))[..16];
-        _mutexName = $@"Local\EveBoardComputerTokens-{hash}";
+        _mutexName = ProcessMutex.LocalName($"EveBoardComputerTokens-{hash}");
     }
 
     /// <summary>Run under both the in-process lock and the cross-process mutex.</summary>
@@ -38,7 +39,7 @@ public sealed class TokenStore
     {
         lock (_lock)
         {
-            using var mutex = new Mutex(false, _mutexName);
+            using var mutex = ProcessMutex.Open(_mutexName);
             try
             {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
@@ -64,23 +65,25 @@ public sealed class TokenStore
 
     private Snapshot ReadUnlocked()
     {
-        byte[] encrypted;
-        try { encrypted = File.ReadAllBytes(_path); }
+        byte[] stored;
+        try { stored = File.ReadAllBytes(_path); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new Snapshot([]); }
 
         try
         {
-            var characters = JsonSerializer.Deserialize<List<StoredCharacter>>(Unprotect(encrypted));
+            var characters = JsonSerializer.Deserialize<List<StoredCharacter>>(Unprotect(stored));
             if (characters is null || characters.Any(c => c is null || c.CharacterId <= 0 || c.GrantId == Guid.Empty
                     || string.IsNullOrWhiteSpace(c.RefreshToken) || c.Name is null || c.Scopes is null)
                 || characters.Select(c => c.CharacterId).Distinct().Count() != characters.Count)
                 throw new JsonException("Invalid EVE grants.");
             return new Snapshot(characters);
         }
+#if WINDOWS
         catch (CryptographicException)
         {
             return new Snapshot([], "Windows could not decrypt the EVE logins. Sign in again.");
         }
+#endif
         catch (JsonException)
         {
             return new Snapshot([], "The EVE login file is invalid. Sign in again.");
@@ -130,13 +133,19 @@ public sealed class TokenStore
 
     private void Write(List<StoredCharacter> characters, bool preserveUnreadable = false)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var tmp = $"{_path}.{Environment.ProcessId}.tmp";
+        DataPathOptions.CreatePrivateDirectory(Path.GetDirectoryName(_path)!);
+        var tmp = $"{_path}.{Guid.NewGuid():N}.tmp";
+        var data = Protect(JsonSerializer.SerializeToUtf8Bytes(characters));
+        var output = CreateTokenFile(tmp);
         try
         {
-            File.WriteAllBytes(tmp, Protect(JsonSerializer.SerializeToUtf8Bytes(characters)));
+            using (output) output.Write(data);
             if (preserveUnreadable)
-                File.Copy(_path, $"{_path}.unreadable-{Guid.NewGuid():N}");
+            {
+                using var input = File.OpenRead(_path);
+                using var backup = CreateTokenFile($"{_path}.unreadable-{Guid.NewGuid():N}");
+                input.CopyTo(backup);
+            }
             File.Move(tmp, _path, overwrite: true);
         }
         finally
@@ -145,17 +154,22 @@ public sealed class TokenStore
         }
     }
 
-    private static byte[] Protect(byte[] data)
+    private static FileStream CreateTokenFile(string path)
     {
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Token storage uses Windows DPAPI.");
-        return ProtectedData.Protect(data, Entropy, DataProtectionScope.CurrentUser);
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = DataPathOptions.PrivateFileMode;
+        return new FileStream(path, options);
     }
 
+#if WINDOWS
+    private static byte[] Protect(byte[] data)
+        => ProtectedData.Protect(data, Entropy, DataProtectionScope.CurrentUser);
+
     private static byte[] Unprotect(byte[] data)
-    {
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Token storage uses Windows DPAPI.");
-        return ProtectedData.Unprotect(data, Entropy, DataProtectionScope.CurrentUser);
-    }
+        => ProtectedData.Unprotect(data, Entropy, DataProtectionScope.CurrentUser);
+#else
+    private static byte[] Protect(byte[] data) => data;
+
+    private static byte[] Unprotect(byte[] data) => data;
+#endif
 }

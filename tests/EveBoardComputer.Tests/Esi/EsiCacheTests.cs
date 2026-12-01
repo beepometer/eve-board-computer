@@ -1,6 +1,5 @@
 using System.Net;
 using EveBoardComputer.Esi;
-using EveBoardComputer.Tray;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Caching.Memory;
