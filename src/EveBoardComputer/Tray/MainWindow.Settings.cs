@@ -125,6 +125,8 @@ internal sealed partial class MainWindow
             })));
         }
         card.Controls.Add(Action(characters.Count == 0 ? "Connect EVE" : "Add character", LoginAsync, primary: true));
+        card.Controls.Add(Toggle("Record Abyss HUD", _computer.Config.AbyssHudSampling,
+            enabled => Set(c => c.AbyssHudSampling = enabled)));
         return card;
     }
 

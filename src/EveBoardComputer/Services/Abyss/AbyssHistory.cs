@@ -393,6 +393,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
         var (cause, evidence) = outcome == "lost" ? ClassifyLoss(run, at, false, false, "loss_log") : (null, null);
         var stopped = run with { Outcome = outcome, End = at, Rooms = rooms, LossCause = cause, LossCauseEvidence = evidence,
             Resumption = null, ReportEndSource = source, LastEvidence = source == "position_exit" ? run.LastEvidence : at };
+        stopped = ClipHudSamples(stopped);
         var report = AbyssRunReport.Build(stopped);
         return stopped with { Report = report, ReportEvents = outcome == "completed" ? null : stopped.ReportEvents };
     }
@@ -458,15 +459,68 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             var index = rows.FindLastIndex(r => r.Start == start);
             if (index < 0) return;
             var run = rows[index];
+            var existing = run.ReportSamples ?? [];
+            var seen = existing.Select(s => (s.Source, s.At)).ToHashSet();
             var additions = samples.Where(s => s.At.UtcDateTime >= start &&
-                (run.End is not { } end || s.At.UtcDateTime <= end)).ToArray();
+                (s.Source == AbyssHudJournal.Source ? s.At.UtcDateTime <= HudCutoff(run)
+                    : run.End is not { } end || s.At.UtcDateTime <= end) &&
+                (s.Source != AbyssHudJournal.Source || seen.Add((s.Source, s.At)))).ToArray();
             if (additions.Length == 0) return;
-            var merged = (run.ReportSamples ?? []).Concat(additions).OrderBy(s => s.At).ToArray();
+            var merged = existing.Concat(additions).OrderBy(s => s.At).ToArray();
             SaveRun(pilot, rows, index, run with
             {
                 ReportSamples = merged, Report = run.Report is { } report ? report with { Samples = merged } : null
             });
         }
+    }
+
+    // An observation timeout uses last log evidence as its ledger end. HUD acquisition can
+    // continue through log silence up to the clock limit, pending stronger exit/loss evidence.
+    internal static DateTime HudDeadline(DateTime start) => start + RunLimit;
+
+    private static DateTime HudCutoff(AbyssLogRun run)
+        => run.End is { } end && run.ReportEndSource != "observation_deadline" && end < HudDeadline(run.Start)
+            ? end : HudDeadline(run.Start);
+
+    internal AbyssHudState HudState(AbyssHudPilot? pilot, DateTime now)
+    {
+        var active = pilot is not null ? ActiveRun(pilot.Id, now) : null;
+        return new(pilot, active?.Start, active?.RoomStart);
+    }
+
+    internal string? HudFitKey(AbyssHudRunKey key)
+    {
+        lock (_gate)
+            return RunsForWrite(key.Pilot).FindLast(r => r.Start == key.Start)?.Fit?.Key;
+    }
+
+    private static AbyssLogRun ClipHudSamples(AbyssLogRun run)
+    {
+        var cutoff = HudCutoff(run);
+        return run.ReportSamples?.Any(s => s.Source == AbyssHudJournal.Source && s.At.UtcDateTime > cutoff) == true
+            ? run with { ReportSamples = run.ReportSamples.Where(s => s.Source != AbyssHudJournal.Source || s.At.UtcDateTime <= cutoff).ToArray() }
+            : run;
+    }
+
+    internal DateTime? HudClosedAt(AbyssHudRunKey key)
+    {
+        lock (_gate)
+            return RunsForWrite(key.Pilot).FindLast(r => r.Start == key.Start) is { End: not null } run
+                ? HudCutoff(run) : null;
+    }
+
+    internal AbyssHpSample[] HudReviewSamples(long? pilot, AbyssReviewInput input)
+    {
+        if (pilot is not { } id || EveLogService.GameLogCharacterId(input.File) != id) return [];
+        var runs = Runs(id).Where(r => r.Start <= input.Exit.UtcDateTime && HudCutoff(r) >= input.Entry.UtcDateTime).ToArray();
+        if (runs.Length != 1) return [];
+        var run = runs[0];
+        var cutoff = HudCutoff(run);
+        return (run.ReportSamples ?? []).Where(s => s.Source == AbyssHudJournal.Source &&
+            s.At >= input.Entry && s.At <= input.Exit && s.At.UtcDateTime >= run.Start && s.At.UtcDateTime <= cutoff &&
+            (s.ArmorPct is >= 0 and <= 100 || s.HullPct is >= 0 and <= 100))
+            .Select(s => new AbyssHpSample(s.At, s.ArmorPct is >= 0 and <= 100 ? s.ArmorPct : null,
+                s.HullPct is >= 0 and <= 100 ? s.HullPct : null)).ToArray();
     }
 
     internal AbyssLogRun? ForCapture(long pilot, DateTime start)
@@ -598,6 +652,7 @@ public sealed partial class AbyssHistory(ComputerOptions options)
             };
             if (run.LossKillmailId == id && updated with { Rooms = run.Rooms } == run && rooms.SequenceEqual(run.Rooms))
                 return;
+            updated = ClipHudSamples(updated);
             SaveRun(pilot, rows, i, updated with { Report = AbyssRunReport.Build(updated) });
         }
     }

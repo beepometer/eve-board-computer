@@ -246,7 +246,7 @@ public static class AbyssTools
             prediction_id = fingerprint,
             data = new { sde = sde.Build, rooms_sde = pack.SdeBuild, rooms_revision = pack.Revision },
             resolutions = FitInput.Notes(context.Resolutions),
-            review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
+            review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener, history, pilot)
         }, CompactJson.Options);
         var output = PageAssessment(assessment, page, detail);
         predictions?.Remember(fingerprint, requestKey, warnings, assessment);

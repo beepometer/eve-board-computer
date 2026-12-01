@@ -35,6 +35,7 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
+    private string? _localLogListener;
     private bool _abyssReportPending;
 
     private readonly TimeProvider _time;
@@ -174,6 +175,8 @@ public sealed partial class GameLogFeature : IBoardFeature
             var initialSystem = session.System is null
                 ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
             var listener = file.File.Listener ?? fix.Who?.Name;
+            if (characterId == Interlocked.Read(ref _localLogPilot) && !string.IsNullOrWhiteSpace(listener))
+                Volatile.Write(ref _localLogListener, listener);
             var events = new List<PilotSession.Event>();
             foreach (var raw in file.Lines)
             {
@@ -286,6 +289,28 @@ public sealed partial class GameLogFeature : IBoardFeature
     private PilotFix FixFor(long characterId) => _pilot is PilotTracker tracker
         ? tracker.FixFor(characterId)
         : _pilot.Now.Who?.CharacterId == characterId ? _pilot.Now : PilotFix.Unknown;
+
+    // ReadGamelogs holds this same pilot guard for the entire poll, including log rotation.
+    // Taking the run snapshot here avoids seeing an entry that a later file in the poll closes.
+    internal AbyssHudState HudState(DateTime now) => _pilot is PilotTracker tracker
+        ? tracker.ForCharacter(null, fix => ReadHudState(fix, now)) : ReadHudState(_pilot.Now, now);
+
+    private AbyssHudState ReadHudState(PilotFix fix, DateTime now)
+    {
+        var config = _settings.Current;
+        if (_abyss is null || !_settings.Ownership.Active || !config.Enabled || !config.AbyssHudSampling)
+            return default;
+        AbyssHudPilot? pilot = null;
+        if (fix.Who is { } who)
+        {
+            if (config.Character is null || string.Equals(config.Character, who.Name, StringComparison.OrdinalIgnoreCase))
+                pilot = new(who.CharacterId, who.Name, who.GrantId);
+        }
+        else if (config.Character is null && Interlocked.Read(ref _localLogPilot) is > 0 and var id &&
+            Volatile.Read(ref _localLogListener) is { } listener)
+            pilot = new(id, listener, null);
+        return _abyss.HudState(pilot, now);
+    }
 
     private bool IsFollowed(long characterId)
         => (_pilot.Now.Who?.CharacterId ?? (_settings.Current.Character is null ? Interlocked.Read(ref _localLogPilot) : 0)) == characterId;
