@@ -497,16 +497,19 @@ public sealed class ActionToolsTests : IDisposable
         var pilotView = (PilotView)(object)view;
         using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
             configure: b => b.Services.AddSingleton(_me));
-        replay.Pilot.SetWho(_me.RequireCharacter(90000001));
+        var followed = _me.RequireCharacter(90000001);
+        replay.Pilot.SetRoster([followed, bob], followed);
+        replay.Pilot.SetOnline(true);
         replay.Pilot.MoveTo(30002806, 5);
         pilotView.Route = replay.Get<RouteFeature>();
         var aliceDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30002813",
-            character: "Test Pilot", computer: view, allowInsecureRoute: true);
+            character: "Test Pilot", computer: view, allowInsecureRoute: true,
+            checkedRoute: new(90000001, 30002813, [30002806, 30002813]));
         Assert.Contains("\"watching\":true", aliceDestination);
         Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
 
         var bobDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30000142",
-            character: "Bob", computer: view);
+            character: "Bob", computer: view, waypointOnly: true);
         Assert.Contains("destination set", bobDestination);
         Assert.Contains("\"watching\":false", bobDestination);
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
@@ -535,19 +538,30 @@ public sealed class ActionToolsTests : IDisposable
         });
         replay.Pilot.SetWho(me.RequireCharacter(pilotId));
         replay.Pilot.SetSde(map);
+        replay.Pilot.SetOnline(true);
         replay.Pilot.MoveTo(from, 5);
         var computer = replay.Get<IBoardComputerView>();
 
-        if (lookup is "accessible" or "unnamed")
-            _handler.QueueJsonResponse(new { name = lookup == "accessible" ? "Trade Post" : "", solar_system_id = jita });
-        else if (lookup is "docked" or "denied")
+        var checkedRoute = new ActionTools.CheckedRoute(pilotId, id, [from, jita]);
+        if (lookup == "denied")
         {
-            _handler.QueueResponse(HttpStatusCode.Forbidden);
-            _handler.QueueJsonResponse(new { solar_system_id = jita, structure_id = lookup == "docked" ? id : id + 1 });
+            QueueLookup();
+            Assert.Contains("Destination system unknown", await Set(checkedRoute));
+            Assert.DoesNotContain(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
         }
+        else if (lookup == "accessible")
+        {
+            QueueLookup();
+            _handler.QueueJsonResponse(new { name, solar_system_id = from });
+            Assert.Contains("Waypoint system changed", await Set(checkedRoute));
+            Assert.DoesNotContain(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+        }
+
+        QueueLookup();
+        if (lookup != "denied") QueueLookup(); // The engine verifies the structure's system before pinning.
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
-        using var written = JsonDocument.Parse(await ActionTools.SetDestination(me, _search, data.Service, id.ToString(), computer: computer));
+        using var written = JsonDocument.Parse(await Set(lookup == "denied" ? null : checkedRoute));
         Assert.Equal(name, written.RootElement.GetProperty("destination").GetString());
         Assert.Equal(id, written.RootElement.GetProperty("id").GetInt64());
         Assert.Equal(lookup != "denied", written.RootElement.GetProperty("route_watch").GetProperty("watching").GetBoolean());
@@ -573,6 +587,18 @@ public sealed class ActionToolsTests : IDisposable
             var trip = status.RootElement.GetProperty("trip_id").GetGuid();
             var watch = replay.Get<AssistantWatches>().Propose(new(pilotId, trip, AssistantWatches.FreshCamp, 3, "desktop", null), "Assistant");
             Assert.Equal(name, watch.Destination);
+        }
+
+        Task<string> Set(ActionTools.CheckedRoute? route) => ActionTools.SetDestination(me, _search, data.Service,
+            id.ToString(), computer: computer, checkedRoute: route, waypointOnly: route is null);
+
+        void QueueLookup()
+        {
+            if (lookup is "accessible" or "unnamed")
+                _handler.QueueJsonResponse(new { name = lookup == "accessible" ? "Trade Post" : "", solar_system_id = jita });
+            else if (lookup is "docked" or "denied")
+                _handler.QueueResponse(HttpStatusCode.Forbidden)
+                    .QueueJsonResponse(new { solar_system_id = jita, structure_id = lookup == "docked" ? id : id + 1 });
         }
     }
 
@@ -713,12 +739,91 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task DestinationUsesTheExactPilotBoundRouteReturnedByTheCheck()
+    {
+        const long pilotId = 90000001, origin = 30002813, via = 30002806, end = 30000142, station = 60003760;
+        using var data = new FakeSde();
+        var map = await data.Service.GetAsync();
+        map.Systems[origin] = map.Systems[origin] with { Security = .5 };
+        map.Systems[via] = new("Demo System", .5, 10000002, 20000020);
+        map.Gates[origin] = [end, via];
+        map.Gates[via] = [origin, end];
+        map.Gates[end].Add(via);
+        var universe = new UniverseService(_me.Client, data.Tables, data.Service);
+        var me = new CharacterDataService(_me.Client, _sso, universe, _search, _me.Market);
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: b => b.Services.AddSingleton(me));
+        replay.Pilot.SetWho(me.RequireCharacter(pilotId));
+        replay.Pilot.SetSde(map);
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(origin, 5);
+        var view = replay.Get<IBoardComputerView>();
+
+        long[] previewPath = [origin, via, end];
+        Assert.Equal([origin, end], Galaxy.Route(map, origin, end, secure: true));
+        _handler.QueueJsonResponse(new { route = previewPath })
+            .QueueResponse(HttpStatusCode.OK, Array.Empty<object>(), cacheControl: "max-age=900");
+        using var preview = JsonDocument.Parse(await StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client),
+            universe, _search, replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me,
+            "Tama", station.ToString(), character: pilotId.ToString()));
+        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", preview.RootElement.GetProperty("to").GetString());
+        Assert.Equal("available", preview.RootElement.GetProperty("kill_feed").GetString());
+        var selection = preview.RootElement.GetProperty("checked_route").Deserialize<ActionTools.CheckedRoute>()!;
+        Assert.Equal(previewPath, selection.Systems);
+        Assert.Equal(pilotId, selection.CharacterId);
+        Assert.Equal(station, selection.DestinationId);
+
+        Assert.Contains("required", await Set(null));
+        Assert.Contains("does not match", await Set(selection with { CharacterId = pilotId + 1 }));
+        Assert.Contains("does not match", await Set(selection with { DestinationId = end }));
+        replay.Pilot.MoveTo(via, 5);
+        Assert.Contains("Pilot location or route changed", await Set(selection));
+        Assert.DoesNotContain(_handler.Requests, r => r.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+
+        replay.Pilot.MoveTo(origin, 5);
+        _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
+        using var result = JsonDocument.Parse(await Set(selection));
+        Assert.Equal(previewPath, result.RootElement.GetProperty("route_watch").GetProperty("route").GetProperty("system_ids").Deserialize<long[]>());
+        Assert.Equal(previewPath, replay.Get<RouteFeature>().Watch.Current!.Systems);
+        var posts = _handler.Requests.Where(r => r.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint").ToArray();
+        Assert.Collection(posts,
+            r => { Assert.Contains($"destination_id={via}", r.RequestUri!.Query); Assert.Contains("clear_other_waypoints=true", r.RequestUri.Query); },
+            r => { Assert.Contains($"destination_id={station}", r.RequestUri!.Query); Assert.Contains("clear_other_waypoints=false", r.RequestUri.Query); });
+
+        Task<string> Set(ActionTools.CheckedRoute? route) => ActionTools.SetDestination(me, _search, data.Service,
+            station.ToString(), character: pilotId.ToString(), computer: view, checkedRoute: route);
+    }
+
+    [Fact]
+    public async Task RouteClearAndRedListRemovalRemoveExistingState()
+    {
+        using var data = new FakeSde();
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig());
+        replay.Pilot.MoveTo(Computer.Replay.ReplayEngine.Nourvukaiken, 5);
+        var view = replay.Get<IBoardComputerView>();
+        var feature = replay.Get<RouteFeature>();
+        feature.Apply(new RouteRequest(Computer.Replay.ReplayEngine.Tama, WatchOnly: true));
+        Assert.NotNull(feature.Watch.Current);
+        await ComputerTools.ComputerWrite(view, data.Service, "route_clear");
+        Assert.Null(feature.Watch.Current);
+
+        Assert.Contains("Demo Pilot", await IntelTools.RedList(view, "add", "Demo Pilot"));
+        Assert.Contains("Demo Pilot", await IntelTools.RedList(view));
+        Assert.DoesNotContain("Demo Pilot", await IntelTools.RedList(view, "remove", "Demo Pilot"));
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
     public async Task SetDestination_PrefersTheSystemOverASameNamedCorporation()
     {
         _handler.QueueJsonResponse(JitaIds());
         _handler.QueueResponse(HttpStatusCode.NoContent);
 
-        var result = await ActionTools.SetDestination(_me, _search, _sde, "Jita", ct: CancellationToken.None);
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: b => b.Services.AddSingleton(_me));
+        replay.Pilot.SetWho(_me.RequireCharacter(90000001));
+        var result = await ActionTools.SetDestination(_me, _search, _sde, "Jita", waypointOnly: true,
+            computer: replay.Get<IBoardComputerView>());
 
         Assert.Contains("destination set", result);
         var post = _handler.Requests[1];
@@ -1028,12 +1133,10 @@ public sealed class ActionToolsTests : IDisposable
     public async Task Actions_RefuseWithoutTheActionScope()
     {
         using var readOnly = new ReadOnlyFixture();
-        readOnly.Handler.QueueJsonResponse(JitaIds());
-
         var result = await ActionTools.SetDestination(readOnly.Me, readOnly.Search, readOnly.Sde, "Jita", ct: CancellationToken.None);
 
         Assert.Contains("lacks esi-ui.write_waypoint.v1", result);
-        Assert.Single(readOnly.Handler.Requests); // only the name lookup
+        Assert.Empty(readOnly.Handler.Requests);
     }
 
     [Fact]

@@ -32,8 +32,8 @@ internal static partial class WebUiEndpoints
         var now = computer.UtcNow;
         var active = computer.Summary.Active;
         var config = computer.Config;
-        var session = fix.Who is null ? null : computer.SessionFor(fix.Who.CharacterId);
-        var position = fix.Who is null ? "no_pilot" : !fix.Online ? "offline" : fix.Docked switch
+        var position = fix.Who is null ? "no_pilot" : !fix.HasOnlineEvidence(now) ? "unknown" : !fix.Online ? "offline"
+            : !fix.HasPositionEvidence(now) ? "unknown" : fix.Docked switch
         {
             true when fix.ConfirmedDocked(now) => "docked",
             false => "space",
@@ -57,7 +57,7 @@ internal static partial class WebUiEndpoints
         var controls = others.Select(other => routes?.PhoneRouteControl(other)).OfType<RouteFeature.RouteControl>().ToArray();
         var cue = cues.FirstOrDefault();
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
-            fix.SystemName ?? session?.System, position, cue, route,
+            fix.HasPositionEvidence(now) ? fix.SystemName : null, position, cue, route,
             watch is null ? null : new(watch.MaxJumps, watch.Actor), cues.Length > 1 ? cues[1..] : null,
             active ? watched?.Control : null, controls.Length > 0 ? controls : null, mutedUntil);
     }

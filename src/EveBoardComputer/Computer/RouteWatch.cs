@@ -31,6 +31,7 @@ public sealed class RouteWatch
         public Guid TripId { get; init; }
         public string? SetBy { get; init; }
         public WriteSource AttributionSource { get; init; }
+        public IReadOnlyList<long>? WaypointLocations { get; init; }
         public long Here => Systems.Count == 0 ? 0 : Systems[Index];
         public int JumpsLeft => Math.Max(0, Systems.Count - 1 - Index);
     }
@@ -137,13 +138,13 @@ public sealed class RouteWatch
                         return Change.None;
 
                     // The log can complete a waypoint behind the latest position.
-                    var remaining = Reach(route.Destinations, move.To);
-                    if (remaining.Count == 0)
+                    var remaining = Reach(route, move.To);
+                    if (remaining.Destinations.Count == 0)
                     {
                         ClearPlan();
                         return Change.Arrived;
                     }
-                    _state = route with { Destinations = remaining };
+                    _state = remaining;
                     return Change.Waypoint;
                 }
 
@@ -174,6 +175,24 @@ public sealed class RouteWatch
         lock (_lock) return MoveOnPlan(system, plan, now, positionOnly: false);
     }
 
+    internal Change Visit(long system, long? dockedAt, DateTime now)
+    {
+        lock (_lock)
+        {
+            if (_state is not { WaypointLocations: not null } route || route.Here != system
+                || route.Index != NextDestinationIndex(route)) return Change.None;
+            var remaining = Reach(route, system, dockedAt);
+            if (ReferenceEquals(route, remaining)) return Change.None;
+            if (remaining.Destinations.Count == 0)
+            {
+                ClearPlan();
+                return Change.Arrived;
+            }
+            _state = remaining with { LastMove = now };
+            return Change.Waypoint;
+        }
+    }
+
     private Change MoveOnPlan(long system, Func<long, long, bool, List<long>?> plan, DateTime now, bool positionOnly)
     {
         if (_state is not { } s || system == 0) return Change.None;
@@ -190,9 +209,17 @@ public sealed class RouteWatch
             return Change.Replanned;
         }
         if (system == s.Here) return Change.None;
-        var dests = Reach(s.Destinations, system);
-        var reached = dests.Count < s.Destinations.Count;
         var at = IndexOf(s.Systems, system, s.Index + 1);
+        var nextStop = NextDestinationIndex(s);
+        // A route with an unvisited stop behind this fix no longer describes the queue in EVE.
+        if (s.WaypointLocations is not null && at > nextStop)
+        {
+            ClearPlan();
+            return Change.Left;
+        }
+        var progressed = s.WaypointLocations is null || at == nextStop ? Reach(s, system) : s;
+        var dests = progressed.Destinations;
+        var reached = !ReferenceEquals(s, progressed);
         if (positionOnly && at > s.Index)
             for (var i = s.Index; i < at; i++)
                 _positionEdges.Add(new(s.Systems[i], s.Systems[i + 1], i + 1, now));
@@ -212,7 +239,7 @@ public sealed class RouteWatch
         if (at > 0)
         {
             _off = 0;
-            _state = s with { Destinations = dests, Index = at, Following = true, LastMove = now };
+            _state = progressed with { Index = at, Following = true, LastMove = now };
             return reached ? Change.Waypoint : Change.OnRoute;
         }
 
@@ -307,11 +334,15 @@ public sealed class RouteWatch
         return stops;
     }
 
-    private static IReadOnlyList<long> Reach(IReadOnlyList<long> destinations, long system)
+    private static State Reach(State route, long system, long? dockedAt = null)
     {
+        var destinations = route.Destinations;
+        var locations = route.WaypointLocations;
         var count = 0;
-        while (count < destinations.Count && destinations[count] == system) count++;
-        return count == 0 ? destinations : destinations.Skip(count).ToArray();
+        while (count < destinations.Count && destinations[count] == system
+            && (locations is null || locations[count] == system || locations[count] == dockedAt)) count++;
+        return count == 0 ? route : route with { Destinations = destinations.Skip(count).ToArray(),
+            WaypointLocations = locations?.Skip(count).ToArray() };
     }
 
     private static int IndexOf(IReadOnlyList<long> list, long value, int from)

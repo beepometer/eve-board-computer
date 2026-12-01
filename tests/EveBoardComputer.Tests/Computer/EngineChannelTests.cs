@@ -217,11 +217,14 @@ public class EngineChannelTests
             WriteCache("sde-core.json.gz", data);
             Assert.Contains(ReplayEngine.Tama, (await sde.GetAsync()).Systems.Keys);
 
-            var result = await ActionTools.SetDestination(me, search, sde, ReplayEngine.Tama.ToString(), computer: client);
+            var checkedRoute = new ActionTools.CheckedRoute(characterId, ReplayEngine.Tama, [ReplayEngine.Tama]);
+            var result = await ActionTools.SetDestination(me, search, sde, ReplayEngine.Tama.ToString(),
+                checkedRoute: checkedRoute, computer: client);
 
             Assert.Contains("Engine outcome uncertain", result, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("/ui/autopilot/waypoint", Assert.Single(http.Requests).RequestUri!.AbsolutePath);
             Assert.Equal(ReplayEngine.Tama, Assert.Single(engine.Routes)!.DestinationSystemId);
+            Assert.Equal(checkedRoute.Systems, engine.Routes[0]!.Systems);
             Assert.Equal(characterId, addressed);
             Assert.Equal(0, starts);
         }

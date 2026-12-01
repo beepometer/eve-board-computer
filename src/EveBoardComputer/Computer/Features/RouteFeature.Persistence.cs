@@ -11,9 +11,9 @@ public sealed partial class RouteFeature
         private bool _restorePending = true;
 
         private sealed record SavedRoute(Guid Id, long PilotId, string? Destination, RouteWatch.State Watch,
-            List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp, RouteNotice? Change);
+            List<RouteService.Destination>? Waypoints, bool Stopped, RouteNotice? AvoidedCamp);
 
-        private void SaveRoute(long? pilotId)
+        private void SaveRoute(long? pilotId, bool requireSuccess = false)
         {
             if (_owner._routeFolder is null || pilotId is not { } id) return;
             _restorePending = false;
@@ -27,8 +27,7 @@ public sealed partial class RouteFeature
                 }
 
                 var routeId = _managedRouteId ?? watch.TripId;
-                var change = _managedRouteId is not null && _routeChange?.StopRouteId == routeId ? _routeChange : null;
-                var saved = new SavedRoute(routeId, id, _destination, watch, _waypoints, _autoStopped, _avoidedCamp, change);
+                var saved = new SavedRoute(routeId, id, _destination, watch, _waypoints, _autoStopped, _avoidedCamp);
                 Directory.CreateDirectory(_owner._routeFolder);
                 File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(saved));
                 File.Move(path + ".tmp", path, overwrite: true);
@@ -36,6 +35,7 @@ public sealed partial class RouteFeature
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _owner._logger?.LogWarning(ex, "Could not save route watch for {Pilot}", id);
+                if (requireSuccess) throw new InvalidOperationException("Stop not saved. Retry.", ex);
             }
         }
 
@@ -53,9 +53,10 @@ public sealed partial class RouteFeature
                 var saved = JsonSerializer.Deserialize<SavedRoute>(File.ReadAllText(path));
                 if (saved is null || saved.Id == Guid.Empty || saved.PilotId != pilot.CharacterId
                     || saved.Watch is not { Following: true, Systems.Count: > 0, Destinations.Count: > 0 } route
-                    || (route.WatchOnly && now - route.LastMove > RouteWatch.Idle)
+                    || now - route.LastMove > RouteWatch.Idle
                     || route.Index < 0 || route.Index >= route.Systems.Count
-                    || RouteWatch.WaypointIndices(route.Systems, route.Destinations) is not { } stops)
+                    || RouteWatch.WaypointIndices(route.Systems, route.Destinations) is null
+                    || !route.WatchOnly && (!route.Pinned || !QueueMatches(route, saved.Waypoints)))
                 {
                     File.Delete(path);
                     return;
@@ -82,37 +83,20 @@ public sealed partial class RouteFeature
                     RouteService.DisplayName(saved.Destination) ?? (finalWaypoint?.Id == finalId ? finalWaypoint.Name : null),
                     sde, _owner._universe);
                 _watchOnly = route.WatchOnly;
-                if (index == route.Systems.Count - 1)
-                {
-                    _ended = "arrived";
-                    File.Delete(path);
-                    return;
-                }
-
-                if (!route.WatchOnly && !route.Pinned && (!QueueMatches(route, saved.Waypoints)
-                    || !RouteService.WaypointsForcePath(sde, route.Systems.Skip(route.Index).ToList(), route.Destinations,
-                        route.Here == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null)))
-                {
-                    _ended = "off_route";
-                    File.Delete(path);
-                    return;
-                }
-
-                // Keep the same route and resume at the pilot's observed position. Retire only
-                // system waypoints whose visit the new position establishes.
-                var reached = index > route.Index ? stops.TakeWhile(stop => stop <= index).Count() : 0;
-                var remaining = route with { Index = index, Destinations = route.Destinations.Skip(reached).ToArray(),
-                    LastMove = route.WatchOnly && index == route.Index ? route.LastMove : now,
-                    Pinned = !route.WatchOnly };
-                Watch.Restore(remaining);
+                Watch.Restore(route);
                 _managedRouteId = route.WatchOnly ? null : saved.Id;
-                _autoStopped = saved.Stopped;
+                // ESI cannot read the current waypoint queue. A restored watch has no write authority.
+                _managedGrant = null;
+                _autoStopped = _stopSaved = saved.Stopped;
                 _avoidedCamp = saved.AvoidedCamp is { } camp && camp.PilotId == pilot.CharacterId && camp.Expires > now ? camp : null;
-                _routeChange = !_autoStopped && saved.Change is { } change && change.StopRouteId == saved.Id
-                    && change.PilotId == pilot.CharacterId ? change : null;
-                _waypoints = waypoints is not null && stops[reached] >= index
-                    && waypoints.Take(reached).All(point => point.Id == point.SystemId)
-                    ? waypoints.Skip(reached).ToList() : null;
+                _waypoints = waypoints;
+                if (index != route.Index)
+                {
+                    var change = Watch.Moved(fix.SystemId, Plan, now);
+                    AlignWaypoints(route, Watch.Current);
+                    if (change is RouteWatch.Change.Left or RouteWatch.Change.Arrived)
+                        _ended = change == RouteWatch.Change.Left ? "off_route" : "arrived";
+                }
                 SaveRoute(pilot.CharacterId);
                 if (_autoStopped && _avoidedCamp is { } warning)
                     Announce(warning, RerouteWarning);

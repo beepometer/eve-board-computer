@@ -183,7 +183,7 @@ public static class StrategyTools
 
     // ---- route danger ----
 
-    [McpServerTool(Name = "eve_route_danger"), Description("Plans a route (shortest/secure/insecure) and reports recent PvP activity from zKillboard and ESI. Gate evidence identifies the arrival or departure side on the route and distinguishes activity at other gates. Includes typical activity for this hour of the week from zKillboard. Origin/destination by name or ID.")]
+    [McpServerTool(Name = "eve_route_danger"), Description("Plan a stargate route (shortest/secure/insecure) and report recent and typical PvP activity. Gate evidence distinguishes route arrival and departure sides from activity at other gates. Supply character to return a checked_route for eve_set_destination.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
@@ -191,16 +191,20 @@ public static class StrategyTools
         SearchService search,
         ZkillClient zkill,
         HazardPriorService hazard,
+        CharacterDataService me,
         [Description("Origin system name or ID")] string origin,
-        [Description("Destination system name or ID")] string destination,
+        [Description("Destination system or NPC station name or ID, or structure ID")] string destination,
         [Description("'shortest' (default), 'secure' or 'insecure'")] string flag = "shortest",
         [Description("Hours of kill history to check (1-24, default 3)")] int hours = 3,
+        [Description("Name or ID of the pilot who will fly this route")] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var from = sde.ResolveSystem(origin);
-            var to = sde.ResolveSystem(destination);
+            var pilot = character is null ? null : me.ResolveCharacter(character);
+            var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: true, ct, me, pilot);
+            var to = target.SystemId ?? throw new ArgumentException("Destination system unavailable.");
             var route = await infra.GetRouteAsync(from, to, flag, null, ct)
                         ?? throw new ArgumentException("No route between those systems.");
             var window = Math.Clamp(hours, 1, 24);
@@ -265,9 +269,10 @@ public static class StrategyTools
             return new
             {
                 from = sde.Systems[from].Name,
-                to = sde.Systems[to].Name,
+                to = target.Name,
                 flag,
                 jumps = route.Count - 1,
+                checked_route = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route),
                 window_hours = window,
                 kill_feed = hourly is null ? "unavailable" : "available",
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),

@@ -818,6 +818,7 @@ public sealed class MainWindowTests
                 return await finish.Task.WaitAsync(ct);
             });
             var token = await working.Task.WaitAsync(stop);
+            await Task.Yield(); // The STA queue receives the progress callback before the worker signals readiness.
             window.ShowPage("Route"); // The same view rebuild used by OnDpiChanged.
             Assert.False(token.IsCancellationRequested);
             Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Checking…" && !b.Enabled);

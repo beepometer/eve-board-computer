@@ -114,13 +114,14 @@ public sealed class PositionFeature : IBoardFeature
         }
 
         void Move() => _pilot.MoveTo(systemId, () => _settings.Current.Radius,
-            undocked ? null : at, undocked ? null : from, docked: false, characterId: characterId);
+            undocked ? null : at, undocked ? null : from, docked: false, characterId: characterId,
+            grant: fix.Who?.GrantId, positionAt: at);
     }
 
     internal void PhaseByLog(long? characterId, bool docked, DateTime at, string? system = null)
     {
         var fix = _pilot.FixFor(characterId);
-        if (fix.SystemId == 0 || system is not null && system != fix.SystemName || Now - at >= TimeSpan.FromSeconds(30)) return;
+        if (!fix.HasPositionEvidence(Now) || system is not null && system != fix.SystemName || Now - at >= TimeSpan.FromSeconds(30)) return;
         if (fix.Who is { } who)
         {
             var poll = _polls.GetOrAdd(who.GrantId, _ => new());
@@ -128,7 +129,8 @@ public sealed class PositionFeature : IBoardFeature
         }
         else if (characterId is null) Move();
 
-        void Move() => _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked, characterId: characterId);
+        void Move() => _pilot.MoveTo(fix.SystemId, () => _settings.Current.Radius, docked: docked, characterId: characterId,
+            grant: fix.Who?.GrantId, positionAt: at);
     }
 
     internal async Task RunSdeAsync(CancellationToken stop)
@@ -161,10 +163,11 @@ public sealed class PositionFeature : IBoardFeature
     public async Task RunAsync(CancellationToken stop)
     {
         var clientWas = false;
+        var waitingSince = Now;
         while (!stop.IsCancellationRequested)
         {
             var client = _client.Running(Now);
-            var appeared = (client && !clientWas) | _onlineCheckNow;
+            var appeared = (client && !clientWas) || _onlineCheckNow || Now - waitingSince > TimeSpan.FromSeconds(25);
             clientWas = client;
             _onlineCheckNow = false;
             await PollPositionsAsync(client, appeared, stop);
@@ -178,6 +181,7 @@ public sealed class PositionFeature : IBoardFeature
                 }
             }
             var next = _polls.Values.Select(poll => poll.Due).DefaultIfEmpty(Now.AddSeconds(15)).Min() - Now;
+            waitingSince = Now;
             await Cadence.WaitOrWake(_wake, next < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1)
                 : next > TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(15) : next, stop, _time);
         }
@@ -203,15 +207,21 @@ public sealed class PositionFeature : IBoardFeature
         var poll = _polls.GetOrAdd(who.GrantId, _ => new());
         if (!appeared && poll.Due > Now) return;
         var id = who.CharacterId;
+        var readingOnline = false;
         try
         {
             var wasOnline = _pilot.FixFor(id).Online;
             var checkedOnline = Cadence.OnlineCheckDue(poll.LastOnline, Now, wasOnline, client, appeared);
             if (checkedOnline)
             {
-                var online = (await _me.GetAsync<CharOnline>(who, "online", stop))?.Online == true;
-                _pilot.SetOnline(online, id);
-                poll.LastOnline = Now;
+                readingOnline = true;
+                var page = await _me.GetPageAsync<CharOnline>(who, "online", stop);
+                var online = page.Data?.Online ?? throw new System.Text.Json.JsonException("Online status missing.");
+                var observed = page.ObservedAt?.UtcDateTime ?? Now;
+                var until = observed + Cadence.OnlinePoll(online, client) + TimeSpan.FromSeconds(15);
+                _pilot.SetOnline(online, until, id, who.GrantId);
+                readingOnline = false;
+                poll.LastOnline = observed;
                 if (online && !wasOnline)
                 {
                     if (_pilot.Now.Who?.CharacterId == id)
@@ -224,17 +234,22 @@ public sealed class PositionFeature : IBoardFeature
             var fix = _pilot.FixFor(id);
             if (fix.Online || fix.SystemId == 0 && checkedOnline)
             {
-                var loc = await _me.GetAsync<CharLocation>(who, "location", stop);
+                var page = await _me.GetPageAsync<CharLocation>(who, "location", stop);
+                var loc = page.Data;
+                var observed = page.ObservedAt?.UtcDateTime ?? Now;
                 if (loc is { SolarSystemId: > 0 })
                 {
                     lock (poll.Gate)
                     {
                         // ESI's cached location can lag a log jump or docking change.
-                        if (Now - poll.LastLogPosition > TimeSpan.FromSeconds(30))
+                        if (Now - observed <= TimeSpan.FromSeconds(30)
+                            && Now - poll.LastLogPosition > TimeSpan.FromSeconds(30) && observed >= poll.LastLogPosition)
                         {
                             fix = _pilot.FixFor(id);
                             _pilot.MoveTo(loc.SolarSystemId, () => _settings.Current.Radius,
-                                docked: fix.Online ? loc.StationId is > 0 || loc.StructureId is > 0 : null, characterId: id);
+                                docked: fix.Online ? loc.StationId is > 0 || loc.StructureId is > 0 : null, characterId: id,
+                                dockedLocation: loc.StationId is > 0 ? loc.StationId : loc.StructureId,
+                                grant: who.GrantId, positionAt: observed);
                             if (fix.Online && fix.SystemId != 0 && fix.SystemId != loc.SolarSystemId && _pilot.Now.Who?.CharacterId == id)
                                 Interlocked.Exchange(ref _pendingReport, _pilot.FixFor(id));
                         }
@@ -244,9 +259,10 @@ public sealed class PositionFeature : IBoardFeature
             poll.Failures = 0;
         }
         catch (Exception ex) when (ex is EsiApiException or SsoException or NotLoggedInException or HttpRequestException
-                                    || ex is TaskCanceledException && !stop.IsCancellationRequested)
+                                    or System.Text.Json.JsonException || ex is OperationCanceledException && !stop.IsCancellationRequested)
         {
             _logger.LogDebug(ex, "Position poll for {Pilot} failed", id);
+            if (readingOnline) _pilot.SetOnline(_pilot.FixFor(id).Online, null, id, who.GrantId);
             poll.Failures++;
         }
         poll.Due = Now + Cadence.PositionPause(_pilot.FixFor(id).Online, poll.Failures);

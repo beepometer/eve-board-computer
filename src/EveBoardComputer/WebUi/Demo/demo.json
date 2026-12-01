@@ -31,6 +31,11 @@
     }
   },
   "phone-states": {
+    "position-unknown": {
+      "System": null,
+      "Position": "unknown",
+      "Route": { "Destination": "Hek", "State": "pending", "SetBy": "Codex", "Gates": [] }
+    },
     "undock-no-charges": {
       "Route": null,
       "Watch": null,

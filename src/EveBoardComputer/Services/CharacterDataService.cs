@@ -43,7 +43,7 @@ public sealed class CharacterDataService
     internal const string LocationScope = "esi-location.read_location.v1";
 
     internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct,
-        Guid? expectedGrant = null)
+        Guid? expectedGrant = null, Action? validate = null)
     {
         var pilot = RequireCharacter(characterId);
         if (expectedGrant is { } grant && pilot.GrantId != grant)
@@ -51,11 +51,16 @@ public sealed class CharacterDataService
         if (!pilot.Scopes.Contains(WaypointScope))
             throw new NotLoggedInException($"{pilot.Name}'s login lacks {WaypointScope}. Use eve_auth_login with character '{pilot.Name}' and scope '{WaypointScope}'.");
         var auth = await _sso.GetAuthAsync(characterId, ct);
-        if (expectedGrant is { } expected && RequireCharacter(characterId).GrantId != expected)
-            throw new NotLoggedInException("Pilot login changed.");
         await _client.WriteAsync(HttpMethod.Post,
             $"/ui/autopilot/waypoint?destination_id={destinationId}&add_to_beginning={(first ? "true" : "false")}&clear_other_waypoints={(addWaypoint ? "false" : "true")}",
-            null, auth, ct);
+            null, auth, ct, ValidateBeforeSend);
+
+        void ValidateBeforeSend()
+        {
+            if (expectedGrant is { } expected && RequireCharacter(characterId).GrantId != expected)
+                throw new NotLoggedInException("Pilot login changed.");
+            validate?.Invoke();
+        }
     }
 
     /// <summary>Pick the character: by name or ID, or the only one logged in.</summary>

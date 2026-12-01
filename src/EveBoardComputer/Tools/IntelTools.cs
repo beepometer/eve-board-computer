@@ -70,7 +70,7 @@ public static class IntelTools
             };
         });
 
-    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
+    [McpServerTool(Name = "eve_redlist"), ToolSafety(ToolSafety.LocalChange, Destructive = true), Description("Your own KOS/red list used by eve_intel_pilots (and shown as RED LIST): add or remove pilot, corporation or alliance names, or list them.")]
     public static Task<string> RedList(
         Computer.IBoardComputerView computer,
         [Description("'list' (default), 'add' or 'remove'")] string action = "list",

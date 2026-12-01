@@ -58,11 +58,14 @@ public sealed class ToolSafetyTests
             Assert.Equal(readOnly, tool.ProtocolTool.Annotations?.ReadOnlyHint);
             Assert.Equal(!readOnly && safety.Destructive, tool.ProtocolTool.Annotations?.DestructiveHint);
         }
-        Assert.Equal(["eve_auth_logout", "eve_calendar_respond", "eve_fleet_write", "eve_send_mail", "eve_set_contact"],
+        Assert.Equal(["eve_auth_logout", "eve_calendar_respond", "eve_computer_write", "eve_fleet_write", "eve_redlist", "eve_send_mail", "eve_set_contact", "eve_set_destination"],
             tools.Where(pair => pair.Value.ProtocolTool.Annotations?.DestructiveHint == true).Select(pair => pair.Key).Order());
         Assert.True(tools["eve_computer"].ProtocolTool.Annotations!.ReadOnlyHint);
-        foreach (var name in new[] { "eve_set_destination", "eve_save_fitting", "eve_open_window", "eve_computer_write" })
+        foreach (var name in new[] { "eve_set_destination", "eve_save_fitting", "eve_open_window", "eve_computer_write", "eve_redlist" })
             Assert.False(tools[name].ProtocolTool.Annotations!.ReadOnlyHint);
+        var destination = tools["eve_set_destination"].ProtocolTool.InputSchema.GetProperty("properties");
+        Assert.False(destination.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
+        Assert.True(destination.GetProperty("checkedRoute").GetProperty("properties").TryGetProperty("systems", out _));
         Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
