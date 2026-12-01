@@ -34,7 +34,7 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 ## Access and data
 
-- Check routes with public data, sign in to follow a pilot, and grant waypoint or open-window permissions on first use. In-game writes use CCP's official ESI. The app uses CCP-written logs and pilot-copied scans alongside public data and ESI. Keep simulated input, client memory reads, screen scraping and game-window overlays out of the design.
+- Check routes with public data, sign in to follow a pilot, and grant waypoint or open-window permissions on first use. In-game writes use CCP's official ESI. The app uses CCP-written logs and pilot-copied scans alongside public data and ESI. Keep game-window overlays out of the design. [Project scope](../CONTRIBUTING.md#game-client)
 - A connected Assistant reads live state through `eve_computer`. `eve_computer_write` handles local changes. In-game actions use ESI and require the relevant EVE permission. The Assistant client handles per-call approval.
 - Log files stay on this PC. A connected AI assistant receives what its tools return, including chat lines. Configured push destinations receive the enabled alert payloads. See [Security](../SECURITY.md).
 

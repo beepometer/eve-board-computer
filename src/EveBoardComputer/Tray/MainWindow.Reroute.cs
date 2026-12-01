@@ -98,7 +98,12 @@ internal sealed partial class MainWindow
         _routeDestination = "Rens";
         _demoRoute = state is null ? null : new RouteFeature.WatchedRoute("Rens", "watching", 3,
             state is "security" or "evidence" ? ["Amamake", "Osoggur", "Rens"] : ["Amamake", "Dal", "Rens"],
-            [], null, WatchOnly: false) { AutoRerouteStopped = state == "stopped", SetBy = "Codex" };
+            [], null, WatchOnly: false)
+        {
+            AutoRerouteStopped = state == "stopped",
+            SetBy = "Codex",
+            Checked = state == "auto" ? [true, true, true] : []
+        };
         ShowPage("Ship");
     }
 }

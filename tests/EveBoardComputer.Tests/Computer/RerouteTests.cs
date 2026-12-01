@@ -131,6 +131,10 @@ public sealed class RerouteTests(ITestOutputHelper output)
         // Both kills are published after their event times. The actual reroute uses mock waypoint responses.
         engine.Time.SetUtcNow(end);
         flight.RefreshPosition();
+        using var routeStatus = JsonDocument.Parse(await ComputerTools.Computer(
+            engine.Get<IBoardComputerView>(), action: "route"));
+        Assert.All(routeStatus.RootElement.GetProperty("route").GetProperty("ahead").EnumerateArray(),
+            gate => Assert.Equal("no_kills", gate.GetProperty("state").GetString()));
         engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-100)));
         engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-60)));
         await feature.StepEveKillAsync(default);
@@ -1172,6 +1176,31 @@ public sealed class RerouteTests(ITestOutputHelper output)
         Assert.Equal("Rerouted", test.View()?.Change?.Title);
         Assert.False(test.Engine.Killfeed.Covers([Next, Bypass], Now.AddMinutes(1), test.Engine.Time.GetUtcNow().UtcDateTime));
         Assert.Equal("/universe/system_kills/", Assert.Single(test.Handler.Requests, r => r.Method == HttpMethod.Get).RequestUri!.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData(false, "unreported")]
+    [InlineData(true, "no_kills")]
+    public async Task QuietIntelOnBothSidesDoesNotChangeGateCoverage(bool covered, string state)
+    {
+        using var test = new Flight();
+        if (covered) await test.Cover();
+        await test.Set(Station, End);
+        var engine = test.Engine;
+        test.ReportIntel($"{Camp} gate in {Next} clr");
+        test.ReportIntel($"{Next} gate in {Camp} clr");
+        var reports = engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime);
+        Assert.Equal(2, reports.Count);
+        Assert.All(reports, report => Assert.False(report.Hostile));
+
+        var route = test.Route.View(engine.Pilot.Now)!;
+        Assert.Empty(route.Reports);
+        var gate = WebUiEndpoints.NextGates(route)[1];
+        Assert.Equal(state, gate.State);
+        Assert.Equal(covered, gate.Checked);
+
+        using var status = JsonDocument.Parse(await ComputerTools.Computer(engine.Get<IBoardComputerView>(), action: "route"));
+        Assert.Equal(state, status.RootElement.GetProperty("route").GetProperty("ahead")[1].GetProperty("state").GetString());
     }
 
     [Theory]

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Services;
 
@@ -165,7 +166,7 @@ public sealed class ZkillClient : IKillHistory
         }
     }
 
-    /// <summary>Losses (newest first): "characterID/123/shipTypeID/456" or "shipTypeID/456".</summary>
+    /// <summary>Losses (newest first): "characterID/123" or "shipTypeID/456".</summary>
     public async Task<List<ZkillKill>> LossesAsync(string filter, CancellationToken ct)
         => (await ListAsync($"https://zkillboard.com/api/losses/{filter.Trim('/')}/", ct)).Kills;
 
@@ -194,11 +195,24 @@ public sealed class ZkillClient : IKillHistory
         }
     }
 
-    public async Task<ZkillRecentKills> RecentKillsAsync(long systemId, int pastSeconds, CancellationToken ct)
+    public Task<ZkillRecentKills> RecentKillsAsync(long systemId, int pastSeconds, CancellationToken ct)
+        => RecentKillsAsync("systemID", systemId, pastSeconds, ct);
+
+    internal async Task<ZkillRecentKills> RecentSystemKillsAsync(SdeLite map, long system, int pastSeconds, CancellationToken ct)
+    {
+        if (map.Systems.GetValueOrDefault(system)?.ConstellationId is not (> 0 and var constellation))
+            throw new JsonException("Missing constellation for kill lookup.");
+        var page = await RecentKillsAsync("constellationID", constellation, pastSeconds, ct);
+        if (page.Kills.Any(kill => kill is null || map.Systems.GetValueOrDefault(kill.SolarSystemId)?.ConstellationId != constellation))
+            throw new JsonException("Invalid constellation kill list.");
+        return page with { Kills = page.Kills.Where(kill => kill.SolarSystemId == system).ToList() };
+    }
+
+    private async Task<ZkillRecentKills> RecentKillsAsync(string entity, long id, int pastSeconds, CancellationToken ct)
     {
         // zKillboard requires pastSeconds to be a multiple of 3600
         var seconds = Math.Clamp(pastSeconds / 3600 * 3600, 3600, 604800);
-        var url = $"https://zkillboard.com/api/kills/systemID/{systemId}/pastSeconds/{seconds}/";
+        var url = FormattableString.Invariant($"https://zkillboard.com/api/kills/{entity}/{id}/pastSeconds/{seconds}/");
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -291,7 +305,7 @@ public sealed class ZkillClient : IKillHistory
     // hour-granular, so request a wider interval and filter the returned kill times.
     internal static readonly TimeSpan HistoryDelay = TimeSpan.FromMinutes(5);
 
-    public async Task<IReadOnlyList<LiveKill>?> FetchAsync(long system, DateTime from, DateTime through, CancellationToken ct)
+    public async Task<IReadOnlyList<LiveKill>?> FetchAsync(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through, CancellationToken ct)
     {
         var hours = Math.Max(1, (int)Math.Ceiling((_time.GetUtcNow().UtcDateTime - from).TotalHours) + 1);
         var kills = new List<LiveKill>();
@@ -299,7 +313,7 @@ public sealed class ZkillClient : IKillHistory
         for (var page = 1; page <= 100; page++)
         {
             var url = FormattableString.Invariant(
-                $"https://zkillboard.com/api/solarSystemID/{system}/pastSeconds/{hours * 3600}/page/{page}/");
+                $"https://zkillboard.com/api/constellationID/{constellation}/pastSeconds/{hours * 3600}/page/{page}/");
             using var response = await GetRestAsync(url, 1000, ct);
             response.EnsureSuccessStatusCode();
 
@@ -317,7 +331,7 @@ public sealed class ZkillClient : IKillHistory
                 ?? throw new JsonException("Missing zKillboard kill list.");
             foreach (var kill in rows)
             {
-                if (kill is not { KillmailId: > 0, Attackers: not null } || kill.SolarSystemId != system
+                if (kill is not { KillmailId: > 0, Attackers: not null } || !systems.Contains(kill.SolarSystemId)
                     || kill.KillmailTime == default || kill.KillmailTime > now.UtcDateTime
                     || kill.Attackers.Any(attacker => attacker is null) || !ids.Add(kill.KillmailId))
                     return null;
@@ -328,7 +342,7 @@ public sealed class ZkillClient : IKillHistory
                     KillmailId = kill.KillmailId,
                     Esi = new LiveKillEsi
                     {
-                        SolarSystemId = system, KillmailTime = kill.KillmailTime,
+                        SolarSystemId = kill.SolarSystemId, KillmailTime = kill.KillmailTime,
                         Victim = kill.Victim, Attackers = kill.Attackers
                     },
                     Zkb = kill.Zkb

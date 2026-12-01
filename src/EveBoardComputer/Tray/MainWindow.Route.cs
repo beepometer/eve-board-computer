@@ -47,6 +47,7 @@ internal sealed partial class MainWindow
     {
         if (_computer.IsDemo) return _demoMultibox && characterId == 2
             ? new("Hek", "watching", 4, ["Votice", "Arifsdald", "Hek"], [], null, WatchOnly: false)
+                { Checked = [true, true, false] }
             : characterId == 1 ? _demoRoute : null;
         var fix = _computer.PilotFixFor(characterId);
         return fix.Who is null ? null : _computer.Feature<RouteFeature>()?.View(fix);
@@ -139,7 +140,7 @@ internal sealed partial class MainWindow
                 watch.AutoRerouteStopped ? "Auto reroute off" : null, watch.Issue
             }.OfType<string>());
             state.ForeColor = watch.State is "watching" or "arrived" ? Theme.Good : Theme.Warn;
-            RefreshNextGates(gates, watch.Ahead);
+            RefreshNextGates(gates, RouteFeature.NextCrossings(watch));
             RefreshGateEvidence(evidence, reports, watch.Reports);
             card.Visible = true;
         };
@@ -368,7 +369,7 @@ internal sealed partial class MainWindow
             watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
             attribution.Visible = warning is null && armed?.SetBy is not null;
             attribution.Text = armed?.SetBy is { } actor ? $"Set by {actor}" : "";
-            RefreshNextGates(watchGates, armed is { State: "watching" } ? armed.Ahead : []);
+            RefreshNextGates(watchGates, armed is { State: "watching" } ? RouteFeature.NextCrossings(armed) : []);
             stopWatch.Visible = armed is not null;
             stopWatch.Enabled = !_routeSaving;
 
@@ -648,14 +649,17 @@ internal sealed partial class MainWindow
 
     private static string AutoRerouteLabel(bool enabled) => enabled ? "Auto reroute on" : "Auto reroute off";
 
-    private void RefreshNextGates(Control container, IReadOnlyList<string> ahead)
+    private void RefreshNextGates(Control container, IReadOnlyList<RouteFeature.GateCrossing> ahead)
     {
-        if (container.Tag is IReadOnlyList<string> drawn && drawn.SequenceEqual(ahead)) return;
+        if (container.Tag is IReadOnlyList<RouteFeature.GateCrossing> drawn && drawn.SequenceEqual(ahead)) return;
         container.Tag = ahead;
         foreach (Control row in container.Controls.Cast<Control>().ToArray()) row.Dispose();
         for (var i = 0; i < ahead.Count; i++)
         {
-            var row = Row(Caption($"{i + 1:00}", 24), Caption(ahead[i], color: Theme.Text));
+            var gate = ahead[i];
+            var row = Row(Caption($"{i + 1:00}", 24), Caption(gate.System, color: Theme.Text));
+            if (gate.State == "no_kills")
+                row.Controls.Add(Caption("NO KILLS", color: Theme.Dim));
             row.Scale(new SizeF(S, S));
             Theme.Apply(row);
             container.Controls.Add(row);
@@ -686,7 +690,6 @@ internal sealed partial class MainWindow
         "likely_camp" => "Likely camp",
         "possible_camp" => "Possible camp",
         "intel_report" => "Hostiles reported",
-        "intel_clear" => "Clear report",
         "crossing" => "Crossed",
         _ => "Gate kill"
     };
@@ -726,7 +729,7 @@ internal sealed partial class MainWindow
             var tone = report.Kind switch
             {
                 "likely_camp" => Theme.Bad,
-                "crossing" or "intel_clear" => Theme.Dim,
+                "crossing" => Theme.Dim,
                 _ => Theme.Warn
             };
             var group = Column();

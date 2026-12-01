@@ -84,7 +84,7 @@ h1 { font-size: clamp(25px, 9.5vw, 38px); letter-spacing: -.045em; line-height: 
 .cue h1, .summary h2, .setter, .watch { text-transform: uppercase; }
 .cue svg { width: 34px; height: 34px; flex: none; stroke: currentColor; fill: none; stroke-width: 3.2; stroke-linecap: square; }
 .cue-foot { font-size: 17px; font-weight: 700; gap: 8px; color: var(--ink); }
-.cue.clear { color: var(--green); border-color: #47684a; }
+.cue.no_kills { color: var(--green); border-color: #47684a; }
 .cue.reroute { min-height: 140px; color: var(--green); border-color: var(--green); background: #0d1910; }
 .reroute h1 { font-size: clamp(24px, 9vw, 36px); }
 .delta { margin-left: auto; font-size: 32px; font-weight: 800; line-height: .9; text-align: right; }
@@ -150,7 +150,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .strip > * { height: 12px; min-height: 0; min-width: 0; flex: 1; border: 1px solid #4a5143; position: relative; padding: 0; }
 .strip.compact { gap: 1px; }
 .strip.compact > * { border-inline: 0; }
-.strip .clear { background: var(--green); border-color: var(--green); }
+.strip .checked { background: var(--green); border-color: var(--green); }
 .strip .passed { background: #42483a; border-color: #42483a; }
 .strip .camp { background: var(--amber); border-color: var(--amber); }
 .strip .kill { border-color: var(--amber); background: repeating-linear-gradient(135deg, var(--amber) 0 2px, transparent 2px 5px); }

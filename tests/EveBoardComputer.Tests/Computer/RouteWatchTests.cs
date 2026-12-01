@@ -28,8 +28,8 @@ public sealed class RouteWatchTests
         {
             Systems =
             {
-                [Alpha] = new("Alpha", 0.9, 1, 1), [Bravo] = new("Bravo", 0.8, 1, 1), [Charlie] = new("Charlie", 0.7, 1, 1),
-                [Delta] = new("Delta", 0.6, 1, 1), [Lima] = new("Lima", 0.3, 1, 1), [Echo] = new("Echo", 0.9, 1, 1),
+                [Alpha] = new("Alpha", 0.9, 1, Alpha), [Bravo] = new("Bravo", 0.8, 1, Bravo), [Charlie] = new("Charlie", 0.7, 1, Charlie),
+                [Delta] = new("Delta", 0.6, 1, Delta), [Lima] = new("Lima", 0.3, 1, Lima), [Echo] = new("Echo", 0.9, 1, Echo),
             },
             Gates =
             {
@@ -294,18 +294,19 @@ public sealed class RouteWatchTests
         using var _ = esi;
         var at = DateTime.UtcNow.AddMinutes(-9);
         const string hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        var map = Map();
+        map.Systems[Bravo] = map.Systems[Bravo] with { ConstellationId = Charlie };
         handler.QueueJsonResponse(new Killmail { KillmailId = 1, SolarSystemId = Charlie, KillmailTime = at });
-        var kills = new MockHttpMessageHandler().QueueJsonResponse(Array.Empty<ZkillKill>()).QueueJsonResponse(new[]
+        var kills = new MockHttpMessageHandler().QueueJsonResponse(new[]
         {
-            new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = CharlieToBravo, Hash = hash } },
-            new ZkillKill { KillmailId = 2, Zkb = new() { LocationId = CharlieToBravo } },
-            new ZkillKill { KillmailId = 3, Zkb = new() { LocationId = CharlieToDelta }, KillmailTime = at.AddMinutes(1) }
-        }).QueueJsonResponse(Array.Empty<ZkillKill>()).QueueJsonResponse(Array.Empty<ZkillKill>())
-            .QueueJsonResponse(Array.Empty<ZkillKill>());
+            new ZkillKill { KillmailId = 1, SolarSystemId = Charlie, Zkb = new() { LocationId = CharlieToBravo, Hash = hash } },
+            new ZkillKill { KillmailId = 2, SolarSystemId = Charlie, Zkb = new() { LocationId = CharlieToBravo } },
+            new ZkillKill { KillmailId = 3, SolarSystemId = Charlie, Zkb = new() { LocationId = CharlieToDelta }, KillmailTime = at.AddMinutes(1) }
+        });
         using var http = new HttpClient(kills);
         var pilot = new StoredCharacter(11, "Test Pilot", "", [], DateTimeOffset.UtcNow);
-        var fix = signedOut ? PilotFix.Unknown : new PilotFix(pilot, Bravo, true, new Dictionary<long, int>(), Sde);
-        var preview = await RouteService.CheckAsync(fix, signedOut ? "Bravo" : "", "Charlie", Sde, new SearchService(esi),
+        var fix = signedOut ? PilotFix.Unknown : new PilotFix(pilot, Bravo, true, new Dictionary<long, int>(), map);
+        var preview = await RouteService.CheckAsync(fix, signedOut ? "Bravo" : "", "Charlie", map, new SearchService(esi),
             new ZkillClient(http), new GameplayService(esi), default);
 
         Assert.Equal(signedOut ? null : pilot.CharacterId, preview.CharacterId);
@@ -317,6 +318,7 @@ public sealed class RouteWatchTests
         Assert.True(gate.Observed > at);
         Assert.Equal(("the Bravo gate", "arrival", "gate_kill", (DateTime?)at), (gate.Gate, gate.Side, gate.Kind, gate.At));
         Assert.Single(handler.Requests);
+        Assert.Contains($"/constellationID/{Charlie}/", Assert.Single(kills.Requests).RequestUri!.AbsolutePath);
     }
 
     [Fact]
@@ -347,16 +349,15 @@ public sealed class RouteWatchTests
         const long limaGate = 50_000_051;
         map.GateDestinations[limaGate] = Alpha;
         var at = DateTime.UtcNow.AddMinutes(-5);
-        var empty = Array.Empty<ZkillKill>();
-        var zkill = new MockHttpMessageHandler().QueueJsonResponse(empty).QueueJsonResponse(new[]
+        var requests = new System.Collections.Concurrent.ConcurrentBag<long>();
+        using var http = new HttpClient(new SystemKills((id, _) =>
         {
-            new ZkillKill { KillmailId = 1, Zkb = new() { LocationId = limaGate }, KillmailTime = at }
-        }).QueueJsonResponse(empty);
-        if (partial)
-            zkill.QueueResponse(System.Net.HttpStatusCode.TooManyRequests);
-        else
-            zkill.QueueJsonResponse(empty).QueueJsonResponse(empty);
-        using var http = new HttpClient(zkill);
+            requests.Add(id);
+            if (partial && id == Bravo) throw new HttpRequestException();
+            return Task.FromResult<ZkillKill[]>(id == Lima
+                ? [new() { KillmailId = 1, Zkb = new() { LocationId = limaGate }, KillmailTime = at }]
+                : []);
+        }));
 
         var preview = await RouteService.CheckAsync(PilotFix.Unknown, haul ? "Ignored" : "Alpha", haul ? "Ignored" : "Delta",
             map, new SearchService(esi), new ZkillClient(http), new GameplayService(esi), default, haul ? (pickup, dropoff) : null,
@@ -380,7 +381,7 @@ public sealed class RouteWatchTests
             Assert.Null(preview.Shortest.Detour?.Worst);
         }
         Assert.Empty(handler.Requests);
-        Assert.Equal(partial ? 4 : 5, zkill.Requests.Count);
+        Assert.Equal(5, requests.Count);
     }
 
     [Fact]
@@ -650,8 +651,8 @@ public sealed class RouteWatchTests
         using var client = esi;
         var map = Map();
         const long Foxtrot = 7, Golf = 8;
-        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, 1);
-        map.Systems[Golf] = new("Golf", 0.8, 1, 1);
+        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, Foxtrot);
+        map.Systems[Golf] = new("Golf", 0.8, 1, Golf);
         map.Gates[Echo].Add(Foxtrot);
         map.Gates[Foxtrot] = [Echo, Golf];
         map.Gates[Golf] = [Foxtrot, Delta];
@@ -698,8 +699,8 @@ public sealed class RouteWatchTests
         var map = Map();
         // Both bypasses share Alpha → Bravo. The second diverges at Bravo.
         const long Foxtrot = 7, Golf = 8;
-        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, 1);
-        map.Systems[Golf] = new("Golf", 0.8, 1, 1);
+        map.Systems[Foxtrot] = new("Foxtrot", 0.8, 1, Foxtrot);
+        map.Systems[Golf] = new("Golf", 0.8, 1, Golf);
         map.Gates[Bravo].Add(Foxtrot);
         map.Gates[Foxtrot] = [Bravo, Golf];
         map.Gates[Golf] = [Foxtrot, Delta];
@@ -738,10 +739,13 @@ public sealed class RouteWatchTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            var system = long.Parse(request.RequestUri!.Segments[4].Trim('/'));
+            Assert.Equal("constellationID/", request.RequestUri!.Segments[3]);
+            var system = long.Parse(request.RequestUri.Segments[4].Trim('/'));
+            var kills = await lookup(system, ct);
+            foreach (var kill in kills) kill.SolarSystemId = system;
             var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = System.Net.Http.Json.JsonContent.Create(await lookup(system, ct))
+                Content = System.Net.Http.Json.JsonContent.Create(kills)
             };
             response.Headers.Date = date?.Invoke();
             response.Headers.Age = age?.Invoke(system);

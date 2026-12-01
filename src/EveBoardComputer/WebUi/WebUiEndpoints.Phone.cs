@@ -11,10 +11,7 @@ internal static partial class WebUiEndpoints
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record GateEvidence(string Kind, string? Source, string Gate, string System, DateTime? At,
         string Side, int? Kills = null, int? SpanMinutes = null);
-    internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null)
-    {
-        public string DisplayState => State == "unreported" && Checked ? "clear" : State;
-    }
+    internal sealed record Gate(string System, string State, bool Checked = false, GateEvidence? Evidence = null);
     internal sealed record Route(string Destination, string State, int? JumpsLeft, IReadOnlyList<Gate> Gates,
         int Passed = 0, string? SetBy = null, int? WatchCrossing = null, bool WatchOnly = false, string? Issue = null);
     internal sealed record PhoneWatchRule(int MaxJumps, string Actor);
@@ -129,27 +126,14 @@ internal static partial class WebUiEndpoints
 
     internal static Gate[] NextGates(RouteFeature.WatchedRoute route, RouteFeature.RouteNotice? warning = null)
     {
-        // A departure report at the current system belongs to crossing one.
-        var byCrossing = route.Reports.Where(report => report.Kind != "crossing")
-            .ToLookup(report => report.Jumps + (report.Side == "departure" ? 1 : 0));
-        return route.Ahead.Select((system, index) =>
+        return RouteFeature.NextCrossings(route, warning).Select((gate, index) =>
         {
-            var reports = byCrossing[index + 1];
-            var camp = reports.Where(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report")
-                .OrderByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
-                .ThenByDescending(report => report.Kind == "likely_camp")
-                .ThenByDescending(report => report.At).FirstOrDefault();
-            var checkedGate = index < route.Checked.Length && route.Checked[index];
-            if (camp is not null)
-                return new Gate(system, "camp", Evidence: Evidence(camp));
-            if (warning?.Crossing == index + 1 && warning.CampSide is { } side)
-                return new Gate(system, "camp", Evidence: new("likely_camp", null, warning.Place ?? system,
-                    warning.CampSystem ?? system, warning.Expires?.AddMinutes(-5), side));
-            if (reports.Where(report => report.Kind == "gate_kill").MaxBy(report => report.At) is { } kill)
-                return new Gate(system, "kill", Evidence: Evidence(kill));
-            var clear = reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
-                && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" });
-            return new Gate(system, clear ? "clear" : "unreported", checkedGate || clear);
+            var evidence = gate.Report is { } report ? Evidence(report) :
+                warning?.Crossing == index + 1 && warning.CampSide is { } side
+                    ? new("likely_camp", null, warning.Place ?? gate.System,
+                        warning.CampSystem ?? gate.System, warning.Expires?.AddMinutes(-5), side)
+                    : null;
+            return new Gate(gate.System, gate.State, gate.Checked, evidence);
         }).ToArray();
 
         static GateEvidence Evidence(GateReport report) => new(report.Kind, report.Source, report.Gate, report.System,

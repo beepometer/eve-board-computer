@@ -306,12 +306,12 @@ internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed
 
 internal sealed class ScriptedHistory : IKillHistory
 {
-    public readonly List<(long System, DateTime From, DateTime Through)> Requests = [];
+    public readonly List<(long Constellation, DateTime From, DateTime Through)> Requests = [];
     public Func<long, IReadOnlyList<LiveKill>?> Kills = _ => null;
 
-    public Task<IReadOnlyList<LiveKill>?> FetchAsync(long system, DateTime from, DateTime through, CancellationToken ct)
+    public Task<IReadOnlyList<LiveKill>?> FetchAsync(long constellation, IReadOnlySet<long> systems, DateTime from, DateTime through, CancellationToken ct)
     {
-        Requests.Add((system, from, through));
-        return Task.FromResult(Kills(system));
+        Requests.Add((constellation, from, through));
+        return Task.FromResult(Kills(constellation));
     }
 }

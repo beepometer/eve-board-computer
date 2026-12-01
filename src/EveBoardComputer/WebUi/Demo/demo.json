@@ -14,9 +14,9 @@
       "JumpsLeft": 9,
       "Passed": 0,
       "Gates": [
-        {"System": "Dumkirinur", "State": "clear", "Checked": true},
-        {"System": "Obrolber", "State": "clear", "Checked": true},
-        {"System": "Austraka", "State": "clear", "Checked": true},
+        {"System": "Dumkirinur", "State": "no_kills", "Checked": true},
+        {"System": "Obrolber", "State": "no_kills", "Checked": true},
+        {"System": "Austraka", "State": "no_kills", "Checked": true},
         {"System": "Aeddin", "State": "unreported"},
         {"System": "Teonusude", "State": "unreported"},
         {"System": "Magiko", "State": "unreported"},
@@ -51,15 +51,15 @@
         "JumpsLeft": 9,
         "Passed": 0,
         "Gates": [
-          {"System": "Dumkirinur", "State": "clear", "Checked": true},
-          {"System": "Obrolber", "State": "clear", "Checked": true},
-          {"System": "Austraka", "State": "clear", "Checked": true},
-          {"System": "Aeddin", "State": "unreported", "Checked": true},
-          {"System": "Teonusude", "State": "unreported", "Checked": true},
-          {"System": "Magiko", "State": "unreported", "Checked": true},
-          {"System": "Vullat", "State": "unreported", "Checked": true},
-          {"System": "Eystur", "State": "unreported", "Checked": true},
-          {"System": "Hek", "State": "unreported", "Checked": true}
+          {"System": "Dumkirinur", "State": "no_kills", "Checked": true},
+          {"System": "Obrolber", "State": "no_kills", "Checked": true},
+          {"System": "Austraka", "State": "no_kills", "Checked": true},
+          {"System": "Aeddin", "State": "no_kills", "Checked": true},
+          {"System": "Teonusude", "State": "no_kills", "Checked": true},
+          {"System": "Magiko", "State": "no_kills", "Checked": true},
+          {"System": "Vullat", "State": "no_kills", "Checked": true},
+          {"System": "Eystur", "State": "no_kills", "Checked": true},
+          {"System": "Hek", "State": "no_kills", "Checked": true}
         ]
       }
     },
@@ -72,9 +72,9 @@
         "JumpsLeft": 14,
         "Passed": 0,
         "Gates": [
-          {"System": "Dumkirinur", "State": "clear", "Checked": true},
-          {"System": "Kronsur", "State": "clear", "Checked": true},
-          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
+          {"System": "Dumkirinur", "State": "no_kills", "Checked": true},
+          {"System": "Kronsur", "State": "no_kills", "Checked": true},
+          {"System": "Edmalbrurdus", "State": "no_kills", "Checked": true},
           {"System": "Hulm", "State": "unreported"},
           {"System": "Ameinaka", "State": "unreported"},
           {"System": "Ivar", "State": "unreported"},
@@ -152,8 +152,8 @@
         "Passed": 1,
         "Gates": [
           {"System": "Kronsur", "State": "camp", "Evidence": {"Kind": "likely_camp", "Source": "Killmails", "System": "Dumkirinur", "Gate": "the Kronsur gate", "Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
-          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
-          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Edmalbrurdus", "State": "no_kills", "Checked": true},
+          {"System": "Hulm", "State": "no_kills", "Checked": true},
           {"System": "Ameinaka", "State": "unreported"},
           {"System": "Ivar", "State": "unreported"},
           {"System": "Meirakulf", "State": "unreported"},
@@ -184,8 +184,8 @@
         "JumpsLeft": 12,
         "Passed": 2,
         "Gates": [
-          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
-          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Edmalbrurdus", "State": "no_kills", "Checked": true},
+          {"System": "Hulm", "State": "no_kills", "Checked": true},
           {"System": "Ameinaka", "State": "unreported"},
           {"System": "Ivar", "State": "unreported"},
           {"System": "Meirakulf", "State": "unreported"},
@@ -239,8 +239,8 @@
         "Passed": 1,
         "Gates": [
           {"System": "Kronsur", "State": "camp", "Evidence": {"Kind": "likely_camp", "Source": "Killmails", "System": "Dumkirinur", "Gate": "the Kronsur gate", "Kills": 7, "SpanMinutes": 22, "At": "@-60", "Side": "departure"}},
-          {"System": "Edmalbrurdus", "State": "clear", "Checked": true},
-          {"System": "Hulm", "State": "clear", "Checked": true},
+          {"System": "Edmalbrurdus", "State": "no_kills", "Checked": true},
+          {"System": "Hulm", "State": "no_kills", "Checked": true},
           {"System": "Ameinaka", "State": "unreported"},
           {"System": "Ivar", "State": "unreported"},
           {"System": "Meirakulf", "State": "unreported"},

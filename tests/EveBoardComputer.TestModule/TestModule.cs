@@ -7,7 +7,6 @@ public sealed class ProbeModule : IOptionalModule
 {
     public string Name => "Probe";
     public string Description => "Test module";
-    public bool GreyArea => false;
 
     public Task RunAsync(IModuleHost host, CancellationToken stop)
     {
@@ -24,6 +23,5 @@ public sealed class GenericProbeModule<T> : IOptionalModule
 {
     public string Name => "Generic";
     public string Description => "Open generic test module";
-    public bool GreyArea => false;
     public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
 }

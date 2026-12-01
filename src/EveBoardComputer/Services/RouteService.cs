@@ -241,7 +241,9 @@ internal static class RouteService
         async Task ObserveAsync(List<long> systems)
         {
             var unseen = systems.Distinct().Where(id => !checks.ContainsKey(id)).ToList();
-            var pending = unseen.Take(requestsLeft).Select(ObserveSystemAsync).ToList();
+            var batch = unseen.Take(requestsLeft).ToArray();
+            Random.Shared.Shuffle(batch);
+            var pending = batch.Select(ObserveSystemAsync).ToList();
             requestsLeft -= pending.Count;
             while (pending.Count > 0)
             {
@@ -259,7 +261,7 @@ internal static class RouteService
         {
             try
             {
-                var page = await zkill.RecentKillsAsync(system, GateReport.KillWindowMinutes * 60, ct);
+                var page = await zkill.RecentSystemKillsAsync(sde, system, GateReport.KillWindowMinutes * 60, ct);
                 var complete = !page.IsPartial;
                 var kills = new List<ThreatField.Kill>();
                 var untimed = new List<long>();

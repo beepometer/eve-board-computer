@@ -153,6 +153,7 @@ public sealed class SdeLite
     [JsonIgnore] public Dictionary<string, long> TypeByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonIgnore] internal Dictionary<string, string> AbyssFactionByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonIgnore] public Dictionary<string, long> SystemByName { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonIgnore] internal ILookup<long, long> SystemsByConstellation { get; private set; } = Array.Empty<long>().ToLookup(id => id);
 
     /// <summary>"the Amamake gate" for a stargate, or null when the gate or its destination is unknown.</summary>
     public string? GateName(long stargateId)
@@ -171,6 +172,8 @@ public sealed class SdeLite
         SystemByName = new(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, s) in Systems)
             SystemByName.TryAdd(s.Name, id);
+        SystemsByConstellation = Systems.Where(pair => pair.Value.ConstellationId > 0)
+            .ToLookup(pair => pair.Value.ConstellationId, pair => pair.Key);
     }
 }
 

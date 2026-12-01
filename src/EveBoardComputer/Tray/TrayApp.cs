@@ -305,6 +305,8 @@ public static class TrayApp
                 window.ShowSetting(section);
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
+            window.ShowModulesDemo();
+            Capture("settings-modules");
             computer.Settings.Freeze(new ComputerConfig { AutoReroute = false });
             window.ShowRouteDemo("confirm");
             Capture("route-confirm-auto-reroute-off");

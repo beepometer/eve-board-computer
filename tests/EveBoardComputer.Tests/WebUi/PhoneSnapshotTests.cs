@@ -42,7 +42,7 @@ public sealed class PhoneSnapshotTests
             second =>
             {
                 Assert.Equal("Kamela", second.System);
-                Assert.Equal("unreported", second.State);
+                Assert.Equal("no_kills", second.State);
                 Assert.True(second.Checked);
             },
             third => Assert.Equal("camp", third.State));
@@ -56,27 +56,18 @@ public sealed class PhoneSnapshotTests
     {
         var report = Report(3, "arrival", kind) with { Source = kind == "intel_report" ? "Demo Intel" : "Killmails" };
         var gates = WebUiEndpoints.NextGates(Route(report));
-        Assert.Equal(["unreported", "unreported", state], gates.Select(gate => gate.DisplayState));
+        Assert.Equal(["unreported", "unreported", state], gates.Select(gate => gate.State));
         Assert.Equal(new(kind, report.Source, "Gate", "System", Now, "arrival"), gates[2].Evidence);
     }
 
     [Fact]
-    public void ReportedClearRequiresReportsFromBothSidesAndNoThreatEvidence()
-    {
-        var departure = Report(0, "departure", "intel_clear");
-        var arrival = Report(1, "arrival", "intel_clear");
-        Assert.Equal("unreported", WebUiEndpoints.NextGates(Route(departure))[0].State);
-        Assert.Equal("clear", WebUiEndpoints.NextGates(Route(departure, arrival))[0].State);
-        Assert.Equal("kill", WebUiEndpoints.NextGates(Route(departure, arrival, Report(1, "arrival", "gate_kill")))[0].State);
-    }
-
-    [Fact]
-    public void CheckedGatesWithNoThreatEvidenceShareTheClearDisplayState()
+    public void CheckedGatesWithNoReportsHaveTheirOwnState()
     {
         var gates = WebUiEndpoints.NextGates(Route() with { Checked = [true, false, true] });
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(gates, WebUiEndpoints.Json));
-        Assert.Equal(["clear", "unreported", "clear"],
-            json.RootElement.EnumerateArray().Select(gate => gate.GetProperty("DisplayState").GetString()));
+        Assert.Equal(["no_kills", "unreported", "no_kills"],
+            json.RootElement.EnumerateArray().Select(gate => gate.GetProperty("State").GetString()));
+        Assert.Equal([true, false, true], gates.Select(gate => gate.Checked));
     }
 
     [Theory]
@@ -85,7 +76,7 @@ public sealed class PhoneSnapshotTests
     public void ThreatEvidenceTakesPrecedenceOverCheckedCoverage(string report, string expected)
     {
         var route = Route(Report(1, "arrival", report)) with { Checked = [true] };
-        Assert.Equal(expected, WebUiEndpoints.NextGates(route)[0].DisplayState);
+        Assert.Equal(expected, WebUiEndpoints.NextGates(route)[0].State);
     }
 
     [Fact]
