@@ -143,7 +143,7 @@ public static class AbyssTools
         var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
-            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll, roster = Signature(r.Members) }), stress, model = "known_rooms_v3"
+            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll, roster = Signature(r.Members) }), stress, model = "known_rooms_v4"
         })))[..PredictionIdLength].ToLowerInvariant();
         var page = new ReferencePage(pageScope, limit, null, ct, cursorPrefix: fingerprint);
 
@@ -199,6 +199,7 @@ public static class AbyssTools
         {
             dangerous_rooms = fresh.Rows, dangerous_rooms_omitted = fresh.Omitted,
             hardest_rooms = rooms.Take(6),
+            run_timing = stress ? RunTiming(scenarios, warnings) : null,
             stress_dangerous_rooms = stress ? multiRoom.Rows : null,
             stress_dangerous_rooms_omitted = stress ? multiRoom.Omitted : (int?)null,
             missing_charges = missingCharges.Length > 0 ? missingCharges : null,
@@ -286,7 +287,8 @@ public static class AbyssTools
     private static object PageAssessment(JsonElement assessment, ReferencePage page, string? detail)
         => ToolProjection.Decision(assessment, page, detail, preview:
         [
-            "/dangerous_rooms", "/hardest_rooms", "/stress_dangerous_rooms", "/coverage/unreadable_rooms", "/weather_fit", "/coverage/pending",
+            "/dangerous_rooms", "/hardest_rooms", "/run_timing/timeout_sequences", "/stress_dangerous_rooms",
+            "/coverage/unreadable_rooms", "/weather_fit", "/coverage/pending",
             "/coverage/unmodeled_hazards", "/missing_charges", "/review/comparisons", "/review/gaps",
             "/lethal_evidence", "/resolutions"
         ], previewBudget: 4800, detailOnly: ["/your_runs/first_room_families"]);
@@ -356,9 +358,29 @@ public static class AbyssTools
                 failure = r.Outcome == "timeout" ? "timer_exceeded" : r.Outcome, pocket = c.Warning.Pocket,
                 pocket_elapsed_s = r.Elapsed, roll_pct = c.Warning.Scenario.Roll,
                 failed_cases = c.Warning.FailedCases, tested_cases = c.Warning.TestedCases,
+                run_elapsed_s = stress ? c.Warning.Scenario.Run.Elapsed : (double?)null,
                 stress = c.Warning.Scenario.Plan == AbyssPlan.Fresh ? null : c.Warning.Scenario.Plan.ToString().ToLowerInvariant()
             };
         }).ToArray(), cases.Length - selected.Length);
+    }
+
+    internal static object RunTiming(IEnumerable<AbyssScenario> scenarios, AbyssWarning[] warnings)
+    {
+        var runs = scenarios.Where(s => s.Plan != AbyssPlan.Fresh).Select(s => s.Run).ToArray();
+        return new
+        {
+            budget_s = AbyssSimulation.Budget,
+            tested_cases = runs.Length,
+            timeout_cases = runs.Count(r => r.Outcome == "timeout"),
+            slowest_clear_s = runs.Where(r => r.Outcome == "cleared").Select(r => (double?)r.Elapsed).Max(),
+            timeout_sequences = warnings.Select((w, i) => (Warning: w, CaseId: i + 1))
+                .Where(x => x.Warning.Scenario.Plan != AbyssPlan.Fresh && x.Warning.Room.Outcome == "timeout")
+                .Select(x => new
+                {
+                    case_id = x.CaseId, sequence = x.Warning.Scenario.Sequence.Select(e => e.Room.Id),
+                    pocket = x.Warning.Pocket, timeout_cases = x.Warning.FailedCases, tested_cases = x.Warning.TestedCases
+                })
+        };
     }
 
     /// <summary>One row per checked room across its fresh-entry cases, hardest first.</summary>
@@ -433,7 +455,7 @@ public static class AbyssTools
             breakdown = new
             {
                 entry = r.Entry is { } entry ? new { hp = Hitpoints(entry.Hp), cap_gj = R(entry.Cap),
-                    booster_charges = entry.Boosters, ammo_charges = entry.Ammo, mode = entry.Mode } : null,
+                    booster_charges = entry.Boosters, ammo_charges = entry.Ammo, drones = entry.Drones, mode = entry.Mode } : null,
                 paper_dps = R(e.Paper.Sum()), neut_ceiling_gj_s = R(e.Neut),
                 first_incoming_s = r.FirstIncoming, first_cap_empty_s = r.FirstCapEmpty,
                 first_missed_repair_s = r.FirstMissedRep, first_armor_gone_s = r.FirstArmorGone,
@@ -448,6 +470,7 @@ public static class AbyssTools
                 kills = r.Kills.Count, last_kill_intervals = r.Kills.Count == 0 ? null : r.Kills.TakeLast(3).Select(k => new
                     { type_id = k.TypeId, since_entry_or_previous_kill_s = k.Seconds }),
                 end = new { hp = Hitpoints(r.EndHp), cap_gj = R(r.EndCap), booster_charges = r.BoosterChargesLeft,
+                    drones = r.Entry?.Drones - r.AbandonedDrones,
                     mode = r.LastMode, speed_m_s = R(r.LastSpeed), signature_m = R(r.LastSignature),
                     range_km = r.LastRangeM is { } range ? R(range / 1000) : (double?)null },
                 mode_switches = r.Modes.Count,

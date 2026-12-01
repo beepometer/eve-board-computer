@@ -107,7 +107,7 @@ public sealed record DamageReport(
 }
 
 internal sealed record DroneWeaponReport(string Name, int Count, double[] Volley, double Cycle,
-    WeaponApplication Application, double TravelSpeed, double OrbitSpeed, double OrbitM);
+    WeaponApplication Application, double TravelSpeed, double OrbitSpeed, double OrbitM, double VelocityTime = 0);
 
 public sealed record WeaponReport(
     [property: JsonPropertyName("weapon")] string Weapon,

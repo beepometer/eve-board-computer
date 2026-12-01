@@ -41,8 +41,20 @@ internal static class AbyssSimulation
         public double LastSignature { get; init; }
         public string? LastMode { get; init; }
         public Dictionary<long, double> DamageByNpc { get; init; } = [];
+        public Dictionary<(long Target, string Drone), DroneFire> DroneFireByTarget { get; init; } = [];
     }
-    internal sealed record PocketEntry(double[] Hp, double Cap, long Boosters, long Ammo, string? Mode);
+    internal sealed class DroneFire(double firstShot)
+    {
+        public double FirstShot { get; } = firstShot;
+        public double LastShot { get; set; } = firstShot;
+        public int Shots { get; set; }
+        public double ExpectedHits { get; set; }
+        public double AppliedDamage { get; set; }
+        public double AngleSum { get; set; }
+        public double RangeSum { get; set; }
+        public double SpeedSum { get; set; }
+    }
+    internal sealed record PocketEntry(double[] Hp, double Cap, long Boosters, long Ammo, string? Mode, int Drones = 0);
     internal sealed record ModeChange(string Mode, double Seconds);
     internal sealed record RunResult(string Outcome, double Elapsed, List<RoomResult> Rooms, bool Adverse);
 
@@ -69,7 +81,8 @@ internal static class AbyssSimulation
             : Npc.Effects.Any(e => e.Kind.StartsWith("remote_")) ? 2 : 1;
     }
 
-    private readonly record struct Impact(double[] Damage, Target? Target, WeaponApplication? Missile = null, long? Source = null);
+    private readonly record struct Impact(double[] Damage, Target? Target, WeaponApplication? Missile = null, long? Source = null,
+        DroneFire? Drone = null);
 
     private sealed class Module(AbyssModule spec)
     {
@@ -94,10 +107,13 @@ internal static class AbyssSimulation
         public double Ready;
         public bool Deployed;
         public bool Abandoned;
-        public Vector2 Location;
+        public Vector2 Location, Velocity;
+        public Target? AssignedTarget;
+        public bool Orbiting;
     }
 
-    internal static RunResult Run(AbyssFit fit, IReadOnlyList<AbyssEncounter> rooms, Policy policy, CancellationToken ct = default)
+    internal static RunResult Run(AbyssFit fit, IReadOnlyList<AbyssEncounter> rooms, Policy policy,
+        CancellationToken ct = default, bool recordDroneFire = false)
     {
         var hp = (double[])fit.Hp.Clone();
         var cargo = new Dictionary<long, long>(fit.Cargo);
@@ -144,7 +160,8 @@ internal static class AbyssSimulation
             var assaultActivations = new List<double>();
             var start = now;
             var entry = new PocketEntry((double[])hp.Clone(), cap, ChargesLeft(injectorTypes, m => m.Spec.Inject > 0),
-                ChargesLeft(ammoTypes, m => m.Spec.Weapon is not null), profile.Mode);
+                ChargesLeft(ammoTypes, m => m.Spec.Weapon is not null), profile.Mode,
+                drones.Where(d => !d.Abandoned).Sum(d => d.Model.Count));
             var gate = policy.GateM;
             double? exitAt = null, combat = null, missedRep = null;
             double minCap = cap, repaired = 0, combatRepair = 0, combatDamage = 0, previousKill = start, appliedDamage = 0;
@@ -153,6 +170,7 @@ internal static class AbyssSimulation
             long ammo = 0;
             var damageByLayer = new double[3];
             var damageByNpc = new Dictionary<long, double>();
+            var droneFireByTarget = recordDroneFire ? new Dictionary<(long Target, string Drone), DroneFire>() : null;
             double? firstIncoming = null, gateReached = null, lastRange = null;
             double lastSpeed = 0, lastSignature = profile.Signature;
             var lastMode = profile.Mode;
@@ -174,6 +192,9 @@ internal static class AbyssSimulation
                 drone.Location = ship;
                 drone.Ready = start;
                 drone.Deployed = false;
+                drone.AssignedTarget = null;
+                drone.Orbiting = false;
+                drone.Velocity = Vector2.Zero;
             }
             Target? target = null;
             var targetScores = new Dictionary<Target, (double Relief, double Seconds)>();
@@ -533,8 +554,14 @@ internal static class AbyssSimulation
                     {
                         var model = drone.Model;
                         var range = Math.Max(500, model.OrbitM);
-                        var factor = Apply(model.Application, range, model.OrbitSpeed, targetSpeed, t.Npc.Signature,
-                            policy.Transversal, model.OrbitSpeed / range) * model.Count / model.Cycle;
+                        var velocity = AbyssMovement.Direction(t.Velocity) * (float)targetSpeed;
+                        var offset = velocity.LengthSquared() > 0 ? AbyssMovement.Direction(velocity) * (float)range
+                            : new Vector2((float)range, 0);
+                        if (drone.AssignedTarget == t && drone.Orbiting)
+                            offset = t.Position - drone.Location;
+                        var orbit = AbyssMovement.DroneOrbit(offset, velocity, model.OrbitSpeed, range, Tick);
+                        var factor = Apply(model.Application, Math.Max(500, offset.Length()), model.OrbitSpeed, targetSpeed,
+                            t.Npc.Signature, policy.Transversal, AbyssMovement.Angular(offset, velocity - orbit)) * model.Count / model.Cycle;
                         for (var i = layer; i < 3; i++) dps[i] += RawDamage(model.Volley, t.Npc.Resonance[i]) * factor;
                         var closing = Math.Max(0, t.Range - profile.DroneControl) / closeSpeed;
                         var flight = Math.Max(0, Vector2.Distance(t.Position, drone.Location) - range) / Math.Max(1, model.TravelSpeed);
@@ -765,40 +792,72 @@ internal static class AbyssSimulation
                             Tracking = app.Tracking * Modifier("tracking_disrupt", e => e.Tertiary, profile.DisruptionResonance) };
                 }
 
+                var inControl = target is { Alive: true } && lockedAt <= now && target.Range <= profile.DroneControl;
                 foreach (var drone in drones.Where(d => !d.Abandoned))
                 {
                     var model = drone.Model;
-                    var reach = target is { Alive: true } && lockedAt <= now && target.Range <= profile.DroneControl;
+                    var receiver = target;
                     double distance;
                     double? angular = null;
                     if (policy.Maneuver)
                     {
-                        var offset = (reach ? target!.Position : ship) - drone.Location;
-                        var radius = reach ? Math.Max(500, model.OrbitM) : 0;
-                        var heading = AbyssMovement.Direction(offset);
-                        var closing = Math.Clamp(offset.Length() - radius, 0, model.TravelSpeed * Tick);
-                        var orbiting = reach && closing < model.TravelSpeed * Tick * .25;
-                        var motion = orbiting
-                            ? AbyssMovement.Pilot(offset, model.OrbitSpeed, radius, false, true) + target!.Velocity
-                            : heading * (float)(closing / Tick);
-                        drone.Location += motion * (float)Tick;
-                        distance = Vector2.Distance(drone.Location, reach ? target!.Position : ship);
-                        drone.Deployed = reach || distance > 250;
-                        if (reach) angular = AbyssMovement.Angular(target!.Position - drone.Location, target.Velocity - motion);
-                        if (!reach || distance > radius + model.TravelSpeed * Tick) continue;
+                        if (inControl && drone.AssignedTarget != target)
+                        {
+                            drone.AssignedTarget = target;
+                            drone.Orbiting = false;
+                        }
+                        // Command range applies to a new order. An engaged flight can keep pursuing.
+                        receiver = anyBlocks && drone.AssignedTarget is { Alive: true } ? drone.AssignedTarget : null;
+                        if (!drone.Deployed)
+                        {
+                            drone.Location = ship;
+                            drone.Velocity = Vector2.Zero;
+                        }
+                        var radius = receiver is not null ? Math.Max(500, model.OrbitM) : 0;
+                        var offset = (receiver?.Position ?? ship) - drone.Location;
+                        var previousOffset = offset - (receiver?.Velocity ?? Vector2.Zero) * (float)Tick;
+                        // Approach to the orbit radius. Keep the MWD off until we drift past weapon optimal.
+                        drone.Orbiting = receiver is not null && offset.Length() <= (drone.Orbiting
+                            ? Math.Max(radius, model.Application.OptimalM) : radius + model.OrbitSpeed * Tick);
+                        var desired = drone.Orbiting
+                            ? AbyssMovement.DroneOrbit(previousOffset, receiver!.Velocity, model.OrbitSpeed, radius, Tick)
+                            : AbyssMovement.Direction(offset) * (float)(receiver is not null ? model.TravelSpeed :
+                                Math.Min(offset.Length() / Tick, model.TravelSpeed));
+                        drone.Velocity = model.VelocityTime > 0
+                            ? AbyssMovement.Accelerate(drone.Velocity, desired, Tick, model.VelocityTime) : desired;
+                        drone.Location += drone.Velocity * (float)Tick;
+                        distance = Vector2.Distance(drone.Location, receiver?.Position ?? ship);
+                        drone.Deployed = receiver is not null || distance > 250;
+                        if (receiver is null || distance > Math.Max(radius, WeaponReach(model.Application))) continue;
+                        angular = AbyssMovement.Angular(receiver.Position - drone.Location, receiver.Velocity - drone.Velocity);
                     }
                     else
                     {
-                        var destination = reach ? Math.Max(0, target!.Range - model.OrbitM) : 0;
+                        var destination = inControl ? Math.Max(0, target!.Range - model.OrbitM) : 0;
                         drone.Position += Math.Clamp(destination - drone.Position, -model.TravelSpeed * Tick, model.TravelSpeed * Tick);
-                        drone.Deployed = reach || drone.Position > 0;
-                        if (!reach || Math.Abs(destination - drone.Position) > 1) continue;
+                        drone.Deployed = inControl || drone.Position > 0;
+                        if (!inControl || Math.Abs(destination - drone.Position) > 1) continue;
                         distance = Math.Max(500, model.OrbitM);
                     }
-                    if (drone.Ready > now) continue;
-                    var factor = Apply(model.Application, Math.Max(500, distance), model.OrbitSpeed,
-                        target!.Speed, target.Npc.Signature, policy.Transversal, angular);
-                    hostiles.Enqueue(new(Scale(model.Volley, factor * model.Count), target), now);
+                    if (receiver is null || drone.Ready > now) continue;
+                    var range = Math.Max(500, distance);
+                    var transversal = angular ?? policy.Transversal * Math.Max(model.OrbitSpeed, receiver.Speed) / range;
+                    var chance = DuelModel.TurretHitChance(model.Application, range, transversal, receiver.Npc.Signature);
+                    var factor = DuelModel.TurretDamageForChance(chance);
+                    DroneFire? fire = null;
+                    if (droneFireByTarget is not null)
+                    {
+                        var key = (receiver.Npc.Id, model.Name);
+                        if (!droneFireByTarget.TryGetValue(key, out fire))
+                            droneFireByTarget.Add(key, fire = new(now - start));
+                        fire.LastShot = now - start;
+                        fire.Shots += model.Count;
+                        fire.ExpectedHits += chance * model.Count;
+                        fire.AngleSum += transversal * model.Count;
+                        fire.RangeSum += range * model.Count;
+                        fire.SpeedSum += receiver.Speed * model.Count;
+                    }
+                    hostiles.Enqueue(new(Scale(model.Volley, factor * model.Count), receiver, Drone: fire), now);
                     drone.Ready = Next(drone.Ready, now, model.Cycle);
                 }
 
@@ -827,7 +886,9 @@ internal static class AbyssSimulation
                     {
                         var damage = hit.Missile is { } missile
                             ? Scale(hit.Damage, DuelModel.Missile(missile, 0, hit.Target.Npc.Signature, hit.Target.Speed)) : hit.Damage;
-                        appliedDamage += Damage(hit.Target.Hp, hit.Target.Npc.Resonance, damage);
+                        var actual = Damage(hit.Target.Hp, hit.Target.Npc.Resonance, damage);
+                        appliedDamage += actual;
+                        if (hit.Drone is { } fire) fire.AppliedDamage += actual;
                         if (!hit.Target.Alive)
                         {
                             kills.Add(new(hit.Target.Npc.Id, now - previousKill));
@@ -862,7 +923,7 @@ internal static class AbyssSimulation
                 GateActivated = exitAt is { } end ? end - policy.GateSeconds - start : null, AbandonedDrones = abandonedDrones,
                 CombatDamage = combatDamage, CombatRepair = combatRepair, AssaultActivations = assaultActivations,
                 LastRangeM = lastRange, LastSpeed = lastSpeed, LastSignature = lastSignature, LastMode = lastMode,
-                DamageByNpc = damageByNpc
+                DamageByNpc = damageByNpc, DroneFireByTarget = droneFireByTarget ?? []
             };
         }
 

@@ -184,7 +184,7 @@ public static class FitStats
             if (drone.Dps > 0)
                 droneWeapons.Add(new(d.Name, count, drone.Damage, drone.Cycle,
                     new(false, G(d, Optimal), G(d, Falloff), G(d, Tracking), G(d, OptimalSigRadius), 0, 0, 0, 0),
-                    G(d, Velocity), G(d, 508), G(d, 416)));
+                    G(d, Velocity), G(d, 508), G(d, 416), G(d, Mass) * G(d, Agility) / 1_000_000));
         }
 
         // --- navigation (propulsion modules are hard-coded in the client) ---
