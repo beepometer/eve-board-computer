@@ -61,19 +61,6 @@ public sealed class PhoneSnapshotTests
     }
 
     [Fact]
-    public void ReportedClearRequiresReportsFromBothSidesAndNoThreatEvidence()
-    {
-        var departure = Report(0, "departure", "intel_clear");
-        var arrival = Report(1, "arrival", "intel_clear");
-        Assert.Equal("unreported", WebUiEndpoints.NextGates(Route(departure))[0].State);
-        var oneSide = Route(departure) with { Checked = [true] };
-        Assert.Equal("unreported", WebUiEndpoints.NextGates(oneSide)[0].State);
-        Assert.True(WebUiEndpoints.NextGates(oneSide)[0].Checked);
-        Assert.Equal("clear", WebUiEndpoints.NextGates(Route(departure, arrival))[0].State);
-        Assert.Equal("kill", WebUiEndpoints.NextGates(Route(departure, arrival, Report(1, "arrival", "gate_kill")))[0].State);
-    }
-
-    [Fact]
     public void CheckedGatesWithNoReportsHaveTheirOwnState()
     {
         var gates = WebUiEndpoints.NextGates(Route() with { Checked = [true, false, true] });

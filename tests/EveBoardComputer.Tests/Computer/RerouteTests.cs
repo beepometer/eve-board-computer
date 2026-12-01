@@ -1179,6 +1179,31 @@ public sealed class RerouteTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(false, "unreported")]
+    [InlineData(true, "no_kills")]
+    public async Task QuietIntelOnBothSidesDoesNotChangeGateCoverage(bool covered, string state)
+    {
+        using var test = new Flight();
+        if (covered) await test.Cover();
+        await test.Set(Station, End);
+        var engine = test.Engine;
+        test.ReportIntel($"{Camp} gate in {Next} clr");
+        test.ReportIntel($"{Next} gate in {Camp} clr");
+        var reports = engine.Chat.Gates(PilotId, engine.Time.GetUtcNow().UtcDateTime);
+        Assert.Equal(2, reports.Count);
+        Assert.All(reports, report => Assert.False(report.Hostile));
+
+        var route = test.Route.View(engine.Pilot.Now)!;
+        Assert.Empty(route.Reports);
+        var gate = WebUiEndpoints.NextGates(route)[1];
+        Assert.Equal(state, gate.State);
+        Assert.Equal(covered, gate.Checked);
+
+        using var status = JsonDocument.Parse(await ComputerTools.Computer(engine.Get<IBoardComputerView>(), action: "route"));
+        Assert.Equal(state, status.RootElement.GetProperty("route").GetProperty("ahead")[1].GetProperty("state").GetString());
+    }
+
+    [Theory]
     [InlineData("13 +3 reds", 0, true, 1)]
     [InlineData("14 gate in 13 +3 reds", 0, true, 1)]
     [InlineData("12 gate in 13 clear", 0, true, 1)]

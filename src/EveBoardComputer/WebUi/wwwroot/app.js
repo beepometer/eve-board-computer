@@ -113,12 +113,12 @@ const position = {
   no_pilot: { Title: "No pilot" }
 };
 const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
-const gateState = { camp: "CAMP", kill: "KILL", clear: "CLEAR", no_kills: "NO KILLS" };
+const gateState = { camp: "CAMP", kill: "KILL", no_kills: "NO KILLS" };
 
 const marks = {
   dock: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
   offline: [["path", { d: "M18 3v13M9 9a14 14 0 1 0 18 0" }]],
-  clear: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
+  no_kills: [["circle", { cx: 18, cy: 18, r: 15 }], ["path", { d: "m10 18 6 6 11-13" }]],
   reroute: [["path", { d: "M2 28h10L25 10h8m-7-7 7 7-7 7" }]],
   warning: [["path", { d: "m18 2 16 16-16 16L2 18zM18 10v10m0 5v1" }]],
   scram: [["path", { d: "M3 12V3h9m12 0h9v9m0 12v9h-9m-12 0H3v-9m18-17-9 13h11l-8 10" }]],
@@ -175,11 +175,11 @@ function render() {
   if (mute.textContent !== muteText) mute.textContent = muteText;
 
   const route = current?.Route;
-  const clear = current?.Enabled && current.Position === "space"
-    && route?.Gates[0]?.State === "clear" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
+  const noKills = current?.Enabled && current.Position === "space"
+    && route?.Gates[0]?.State === "no_kills" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
   const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
     : { Title: current ? "Paused" : label };
-  const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
+  const cue = current?.Cue ?? (noKills ? { Tone: "no_kills", Title: gateState.no_kills } : idle);
   const others = current?.OtherCues ?? [];
   const eventCombat = openedEvent ? [cue, ...others].filter(item => combatCue(item.Tone)) : [];
   const flightCue = openedEvent ? eventCombat[0] ?? idle : cue;
@@ -259,7 +259,7 @@ function cueSlab(cue, current, stop) {
   ] : {
     "fit-warning": [],
     dock: [current?.System],
-    clear: [join(current?.System, "In space")],
+    no_kills: [join(current?.System, "In space")],
     reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(stop) : null],
     "watch-warning": watchEvidence(cue),
     "waypoint-warning": [h("strong", {}, Detail),
@@ -322,7 +322,7 @@ function routeStrip(gates, passed) {
     "aria-label": `${passed} jumps completed, ${gates.length} remaining, ${gates.filter(gate => gate.Checked).length} checked, ${count("camp")} camp or hostile warnings, ${count("kill")} crossings with gate kills`
   }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
   gates.map((gate, index) => {
-    const cls = [gate.Checked ? "clear" : gate.State, index === 0 ? "here" : ""].join(" ");
+    const cls = [gate.Checked ? "checked" : gate.State, index === 0 ? "here" : ""].join(" ");
     if (gate.State !== "kill") return h("i", { class: cls });
     const detail = gate.Evidence;
     const button = h("button", { class: cls, type: "button", "aria-label": `Jump ${index + 1}, gate kill`,
