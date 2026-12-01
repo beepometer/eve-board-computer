@@ -16,6 +16,7 @@ public static class FitParser
         internal DateTimeOffset? AssetSnapshotAt { get; init; }
         internal DateTimeOffset? ChargeSnapshotAt { get; init; }
         internal long? ShipItemId { get; init; }
+        internal bool ShipInAssetSnapshot { get; init; }
 
         internal bool HasChargeDataAfter(DateTime boundary, DateTime now)
             => ChargeSnapshotAt is { } at && at > boundary && at <= now && Unknown.Count == 0;
@@ -134,10 +135,13 @@ public static class FitParser
         // Serving a still-valid cached page does not date the fit. Both the ship identity and
         // the assets must carry a generation timestamp before absence of a charge can be confirmed.
         DateTimeOffset? chargeAt = null;
-        if (assetPage.ModifiedAt is { } assetAt && shipPage.ModifiedAt is { } shipAt && CharacterDataService.IsFresh(shipPage)
-            && assets.Any(a => a.ItemId == ship.ShipItemId && a.TypeId == ship.ShipTypeId))
+        var shipInAssets = assets.Any(a => a.ItemId == ship.ShipItemId && a.TypeId == ship.ShipTypeId);
+        if (assetPage.ModifiedAt is { } assetAt && shipPage.ModifiedAt is { } shipAt && CharacterDataService.IsFresh(shipPage) && shipInAssets)
             chargeAt = assetAt < shipAt ? assetAt : shipAt;
-        return FromAssets(ship, assets, sde) with { AssetSnapshotAt = assetPage.ModifiedAt, ChargeSnapshotAt = chargeAt };
+        return FromAssets(ship, assets, sde) with
+        {
+            AssetSnapshotAt = assetPage.ModifiedAt, ChargeSnapshotAt = chargeAt, ShipInAssetSnapshot = shipInAssets
+        };
     }
 
     internal static ParsedFit FromAssets(CharShip ship, IReadOnlyList<CharAsset> assets, SdeLite sde)

@@ -35,6 +35,7 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
+    private bool _abyssReportPending;
 
     private readonly TimeProvider _time;
 
@@ -210,7 +211,8 @@ public sealed partial class GameLogFeature : IBoardFeature
         try
         {
             _abyss.RememberFollowed(characterId);
-            if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now, fix.PositionAt)
+            if (_abyss.Observe(characterId, file.File.Name, file.Lines, fix.Sde ?? _pilot.Now.Sde, fix.SystemId, now, fix.PositionAt,
+                file.File.Listener ?? fix.Who?.Name)
                 is { } opened)
                 CaptureAbyssFit(characterId, opened);
         }
@@ -220,13 +222,38 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private void TickAbyssHistory()
     {
-        if (_abyss is null || _pilot.Now is not { Who: { } followed } fix) return;
+        if (_abyss is not { } history) return;
+        var fix = _pilot.Now;
+        var pilot = fix.Who?.CharacterId ?? Interlocked.Read(ref _localLogPilot);
         try
         {
-            _abyss.RememberFollowed(followed.CharacterId);
-            if (fix.Online && _abyss.TrackPosition(followed.CharacterId, fix.Sde, fix.SystemId, fix.PositionAt ?? Now) is { } opened)
-                CaptureAbyssFit(followed.CharacterId, opened);
-            _abyss.MarkIdle(followed.CharacterId, Now);
+            if (pilot > 0)
+            {
+                history.RememberFollowed(pilot);
+                if (fix.Online && fix.PositionAt is { } observed &&
+                    history.TrackPosition(pilot, fix.Sde, fix.SystemId, observed) is { } opened)
+                    CaptureAbyssFit(pilot, opened);
+                history.MarkIdle(pilot, Now);
+            }
+
+            if (Volatile.Read(ref _abyssReportPending) || history.PendingReport(pilot > 0 ? pilot : null) is not { } pending)
+                return;
+            Volatile.Write(ref _abyssReportPending, true);
+            if (!_settings.TryStartEngineWork(async ct =>
+            {
+                try
+                {
+                    var run = pending.Run;
+                    var who = _me.Characters.FirstOrDefault(c => c.CharacterId == pending.Pilot);
+                    var sde = fix.Sde ?? await CharacterDataService.TryReadAsync(() => _sdeService.GetCurrentAsync(ct), ct);
+                    var cargo = run.Report!.Cargo.Status == "pending"
+                        ? await AbyssCargoReport.ReadAsync(run, _me, who, sde, _time, ct) : run.Report.Cargo;
+                    var rooms = await AbyssReportModel.CompareAsync(run, _sdeService, _dogma, sde, ct);
+                    history.SaveReportDetails(pending.Pilot, run, cargo, rooms);
+                }
+                finally { Volatile.Write(ref _abyssReportPending, false); }
+            }, _logger))
+                Volatile.Write(ref _abyssReportPending, false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { _logger.LogWarning(ex, "Abyss run history could not be saved"); }
@@ -235,7 +262,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private void CaptureAbyssFit(long characterId, DateTime started)
     {
         var history = _abyss;
-        if (_dogma is null || history is null || Now - started > TimeSpan.FromSeconds(45)) return;
+        if (_dogma is null || history is null || Now - started > AbyssCargoReport.EntryWindow) return;
         _settings.TryStartEngineWork(async ct =>
         {
             var active = history.ForCapture(characterId, started);
@@ -246,7 +273,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 requireLogin: true, ct);
             var context = await prepare("current");
             if (context.Unknown.Count == 0 && context.Fit.Modules.Count > 0 &&
-                Now - started <= TimeSpan.FromSeconds(45) && AbyssHistory.Trace(context.Sde, context.Fit.ShipTypeId) is { } trace)
+                Now - started <= AbyssCargoReport.EntryWindow && AbyssHistory.Trace(context.Sde, context.Fit.ShipTypeId) is { } trace)
             {
                 var loadout = AbyssLoadout.Capture(context, context.BuildChosen(context.Fit), trace);
                 if (!context.Fit.HasChargeDataAfter(started, Now))

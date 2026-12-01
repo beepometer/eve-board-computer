@@ -1,5 +1,6 @@
 using System.Numerics;
 using EveBoardComputer.Dogma;
+using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Services.Abyss;
 
@@ -7,6 +8,23 @@ internal sealed record AbyssEncounter(AbyssRoom Room, (AbyssNpc Npc, AbyssMember
 {
     public double[] Paper => AbyssNpc.Paper(Members.Select(m => (m.Npc, m.Member.Count)));
     public double Neut => Members.Sum(m => m.Member.Count * m.Npc.NeutCeiling);
+
+    internal static AbyssEncounter? Read(AbyssRoom room, string weather, SdeLite sde, DogmaData dogma,
+        AbyssWeather model, Dictionary<long, AbyssNpc?> cache)
+    {
+        var members = new List<(AbyssNpc, AbyssMember)>(room.Members.Length);
+        foreach (var member in room.Members)
+        {
+            if (!cache.TryGetValue(member.TypeId, out var npc))
+            {
+                try { npc = AbyssNpc.Read(member.TypeId, sde, dogma, model); }
+                catch (InvalidDataException) { npc = null; }
+                cache[member.TypeId] = npc;
+            }
+            if (npc is not null) members.Add((npc, member.InWeather(weather)));
+        }
+        return members.Count == room.Members.Length ? new(room, [.. members]) : null;
+    }
 }
 
 internal static class AbyssSimulation
