@@ -56,6 +56,80 @@
       "wikitext_sha256": "ebb93cb8393d29331cf3e5f8656db00342bd99a2fe0bc2a76f7a3ea001561947"
     }
   ],
+  "local_observations": [
+    {
+      "id": "t1-sansha-devoted-knight-local",
+      "tier": 1,
+      "family": "sansha",
+      "table": -1,
+      "label": "Devoted Knight",
+      "members": [
+        {
+          "type_id": 56148,
+          "count": 1
+        }
+      ],
+      "observation_source": "Local observation \u00b7 combat log",
+      "observed_at": "2026-11-30T22:32:49Z",
+      "observed_weather": "firestorm",
+      "observed_trace": "destroyer",
+      "local_evidence": {
+        "damage_taken": 7665,
+        "damage_dealt": 5041,
+        "combat_seconds": 169,
+        "largest_hit": 827,
+        "largest_hit_quality": "Wrecks",
+        "largest_hit_at": "22:34:59Z",
+        "incoming_dps_before_cap_warning": 39.2,
+        "incoming_dps_from_cap_warning": 63.5,
+        "incoming_hit_quality": {
+          "Glances Off": 3,
+          "Grazes": 14,
+          "Hits": 8,
+          "Penetrates": 4,
+          "Smashes": 2,
+          "Wrecks": 1
+        },
+        "loadout_evidence": "CCP killmail 140272151 shows two Navy Cap Booster 200 charges in MedSlot1 and none in cargo at loss. Entry quantity and injector activations are unknown."
+      }
+    },
+    {
+      "id": "t1-sleepers-foothold-illuminator-local",
+      "tier": 1,
+      "family": "sleepers",
+      "table": -1,
+      "label": "Karybdis Tyrannos + Ephialtes Illuminator",
+      "members": [
+        {
+          "type_id": 47953,
+          "count": 1
+        },
+        {
+          "type_id": 48237,
+          "count": 1
+        }
+      ],
+      "observation_source": "Local observation \u00b7 combat log",
+      "observed_at": "2026-12-01T17:12:55Z",
+      "observed_weather": "exotic",
+      "observed_trace": "destroyer",
+      "local_evidence": {
+        "damage_taken": 891,
+        "damage_dealt": 19539,
+        "combat_seconds": 197,
+        "largest_hit": 271,
+        "largest_hit_quality": "Penetrates",
+        "largest_hit_at": "17:14:46Z",
+        "incoming_hit_quality": {
+          "Glances Off": 1,
+          "Grazes": 2,
+          "Hits": 10,
+          "Penetrates": 2
+        },
+        "roster_evidence": "Confessor room 2, 17:12:55\u201317:16:12 UTC. Both names exchanged fire. Counts are logged minimums. Karybdis took 14,502 HP (33 hits, 20 misses) and dealt 439 HP. Foothold identity follows the T1 tier and pinned Karybdis references."
+      }
+    }
+  ],
   "entries": [
     {
       "tier": 0,
@@ -222,16 +296,20 @@
       "family": "sleepers",
       "table": 3,
       "name": "Karybdis Foothold and Drifter/Seeker escort",
-      "note": "Exact older scram composition. Older and newer reports differ on Karybdis starting HP. Only the cruiser-and-Lancer example has a usable starting state here.",
+      "note": "Foothold can appear alone, with one Lancer, or with a scrambling Scylla in the pinned archive. An older two-Lancer upper bound conflicts with the newer two-enemy cap. Wiki HP estimates disagree. Model Foothold at CCP dogma starting HP, supported by two T1 Exotic clears.",
       "archive": [
         {
           "revision": 213993,
-          "table": 17,
-          "exclude_reason": "conflicting_battleship_starting_hp"
+          "table": 18
         },
         {
           "revision": 213993,
-          "table": 18
+          "table": 17
+        },
+        {
+          "revision": 213993,
+          "table": 16,
+          "expand_single_count_range": true
         }
       ]
     },

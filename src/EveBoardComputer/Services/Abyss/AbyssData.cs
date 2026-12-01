@@ -18,8 +18,9 @@ internal sealed record AbyssRoom(string Id, int Tier, string Family, int Table, 
     DateTimeOffset? ObservedAt = null, int? ObservedRoll = null, string? ObservedWeather = null,
     string? ObservedTrace = null, AbyssLocalEvidence? LocalEvidence = null);
 internal sealed record AbyssLocalEvidence(long DamageTaken, long DamageDealt, int CombatSeconds,
-    int LargestHit, string LargestHitQuality, string LargestHitAt, double IncomingDpsBeforeCapWarning,
-    double IncomingDpsFromCapWarning, Dictionary<string, int> IncomingHitQuality, string? LoadoutEvidence = null);
+    int LargestHit, string LargestHitQuality, string LargestHitAt, double? IncomingDpsBeforeCapWarning,
+    double? IncomingDpsFromCapWarning, Dictionary<string, int> IncomingHitQuality, string? LoadoutEvidence = null,
+    string? RosterEvidence = null);
 internal sealed record AbyssGap(int Tier, string Family, int Table, string Reason, string? Name = null,
     string? Note = null, int? ConditionalVariants = null);
 internal sealed record AbyssRoomPack(int Schema, int SdeBuild, int Revision, string ClassScope, string WeatherScope,

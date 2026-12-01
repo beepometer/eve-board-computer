@@ -52,7 +52,9 @@ public sealed class AbyssReportTests
                 var boundary = Assert.Single(first.Combat.Incoming, d => d.Actor == "Unstable Abyssal Depths");
                 Assert.Equal(890, boundary.Damage);
                 Assert.Null(boundary.Dps);
-                Assert.Equal(14495, Assert.Single(first.Combat.Outgoing, d => d.Actor == boss.Actor).Damage);
+                var drones = Assert.Single(first.Combat.Outgoing, d => d.Actor == boss.Actor);
+                Assert.Equal(("Hammerhead I", 14495, 133, 6), (drones.Weapon, drones.Damage, drones.Hits, drones.Misses));
+                Assert.Equal(10.46, first.Combat.IncomingHpS);
             },
             second =>
             {
@@ -73,7 +75,8 @@ public sealed class AbyssReportTests
             });
         var modeled = await AbyssReportModel.CompareAsync(saved with { Tier = 1, Weather = "exotic" }, replay.Get<SdeService>(),
             null, map, default);
-        Assert.Equal("missing_from_pack", modeled[0].Model?.Status);
+        Assert.Equal("unavailable_recorded_fit", modeled[0].Model?.Status);
+        Assert.Equal("t1-sleepers-3-4", Assert.Single(modeled[0].Model!.MatchingRoomIds!));
         Assert.Equal("unavailable_recorded_fit", modeled[1].Model?.Status);
     }
 
@@ -117,6 +120,7 @@ public sealed class AbyssReportTests
                 var weapon = Assert.Single(second.Combat.Outgoing, d => d.Actor == boss.Actor);
                 Assert.Equal(("Small Focused Pulse Laser II", 14502, 33, 20, 73.61),
                     (weapon.Weapon, weapon.Damage, weapon.Hits, weapon.Misses, weapon.Dps));
+                Assert.Equal(4.52, second.Combat.IncomingHpS);
                 Assert.Contains(second.KillEstimates, k => k.Npc == boss.Actor && k.LastHitAt == At(17, 16, 12));
             },
             third =>
@@ -132,7 +136,8 @@ public sealed class AbyssReportTests
             });
         var modeled = await AbyssReportModel.CompareAsync(saved with { Tier = 1, Weather = "exotic" }, replay.Get<SdeService>(),
             null, map, default);
-        Assert.Equal("missing_from_pack", modeled[1].Model?.Status);
+        Assert.Equal("unavailable_recorded_fit", modeled[1].Model?.Status);
+        Assert.Equal("t1-sleepers-foothold-illuminator-local", Assert.Single(modeled[1].Model!.MatchingRoomIds!));
 
         var history = replay.Get<AbyssHistory>();
         var next = exit.AddMinutes(2);
@@ -205,7 +210,7 @@ public sealed class AbyssReportTests
         map.TypeLists[57] = new("Cruisers", [], [26]);
         foreach (var (id, name) in new (long, string)[]
         {
-            (48234, "Ephialtes Lancer"), (48248, "Lucid Watchman"), (56138, "Devoted Hunter"),
+            (47953, "Drifter Foothold Battleship"), (48234, "Ephialtes Lancer"), (48248, "Lucid Watchman"), (56138, "Devoted Hunter"),
             (47849, "Strikeneedle Tessella"), (47847, "Sparkneedle Tessella"), (48092, "Striking Damavik"),
             (48237, "Ephialtes Illuminator"), (56348, "Lucifer Fury"), (56295, "Lucifer Cynabal")
         })

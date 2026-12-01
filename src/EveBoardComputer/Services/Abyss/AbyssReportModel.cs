@@ -11,20 +11,38 @@ internal sealed record AbyssRoomModel(string Status, string[]? MatchingRoomIds =
 
 internal static class AbyssReportModel
 {
-    internal const string Evidence = "Room matches use logged NPC names and minimum counts. Variants can share names. Fresh checker cases use defense mode when unobserved. Observed clear spans logged hostile contact when progression supports it.";
+    internal const string Evidence = "Room matches use logged NPC names and minimum counts. Drifter variants can share a combat-log name. Fresh checker cases use defense mode when unobserved. Observed clear spans logged hostile contact when progression supports it.";
 
     internal static AbyssRoom[] Match(AbyssLogRun run, AbyssReportRoom room, AbyssRoomPack pack, SdeLite sde)
-        => room.MinimumCounts.Count == 0 ? [] : pack.Rooms.Concat(pack.LocalObservations)
+    {
+        if (room.MinimumCounts.Count == 0) return [];
+        var observed = room.MinimumCounts.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return pack.Rooms.Concat(pack.LocalObservations)
             .Where(r => (run.Tier is null || r.Tier == run.Tier) &&
                 (r.ObservedWeather is null || run.Weather is null || r.ObservedWeather == run.Weather) &&
                 (r.ObservedTrace is null || run.Fit?.Trace is null || r.ObservedTrace == run.Fit.Trace))
             .Where(r =>
             {
-                var counts = r.Members.GroupBy(m => sde.TypeName(m.TypeId), StringComparer.OrdinalIgnoreCase)
+                var counts = r.Members.GroupBy(m => LogName(m.TypeId, sde, observed),
+                        StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.Sum(m => m.Count), StringComparer.OrdinalIgnoreCase);
                 return room.MinimumCounts.Count == counts.Count &&
                     room.MinimumCounts.All(npc => counts.GetValueOrDefault(npc.Key) >= npc.Value);
             }).ToArray();
+    }
+
+    private static string LogName(long typeId, SdeLite sde, HashSet<string> observed)
+    {
+        var name = sde.TypeName(typeId);
+        if (observed.Contains(name) || !sde.Types.ContainsKey(typeId)) return name;
+        // CCP dogma separates tiers and EWAR roles. The combat log uses the shared pilot names.
+        return typeId switch
+        {
+            >= 47953 and <= 47957 or 56214 => "Karybdis Tyrannos",
+            >= 47958 and <= 47960 => "Scylla Tyrannos",
+            _ => name
+        };
+    }
 
     internal static async Task<AbyssReportRoom[]> CompareAsync(AbyssLogRun run, SdeService sdeService,
         DogmaService? dogmaService, SdeLite? fallback, CancellationToken ct)

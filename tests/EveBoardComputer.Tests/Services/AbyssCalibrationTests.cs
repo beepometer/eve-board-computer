@@ -5,6 +5,7 @@ using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using EveBoardComputer.Services.Abyss;
+using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit.Abstractions;
 
@@ -19,39 +20,139 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
         int Starts, int Survived, int Timed, double? MedianSeconds, string[] PagesSha256);
     private sealed record Benchmark(Tolerance Tolerance, Cohort[] Cohorts);
 
+    private const string ArbitratorFit = """
+        [Arbitrator, T1 run]
+        Drone Damage Amplifier II
+        Drone Damage Amplifier II
+        Damage Control II
+        Medium Armor Repairer II
+        Medium Armor Repairer II
+
+        10MN Afterburner II
+        Medium Capacitor Booster II, Navy Cap Booster 400
+        Medium Compact Pb-Acid Cap Battery
+        Drone Navigation Computer I
+
+        Small Energy Nosferatu II
+        Small Energy Nosferatu II
+
+        Medium Auxiliary Nano Pump I
+        Medium Capacitor Control Circuit I
+        Medium Capacitor Control Circuit I
+
+        Hammerhead I x5
+        Hobgoblin I x5
+
+        Navy Cap Booster 400 x20
+        """;
+
+    private const string ConfessorKiteFit = """
+        [Confessor, Abyss T1 kite]
+        Heat Sink II
+        Heat Sink II
+        Damage Control II
+        Small Armor Repairer II
+        Small Ancillary Armor Repairer, Nanite Repair Paste
+
+        1MN Afterburner II
+        Small Capacitor Booster II, Navy Cap Booster 100
+        Optical Compact Tracking Computer, Optimal Range Script
+
+        Small Focused Pulse Laser II, Scorch S
+        Small Focused Pulse Laser II, Scorch S
+        Small Focused Pulse Laser II, Scorch S
+        Small Focused Pulse Laser II, Scorch S
+
+        Small Capacitor Control Circuit II
+        Small Capacitor Control Circuit II
+        Small Energy Locus Coordinator I
+        """;
+
+    [SdeTheory]
+    [InlineData("cruiser", "t1-sleepers-3-4", 252, 2635, 14495, 133)]
+    [InlineData("destroyer", "t1-sleepers-foothold-illuminator-local", 197, 891, 14502, 33)]
+    public async Task KarybdisRun(string trace, string roomId, int loggedS, int loggedIncoming,
+        int loggedBossDamage, int loggedBossHits)
+    {
+        const string weatherName = "exotic";
+        const long foothold = 47953;
+        var isConfessor = trace == "destroyer";
+        var eft = isConfessor ? ConfessorKiteFit : ArbitratorFit;
+        var mode = isConfessor ? "sharpshooter" : null;
+        var service = new SdeService(new() { Path = Path.GetDirectoryName(TestData.SdeZip) }, NullLogger<SdeService>.Instance);
+        var dogma = new DogmaService(service, NullLogger<DogmaService>.Instance);
+        var analyzer = new FitAnalysisService(dogma, service, null!);
+        var prepare = await analyzer.PrepareAsync(new(eft, "all5", TacticalMode: mode), requireLogin: false, default);
+        var context = await prepare(eft);
+        Assert.Empty(context.Unknown);
+        Assert.Equal(mode, context.Mode);
+        var engine = context.BuildChosen(context.Fit);
+        var pack = AbyssRoomPack.Current;
+        var room = Assert.Single(pack.Rooms.Concat(pack.LocalObservations), r => r.Id == roomId);
+        if (isConfessor)
+        {
+            Assert.Null(room.SourceRevision);
+            Assert.Equal((weatherName, trace), (room.ObservedWeather, room.ObservedTrace));
+            Assert.Equal((loggedS, (long)loggedIncoming), (room.LocalEvidence!.CombatSeconds, room.LocalEvidence.DamageTaken));
+        }
+        else
+        {
+            Assert.Equal((213993, 16), (room.SourceRevision, room.SourceTable));
+        }
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        foreach (var roll in AbyssWeather.Rolls(1))
+        {
+            var weather = AbyssWeather.Resolve(weatherName, 1, roll, context.Sde, context.Dogma, zip);
+            var fit = AbyssFit.Project(context, engine, context.Fit, weather, null);
+            var encounter = Assert.IsType<AbyssEncounter>(
+                AbyssEncounter.Read(room, weatherName, context.Sde, context.Dogma, weather, []));
+            var (boss, member) = Assert.Single(encounter.Members, entry => entry.Npc.Id == foothold);
+            Assert.Null(member.Start);
+            Assert.Equal(new[] { 3356d, 431d, 10710d }, boss.StartingHp);
+            // Allow one HP per logged hit for integer rounding. The simulator caps damage at remaining HP.
+            Assert.InRange(Math.Abs(boss.StartingHp!.Sum() - loggedBossDamage), 0, loggedBossHits);
+            foreach (var scenario in AbyssAssessment.Assess(weather, fit, [encounter], stress: false, default))
+            {
+                var result = Assert.Single(scenario.Run.Rooms);
+                Assert.Equal("cleared", result.Outcome);
+                var clearS = Assert.IsType<double>(result.Combat);
+                // Timing and incoming are diagnostics because the logs do not capture the flight path.
+                output.WriteLine($"{trace} {roll}% {scenario.Policy.EntryM}m, damage first {scenario.Policy.DamageFirst}, "
+                    + $"burst heat {scenario.Policy.BurstHeat}: {clearS}s ({clearS - loggedS:+0.#;-0.#;0}s vs log), "
+                    + $"{result.CombatDamage:F1} incoming ({result.CombatDamage - loggedIncoming:+0.0;-0.0;0} vs log), "
+                    + $"boss {result.DamageByNpc.GetValueOrDefault(foothold):F1} incoming, "
+                    + $"{result.AppliedDamage:F1} dealt, kills {string.Join(", ", result.Kills)}");
+            }
+        }
+
+        // Read the actual checker room table, following the tool's paging with the same prediction.
+        var predictions = new AbyssPredictions();
+        string? cursor = null;
+        var listed = new List<string?>();
+        do
+        {
+            var (raw, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(
+                dogma, service, null!, null!, eft, JsonSerializer.SerializeToElement(1), weatherName, trace,
+                skills: "all5", tactical_mode: mode, predictions: predictions, detail: "/rooms", cursor: cursor, limit: 100));
+            Assert.False(failed, raw);
+            using var page = JsonDocument.Parse(raw);
+            listed.AddRange(page.RootElement.GetProperty("data").EnumerateArray()
+                .Select(row => row.GetProperty("room_id").GetString()));
+            cursor = page.RootElement.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+        } while (cursor is not null);
+        Assert.Contains(roomId, listed);
+        Assert.Equal(isConfessor, listed.Contains("t1-sleepers-foothold-illuminator-local"));
+        Assert.Contains("t1-sleepers-3-4", listed);
+    }
+
     [SdeFact]
     public async Task ArbitratorDevotedHunterRun()
     {
-        const string eft = """
-            [Arbitrator, T1 run]
-            Drone Damage Amplifier II
-            Drone Damage Amplifier II
-            Damage Control II
-            Medium Armor Repairer II
-            Medium Armor Repairer II
-
-            10MN Afterburner II
-            Medium Capacitor Booster II, Navy Cap Booster 400
-            Medium Compact Pb-Acid Cap Battery
-            Drone Navigation Computer I
-
-            Small Energy Nosferatu II
-            Small Energy Nosferatu II
-
-            Medium Auxiliary Nano Pump I
-            Medium Capacitor Control Circuit I
-            Medium Capacitor Control Circuit I
-
-            Hammerhead I x5
-            Hobgoblin I x5
-
-            Navy Cap Booster 400 x20
-            """;
         var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
         var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
-        var prepare = await analyzer.PrepareAsync(new(eft, "all5"), requireLogin: false, default);
-        var context = await prepare(eft);
+        var prepare = await analyzer.PrepareAsync(new(ArbitratorFit, "all5"), requireLogin: false, default);
+        var context = await prepare(ArbitratorFit);
         Assert.Empty(context.Unknown);
         using var zip = ZipFile.OpenRead(TestData.SdeZip);
         foreach (var name in new[] { "exotic", "dark" })
