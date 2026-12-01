@@ -55,6 +55,17 @@ internal static class AbyssMovement
     internal static Vector2 Accelerate(Vector2 velocity, Vector2 desired, double seconds, double timeConstant) =>
         Vector2.Lerp(velocity, desired, (float)(1 - Math.Exp(-seconds / Math.Max(.25, timeConstant))));
 
+    internal static Vector2 DroneOrbit(Vector2 offset, Vector2 targetVelocity, double speed, double radius, double seconds)
+    {
+        var radial = Direction(offset);
+        var tangent = Tangent(radial);
+        // Match radial motion first to hold the orbit. Tangential motion uses the remaining speed budget.
+        var along = Math.Clamp(Vector2.Dot(targetVelocity, radial) + (offset.Length() - radius) / seconds, -speed, speed);
+        var limit = Math.Sqrt(Math.Max(0, speed * speed - along * along));
+        var across = Math.Clamp(Vector2.Dot(targetVelocity, tangent) + speed, -limit, limit);
+        return radial * (float)along + tangent * (float)across;
+    }
+
     internal static double Angular(Vector2 offset, Vector2 relativeVelocity) =>
         Math.Abs(offset.X * relativeVelocity.Y - offset.Y * relativeVelocity.X) / Math.Max(250_000, offset.LengthSquared());
 

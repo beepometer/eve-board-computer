@@ -20,6 +20,103 @@ public sealed class AbyssCalibrationTests(ITestOutputHelper output)
     private sealed record Benchmark(Tolerance Tolerance, Cohort[] Cohorts);
 
     [SdeFact]
+    public async Task ArbitratorDevotedHunterRun()
+    {
+        const string eft = """
+            [Arbitrator, T1 run]
+            Drone Damage Amplifier II
+            Drone Damage Amplifier II
+            Damage Control II
+            Medium Armor Repairer II
+            Medium Armor Repairer II
+
+            10MN Afterburner II
+            Medium Capacitor Booster II, Navy Cap Booster 400
+            Medium Compact Pb-Acid Cap Battery
+            Drone Navigation Computer I
+
+            Small Energy Nosferatu II
+            Small Energy Nosferatu II
+
+            Medium Auxiliary Nano Pump I
+            Medium Capacitor Control Circuit I
+            Medium Capacitor Control Circuit I
+
+            Hammerhead I x5
+            Hobgoblin I x5
+
+            Navy Cap Booster 400 x20
+            """;
+        var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var analyzer = new FitAnalysisService(new DogmaService(service, NullLogger<DogmaService>.Instance), service, null!);
+        var prepare = await analyzer.PrepareAsync(new(eft, "all5"), requireLogin: false, default);
+        var context = await prepare(eft);
+        Assert.Empty(context.Unknown);
+        using var zip = ZipFile.OpenRead(TestData.SdeZip);
+        foreach (var name in new[] { "exotic", "dark" })
+        foreach (var roll in AbyssWeather.Rolls(1))
+        {
+            var weather = AbyssWeather.Resolve(name, 1, roll, context.Sde, context.Dogma, zip);
+            var fit = Project(context.Fit);
+            Assert.InRange(fit.Drones.Sum(d => d.Count * d.Volley.Sum() / d.Cycle), 162.5, 163.5);
+            Assert.Contains("nosferatu_npc_capacitor", fit.Gaps);
+            var withoutNos = Project(context.Fit with { Modules = context.Fit.Modules.Where(m => m.TypeId != 13001).ToList() });
+            Assert.Equal(withoutNos.Modules, fit.Modules);
+            // Four Hammerhead shots and one Hobgoblin shot per volley recur early in the log.
+            var mixed = Project(context.Fit with { Drones = context.Fit.Drones.Select(d =>
+                d with { Quantity = d.TypeId == 2183 ? 4 : 1 }).ToList() });
+            var pack = AbyssRoomPack.Current.Rooms;
+            foreach (var (id, profile, flight) in new[]
+                {
+                    ("t1-sansha-1-1", fit, "medium"), ("t1-sansha-1-1", mixed, "mixed"),
+                    ("t1-sleepers-2-3", mixed, "mixed")
+                })
+            {
+                var source = Assert.Single(pack, r => r.Id == id);
+                var room = new AbyssEncounter(source, source.Members.Select(member =>
+                    (AbyssNpc.Read(member.TypeId, context.Sde, context.Dogma, weather), member.InWeather(name))).ToArray());
+                foreach (var policy in AbyssSimulation.Policies)
+                {
+                    var r = Assert.Single(AbyssSimulation.Run(profile, [room], policy, recordDroneFire: true).Rooms);
+                    output.WriteLine($"RUN1 | {name} {roll} {id} {policy.EntryM}m {flight}"
+                        + $" | {r.Outcome} {r.Elapsed} combat {r.Combat} kills {string.Join(",", r.Kills.Select(k => k.Seconds))}"
+                        + $" | paper {profile.Drones.Sum(d => d.Count * d.Volley.Sum() / d.Cycle):F1} cap {profile.Cap:F1} control {profile.DroneControl}");
+                    foreach (var (key, fire) in r.DroneFireByTarget)
+                    {
+                        var cycle = profile.Drones.Single(d => d.Name == key.Drone).Cycle;
+                        output.WriteLine($"DRONE | {context.Sde.TypeName(key.Target)} {key.Drone} | {fire.ExpectedHits / fire.Shots:P1}"
+                            + $" {fire.Shots} shots | {fire.AppliedDamage / (fire.LastShot - fire.FirstShot + cycle):F1} HP/s"
+                            + $" | {fire.FirstShot:F1}–{fire.LastShot:F1}s {fire.AppliedDamage:F0} HP"
+                            + $" | {fire.RangeSum / fire.Shots:F0}m {fire.SpeedSum / fire.Shots:F0}m/s {fire.AngleSum / fire.Shots:F3}rad/s");
+                    }
+                    if (id != "t1-sansha-1-1") continue;
+                    Assert.True(r.Kills.Count >= 2, $"{name} {roll} {flight}: only {r.Kills.Count} kills");
+                    // Anchor to the first damaging volley, 64 s after room entry. The earliest two full HP
+                    // pools of damage were logged at 157 s, and the second kill preceded expiry at 233 s.
+                    // Allow six 4 s cycles on the early side for the fixed flight's steadier shot cadence
+                    // and the uncertain start/targets. This keeps the observed timer as the upper bound.
+                    var secondKill = 64 + r.Kills.Take(2).Sum(k => k.Seconds) - r.DroneFireByTarget.Values.Min(d => d.FirstShot);
+                    Assert.InRange(secondKill, flight == "mixed" ? 157 - 6 * 4 : 64, 233);
+                }
+            }
+
+            AbyssFit Project(FitParser.ParsedFit parsed)
+            {
+                var engine = context.BuildChosen(parsed);
+                // The skill sheet is unavailable. These plausible levels reproduce the paper damage and cap
+                // from the fit snapshot. The command-range failure in the log establishes 40 km.
+                foreach (var skill in engine.Skills)
+                    if (skill.Name is "Amarr Cruiser" or "Medium Drone Operation" or "Light Drone Operation"
+                        or "Drone Interfacing" or "Capacitor Management")
+                        skill.Base[280] = skill.Name switch { "Drone Interfacing" => 2, "Capacitor Management" => 4, _ => 3 };
+                engine.Wire();
+                return AbyssFit.Project(context, engine, parsed, weather, null) with { DroneControl = 40_000 };
+            }
+        }
+    }
+
+    [SdeFact]
     public async Task FirestormMarshalAndKikimoraDogmaDiagnosticsCompareTacticsAndRosterOrder()
     {
         var service = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },

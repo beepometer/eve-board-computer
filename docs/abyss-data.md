@@ -116,12 +116,20 @@ cases, worst incoming damage per second after resists, slowest clear, and the
 lowest hit points and capacitor reached. `hardest_rooms` previews the first six.
 Compare incoming damage with `weather_fit.tank_repair_hp_s`.
 
-Set `stress: true` to also see separate warnings from hypothetical repeated
-and mixed three-pocket sequences. Their entry snapshots include carry-over
-from earlier pockets. The tool also reports hull eligibility, the filament
-requirement, fit and skill assumptions, and fit stats for both weather rolls.
-The entry rules describe the hull and trace. Activation location and
-inventory require separate evidence.
+Set `stress: true` to see hypothetical repeated and mixed three-pocket
+sequences. `run_timing` shows the 1,200-second budget, slowest successful exit,
+and how many cases timed out. `/run_timing/timeout_sequences` lists the ordered
+room IDs, the pocket where time expired, and the case ID for room detail.
+Larger lists are available via `detail_fields`. The clock includes combat,
+travel, drone recalls, recovery pauses and gate transit. Optional loot trips
+are outside the tool estimate. Each stress warning shows elapsed run time.
+Entry and end snapshots show carried HP, capacitor, booster charges and
+remaining drones from the modeled flight. Abandoned drones stay behind.
+
+The tool also reports hull eligibility, the filament requirement, fit and
+skill assumptions, and fit stats for both weather rolls. The entry rules
+describe the hull and trace. Activation location and inventory require
+separate evidence.
 
 Coverage counts distinct EVE University family/table keys and known variants.
 Pending entries can include partially filled tables that also contribute to
@@ -293,6 +301,45 @@ come from dogma with a 10-second switch cooldown.
 New module attributes apply on the next cycle. Remaining heat, consumables,
 HP and capacitor carry over. The model allows a bounded recovery pause before
 an intermediate gate. [Tactical Destroyers](https://wiki.eveuniversity.org/Tactical_Destroyers) · [Pocket geometry](https://wiki.eveuniversity.org/Abyssal_Deadspace)
+
+Mobile drones launch from the pilot's current position and can continue an
+attack after the target leaves command range. They approach at fitted maximum
+velocity and switch to cruise near the dogma orbit radius. They resume
+propulsion if separation grows beyond weapon optimal or the orbit radius.
+Cruise uses one speed budget for radial motion and circling. Drone velocity
+changes use the same mass-and-agility response as ships. Each volley uses the
+resulting relative angular velocity, target signature and turret range. The
+model schedules shots inside optimal plus one falloff or the orbit radius,
+whichever is farther. Dark modifies maximum velocity (attribute 37) and
+turret range. Drone cruise uses its separate dogma attribute (508). The
+model picks the legal flight with the highest paper DPS from the bay and
+does not replace its drones automatically. Enemy fire on drones and drone
+losses in combat remain unmodeled. [CCP accuracy mechanics](https://www.eveonline.com/news/view/upcoming-balance-changes) · [CCP Abyss weather](https://support.eveonline.com/hc/en-us/articles/360000852629-Abyssal-Deadspace)
+
+Nosferatu supplies zero capacitor in the model. NPC drainable capacitor is
+unverified and reported as `nosferatu_npc_capacitor`. The Arbitrator log had
+278 drain events at +0 GJ. Standard Nosferatu eligibility uses remaining GJ
+since Odyssey 1.1. [CCP Nosferatu balance notes](https://www.eveonline.com/news/view/28-ships-later)
+
+### T1 Arbitrator observation
+
+The 2026-12-01 room had three Devoted Hunters. Five Hammerhead I maximize the
+fit's paper DPS. The log also records a Hobgoblin I firing alongside up to
+four Hammerheads. The 147 Hammerhead shots hit 112 times and delivered
+12,016 HP. The 41 Hobgoblin shots hit 34 times and delivered 2,239 HP. The
+two types together dealt about 85 HP/s from first to last fire, with the
+opening minute spent before the first drone hit.
+
+`AbyssCalibrationTests.ArbitratorDevotedHunterRun` checks the documented
+roster at both T1 strengths in Exotic and Dark. The fit's paper DPS and
+capacitor are reconstructed from the tool snapshot and drone control from
+the 40 km log warning. With the first volley anchored at 64 s, the test
+requires two kills by the observed expiry at 233 s after contact. For the
+four-medium/one-light flight it uses a lower bound of 133 s. Two full NPC
+starting HP pools of damage first appear in the log at 157 s, with six
+4-second cycles of allowance for the modeled flight's steadier cadence and
+unknown target switches. The record does not identify individual Hunters or
+confirm the weather.
 
 The [calibration fixture](../tests/EveBoardComputer.Tests/Services/Fixtures/abyss-calibration.json)
 contains 19 fit, tier and weather cohorts from the first two public Abyss

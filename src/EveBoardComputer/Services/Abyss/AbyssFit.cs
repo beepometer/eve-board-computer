@@ -241,6 +241,12 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
         {
             double M(int attr) => G(m, attr);
             bool Has(string effect) => engine.HasEffect(m, effect);
+            if (Has("energyNosferatuFalloff"))
+            {
+                // NPC capacitor available to drain is unknown. Grant no energy without that state.
+                gaps.Add("nosferatu_npc_capacitor");
+                continue;
+            }
             double C(int attr) => m.Charge is { } charge ? G(charge, attr) : 0;
             var p = parsed.Modules.First(item => item.Flag == m.Flag);
             var chargeId = m.Charge?.TypeId;
@@ -356,8 +362,8 @@ internal sealed record AbyssFit(double[] Hp, double[][] Resonance, double[][] Pa
             DroneControl = G(engine.Character, 458),
             Drones = stats.Damage.DroneWeapons.Select(d => d with
             {
+                // The velocity beacon modifies maxVelocity (37). Drone cruise speed is a separate attribute (508).
                 TravelSpeed = weather.Apply(37, d.TravelSpeed),
-                OrbitSpeed = weather.Apply(37, d.OrbitSpeed),
                 Application = d.Application with { OptimalM = d.Application.OptimalM * weather.TurretRange,
                     FalloffM = d.Application.FalloffM * weather.TurretRange }
             }).ToArray()

@@ -551,7 +551,7 @@ public sealed class AbyssTests
         Assert.Equal(2, result.GetProperty("entry").GetProperty("filament_count").GetInt32());
         Assert.True(result.GetProperty("entry").GetProperty("fleet_required").GetBoolean());
         Assert.Equal("defense", result.GetProperty("assumptions").GetProperty("initial_mode").GetString());
-        foreach (var key in new[] { "verdict", "tier_verdicts", "spawns", "upgrade", "crystal_trial", "stress_dangerous_rooms" })
+        foreach (var key in new[] { "verdict", "tier_verdicts", "spawns", "upgrade", "crystal_trial", "stress_dangerous_rooms", "run_timing" })
             Assert.False(result.TryGetProperty(key, out _), key);
         var coverage = result.GetProperty("coverage");
         Assert.Equal(17, coverage.GetProperty("known_room_types").GetInt32());
@@ -620,6 +620,19 @@ public sealed class AbyssTests
             cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
         } while (cursor is not null);
         Assert.Equal(roster, pagedRoster);
+
+        var stressPage = await AbyssTools.Check(dogma, sde, null!, null!, Confessor, JsonSerializer.SerializeToElement(2),
+            "firestorm", "destroyer", skills: "all5", stress: true, predictions: predictions,
+            detail: "/run_timing/timeout_sequences", limit: 1);
+        Assert.True(ToolOutput.ByteCount(stressPage) <= ToolOutput.ByteBudget);
+        using var stress = JsonDocument.Parse(stressPage);
+        var stressSummary = stress.RootElement.GetProperty("summary");
+        Assert.Equal(AbyssSimulation.Budget, stressSummary.GetProperty("run_timing").GetProperty("budget_s").GetInt32());
+        var timeout = Assert.Single(stress.RootElement.GetProperty("data").EnumerateArray());
+        var failingRoom = timeout.GetProperty("sequence")[timeout.GetProperty("pocket").GetInt32() - 1].GetString()!;
+        using var timeDetail = JsonDocument.Parse(await AbyssTools.RoomDetail(predictions,
+            stressSummary.GetProperty("prediction_id").GetString()!, failingRoom, timeout.GetProperty("case_id").GetInt32()));
+        Assert.Equal(AbyssSimulation.Budget, timeDetail.RootElement.GetProperty("detail").GetProperty("run_elapsed_s").GetDouble());
 
         static (long TypeId, int Count) Member(JsonElement member)
             => (member.GetProperty("type_id").GetInt64(), member.GetProperty("count").GetInt32());
@@ -912,6 +925,61 @@ public sealed class AbyssTests
         var failed = AbyssSimulation.Run(dry, [room, room, room], policy);
         Assert.Equal("ship_lost", failed.Outcome);
         Assert.Contains("ammo_depleted", failed.Rooms[^1].Threats);
+
+        var slowPolicy = policy with { GateSeconds = 400 };
+        var timed = AbyssSimulation.Run(ship, [room, room, room], slowPolicy);
+        Assert.Equal("timeout", timed.Outcome);
+        Assert.Equal(AbyssSimulation.Budget, timed.Elapsed);
+        Assert.Equal(timed.Elapsed, timed.Rooms.Sum(r => r.Elapsed));
+        Assert.Equal(new[] { "cleared", "cleared", "timeout" }, timed.Rooms.Select(r => r.Outcome));
+        Assert.Equal("cleared", AbyssSimulation.Run(ship, [room], slowPolicy).Outcome);
+        for (var i = 1; i < timed.Rooms.Count; i++)
+        {
+            var entry = Assert.IsType<AbyssSimulation.PocketEntry>(timed.Rooms[i].Entry);
+            Assert.Equal(timed.Rooms[i - 1].EndHp, entry.Hp);
+            Assert.Equal(timed.Rooms[i - 1].EndCap, entry.Cap);
+            Assert.Equal(timed.Rooms[i - 1].BoosterChargesLeft, entry.Boosters);
+        }
+
+        var plan = new AbyssScenario(30, slowPolicy, AbyssPlan.Repeat, timed, [room, room, room]);
+        var clear = new AbyssScenario(50, policy, AbyssPlan.Repeat, result, [room, room, room]);
+        var warnings = AbyssAssessment.Warnings([plan, clear]).ToArray();
+        var timing = JsonSerializer.SerializeToElement(AbyssTools.RunTiming([plan, clear], warnings), CompactJson.Options);
+        Assert.Equal(AbyssSimulation.Budget, timing.GetProperty("budget_s").GetInt32());
+        Assert.Equal(2, timing.GetProperty("tested_cases").GetInt32());
+        Assert.Equal(1, timing.GetProperty("timeout_cases").GetInt32());
+        Assert.Equal(result.Elapsed, timing.GetProperty("slowest_clear_s").GetDouble());
+        var sequence = Assert.Single(timing.GetProperty("timeout_sequences").EnumerateArray());
+        Assert.Equal(3, sequence.GetProperty("pocket").GetInt32());
+        Assert.Equal(new[] { "fixture", "fixture", "fixture" },
+            sequence.GetProperty("sequence").EnumerateArray().Select(r => r.GetString()));
+    }
+
+    [Fact]
+    public void AbandonedDronesDoNotReturnInTheNextPocket()
+    {
+        double[][] res = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+        var app = new WeaponApplication(false, 2200, 0, 1, 1, 0, 0, 0, 0);
+        var ship = new AbyssFit([100, 100, 100], res, res, 0, 100, 0, 1, 1,
+            0, 0, 50, 50, false, 10_000, 100_000, [], new Dictionary<long, long>(), [])
+        {
+            DroneControl = 10_000,
+            Drones = [new("Fixture drone", 1, [100, 0, 0, 0], 4, app, 1000, 500, 1000)]
+        };
+        var npc = new AbyssNpc(1, "Fixture target", [0, 0, 25], res, 0, 50, 0, 0, 1000, 10_000, 10_000, [], [], []);
+        var member = new AbyssMember(1, 1);
+        var room = new AbyssEncounter(new("fixture", 1, "fixture", 1, [member]), [(npc, member)]);
+        // The long gate transit leaves just enough time to jump by abandoning the drone.
+        var policy = AbyssSimulation.Policies[0] with { EntryM = 4000, GateM = 0, GateSeconds = 1196 };
+        var run = AbyssSimulation.Run(ship, [room, room, room], policy, recordDroneFire: true);
+
+        Assert.Equal("timeout", run.Outcome);
+        Assert.Equal(2, run.Rooms.Count);
+        Assert.Equal("cleared", run.Rooms[0].Outcome);
+        Assert.Equal(1, run.Rooms[0].Entry!.Drones);
+        Assert.Equal(1, run.Rooms[0].AbandonedDrones);
+        Assert.Equal(0, run.Rooms[1].Entry!.Drones);
+        Assert.Empty(run.Rooms[1].DroneFireByTarget);
     }
 
     [Fact]
