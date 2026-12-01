@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using EveBoardComputer.Auth;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -74,8 +75,8 @@ public sealed class ContractFinderTests : IDisposable
         using var http = new HttpClient();
         var store = new TokenStore(options);
         var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
-        var alice = new StoredCharacter(1, "Alice", "refresh-alice", [], DateTimeOffset.UtcNow);
-        var bob = new StoredCharacter(2, "Bob", "refresh-bob", [], DateTimeOffset.UtcNow);
+        var alice = new StoredCharacter(1, "Alice", "refresh-alice", [EsiReadScopes.Structure], DateTimeOffset.UtcNow);
+        var bob = new StoredCharacter(2, "Bob", "refresh-bob", [EsiReadScopes.Structure], DateTimeOffset.UtcNow);
         store.Upsert(alice);
         store.Upsert(bob);
         sso.SeedAccessToken(alice.CharacterId, "alice", TimeSpan.FromMinutes(20));

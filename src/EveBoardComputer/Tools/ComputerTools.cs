@@ -266,17 +266,24 @@ public static class ComputerTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            PilotNow? live;
-            try { live = await computer.PilotAsync(ct, who.CharacterId); }
-            catch (EngineCharacterMismatchException) { live = null; }
-            if (live?.CharacterId != who.CharacterId) live = null;
+            var unavailable = new List<string>();
+            var live = await ReadSessionAsync("live tracking", async () =>
+            {
+                var value = await computer.PilotAsync(ct, who.CharacterId);
+                return value.CharacterId == who.CharacterId ? value : null;
+            }, unavailable, ct);
 
-            var pilot = await SessionLocationAsync(live, me, who, ct);
+            var pilot = await SessionLocationAsync(live, me, who, unavailable, ct);
             const int sourceLimit = 50;
             var page = new ReferencePage(new { tool = "eve_session", pilot = who.CharacterId, grant = who.GrantId, detail }, limit, cursor, ct);
-            var recent = RecentSessions(logs, who, sourceLimit, ct).ToList();
-            if (recent.Count == 0)
-                recent = history.Sessions(who.CharacterId).TakeLast(sourceLimit).Reverse().ToList();
+            var recent = await ReadSessionAsync("game log sessions",
+                () => Task.FromResult(RecentSessions(logs, who, sourceLimit, ct).ToList()), unavailable, ct);
+            if (recent is null or { Count: 0 })
+                recent = await ReadSessionAsync("session history",
+                    () => Task.FromResult(history.Sessions(who.CharacterId).TakeLast(sourceLimit).Reverse().ToList()), unavailable, ct);
+            var usual = await ReadSessionAsync("usual ISK per hour",
+                () => Task.FromResult(history.UsualIskPerHour(who.CharacterId)), unavailable, ct, reportMissing: false);
+            var briefing = await ReadSessionAsync("briefing", () => computer.BriefingAsync(who.CharacterId, ct), unavailable, ct);
             var result = new
             {
                 character = who.Name,
@@ -291,30 +298,59 @@ public static class ComputerTools
                     last_log_line = pilot.LastLogLine
                 },
                 current_session = live?.Session is { } r ? Describe(r) : null,
-                usual_isk_per_hour = history.UsualIskPerHour(who.CharacterId) is { } usual ? Math.Round(usual) : (double?)null,
-                recent_sessions = recent.Select(Describe).ToList(),
-                briefing = await computer.BriefingAsync(who.CharacterId, ct),
-                note = live is null ? "Live tracking is unavailable for this pilot."
-                    : live.LastLogLine is null ? "No live game log lines yet." : null
+                usual_isk_per_hour = usual is { } rate ? Math.Round(rate) : (double?)null,
+                recent_sessions = recent?.Select(Describe).ToList(),
+                briefing,
+                unavailable = unavailable.Count > 0 ? unavailable : null,
+                note = live is { LastLogLine: null } ? "No live game log lines yet." : null
             };
-            return ToolProjection.Read(result, page, detail, "/recent_sessions", defaultLimit: 5, sourceLimit: sourceLimit,
-                inlineCollections: ["/briefing"]);
-        });
+            var collection = recent is null ? null : "/recent_sessions";
+            if (detail == "/recent_sessions" && recent is null || detail == "/briefing" && briefing is null)
+            {
+                detail = null;
+                collection = null;
+            }
+            return ToolProjection.Read(result, page, detail, collection, defaultLimit: 5,
+                sourceLimit: sourceLimit, inlineCollections: ["/briefing", "/unavailable"]);
+        }, cancellationToken: ct);
 
-    private static async Task<PilotNow?> SessionLocationAsync(PilotNow? live, CharacterDataService me, StoredCharacter who, CancellationToken ct)
+    private static async Task<T?> ReadSessionAsync<T>(string label, Func<Task<T>> read, List<string> unavailable,
+        CancellationToken ct, bool reportMissing = true)
+    {
+        try
+        {
+            var value = await read();
+            if (value is null && reportMissing) unavailable.Add(label);
+            return value;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested
+                                   && (CharacterDataService.IsReadFailure(ex, ct) || ex is InvalidOperationException))
+        {
+            unavailable.Add($"{label}: {ex.Message}");
+            return default;
+        }
+    }
+
+    private static async Task<PilotNow?> SessionLocationAsync(PilotNow? live, CharacterDataService me, StoredCharacter who,
+        List<string> unavailable, CancellationToken ct)
     {
         if (live is { LastLogLine: not null, Where: nameof(PilotSession.Where.Docked) or nameof(PilotSession.Where.InSpace) })
             return live;
-        var location = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharLocation>(who, "location", ct), ct);
-        if (location is not { SolarSystemId: > 0 })
+        var location = await ReadSessionAsync("location", async () =>
+        {
+            var value = await me.GetAsync<CharLocation>(who, "location", ct);
+            return value is { SolarSystemId: > 0 } ? value : null;
+        }, unavailable, ct);
+        if (location is null)
             return live?.LastLogLine is not null ? live : null;
 
         var dock = location.StationId ?? location.StructureId;
         var ids = dock is { } dockId ? new[] { location.SolarSystemId, dockId } : [location.SolarSystemId];
-        var names = await CharacterDataService.TryReadAsync(() => me.LookupNamesAsync(who, ids, ct), ct);
-        string DisplayName(long id) => names?.DisplayName(id) ?? $"Unknown (ID {id})";
+        var names = await ReadSessionAsync("location names", () => me.LookupNamesAsync(who, ids, ct), unavailable, ct);
+        if (names?.Unavailable is { } problems)
+            unavailable.AddRange(problems);
         return new PilotNow(who.Name, dock.HasValue ? nameof(PilotSession.Where.Docked) : nameof(PilotSession.Where.InSpace),
-            DisplayName(location.SolarSystemId), dock is { } station ? DisplayName(station) : null,
+            names?.Name(location.SolarSystemId), dock is { } station ? names?.Name(station) : null,
             live?.LastLogLine is not null ? live.Autopilot : null, live?.LastLogLine is not null ? live.InCombat : null,
             live?.LastLogLine, live?.Session, who.CharacterId);
     }

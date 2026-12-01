@@ -360,7 +360,7 @@ public static class ActionTools
 
     [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.ReadOnly), Description("Read fleet ID, role and available roster.")]
     public static Task<string> Fleet(
-        CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
+        CharacterDataService me, SearchService search, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default,
         [Description(ToolProjection.LimitParam)] int? limit = null,
@@ -370,10 +370,11 @@ public static class ActionTools
             var who = me.ResolveCharacter(character);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
-            var auth = await sso.GetAuthAsync(who.CharacterId, ct);
+            var path = $"/fleets/{fleet.FleetId}/members";
+            var auth = await me.ReadAuthAsync(who, path, ct);
             var page = new ReferencePage(new { tool = "eve_fleet", pilot = who.CharacterId, grant = who.GrantId, fleet.FleetId }, limit, cursor, ct);
             List<FleetMember>? members;
-            try { members = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct); }
+            try { members = await me.Client.GetAsync<List<FleetMember>>(path, auth, ct); }
             catch (EsiApiException ex) when (ex.StatusCode is 401 or 403) { members = null; }
             if (members is null)
                 return page.Record(new { fleet_id = fleet.FleetId, role = fleet.Role, roster_available = false });
@@ -407,7 +408,7 @@ public static class ActionTools
                 throw new ArgumentException("Give MOTD text or use clear_motd.", nameof(value));
 
             var who = me.ResolveCharacter(character);
-            RequireScope(who, Auth.SsoOptions.FleetReadScope);
+            EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/fleet");
             RequireScope(who, Auth.SsoOptions.FleetWriteScope);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");

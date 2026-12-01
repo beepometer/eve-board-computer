@@ -79,10 +79,20 @@ public sealed class SdeFactAttribute : FactAttribute
 /// <summary>A fact that needs WormholeSystems' tables: skipped when they are not downloaded.</summary>
 public sealed class WormholeFactAttribute : FactAttribute
 {
-    public WormholeFactAttribute()
+    private bool _sde;
+
+    public WormholeFactAttribute() => Sde = false;
+
+    public bool Sde
     {
-        if (!TestData.HasWormholeTables)
-            Skip = $"Wormhole tables not found in {TestData.WormholesDir} (set EVEBC_WORMHOLES_DIR).";
+        get => _sde;
+        set
+        {
+            _sde = value;
+            Skip = !TestData.HasWormholeTables
+                ? $"Wormhole tables not found in {TestData.WormholesDir} (set EVEBC_WORMHOLES_DIR)."
+                : TestData.MissingData(sde: value, wormholes: false);
+        }
     }
 }
 

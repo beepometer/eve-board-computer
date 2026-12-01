@@ -1,3 +1,4 @@
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Tests.Sde;
@@ -34,13 +35,16 @@ public sealed class WormholeDataTests
         Assert.NotNull(wh.Holes["K162"]);
     }
 
-    [WormholeFact]
+    [WormholeFact(Sde = true)]
     public void Effects_ScaleWithClass()
     {
         var wh = Data() ?? throw TestData.NoData();
 
-        var c1 = wh.EffectFor("Red Giant", 1)!;
-        var c6 = wh.EffectFor("Red Giant", 6)!;
+        var sde = SdeService.BuildFromZip(TestData.SdeZip, default);
+        sde.Index();
+        var dogma = wh.NeedsDogma("Red Giant", 1) ? DogmaData.Build(TestData.SdeZip, sde, default) : null;
+        var c1 = wh.EffectFor("Red Giant", 1, sde, dogma)!;
+        var c6 = wh.EffectFor("Red Giant", 6, sde, dogma)!;
         Assert.Equal("+30%", c1["Buffs"]["Smart Bomb Damage"]);
         Assert.Equal("+100%", c6["Buffs"]["Smart Bomb Damage"]);
     }

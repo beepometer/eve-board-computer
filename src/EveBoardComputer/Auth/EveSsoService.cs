@@ -18,7 +18,7 @@ public sealed class SsoOptions
     /// <summary>Must match the application's callback URL: http://localhost:{port}/callback.</summary>
     public int CallbackPort { get; set; } = 8642;
 
-    /// <summary>Space-separated sign-in scopes. Default: pilot tracking.</summary>
+    /// <summary>Space-separated sign-in scopes. Default: the read scope set.</summary>
     public string? Scopes { get; set; }
 
     /// <summary>Refresh token file. Default: <see cref="DataPaths.Tokens"/>.</summary>
@@ -38,7 +38,7 @@ public sealed class SsoOptions
     }
 
     internal IReadOnlyList<string> RequestedScopes => string.IsNullOrWhiteSpace(Scopes)
-        ? DefaultScopes
+        ? DefaultReadScopes
         : WithScopeDependencies(Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     public static IReadOnlyList<string> DefaultScopes { get; } =

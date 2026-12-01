@@ -141,7 +141,7 @@ public sealed class AbyssTests
         var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(tmp.Folder, "tokens.bin") };
         var now = DateTime.UtcNow;
         var departure = now.AddSeconds(-20);
-        var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), now);
+        var pilot = new StoredCharacter(90000001, "Demo Pilot", "refresh", [.. SsoOptions.DefaultScopes, "esi-assets.read_assets.v1"], now);
         var tokens = new TokenStore(options);
         tokens.Upsert(pilot);
         using var http = new HttpClient();

@@ -8,7 +8,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Link a pilot through browser SSO or add scopes to a linked pilot.")]
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Link a pilot through browser SSO with read scopes by default, or add scopes to a linked pilot.")]
     public static Task<string> Login(EveSsoService sso, CancellationToken ct = default,
         [Description("An already signed-in character name or ID for additional access")] string? character = null,
         [Description("One additional ESI scope, or 'read' for character data access")] string? scope = null)

@@ -240,22 +240,23 @@ public sealed class WatchersFeatureTests
             var parts = request.RequestUri!.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var id = long.Parse(parts[1]);
             Assert.Equal($"token-{id}", request.Headers.Authorization?.Parameter);
-            requests.Enqueue((id, parts[2]));
-            return parts[2] switch
+            var suffix = string.Join('/', parts.Skip(2));
+            requests.Enqueue((id, suffix));
+            return suffix switch
             {
                 "online" => Json(new { online = id != 3 }),
                 "location" => Json(new { solar_system_id = id == 1 ? ReplayEngine.Tama : ReplayEngine.Nourvukaiken }),
                 "wallet" => Json(id * 100.0),
                 "skills" => Json(new { total_sp = id * 1000, skills = Array.Empty<object>() }),
                 "ship" => Json(new { ship_type_id = 587, ship_item_id = 123, ship_name = "Rifter" }),
-                "assets" or "orders" => Json(Array.Empty<object>()),
+                "assets" or "orders" or "wallet/journal" or "wallet/transactions" => Json(Array.Empty<object>()),
                 _ => new(HttpStatusCode.Forbidden)
             };
         });
         using var replay = new ReplayEngine(Start, new ComputerConfig { SystemReports = false }, esi);
-        Login(replay, 1);
-        Login(replay, 2);
-        Login(replay, 3);
+        Login(replay, 1, SsoOptions.DefaultReadScopes);
+        Login(replay, 2, SsoOptions.DefaultReadScopes);
+        Login(replay, 3, SsoOptions.DefaultReadScopes);
         var position = replay.Get<PositionFeature>();
         await position.PollPositionsAsync(true, true, default);
         Assert.Equal(ReplayEngine.Tama, replay.Pilot.FixFor(1).SystemId);
@@ -275,6 +276,44 @@ public sealed class WatchersFeatureTests
         Assert.Equal(2000, Assert.Single(history.Snapshots(2)).TotalSp);
         Assert.Empty(history.Snapshots(3));
         Assert.Equal(2, requests.Count(r => r.Path == "wallet"));
+    }
+
+    [Fact]
+    public async Task OnlineAlertTracksObservedTransitionsAcrossGrantChanges()
+    {
+        var clock = new FakeTimeProvider(Start);
+        bool online = true;
+        using var esi = Client(clock, request => request.RequestUri!.AbsolutePath.TrimEnd('/').EndsWith("/online")
+            ? Json(new { online })
+            : Json(new { solar_system_id = ReplayEngine.Tama }));
+        using var replay = new ReplayEngine(Start, new ComputerConfig { SystemReports = false }, esi);
+        var original = Login(replay, 1, SsoOptions.DefaultScopes);
+        var position = replay.Get<PositionFeature>();
+        int transitions = 0;
+        position.CameOnline += () => transitions++;
+
+        await Poll();
+        Assert.Equal(1, transitions);
+
+        var upgraded = Login(replay, 1, SsoOptions.DefaultReadScopes);
+        Assert.NotEqual(original.GrantId, upgraded.GrantId);
+        await Poll();
+        Assert.Equal(1, transitions);
+
+        online = false;
+        await Poll();
+        Assert.False(replay.Pilot.FixFor(1).Online);
+
+        online = true;
+        await Poll();
+        Assert.Equal(2, transitions);
+
+        async Task Poll()
+        {
+            clock.Advance(TimeSpan.FromMinutes(2));
+            replay.Time.Advance(TimeSpan.FromMinutes(2));
+            await position.PollPositionsAsync(true, true, default);
+        }
     }
 
     [Fact]
@@ -445,7 +484,7 @@ public sealed class WatchersFeatureTests
         using (var replay = new ReplayEngine(Start, new ComputerConfig(), esi))
         {
             handler.QueueResponse(HttpStatusCode.OK, 100, etag: "private", cacheControl: "max-age=3600");
-            var broad = Login(replay, 1, ["esi-wallet.read_character_wallet.v1"]);
+            var broad = Login(replay, 1, [EsiReadScopes.Wallet, EsiReadScopes.Location]);
             var sso = replay.Get<EveSsoService>();
             var me = replay.Get<CharacterDataService>();
             var oldAuth = await sso.GetAuthAsync(1, default);
@@ -456,7 +495,7 @@ public sealed class WatchersFeatureTests
             var narrow = broad with
             {
                 GrantId = sameGrant ? broad.GrantId : Guid.NewGuid(),
-                Scopes = SsoOptions.DefaultScopes.ToList()
+                Scopes = [EsiReadScopes.Wallet]
             };
             replay.Get<TokenStore>().Upsert(narrow);
             sso.SeedAccessToken(1, "narrow", TimeSpan.FromHours(1));

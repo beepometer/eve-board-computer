@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Models;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -333,6 +334,7 @@ public static class EconomyTools
     internal static async Task<ToolOutput.PagePayload> ColoniesAsync(CharacterDataService me, SdeService sdeService,
         StoredCharacter who, ReferencePage page, CancellationToken ct)
     {
+        EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/planets");
         var planets = await CharacterDataService.TryReadAsync(() => me.GetAsync<List<PlanetRow>>(who, "planets", ct), ct);
         if (planets is not { Count: > 0 })
             return page.Rows(Array.Empty<object>(), new { character = who.Name, character_id = who.CharacterId,

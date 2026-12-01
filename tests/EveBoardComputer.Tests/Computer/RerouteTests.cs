@@ -1834,7 +1834,7 @@ public sealed class RerouteTests(ITestOutputHelper output)
                 if (folder is not null) b.Services.AddSingleton(new ComputerOptions { DataPath = folder });
                 if (sde is not null) b.Services.AddSingleton(sde);
             });
-            var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
+            var pilot = new StoredCharacter(pilotId, "Test Pilot", "refresh", [.. SsoOptions.DefaultScopes, CharacterDataService.WaypointScope], DateTimeOffset.UtcNow);
             Engine.Get<TokenStore>().Upsert(pilot);
             Engine.Get<EveSsoService>().SeedAccessToken(pilotId, "test", TimeSpan.FromHours(2));
             Engine.Pilot.SetWho(pilot);

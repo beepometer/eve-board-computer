@@ -40,7 +40,7 @@ public sealed class CharacterDataService
            ?? throw new NotLoggedInException("Pilot signed out.");
 
     internal const string WaypointScope = "esi-ui.write_waypoint.v1";
-    internal const string LocationScope = "esi-location.read_location.v1";
+    internal const string LocationScope = EsiReadScopes.Location;
 
     internal async Task SetWaypointAsync(long characterId, long destinationId, bool addWaypoint, bool first, CancellationToken ct,
         Guid? expectedGrant = null, Action? validate = null)
@@ -103,19 +103,21 @@ public sealed class CharacterDataService
 
     public async Task<EsiPage<T>> GetPageAsync<T>(StoredCharacter who, string suffix, CancellationToken ct)
     {
-        var auth = await ReadAuthAsync(who, ct);
-        return await _client.GetPageAsync<T>($"/characters/{who.CharacterId}/{suffix.TrimStart('/')}", auth, ct);
+        var path = $"/characters/{who.CharacterId}/{suffix.TrimStart('/')}";
+        var auth = await ReadAuthAsync(who, path, ct);
+        return await _client.GetPageAsync<T>(path, auth, ct);
     }
 
     /// <summary>GET any path with the character's token (path already expanded).</summary>
     public async Task<EsiPage<JsonElement>> GetRawAsync(StoredCharacter who, string path, CancellationToken ct)
     {
-        var auth = await ReadAuthAsync(who, ct);
+        var auth = await ReadAuthAsync(who, path, ct);
         return await _client.GetPageAsync<JsonElement>(path, auth, ct);
     }
 
-    private async Task<EsiAuth> ReadAuthAsync(StoredCharacter who, CancellationToken ct)
+    internal async Task<EsiAuth> ReadAuthAsync(StoredCharacter who, string path, CancellationToken ct)
     {
+        EsiReadScopes.Require(who, path);
         var auth = await _sso.GetAuthAsync(who.CharacterId, ct);
         if (auth.GrantId != who.GrantId || auth.ScopeKey != EsiAuth.ScopePartition(who.Scopes))
             throw new SsoException("The EVE login changed.");
@@ -208,10 +210,13 @@ public sealed class CharacterDataService
     internal static async Task<T?> TryReadAsync<T>(Func<Task<T>> read, CancellationToken ct)
     {
         try { return await read(); }
-        catch (Exception ex) when (ex is EsiApiException or SsoException or NotLoggedInException or HttpRequestException
-            or JsonException or IOException or UnauthorizedAccessException or ArgumentException || SdeService.IsInvalidArchive(ex)
-            || ex is OperationCanceledException && !ct.IsCancellationRequested) { return default; }
+        catch (Exception ex) when (IsReadFailure(ex, ct)) { return default; }
     }
+
+    internal static bool IsReadFailure(Exception ex, CancellationToken ct)
+        => !ct.IsCancellationRequested && (ex is EsiApiException or SsoException or HttpRequestException
+            or JsonException or IOException or UnauthorizedAccessException or ArgumentException or TimeoutException or OperationCanceledException
+            || SdeService.IsInvalidArchive(ex));
 
     public async Task<long> GetCorporationIdAsync(StoredCharacter who, CancellationToken ct)
     {
@@ -304,10 +309,9 @@ public sealed class CharacterDataService
         EsiAuth auth;
         try
         {
-            auth = await _sso.GetAuthAsync(who.CharacterId, ct);
+            auth = await ReadAuthAsync(who, $"/universe/structures/{structures[0]}", ct);
         }
-        catch (Exception ex) when (ex is SsoException or HttpRequestException or JsonException
-                                   || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsReadFailure(ex, ct))
         {
             names.Report(structures.Take(maxStructures), $"Structure name lookup could not authenticate ({ex.Message})");
             return names;
@@ -351,7 +355,7 @@ public sealed class CharacterDataService
     }
 
     internal async Task<StructureInfo?> GetStructureAsync(StoredCharacter who, long id, CancellationToken ct)
-        => await GetStructureAsync(id, await _sso.GetAuthAsync(who.CharacterId, ct), ct);
+        => await GetStructureAsync(id, await ReadAuthAsync(who, $"/universe/structures/{id}", ct), ct);
 
     private Task<StructureInfo?> GetStructureAsync(long id, EsiAuth auth, CancellationToken ct)
         => _client.GetAsync<StructureInfo>($"/universe/structures/{id}/", auth, ct);

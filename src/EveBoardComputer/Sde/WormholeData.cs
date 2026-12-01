@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using EveBoardComputer.Dogma;
 
 namespace EveBoardComputer.Sde;
 
@@ -20,6 +22,9 @@ public sealed class WormholeData
     public Dictionary<string, Hole> Holes { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Effect name → buff/debuff → attribute → strength per class (index 0 = C1 … 5 = C6).</summary>
     public Dictionary<string, Dictionary<string, Dictionary<string, List<string>>>> Effects { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record EffectDefinition(string Beacon, Dictionary<string, Dictionary<string, string>> Modifiers);
+    private readonly Dictionary<string, EffectDefinition> _dogmaEffects = new(StringComparer.OrdinalIgnoreCase);
+
     public List<Site> Sites { get; } = [];
     public Dictionary<string, string> AreaNames { get; } = [];
 
@@ -74,10 +79,20 @@ public sealed class WormholeData
 
         foreach (var effect in Read(folder, "wormhole_effects.json").EnumerateObject())
         {
-            var kinds = new Dictionary<string, Dictionary<string, List<string>>>();
-            foreach (var kind in effect.Value.EnumerateObject())
-                kinds[kind.Name] = kind.Value.EnumerateObject().ToDictionary(a => a.Name, a => a.Value.EnumerateArray().Select(x => x.GetString() ?? "").ToList());
-            d.Effects[effect.Name] = kinds;
+            // Newer tables name the SDE beacon and attributes. The pinned fixture lists the strengths directly.
+            if (effect.Value.TryGetProperty("beacon", out var beacon) && beacon.GetString() is { } name)
+            {
+                var modifiers = effect.Value.EnumerateObject().Where(kind => kind.Name is "Buffs" or "Debuffs")
+                    .ToDictionary(kind => kind.Name, kind => kind.Value.EnumerateObject()
+                        .ToDictionary(a => a.Name, a => a.Value.GetString()!));
+                d._dogmaEffects[effect.Name] = new(name, modifiers);
+            }
+            else
+            {
+                d.Effects[effect.Name] = effect.Value.EnumerateObject().ToDictionary(kind => kind.Name,
+                    kind => kind.Value.EnumerateObject().ToDictionary(a => a.Name,
+                        a => a.Value.EnumerateArray().Select(x => x.GetString() ?? "").ToList()));
+            }
         }
 
         foreach (var t in Read(folder, "signatures.json").GetProperty("types").EnumerateArray())
@@ -92,12 +107,48 @@ public sealed class WormholeData
 
     public string Area(int id) => AreaNames.TryGetValue(id.ToString(), out var n) ? n : $"class {id}";
 
-    /// <summary>This class's strength of an effect: "+30%" for C1 … "+100%" for C6.</summary>
-    public Dictionary<string, Dictionary<string, string>>? EffectFor(string? effect, int wormholeClass)
+    internal string? EffectTypeName(string? effect, int wormholeClass)
     {
-        if (effect is null || !Effects.TryGetValue(effect, out var kinds)) return null;
-        var index = Math.Clamp(wormholeClass, 1, 6) - 1;
-        return kinds.ToDictionary(k => k.Key, k => k.Value.ToDictionary(a => a.Key, a => a.Value.Count > index ? a.Value[index] : a.Value.LastOrDefault() ?? ""));
+        if (effect is null || wormholeClass is < 1 or > 6) return null;
+        var beacon = _dogmaEffects.GetValueOrDefault(effect)?.Beacon
+            ?? (effect.Equals("Wolf-Rayet Star", StringComparison.OrdinalIgnoreCase) ? "Wolf Rayet" : effect);
+        return $"Class {wormholeClass} {beacon.Replace("-", " ")} Effects";
+    }
+
+    internal bool NeedsDogma(string? effect, int wormholeClass)
+        => effect is not null && wormholeClass is >= 1 and <= 6 && _dogmaEffects.ContainsKey(effect);
+
+    /// <summary>This class's strength of an effect.</summary>
+    internal Dictionary<string, Dictionary<string, string>>? EffectFor(string? effect, int wormholeClass,
+        SdeLite sde, DogmaData? dogma)
+    {
+        if (effect is null) return null;
+        if (Effects.TryGetValue(effect, out var kinds))
+        {
+            var index = Math.Clamp(wormholeClass, 1, 6) - 1;
+            return kinds.ToDictionary(k => k.Key, k => k.Value.ToDictionary(a => a.Key,
+                a => a.Value.Count > index ? a.Value[index] : a.Value.LastOrDefault() ?? ""));
+        }
+        if (dogma is null || !_dogmaEffects.TryGetValue(effect, out var definition)
+            || EffectTypeName(effect, wormholeClass) is not { } typeName || !sde.TypeByName.TryGetValue(typeName, out var typeId)
+            || !dogma.TypeAttributes.TryGetValue(typeId, out var values))
+            return null;
+
+        var byName = dogma.Attributes.Where(a => values.ContainsKey(a.Key)).ToDictionary(a => a.Value.Name, a => values[a.Key]);
+        var result = new Dictionary<string, Dictionary<string, string>>();
+        foreach (var (kind, modifiers) in definition.Modifiers)
+        {
+            var strengths = new Dictionary<string, string>();
+            foreach (var (label, attribute) in modifiers)
+            {
+                if (!byName.TryGetValue(attribute, out var value)) continue;
+                var percent = attribute.EndsWith("DamageResistanceBonus", StringComparison.Ordinal)
+                    ? -value : (value - 1) * 100;
+                strengths[label] = percent.ToString("+0.##;-0.##;0", CultureInfo.InvariantCulture) + "%";
+            }
+            if (strengths.Count > 0) result[kind] = strengths;
+        }
+        return result.Count > 0 ? result : null;
     }
 
     /// <summary>Pathfinder's export (MIT): system → static wormhole type IDs.</summary>

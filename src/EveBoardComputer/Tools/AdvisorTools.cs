@@ -52,7 +52,7 @@ public static class AdvisorTools
             var page = new ReferencePage(new { tool = "eve_briefing", who.CharacterId, who.GrantId, view, detail }, limit, cursor, ct);
             var now = DateTime.UtcNow;
             var problems = new List<string>();
-            Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems);
+            Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems, ct);
             if (detail == "implants")
             {
                 var implants = await Read("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
@@ -99,7 +99,9 @@ public static class AdvisorTools
             var status = await Read("server", () => gameplay.GetStatusAsync(ct));
             var jobs = await Read("industry", () => me.GetAsync<List<IndustryJob>>(who, "industry/jobs", ct)) ?? [];
             var review = await trading.ReviewAsync([who], ct, includePricing: false);
-            if (review.UnavailablePilots.Count > 0) problems.Add("orders");
+            if (review.UnavailablePilots.Count > 0)
+                problems.Add(EsiReadScopes.Missing(who, $"/characters/{who.CharacterId}/orders") is { } missing
+                    ? $"orders: {missing}" : "orders");
             var contracts = await Read("contracts", () => me.GetAsync<List<ContractRow>>(who, "contracts", ct)) ?? [];
             var notifications = await ReadNotificationsAsync(me, who, since, problems, ct);
             var important = notifications?.Where(n => n.important).ToArray() ?? [];
@@ -189,7 +191,8 @@ public static class AdvisorTools
         var journal = await CharacterDataService.TryReadAsync(() => me.GetBoundedPagesAsync<WalletJournalEntry>(who, "wallet/journal", 2, ct), ct);
         if (journal.Items is null)
         {
-            problems.Add("journal");
+            problems.Add(EsiReadScopes.Missing(who, $"/characters/{who.CharacterId}/wallet/journal") is { } missing
+                ? $"journal: {missing}" : "journal");
             return (null, null, false);
         }
         var day = journal.Items.Where(j => j.Date >= since).ToArray();
@@ -203,7 +206,7 @@ public static class AdvisorTools
     private static async Task<NotificationType[]?> ReadNotificationsAsync(CharacterDataService me, StoredCharacter who,
         DateTime since, List<string> problems, CancellationToken ct)
     {
-        var notes = await ReadBriefingAsync("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct), problems);
+        var notes = await ReadBriefingAsync("notifications", () => me.GetAsync<List<NotificationRow>>(who, "notifications", ct), problems, ct);
         return notes?.Where(n => n.Timestamp >= since).GroupBy(n => n.Type)
             .Select(g => new NotificationType(g.Key, g.Count(), ImportantNotification(g.Key)))
             .OrderByDescending(x => x.count).ThenBy(x => x.type, StringComparer.Ordinal).ToArray();
@@ -212,7 +215,7 @@ public static class AdvisorTools
     private sealed record BriefingState(CharLocation? Location, CharShip? Ship, double? Wallet,
         CharSkills? Skills, List<SkillQueueEntry>? Queue);
 
-    private static async Task<T?> ReadBriefingAsync<T>(string label, Func<Task<T?>> fetch, List<string> problems)
+    private static async Task<T?> ReadBriefingAsync<T>(string label, Func<Task<T?>> fetch, List<string> problems, CancellationToken ct)
     {
         try
         {
@@ -220,7 +223,7 @@ public static class AdvisorTools
             if (value is null) problems.Add(label);
             return value;
         }
-        catch (Exception ex) when (ex is EsiApiException or SsoException)
+        catch (Exception ex) when (CharacterDataService.IsReadFailure(ex, ct))
         {
             problems.Add($"{label}: {ex.Message}");
             return default;
@@ -232,7 +235,7 @@ public static class AdvisorTools
         ReferencePage page, DateTime now, CancellationToken ct)
     {
         var (location, ship, wallet, skills, queue) = state;
-        Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems);
+        Task<T?> Read<T>(string label, Func<Task<T?>> fetch) => ReadBriefingAsync(label, fetch, problems, ct);
         var implants = await Read("implants", () => me.GetAsync<List<long>>(who, "implants", ct));
         var publicInfo = await Read("public info", () => chars.GetCharacterAsync(who.CharacterId, ct));
         var online = await Read("online", () => me.GetAsync<CharOnline>(who, "online", ct));

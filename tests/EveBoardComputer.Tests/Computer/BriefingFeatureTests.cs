@@ -19,8 +19,8 @@ public sealed class BriefingFeatureTests
             var ssoOptions = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(folder.FullName, "tokens.bin") };
             var tokens = new TokenStore(ssoOptions);
             var now = DateTimeOffset.UtcNow;
-            tokens.Upsert(new StoredCharacter(1, "New pilot", "refresh", [], now));
-            tokens.Upsert(new StoredCharacter(2, "Veteran pilot", "refresh", [], now));
+            tokens.Upsert(new StoredCharacter(1, "New pilot", "refresh", ["esi-skills.read_skillqueue.v1"], now));
+            tokens.Upsert(new StoredCharacter(2, "Veteran pilot", "refresh", ["esi-skills.read_skillqueue.v1"], now));
             using var http = new HttpClient();
             var sso = new EveSsoService(ssoOptions, tokens, http, NullLogger<EveSsoService>.Instance);
             sso.SeedAccessToken(1, "new-pilot", TimeSpan.FromMinutes(20));

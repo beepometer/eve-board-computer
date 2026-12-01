@@ -16,7 +16,7 @@ public sealed class SignatureTests
     public async Task CuratedSitesIncludeCategorySpawnAreaAndSource(string query, string name, string category, string spawn)
     {
         var wormholes = new WormholeStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
-        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, NavTools.ExplorationKind.Signature, query));
+        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, null!, NavTools.ExplorationKind.Signature, query));
         var match = Assert.Single(json.RootElement.GetProperty("data")[0].GetProperty("matches").EnumerateArray());
         Assert.Equal(name, match.GetProperty("name").GetString());
         Assert.Equal(category, match.GetProperty("category").GetString());
@@ -28,7 +28,7 @@ public sealed class SignatureTests
     public async Task MissingDownloadStillReportsKnownSitesAndExplainsMisses()
     {
         var wormholes = new WormholeStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
-        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, NavTools.ExplorationKind.Signature, "Infested Research Facility\nUnknown Test Site"));
+        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, null!, NavTools.ExplorationKind.Signature, "Infested Research Facility\nUnknown Test Site"));
         var results = json.RootElement.GetProperty("data");
         var match = Assert.Single(results[0].GetProperty("matches").EnumerateArray());
         Assert.Equal("Combat Site", match.GetProperty("category").GetString());
@@ -42,11 +42,11 @@ public sealed class SignatureTests
     {
         var wormholes = new WormholeStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
         const string query = "Infested Research Facility\nUnknown Test Site";
-        using var first = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, NavTools.ExplorationKind.Signature, query, limit: 1));
+        using var first = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, null!, NavTools.ExplorationKind.Signature, query, limit: 1));
         Assert.True(first.RootElement.GetProperty("untrusted").GetBoolean());
         Assert.Equal(2, first.RootElement.GetProperty("total").GetInt32());
         var cursor = first.RootElement.GetProperty("next_cursor").GetString();
-        using var second = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, NavTools.ExplorationKind.Signature, query, cursor: cursor));
+        using var second = JsonDocument.Parse(await NavTools.Exploration(null!, wormholes, null!, NavTools.ExplorationKind.Signature, query, cursor: cursor));
         var row = Assert.Single(second.RootElement.GetProperty("data").EnumerateArray());
         Assert.Equal("Unknown Test Site", row.GetProperty("query").GetString());
         Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
@@ -60,7 +60,7 @@ public sealed class SignatureTests
         sde.Wormholes[1] = new("K162", 0, 16, 2e9, 3e8, 0);
         var wormholes = new WormholeStore(data.Folder);
 
-        using var result = JsonDocument.Parse(await NavTools.Exploration(data.Service, wormholes,
+        using var result = JsonDocument.Parse(await NavTools.Exploration(data.Service, wormholes, null!,
             NavTools.ExplorationKind.Wormhole, "k162"));
         var root = result.RootElement;
         Assert.Equal("K162", root.GetProperty("wormhole").GetProperty("code").GetString());
@@ -75,7 +75,7 @@ public sealed class SignatureTests
             + "BBB-234\tCosmic Signature\tCombat Site\tSansha Hideaway\t100%\t2 AU\n"
             + "CCC-345\tCosmic Signature\tData Site\tUnknown Test Site\t100%\t3 AU\n"
             + "DDD-456\tCosmic Signature\t\t\t12%\t4 AU";
-        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, store, NavTools.ExplorationKind.Signature, paste));
+        using var json = JsonDocument.Parse(await NavTools.Exploration(null!, store, null!, NavTools.ExplorationKind.Signature, paste));
         var results = json.RootElement.GetProperty("data");
         Assert.Single(results[0].GetProperty("matches").EnumerateArray());
         Assert.Contains(results[1].GetProperty("matches").EnumerateArray(), match =>

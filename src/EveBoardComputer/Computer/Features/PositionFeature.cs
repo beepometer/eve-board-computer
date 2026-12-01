@@ -39,6 +39,8 @@ public sealed class PositionFeature : IBoardFeature
     }
 
     private readonly ConcurrentDictionary<Guid, Poll> _polls = new();
+    // The last observed game state belongs to the pilot, even when a new SSO grant resets the fix.
+    private readonly ConcurrentDictionary<long, bool> _lastOnline = new();
     private PilotFix? _pendingReport;
     private (long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
@@ -222,7 +224,9 @@ public sealed class PositionFeature : IBoardFeature
                 _pilot.SetOnline(online, until, id, who.GrantId);
                 readingOnline = false;
                 poll.LastOnline = observed;
-                if (online && !wasOnline)
+                var previouslyOnline = _lastOnline.TryGetValue(id, out var lastOnline) && lastOnline;
+                _lastOnline[id] = online;
+                if (online && !previouslyOnline)
                 {
                     if (_pilot.Now.Who?.CharacterId == id)
                         _alerts.Raise(1, "status", $"{who.Name} is online. Board computer active.", $"Welcome back, {who.Name.Split(' ')[0]}. Board computer online.",
