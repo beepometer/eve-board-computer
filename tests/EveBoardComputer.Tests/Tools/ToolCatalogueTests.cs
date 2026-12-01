@@ -21,7 +21,8 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     private static readonly string[] Flight =
     [
         "eve_computer", "eve_danger", "eve_dscan", "eve_exploration", "eve_fleet", "eve_hot_systems", "eve_intel_pilots",
-        "eve_route_danger", "eve_session", "eve_set_destination", "eve_watch_propose"
+        "eve_item_catalog", "eve_mission_info", "eve_news", "eve_route_danger", "eve_session", "eve_set_destination",
+        "eve_watch_propose", "eve_wiki"
     ];
 
     private static readonly string[] CompactWrites =
@@ -31,8 +32,8 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     ];
 
     [Theory]
-    [InlineData(null, 24)]
-    [InlineData("compact", 24)]
+    [InlineData(null, 28)]
+    [InlineData("compact", 28)]
     [InlineData("native", 87)]
     public async Task ProfileListsOnlyItsPublicToolsWithFlightFirst(string? profile, int expected)
     {
@@ -106,7 +107,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
             Assert.Equal(87, entries.Count);
             Assert.Equal(87, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
-            Assert.Equal([11, 38, 38], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
+            Assert.Equal([15, 36, 36], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
             int deferredReads = 0;
             foreach (var entry in entries)
             {
@@ -149,7 +150,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 else
                     Assert.Contains("Unknown argument 'unrecognized_argument'", error);
             }
-            Assert.Equal(65, deferredReads);
+            Assert.Equal(61, deferredReads);
 
             Task<JsonElement> Index(params (string Key, object? Value)[] args)
                 => CallIndex(client, ct, args);

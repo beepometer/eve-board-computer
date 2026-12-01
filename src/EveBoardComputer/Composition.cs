@@ -282,7 +282,7 @@ public static class Composition
             .Configure<ToolCatalogue>((options, catalogue) => options.ToolCollection = new CatalogueTools(catalogue).PublicTools(compact));
 
         builder.Services
-            .AddMcpServer()
+            .AddMcpServer(options => options.ServerInstructions = McpInstructions)
             .WithStdioServerTransport()
             .WithMessageFilters(f => f.AddIncomingFilter(McpAssistant.TrackUse))
             .WithRequestFilters(f => f.AddCallToolFilter(ToolErrorFilter.MarkErrors)) // failed tool runs → isError
@@ -290,6 +290,13 @@ public static class Composition
             .WithResourcesFromAssembly();
         return builder;
     }
+
+    // Answers from memory miss renamed items, patch changes and exceptions; the tools hold the current data.
+    internal const string McpInstructions =
+        "Before stating EVE game mechanics, numbers, item or module names, or anything a patch may have changed, " +
+        "check it with the tools: eve_wiki (EVE University), eve_item_catalog (current item names and attributes), " +
+        "eve_mission_info (mission rules and damage), eve_news (patch notes), eve_exploration (sites and wormholes). " +
+        "Use eve_tool_index to find others. Name the source you relied on. Say so when you could not check a claim.";
 
     /// <summary>
     /// The MCP process never takes the engine role: it asks the tray over the engine channel
