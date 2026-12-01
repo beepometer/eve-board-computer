@@ -1,7 +1,10 @@
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Auth;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using EveBoardComputer.Services.Abyss;
 
 namespace EveBoardComputer.Computer;
@@ -58,14 +61,14 @@ public sealed partial class GameLogFeature
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static void SyncAbyssPosition(LivePilot live, PilotFix fix, PilotSession session, DateTime through,
+    private void SyncAbyssPosition(LivePilot live, PilotFix fix, PilotSession session, DateTime through,
         (DateTime Start, int Room, DateTime? RoomStart)? run = null)
     {
         if (fix.SystemChangedAt is { } at && at <= through && fix.SystemId > 0 &&
             (live.Abyss is not null || AbyssHistory.IsPocket(fix.Sde, fix.SystemId)
                 || AbyssHistory.IsPocket(fix.Sde, fix.PreviousSystemId)) && at > live.AbyssPositionAt)
         {
-            MoveAbyss(live, fix.Sde, fix.SystemId, at, run);
+            MoveAbyss(live, fix, fix.PreviousSystemId, fix.SystemId, at, run);
             if (fix.SystemName is { } name) session.ObservePosition(name, at, fix.Docked == true);
         }
         // A new log file starts with a fresh session even when the pilot stayed in the pocket.
@@ -73,21 +76,30 @@ public sealed partial class GameLogFeature
             session.ObservePosition(pocket.Name, visit.Entry, docked: false);
     }
 
-    private static void MoveAbyss(LivePilot live, SdeLite? sde, long system, DateTime at,
+    private void MoveAbyss(LivePilot live, PilotFix fix, long from, long system, DateTime at,
         (DateTime Start, int Room, DateTime? RoomStart)? run = null)
     {
         if (at < live.AbyssPositionAt) return;
-        var pocket = AbyssHistory.IsPocket(sde, system);
+        var pocket = AbyssHistory.IsPocket(fix.Sde, system);
         if (live.Abyss is null && !pocket) return;
-        if (live.Abyss is { } visit && visit.System != system) EndAbyss(live, at);
+        if (live.Abyss is { } visit && visit.System != system)
+            EndAbyss(live, fix, visit, at, at >= visit.Deadline || visit.Origin is { } origin && origin != system
+                ? AbyssOutcome.LikelyLost : AbyssOutcome.Left);
         live.AbyssPositionAt = at;
         if (pocket && live.Abyss is null)
         {
             SealFight(live, null);
             // Trust the recorded entry only when it precedes this sighting by less than a run.
-            live.Abyss = run is { } r && r.Start <= at && at - r.Start < TimeSpan.FromMinutes(20)
+            AbyssVisit opened = run is { } r && r.Start <= at && at - r.Start < TimeSpan.FromMinutes(20)
                 ? new(system, r.Start, r.Room, r.RoomStart)
                 : new(system, at);
+            if (from > 0 && !AbyssHistory.IsPocket(fix.Sde, from)) opened.Origin = from;
+            lock (live.Fight)
+                if (live.Fight.Ship is { } ship && fix.Sde?.Types.GetValueOrDefault(ship.TypeId ?? 0)?.GroupId != ThreatField.CapsuleGroup)
+                    opened.EntryShipId = ship.ItemId;
+            if (_settings.Current.CombatAlerts)
+                opened.EntryShip = ReadAbyssShip(fix, ReadShip);
+            live.Abyss = opened;
         }
     }
 
@@ -96,15 +108,23 @@ public sealed partial class GameLogFeature
         foreach (var e in events)
         {
             if (e.Move is { } move && fix.Sde?.SystemByName.TryGetValue(move.To, out var system) == true)
-                MoveAbyss(live, fix.Sde, system, move.At, ActiveRun(pilot, move.At));
+            {
+                var from = move.From is { } origin ? fix.Sde.SystemByName.GetValueOrDefault(origin) : 0;
+                if (live.Abyss is { } entered && entered.System == system && entered.Entry <= move.At
+                    && move.At == live.AbyssPositionAt && from > 0 && !AbyssHistory.IsPocket(fix.Sde, from))
+                    entered.Origin = from;
+                MoveAbyss(live, fix, from, system, move.At, ActiveRun(pilot, move.At));
+            }
         }
         if (live.Abyss is not { } visit || line.Time < visit.Entry) return;
         if (line.Category != "combat")
         {
             if (AbyssDeath().IsMatch(line.Text))
-                EndAbyss(live, line.Time, lost: true);
-            else if (AbyssOriginExit().IsMatch(line.Text) || events.Any(e => e.Kind == "docked"))
-                EndAbyss(live, line.Time);
+                EndAbyss(live, fix, visit, line.Time, AbyssOutcome.Lost);
+            // A dock can be the clone station. Wait for position before classifying it.
+            else if (AbyssOriginExit().IsMatch(line.Text))
+                EndAbyss(live, fix, visit, line.Time,
+                    line.Time >= visit.Deadline ? AbyssOutcome.LikelyLost : AbyssOutcome.Left);
             else if (AbyssRoomEntry().IsMatch(line.Text))
                 visit.EnterRoom(line.Time);
             return;
@@ -127,13 +147,53 @@ public sealed partial class GameLogFeature
             visit.ObserveHostile(line.Time, actor);
     }
 
-    private static void EndAbyss(LivePilot live, DateTime at, bool lost = false)
+    private void EndAbyss(LivePilot live, PilotFix fix, AbyssVisit visit, DateTime at, AbyssOutcome outcome)
     {
         live.Abyss = null;
         if (at > live.AbyssPositionAt) live.AbyssPositionAt = at;
-        SealFight(live, null, (at, lost));
-        if (lost) live.InvalidateProfile(at);
+        var survived = outcome == AbyssOutcome.LikelyLost && visit.EntryShip is not null
+            ? ReadAbyssShip(fix, (who, ct) => SurvivedAbyss(visit, fix, who, at, ct)) : null;
+        SealFight(live, null, new(at, outcome, survived));
+        if (outcome != AbyssOutcome.Left) live.InvalidateProfile(at);
     }
+
+    private Task<T>? ReadAbyssShip<T>(PilotFix fix, Func<StoredCharacter, CancellationToken, Task<T>> read)
+    {
+        if (fix.Who is not { } who || !who.Scopes.Contains("esi-location.read_ship_type.v1")) return null;
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _settings.TryStartEngineWork(async stop =>
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(1), _time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, budget.Token);
+            try { result.TrySetResult(await read(who, linked.Token)); }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+            finally { result.TrySetCanceled(); }
+        }, _logger) ? result.Task : null;
+    }
+
+    private async Task<bool> SurvivedAbyss(AbyssVisit visit, PilotFix fix, StoredCharacter who, DateTime at, CancellationToken ct)
+    {
+        var before = await visit.EntryShip!.WaitAsync(ct);
+        var entryShip = before?.ObservedAt?.UtcDateTime is { } seen && seen >= visit.Entry.AddSeconds(-30) && seen < at
+            ? before.Data : null;
+        if (entryShip is not null && fix.Sde?.Types.GetValueOrDefault(entryShip.ShipTypeId)?.GroupId == ThreatField.CapsuleGroup)
+            return false;
+        if ((entryShip?.ShipItemId ?? visit.EntryShipId) is not (> 0 and var ship)) return false;
+        while (!ct.IsCancellationRequested)
+        {
+            var after = await ReadShip(who, ct);
+            if (after?.ObservedAt is not { } observed) return false;
+            if (observed.UtcDateTime > at)
+                return after.Data?.ShipItemId == ship && FixFor(who.CharacterId).Who?.GrantId == who.GrantId;
+            // A cached response from before departure cannot establish survival.
+            var delay = after.FreshUntil?.UtcDateTime - Now ?? TimeSpan.Zero;
+            await Task.Delay(delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(2), _time, ct);
+        }
+        return false;
+    }
+
+    private Task<EsiPage<CharShip>?> ReadShip(StoredCharacter who, CancellationToken ct)
+        => CharacterDataService.TryReadAsync(() => _me.GetPageAsync<CharShip>(who, "ship", ct), ct);
 
     private void RaiseAbyss(PilotFix fix, long pilot, AbyssVisit visit, string rule, int priority, string text,
         DateTime observed, DateTime expires, long suffix)
@@ -150,6 +210,9 @@ public sealed partial class GameLogFeature
     {
         internal long System { get; } = system;
         internal DateTime Entry { get; } = entry;
+        internal long? Origin { get; set; }
+        internal long? EntryShipId { get; set; }
+        internal Task<EsiPage<CharShip>?>? EntryShip { get; set; }
         internal DateTime Deadline { get; } = entry.AddMinutes(20);
         internal int Room { get; private set; } = room is >= 1 and <= 3 ? room : 1;
 

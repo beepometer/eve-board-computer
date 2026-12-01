@@ -8,6 +8,7 @@ public sealed partial class TrustFeature
     public const string DebriefsFile = "debriefs.jsonl";
 
     private readonly JsonLineStore<Debrief> _debriefs;
+    private readonly List<(string Id, Task<bool> ShipSurvived)> _pendingAbyssDebriefs = [];
 
     /// <summary>The last fights' debriefs (debriefs.jsonl).</summary>
     public JsonLineStore<Debrief> Debriefs => _debriefs;
@@ -145,8 +146,12 @@ public sealed partial class TrustFeature
         lock (track.State)
         {
             var graphEnd = leftAt ?? track.Recording.LogGaps.Extend(track.LastEvent, now);
-            var marker = track.Recording.AbyssExit is { Lost: true } ? FightMarker.Loss
-                : leftAt is null ? null : FightMarker.Exit;
+            var marker = track.Recording.AbyssExit?.Outcome switch
+            {
+                AbyssOutcome.Lost => FightMarker.Loss,
+                AbyssOutcome.LikelyLost => null,
+                _ => leftAt is null ? null : FightMarker.Exit
+            };
             evidence = track.Recording.At(track.Start, graphEnd, marker, track.LastEvent);
         }
         var calls = CallsFor(track.Encounter);
@@ -158,20 +163,46 @@ public sealed partial class TrustFeature
             evidence.HasLogGap ? [] : track.Samples, calls, left, how, leftAt) with
         {
             Encounter = track.Encounter, Pilot = track.Who?.Name, Evidence = evidence,
-            Lost = track.Recording.AbyssExit is { Lost: true }
+            AbyssEntry = track.Recording.AbyssEntry,
+            Lost = track.Recording.AbyssExit is { Outcome: AbyssOutcome.Lost }
         });
         _debriefs.Put(d);
         ReconcileDebriefs();
         d = _debriefs.Find(d.Id) ?? d;
         track.Reaction = evidence.HasLogGap ? null : ReactionLearning.FromDebrief(d, track.Samples);
         track.Lost |= d.Lost;
+        if (!d.Lost && track.Recording.AbyssExit?.ShipSurvived is { } check && !check.IsCompleted)
+            _pendingAbyssDebriefs.Add((d.Id, check));
+        else
+            PublishDebrief(d, track.Recording.AbyssExit?.ShipSurvived);
+    }
+
+    private void PublishAbyssDebriefs()
+    {
+        foreach (var pending in _pendingAbyssDebriefs.ToArray())
+        {
+            var debrief = _debriefs.Find(pending.Id);
+            if (!pending.ShipSurvived.IsCompleted && debrief is { Lost: false }) continue;
+            _pendingAbyssDebriefs.Remove(pending);
+            if (debrief is not null) PublishDebrief(debrief, pending.ShipSurvived);
+        }
+    }
+
+    private void PublishDebrief(Debrief d, Task<bool>? shipSurvived)
+    {
+        if (!d.Lost && shipSurvived is { IsCompletedSuccessfully: true, Result: true } && d.LeftAt is { } at)
+        {
+            d = d with { Left = true, Ending = AbyssExit.Left, Evidence = d.Evidence?.Through(at, FightMarker.Exit) };
+            _debriefs.Put(d);
+        }
         _bus.Raise(1, "debrief", DebriefBuilder.Text(d),
-            facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
+            url: d.AutopsyId is { } mail && long.TryParse(mail, out var kill) && kill > 0 ? $"https://zkillboard.com/kill/{kill}/" : null,
+            facts: new AlertFacts("debrief.fight", null, d.Encounter?.SystemId is > 0 and var system ? system : null, d.Ship, new
             {
                 id = d.Id, summary = string.Join(" · ", new[] { d.Ship, d.System, d.Lost ? "Ship lost" : d.Ending }.OfType<string>()),
                 seconds = Math.Round(d.Duration.TotalSeconds), damage_in = d.DamageIn, damage_out = d.DamageOut,
                 ending = d.Ending, calls = d.Calls.Count
-            }, track.Encounter.CharacterId));
+            }, d.Encounter?.CharacterId));
     }
 
     /// <summary>A call the debrief listed as pending was settled: show its outcome there.</summary>

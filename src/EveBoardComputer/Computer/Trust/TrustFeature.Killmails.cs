@@ -60,8 +60,17 @@ public sealed partial class TrustFeature
     private Track? TrackFor(Evidence.Kill kill)
     {
         if (kill.CharacterId is not { } id) return null;
-        if (_tracks.GetValueOrDefault(id) is { } running && running.Encounter.Contains(kill, running.LastEvent, running.LeftAt)) return running;
-        return _finishedFights.LastOrDefault(t => t.Encounter.Contains(kill, t.LastEvent, t.LeftAt));
+        if (_tracks.GetValueOrDefault(id) is { } running && Matches(running)) return running;
+        return _finishedFights.LastOrDefault(Matches);
+
+        bool Matches(Track t)
+        {
+            if (t.Recording.AbyssEntry is not { } entry)
+                return t.Encounter.Contains(kill, t.LastEvent, t.LeftAt);
+            var exit = t.Recording.AbyssExit?.At;
+            return (exit is null || Now <= exit + AbyssExit.LossWindow)
+                && t.Encounter.Contains(kill, t.LastEvent, exit ?? entry.AddMinutes(20));
+        }
     }
 
     internal static string[]? AbyssAttackers(Sde.SdeLite? sde, long system, IEnumerable<long?> types)

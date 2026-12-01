@@ -94,7 +94,7 @@ public sealed partial class GameLogFeature
 
     internal LivePilot[] FightPilots() => [.. _fights.Values, _local];
 
-    private static void SealFight(LivePilot live, DateTime? dockedAt, (DateTime At, bool Lost)? abyssExit = null)
+    private static void SealFight(LivePilot live, DateTime? dockedAt, AbyssExit? abyssExit = null)
     {
         lock (live.Fight)
         {

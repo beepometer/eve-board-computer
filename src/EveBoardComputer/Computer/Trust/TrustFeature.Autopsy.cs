@@ -20,8 +20,12 @@ public sealed partial class TrustFeature
 
         var track = TrackFor(loss);
         var recorded = Debriefs.All();
+        var now = Now;
         var debrief = recorded.LastOrDefault(d => d.Encounter is { } encounter
-            && (loss.Encounter is { } matched ? matched == encounter : encounter.Contains(loss, d.End, d.LeftAt)));
+            && (loss.Encounter is null || loss.Encounter == encounter)
+            && (d.AbyssEntry is null && loss.Encounter is not null ||
+                d.MatchesLoss(loss.CharacterId, loss.SystemId, loss.Time, now))
+            && (d.AbyssEntry is null || d.AutopsyId is null || d.AutopsyId == id));
         var encounterId = track?.Encounter ?? loss.Encounter ?? debrief?.Encounter;
         var alerts = _bus.Recent(AlertJournal.Keep, loss.Time - AutopsyBuilder.Lookback - TimeSpan.FromSeconds(10))
             .Where(a => a.RuleId?.StartsWith("fight.", StringComparison.Ordinal) != true).ToList();
@@ -65,10 +69,10 @@ public sealed partial class TrustFeature
                 .Select(a => new DebriefCall(a.Time, "fight.duel", a.Text, "fact", null)).ToList()
         };
         Autopsies.Put(autopsy);
-        if (debrief is not null) Debriefs.Put(debrief with { Lost = true, AutopsyId = id });
+        if (debrief is not null) Debriefs.Put(debrief.ConfirmLoss(id, loss.Time));
 
-        var age = Now - loss.Time;
-        if (prior is not null || loss.CharacterId != fix.Who?.CharacterId
+        var age = now - loss.Time;
+        if (prior is not null || debrief?.AbyssEntry is not null || loss.CharacterId != fix.Who?.CharacterId
             || age < TimeSpan.Zero || age > PredictionRules.LossGrace + TimeSpan.FromMinutes(2))
             return;
         _bus.Raise(1, "debrief", $"{autopsy.Ship ?? "Ship"} lost{(system is null ? "" : $" in {system}")}.",
@@ -115,13 +119,15 @@ public sealed partial class TrustFeature
     {
         if (d.Encounter is not { } encounter) return d;
         var losses = Autopsies.All();
-        var loss = losses.LastOrDefault(a => a.Encounter == encounter)
+        var now = Now;
+        var loss = losses.LastOrDefault(a => a.Encounter == encounter
+                && (d.AbyssEntry is null || d.MatchesLoss(a.PilotId, a.SystemId, a.At, now)))
             ?? losses.LastOrDefault(a => a.Encounter is null && a.DebriefId is null
-                && encounter.Contains(a.PilotId, a.SystemId, a.At, d.End, d.LeftAt));
+                && d.MatchesLoss(a.PilotId, a.SystemId, a.At, now));
         if (loss is null) return d;
         if (loss.DebriefId is { } linked && linked != d.Id) return d;
         Autopsies.Put(loss with { DebriefId = d.Id, Encounter = encounter });
-        return d with { Lost = true, AutopsyId = loss.Id };
+        return d.ConfirmLoss(loss.Id, loss.At);
     }
 
     private partial object AutopsiesSnapshot(int count) => Autopsies.All().TakeLast(count).Reverse().Select(a => new

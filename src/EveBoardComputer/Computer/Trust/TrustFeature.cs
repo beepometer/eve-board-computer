@@ -92,6 +92,7 @@ public sealed partial class TrustFeature : IBoardFeature
             WatchMoves(now);
             foreach (var live in _gamelog.FightPilots())
                 WatchFight(now, _pilot.FixFor(live.Id), live);
+            PublishAbyssDebriefs();
         }
         await PollKillmailsAsync(now, stop);
         lock (_reviewLock)
@@ -269,8 +270,13 @@ public sealed partial class TrustFeature : IBoardFeature
             {
                 if (live is null && frame.AbyssExit is { } exit)
                 {
-                    track.Lost |= exit.Lost;
-                    EndFight(track, exit.Lost ? "ship lost" : "left the Abyss", exit.At, now);
+                    track.Lost |= exit.Outcome == AbyssOutcome.Lost;
+                    EndFight(track, exit.Outcome switch
+                    {
+                        AbyssOutcome.Lost => "ship lost",
+                        AbyssOutcome.LikelyLost => AbyssExit.LikelyLost,
+                        _ => AbyssExit.Left
+                    }, exit.At, now);
                 }
                 return;
             }
@@ -300,10 +306,14 @@ public sealed partial class TrustFeature : IBoardFeature
         track.LeftAt = leftAt;
         var finalCheck = now.AddMinutes(5.5);
         var minimum = track.LastEvent + PredictionRules.LossGrace;
-        track.Checks = [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
+        var lastAbyssCheck = leftAt + AbyssExit.LossWindow - TimeSpan.FromMinutes(1);
+        track.Checks = track.Recording.AbyssExit is { Outcome: AbyssOutcome.LikelyLost }
+            && lastAbyssCheck is { } check && check > finalCheck
+            ? [now.AddSeconds(45), now.AddMinutes(3), finalCheck, check]
+            : [now.AddSeconds(45), now.AddMinutes(3), finalCheck > minimum ? finalCheck : minimum];
         _finishedFights.Add(track);
         Feed(new Evidence.FightEnded(track.LastEvent, track.Encounter, how, leftAt));
-        FightEnded(track, leftAt is not null && track.Recording.AbyssExit is not { Lost: true }, how, leftAt, now);
+        FightEnded(track, leftAt is not null && (track.Recording.AbyssExit is null or { Outcome: AbyssOutcome.Left }), how, leftAt, now);
     }
 
     partial void RecordSample(Track track, FightState.View view, FightState.View? eventView, DateTime now);
