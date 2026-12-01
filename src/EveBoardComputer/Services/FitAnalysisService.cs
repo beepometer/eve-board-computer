@@ -11,7 +11,7 @@ namespace EveBoardComputer.Services;
 /// <param name="Boosters">Booster type names.</param>
 public sealed record FitAnalysisRequest(
     string Fit,
-    string Skills = "mine",
+    string? Skills = null,
     double[]? Profile = null,
     string? CompareWith = null,
     string? TacticalMode = null,
@@ -79,6 +79,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
     internal async Task<Func<string, Task<PreparedFit>>> PrepareAsync(FitAnalysisRequest request, bool requireLogin,
         CancellationToken ct)
     {
+        var mode = ResolveSkillMode(request, requireLogin, () => me.Characters.Count == 0);
         SdeLite sde;
         DogmaData dogma;
         while (true)
@@ -105,20 +106,12 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
         // Skills
         SkillLevels? levels = null;
         List<long> implants = [];
-        var mode = request.Skills.Trim().ToLowerInvariant();
         Auth.StoredCharacter? who = null;
         if (mode != "all5")
         {
-            try
-            {
-                who = me.ResolveCharacter(request.Character);
-                levels = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
-                implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
-            }
-            catch (NotLoggedInException) when (!requireLogin)
-            {
-                mode = "all5";
-            }
+            who = me.ResolveCharacter(request.Character);
+            levels = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
+            implants = await me.GetAsync<List<long>>(who, "implants", ct) ?? [];
         }
         var skillNote = mode switch
         {
@@ -171,7 +164,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
         return async eft =>
         {
             var parsed = eft.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
-                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct, requireComplete: requireLogin)
+                ? await FitParser.CurrentShipAsync(me, who ?? me.ResolveCharacter(request.Character), sde, ct)
                 : FitParser.Parse(eft, sde, dogma);
             var unknown = parsed.Unknown.Concat(boosterInputs.Where(b => b.Item is null).Select(b => b.Name)).ToList();
             var resolutions = parsed.Resolutions.Concat(boosterInputs.Select(b => b.Item?.Describe(b.Name)).OfType<FitItemResolution>()).ToList();
@@ -181,6 +174,17 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
                 throw new ArgumentException($"mode must be one of: {string.Join(", ", modes.Keys)}.");
             return new PreparedFit(sde, dogma, parsed, mode, skillNote, modes, chosen, Build, unknown, resolutions, who?.Name, who?.CharacterId);
         };
+    }
+
+    internal static string ResolveSkillMode(FitAnalysisRequest request, bool requireLogin, Func<bool> noLogins)
+    {
+        var mode = request.Skills?.Trim().ToLowerInvariant();
+        if (mode is not (null or "mine" or "trained" or "all5"))
+            throw new ArgumentException("Use mine, trained, or all5.", "skills");
+        return mode ?? (!requireLogin && request.Character is null
+            && !request.Fit.Trim().Equals("current", StringComparison.OrdinalIgnoreCase)
+            && request.CompareWith?.Trim().Equals("current", StringComparison.OrdinalIgnoreCase) != true
+            && noLogins() ? "all5" : "mine");
     }
 
     /// <summary>The ship being flown with the character's active skills (and implants).</summary>

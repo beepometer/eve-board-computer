@@ -261,6 +261,7 @@ public static class TrayApp
             Capture("timers-event");
             window.OpenFights();
             Capture("fights");
+            Capture("fights-viewport", fullPage: false);
             window.Controls.Find("share", true).OfType<Button>().Single().PerformClick();
             Capture("fights-share");
             window.DemoAssistant = MainWindow.AssistantDemo.Connected;
@@ -274,11 +275,11 @@ public static class TrayApp
             Capture("fights-partial");
             window.ShowLossDemo();
             Capture("fights-killmail");
+            window.ShowLastAbyssRun();
+            Capture("fights-abyss-run");
             window.ShowTimers();
             ClickRow("inbox-contract-1-710001");
             Capture("timers-contract");
-            window.ShowContractDemo(expired: false);
-            Capture("timers-contract-confirm");
             window.ShowTimers();
             ClickRow("inbox-contract-2-710002");
             Capture("timers-contract-partial");
@@ -332,12 +333,12 @@ public static class TrayApp
             }
             void ClickRow(string name) => window.Controls.Find(name, true).OfType<Button>().Single().PerformClick();
 
-            void Capture(string name)
+            void Capture(string name, bool fullPage = true)
             {
                 Application.DoEvents();
                 using var bmp = new Bitmap(window.Width, window.Height);
                 window.DrawToBitmap(bmp, new Rectangle(Point.Empty, window.Size));
-                using var full = window.RenderFullPage(bmp);
+                using var full = fullPage ? window.RenderFullPage(bmp) : null;
                 Theme.DrawComboSelections(window, full ?? bmp);
                 var suffix = full is null ? "" : "-full";
                 (full ?? bmp).Save(Path.Combine(dir, $"window-{name}{suffix}.png"), System.Drawing.Imaging.ImageFormat.Png);

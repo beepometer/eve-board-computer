@@ -15,6 +15,18 @@ public static class ToolErrorFilter
         McpRequestHandler<CallToolRequestParams, CallToolResult> next)
         => async (request, ct) =>
         {
+            if (request.Params is { } call && request.MatchedPrimitive is McpServerTool tool
+                && tool.ProtocolTool.InputSchema.TryGetProperty("required", out var required))
+            {
+                var missing = required.EnumerateArray().Select(p => p.GetString()!)
+                    .Where(p => call.Arguments?.ContainsKey(p) != true).ToArray();
+                if (missing.Length > 0)
+                    return new CallToolResult
+                    {
+                        IsError = true,
+                        Content = [new TextContentBlock { Text = $"Missing required argument(s): {string.Join(", ", missing)}." }]
+                    };
+            }
             try
             {
                 return await ToolRunner.TrackErrorsAsync(() => next(request, ct));

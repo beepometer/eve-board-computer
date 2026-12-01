@@ -41,11 +41,12 @@ public static class Composition
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15)
             });
 
-        // One shared EsiClient so the response cache and ESI error-limit state see all traffic
+        // One response cache per process, with shared rate-limit state for the tray and MCP.
         services.AddSingleton(sp => new EsiClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EsiClient)),
             sp.GetRequiredService<EsiClientOptions>(),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EsiClient>()));
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EsiClient>(),
+            sharedRateFolder: sp.GetService<DataPathOptions>()?.Root));
 
         services.AddSingleton<UniverseService>();
         services.AddSingleton<MarketService>();
@@ -107,6 +108,7 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
         services.AddSingleton<AbyssHistory>();
+        services.AddSingleton<AbyssPredictions>();
         services.AddSingleton(sp => new AbyssTelemetry(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
             sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
@@ -251,6 +253,8 @@ public static class Composition
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)
     {
+        builder.Services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
+            sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
         builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
             EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(
                 sp.GetService<DataPathOptions>() ?? DataPaths.Current, sp.GetRequiredService<ComputerOptions>()),

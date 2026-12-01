@@ -8,7 +8,7 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     internal sealed record HaulTrip(TradeHub Origin, TradeHub Destination, TradingOpportunities.Haul Quote,
-        long PilotId, string PilotName, string? PlanStatus = null)
+        long PilotId, string PilotName, string? PlanStatus = null, BoardResultDraft? SavedPlan = null)
     {
         public bool MatchesPilot(long? pilotId) => PilotId == pilotId;
 
@@ -126,6 +126,11 @@ internal sealed partial class MainWindow
         card.Controls.Add(numbers);
         var depth = Caption("");
         card.Controls.Add(depth);
+        if (trip.SavedPlan is { } saved)
+        {
+            card.Controls.Add(Caption($"Saved quote · {EveTime.Stamp(saved.EvidenceAt.UtcDateTime)} UTC"));
+            card.Controls.Add(Caption(saved.Conclusion));
+        }
         var worst = selected?.Worst;
         var evidence = worst is null ? null : new GateEvidenceRow(worst, _computer.UtcNow);
         if (evidence is not null) card.Controls.Add(evidence.Control);

@@ -10,6 +10,30 @@ public sealed class DestinationResolverTests
     private const long PilotId = 90000001, Amarr = 30002187, Academy = 60008494, RetailCenter = 60002569;
     private const string AcademyName = "Amarr VIII (Oris) - Emperor Family Academy";
 
+    [SdeFact]
+    public async Task ResolvesStationIdFromStaticDataWithoutEsi()
+    {
+        var (result, esi) = await ResolveAsync(Academy.ToString());
+
+        Assert.Equal(new RouteService.Destination(Academy, Amarr, AcademyName), result);
+        Assert.Empty(esi.Requests);
+    }
+
+    [Theory]
+    [InlineData(Academy, "station", AcademyName)]
+    [InlineData(Amarr, "solar_system", "Amarr")]
+    public async Task UsesPublicNamesWhenStaticNamesAreUnavailable(long id, string category, string name)
+    {
+        var (client, esi) = TestEsiClientFactory.Create();
+        var map = category == "station" ? new SdeLite { StationSystem = { [Academy] = Amarr } } : null;
+        esi.QueueJsonResponse(new[] { new { id, category, name } });
+
+        var result = await RouteService.ResolveAsync(id.ToString(), map, new SearchService(client), requireSystem: true, default);
+
+        Assert.Equal(new RouteService.Destination(id, Amarr, name), result);
+        Assert.Equal("/universe/names/", Assert.Single(esi.Requests).RequestUri!.AbsolutePath);
+    }
+
     [SdeTheory]
     [InlineData(AcademyName, "Amarr VIII", Academy)]
     [InlineData("Amarr VIII (Oris) - Emperor Family", "Amarr VIII", Academy)]
@@ -57,6 +81,6 @@ public sealed class DestinationResolverTests
         esi.QueueJsonResponse(new { })
             .QueueJsonResponse(new { station = new[] { 60007708L, RetailCenter, Academy } });
 
-        return (await RouteService.ResolveAsync(input, sde, search, nameRequired: false, CancellationToken.None, me, pilot), esi);
+        return (await RouteService.ResolveAsync(input, sde, search, requireSystem: false, CancellationToken.None, me, pilot), esi);
     }
 }

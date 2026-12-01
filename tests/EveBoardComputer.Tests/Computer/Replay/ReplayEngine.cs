@@ -30,8 +30,8 @@ internal sealed class ReplayEngine : IDisposable
     public FakeTimeProvider Time { get; }
     public RecordingSink Alerts { get; } = new();
     public RecordingSpeech Speech { get; } = new();
-    public ScriptedKillFeed Feed { get; } = new();
-    public ScriptedEveKillFeed EveKill { get; } = new();
+    public ScriptedKillFeed Feed { get; }
+    public ScriptedEveKillFeed EveKill { get; }
     public ScriptedHistory History { get; } = new();
     public PilotTracker Pilot => _services.GetRequiredService<PilotTracker>();
     public GameLogFeature GameLog => _services.GetRequiredService<GameLogFeature>();
@@ -53,6 +53,8 @@ internal sealed class ReplayEngine : IDisposable
         Directory.CreateDirectory(GameLogs);
         Directory.CreateDirectory(ChatLogs);
         Time = new FakeTimeProvider(new DateTimeOffset(start, TimeSpan.Zero));
+        Feed = new(Time);
+        EveKill = new(Time);
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true });
         b.Configuration["Computer:DataPath"] = Path.Combine(_root, "data");
         b.Configuration["EveLogs:Path"] = Path.Combine(_root, "logs");
@@ -250,7 +252,7 @@ internal sealed class ScriptedKillmails : IPilotKillmails
 }
 
 /// <summary>R2Z2 as a list: published kills get the next sequence numbers.</summary>
-internal sealed class ScriptedKillFeed : IKillFeed
+internal sealed class ScriptedKillFeed(TimeProvider time) : IKillFeed
 {
     private const long First = 98_000_000;
     private readonly List<LiveKill> _kills = [];
@@ -260,9 +262,13 @@ internal sealed class ScriptedKillFeed : IKillFeed
 
     public void Publish(LiveKill kill) { lock (_kills) _kills.Add(kill); }
 
-    public Task<long> LiveSequenceAsync(CancellationToken ct)
+    public bool HasWatermark { get; set; } = true;
+    public int HeadBatchSize { get; set; } = 1;
+
+    public Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct)
     {
-        lock (_kills) return Task.FromResult(First + _kills.Count);
+        lock (_kills) return Task.FromResult(new KillFeedHead(First + _kills.Count / HeadBatchSize * HeadBatchSize,
+            HasWatermark ? time.GetUtcNow().UtcDateTime : null));
     }
 
     public Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct)
@@ -276,12 +282,15 @@ internal sealed class ScriptedKillFeed : IKillFeed
     }
 }
 
-internal sealed class ScriptedEveKillFeed : IEveKillFeed
+internal sealed class ScriptedEveKillFeed(TimeProvider time) : IEveKillFeed
 {
     private readonly List<EveKillEntry> _kills = [];
     public bool BackingOff { get; set; }
     public int ExpiredEntries { get; set; }
+    public bool HasWatermark { get; set; } = true;
     public long LastCursor { get; private set; }
+    public int PageLimit { get; set; } = int.MaxValue;
+    public TimeSpan ObservationLag { get; set; }
 
     public void Publish(LiveKill kill) => _kills.Add(new(_kills.Count + 2, kill));
 
@@ -290,7 +299,8 @@ internal sealed class ScriptedEveKillFeed : IEveKillFeed
         LastCursor = after;
         if (BackingOff) throw new HttpRequestException("EVE-KILL unavailable");
         return Task.FromResult(new EveKillPage(_kills.Count + 1, after == 0 ? [] :
-            _kills.Skip(ExpiredEntries).Where(entry => entry.Sequence > after).ToArray()));
+            _kills.Skip(Math.Max(ExpiredEntries, (int)Math.Clamp(after - 1, 0, _kills.Count))).Take(PageLimit).ToArray(),
+            HasWatermark ? time.GetUtcNow().UtcDateTime : null) { ObservedAt = time.GetUtcNow().UtcDateTime - ObservationLag });
     }
 }
 

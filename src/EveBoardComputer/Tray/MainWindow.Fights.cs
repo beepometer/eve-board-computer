@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Windows.Forms;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Services.Abyss;
+using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Tools;
 using EveBoardComputer.WebUi;
 
@@ -9,6 +11,48 @@ namespace EveBoardComputer.Tray;
 internal sealed partial class MainWindow
 {
     private string? _reviewId;
+    private bool _showAbyssRun;
+
+    internal void ShowLastAbyssRun()
+    {
+        _showAbyssRun = true;
+        ShowPage("Fights");
+    }
+
+    private Control AbyssRunPage()
+    {
+        var page = Page();
+        page.Controls.Add(Row(Action("‹ Fights", () => ShowFight(_reviewId))));
+        page.Controls.Add(Heading("Last Abyss run", utc: true));
+        var pilot = Followed(Characters());
+        var run = _computer.IsDemo ? Demo<AbyssRunReview>("abyss-run")
+            : pilot is null ? null : _services.GetRequiredService<AbyssHistory>().LastRun(pilot.CharacterId);
+        var card = Column(card: true);
+        page.Controls.Add(card);
+        if (run is null)
+        {
+            card.Controls.Add(Caption("No recorded run"));
+            return page;
+        }
+
+        card.Controls.Add(Caption(EveTime.Stamp(run.ObservedAt)));
+        var outcome = run.Outcome switch
+        {
+            "end_unobserved" => "End unobserved",
+            _ => char.ToUpperInvariant(run.Outcome[0]) + run.Outcome[1..]
+        };
+        var weather = run.Weather is { Length: > 0 } name ? char.ToUpperInvariant(name[0]) + name[1..] : null;
+        var label = string.Join(" · ", new[] { run.Tier is { } tier ? $"T{tier}" : null, weather, outcome }.OfType<string>());
+        card.Controls.Add(Section(label));
+        if (run.ElapsedS is { } elapsed)
+            card.Controls.Add(Caption($"Elapsed · {TimeSpan.FromSeconds(elapsed).ToString(@"m\:ss")}", color: Theme.Text));
+        foreach (var room in run.Rooms)
+        {
+            var duration = room.ElapsedS is { } seconds ? TimeSpan.FromSeconds(seconds).ToString(@"m\:ss") : "—";
+            card.Controls.Add(Caption($"{(room.Room is { } number ? $"Room {number}" : "Room observed")} · {duration}", color: Theme.Text));
+        }
+        return page;
+    }
 
     internal void OpenFights() => ShowFight(null);
     internal void ShowPartialReviewDemo() => ShowFight("fight-partial");
@@ -16,13 +60,15 @@ internal sealed partial class MainWindow
     private void ShowFight(string? id)
     {
         _reviewId = id;
+        _showAbyssRun = false;
         ShowPage("Fights");
     }
 
     private Control FightsPage()
     {
         var page = Page();
-        page.Controls.Add(Heading("Fights", utc: true));
+        page.Controls.Add(Row(Heading("Fights", utc: true), Action("Last Abyss run", ShowLastAbyssRun)
+            .Also(b => b.Margin = new Padding(16, 1, 0, 0))));
         var trust = _computer.Feature<TrustFeature>();
         var characters = Characters();
         var demos = _computer.IsDemo ? new[]
@@ -37,7 +83,7 @@ internal sealed partial class MainWindow
         var encounters = ReadOnlyGrid(rowHeight: 25);
         encounters.AccessibleName = "Encounters";
         encounters.Dock = DockStyle.None;
-        encounters.Size = new Size(PageWidth, 133);
+        encounters.Width = PageWidth;
         encounters.Margin = new Padding(0, 0, 0, 10);
         encounters.ScrollBars = ScrollBars.Vertical;
         encounters.DefaultCellStyle.ForeColor = encounters.DefaultCellStyle.SelectionForeColor = Theme.Text;
@@ -85,6 +131,8 @@ internal sealed partial class MainWindow
             previous = rows;
             var id = _reviewId ?? rows.FirstOrDefault()?.Id;
             encounters.Visible = rows.Length > 0;
+            var gridHeight = 32 + 25 * Math.Min(rows.Length, 3);
+            encounters.Height = _updating ? gridHeight : Px(gridHeight);
             rebuilding = true;
             encounters.SuspendLayout();
             try
@@ -142,20 +190,16 @@ internal sealed partial class MainWindow
     {
         var card = Column(card: true);
         details.Controls.Add(card);
-        card.Controls.Add(Section(string.Join(" · ", new[] { fight.Ship ?? "Unknown ship", fight.System }.OfType<string>())));
-        card.Controls.Add(Caption(string.Join(" · ", new[] { fight.Pilot,
-            EveTime.Stamp(fight.At), fight.KillmailOnly ? "Killmail only" : "Combat log" }.OfType<string>())));
-        card.Controls.Add(Caption(fight.Outcome, color: fight.Outcome == "Ship lost" ? Theme.Bad : Theme.Text));
-        if (fight.Attackers is { } attackers) card.Controls.Add(Caption(attackers, color: Theme.Text));
+        var source = fight.KillmailOnly ? "Killmail only" : "Combat log";
+        var evidenceSource = Caption(fight.Attackers is { } attackers ? $"{source} · {attackers}" : source, 380, Theme.Text);
+        evidenceSource.Margin = new Padding(0, 10, 15, 0);
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
             ? Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")) : null;
         var report = ShareReport.Fight(fight);
         var fields = FightShareFields.None;
-        card.Controls.Add(ShareActions(report, link: killmail, changeFields: value => fields = value));
+        card.Controls.Add(ShareActions(report, link: killmail, changeFields: value => fields = value, source: evidenceSource));
 
         if (fight.Evidence is { } graph) details.Controls.Add(EvidenceGraph(fight, graph));
-        var refreshDebrief = AddDebriefSlot(details, fight, board, () => fields);
-
         if (fight.Timeline.Count > 0)
         {
             var timeline = Column(card: true);
@@ -171,6 +215,7 @@ internal sealed partial class MainWindow
             }
             details.Controls.Add(timeline);
         }
+        var refreshDebrief = AddDebriefSlot(details, fight, board, () => fields);
         if (fight.Estimate is not null || fight.Counterfactual is not null || fight.Change is not null || fight.Duels.Count > 0)
         {
             var estimates = Column(card: true);
@@ -206,7 +251,7 @@ internal sealed partial class MainWindow
             var selected = fields();
             var id = _computer.Feature<TrustFeature>()?.CreateFightShare(fight, selected) ?? demoShare;
             return AssistantQuestions.Fight(id).Text(ShareReport.Fight(fight), selected);
-        }, "Ask for a debrief");
+        }, "Copy question for a debrief");
         slot.Controls.AddRange([title, meta, conclusion, ask]);
         details.Controls.Add(slot);
         (bool Connected, long Revision)? last = null;
@@ -240,7 +285,7 @@ internal sealed partial class MainWindow
     }
 
     private Control ShareActions(ShareReport share, Control? ask = null, Control? link = null,
-        Action<FightShareFields>? changeFields = null)
+        Action<FightShareFields>? changeFields = null, Control? source = null)
     {
         var block = Column();
         var options = Column();
@@ -252,7 +297,9 @@ internal sealed partial class MainWindow
             options.Visible = !options.Visible;
             toggle.Text = options.Visible ? "Close" : "Share";
         };
-        var tools = Row(toggle);
+        var tools = Row();
+        if (source is not null) tools.Controls.Add(source);
+        tools.Controls.Add(toggle);
         if (ask is not null) tools.Controls.Add(ask);
         if (link is not null) tools.Controls.Add(link);
         block.Controls.Add(tools);

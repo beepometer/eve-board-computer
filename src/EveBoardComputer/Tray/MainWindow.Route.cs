@@ -353,7 +353,8 @@ internal sealed partial class MainWindow
                     var sde = cachedMap ?? await _services.GetRequiredService<SdeService>().GetAsync(ct);
                     return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
                         _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
-                        haul is null ? null : (haul.Origin, haul.Destination), progress, preference);
+                        haul is null ? null : (haul.Origin, haul.Destination), progress, preference,
+                        _services.GetRequiredService<CharacterDataService>());
                 }, checkLifetime.Token);
                 if (!page.IsDisposed)
                 {

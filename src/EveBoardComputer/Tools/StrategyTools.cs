@@ -20,23 +20,26 @@ public static class StrategyTools
 
     // ---- ships the character can use ----
 
-    [McpServerTool(Name = "eve_me_can_fly"), Description("For every ship the character owns: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
+    [McpServerTool(Name = "eve_me_can_fly"), Description("For ships in the character inventory: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
     public static Task<string> CanFly(
         SdeService sdeService,
         CharacterDataService me,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("Number of ship stacks to skip")] int offset = 0,
+        [Description("Max stacks (default 60, max 300)")] int limit = 60)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var planner = new SkillPlanner(sde);
             var who = me.ResolveCharacter(character);
             var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
-            var assets = await me.GetAllPagesAsync<CharAsset>(who, "assets", 20, ct);
+            var inventory = await me.GetAssetsAsync(who, ct);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
             bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
-            var ships = assets.Where(a => IsShip(a.TypeId)).ToList();
-            var names = await me.LookupNamesAsync(who, ships.Select(s => s.LocationId), ct);
+            var ships = inventory.Ships(IsShip);
+            var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo").ToLookup(a => a.LocationId);
 
             object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
             {
@@ -49,7 +52,7 @@ public static class StrategyTools
             var rows = ships.Select(s =>
             {
                 var shipMissing = planner.MissingFor(s.TypeId, levels);
-                var modules = assets.Where(a => a.LocationId == s.ItemId && Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo")
+                var modules = fitItems[s.ItemId]
                     .Select(a => a.TypeId).Distinct()
                     .Select(t => (Type: t, Missing: planner.MissingFor(t, levels)))
                     .Where(x => x.Missing.Count > 0)
@@ -57,27 +60,43 @@ public static class StrategyTools
                 return new
                 {
                     ship = planner.Name(s.TypeId),
-                    location = names.DisplayName(s.LocationId),
+                    location_id = s.LocationId,
+                    quantity = s.Quantity,
                     can_fly_now = shipMissing.Count == 0,
                     ship_blockers = shipMissing.Count > 0 ? Blockers(shipMissing) : null,
-                    unusable_modules = modules.Count > 0
+                    unusable_modules = inventory.Complete && modules.Count > 0
                         ? modules.Select(m => new { module = planner.Name(m.Type), blockers = Blockers(m.Missing) }).ToList()
                         : null
                 };
             }).OrderByDescending(r => r.can_fly_now).ToList();
 
+            var listed = rows.Skip(offset).Take(Math.Clamp(limit, 1, 300)).ToArray();
+            var names = await me.LookupNamesAsync(who, listed.Select(s => s.location_id), ct);
             return new
             {
                 character = who.Name,
                 alpha_clone = SkillService.LooksAlpha(levels),
-                flyable = rows.Count(r => r.can_fly_now),
-                total = rows.Count,
-                ships = rows,
+                inventory_complete = inventory.Complete,
+                pages_read = inventory.PagesRead,
+                total_pages = inventory.TotalPages,
+                flyable = inventory.Complete ? rows.Where(r => r.can_fly_now).Sum(r => r.quantity) : (long?)null,
+                total = inventory.Complete ? rows.Sum(r => r.quantity) : (long?)null,
+                next_offset = (long)offset + listed.Length < rows.Count ? offset + listed.Length : (int?)null,
+                ships = listed.Select(r => new { r.ship, location = names.DisplayName(r.location_id), r.quantity, r.can_fly_now, r.ship_blockers, r.unusable_modules }),
                 unavailable = names.Unavailable
             };
         });
 
     // ---- agents ----
+
+    private static double RequiredStanding(int level) => 2 * level - 3;
+
+    internal static (double Best, bool Blocked, bool Usable) AgentAccess(int level, double? agent, double? corporation, double? faction)
+    {
+        var best = Math.Max(agent ?? 0, Math.Max(corporation ?? 0, faction ?? 0));
+        var blocked = level > 1 && (agent <= -2 || corporation <= -2 || faction <= -2);
+        return (best, blocked, level == 1 || !blocked && best >= RequiredStanding(level));
+    }
 
     [McpServerTool(Name = "eve_find_agents"), Description("Mission agents the character can use now, nearest first, using their standings (agent, corporation or faction; Connections/Diplomacy applied) and jump distance from where they are (optionally high-sec-only routes). Also lists the closest agents one level up and the standing still needed.")]
     public static Task<string> FindAgents(
@@ -91,6 +110,8 @@ public static class StrategyTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (level is < 1 or > 5)
+                throw new ArgumentOutOfRangeException(nameof(level), "Agent level must be 1–5.");
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
@@ -110,7 +131,6 @@ public static class StrategyTools
                 throw new ArgumentException($"Unknown division '{division}'. Known: {string.Join(", ", sde.Divisions.Values.Distinct().Order())}.");
 
             var dist = Galaxy.Distances(sde, location.SolarSystemId, Math.Clamp(maxJumps, 0, 30), highSecOnly);
-            static double Required(int lvl) => lvl switch { 1 => -2.0, 2 => 1.0, 3 => 3.0, 4 => 5.0, _ => 7.0 };
 
             var candidates = sde.Agents
                 .Where(a => a.DivisionId == divisionId && a.AgentTypeId == 2) // BasicAgent: regular mission agents
@@ -118,18 +138,17 @@ public static class StrategyTools
                 {
                     var system = sde.StationSystem.GetValueOrDefault(a.LocationId);
                     sde.CorpFaction.TryGetValue(a.CorporationId, out var faction);
-                    var best = new[] { S(a.Id), S(a.CorporationId), faction > 0 ? S(faction) : null }.OfType<double>().DefaultIfEmpty(0).Max();
-                    var blockedByNegative = (S(a.CorporationId) ?? 0) <= -2 || (faction > 0 && (S(faction) ?? 0) <= -2);
-                    return (Agent: a, System: system, Faction: faction, Best: best, Blocked: blockedByNegative,
+                    var access = AgentAccess(a.Level, S(a.Id), S(a.CorporationId), S(faction));
+                    return (Agent: a, System: system, Best: access.Best, Blocked: access.Blocked, Usable: access.Usable,
                         Jumps: dist.TryGetValue(system, out var j) ? j : (int?)null);
                 })
                 .Where(x => x.Jumps is not null && x.System != 0)
                 .ToList();
 
-            var usable = candidates.Where(x => !x.Blocked && x.Best >= Required(x.Agent.Level)).ToList();
+            var usable = candidates.Where(x => x.Usable).ToList();
             var topLevel = level ?? (usable.Count > 0 ? usable.Max(x => x.Agent.Level) : 1);
 
-            object Row((SdeAgent Agent, long System, long Faction, double Best, bool Blocked, int? Jumps) x) => new
+            object Row((SdeAgent Agent, long System, double Best, bool Blocked, bool Usable, int? Jumps) x) => new
             {
                 agent = x.Agent.Name,
                 level = x.Agent.Level,
@@ -143,9 +162,9 @@ public static class StrategyTools
             };
 
             var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).Take(15).ToList();
-            var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < Required(x.Agent.Level))
+            var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < RequiredStanding(x.Agent.Level))
                 .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).Take(8)
-                .Select(x => new { gap = Math.Round(Required(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
+                .Select(x => new { gap = Math.Round(RequiredStanding(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
 
             return new
             {
@@ -158,7 +177,7 @@ public static class StrategyTools
                 agents = now.Select(Row).ToList(),
                 next_level_closest_to_unlock = next.Count > 0 ? next : null,
                 skills_applied = new { connections = levels.Active.GetValueOrDefault(connections), diplomacy = levels.Active.GetValueOrDefault(diplomacy) },
-                note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L4+ Security missions want a cruiser/battlecruiser or better."
+                note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L2–L5 also require each applicable standing above -2."
             };
         });
 
@@ -186,9 +205,9 @@ public static class StrategyTools
                         ?? throw new ArgumentException("No route between those systems.");
             var window = Math.Clamp(hours, 1, 24);
 
-            var hourly = (await universe.GetSystemKillsAsync(ct) ?? []).ToDictionary(k => k.SystemId);
+            var hourly = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var coverage = await CheckRouteKillsAsync(zkill, route,
-                id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly.GetValueOrDefault(id)), window, ct);
+                id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly?.GetValueOrDefault(id)), window, ct);
             // Weekly hour-of-week profiles share the REST cooldown.
             var throttled = coverage.Values.Any(result => result.Coverage == "throttled");
             if (!throttled)
@@ -209,7 +228,8 @@ public static class StrategyTools
                 var id = leg.System;
                 var s = sde.Systems.GetValueOrDefault(id);
                 var row = coverage[id];
-                var hour = hourly.GetValueOrDefault(id);
+                var hour = hourly?.GetValueOrDefault(id);
+                var hasHourly = s is not null && hourly is not null;
                 var pvp = row.PlayerKills;
                 var gates = RouteGates(sde, leg, pvp, camps, now);
                 var recent = pvp.Count > 0 ? pvp.Max(k => k.KillmailTime) : (DateTime?)null;
@@ -223,8 +243,8 @@ public static class StrategyTools
                     risk,
                     usually = prior?.Usually(now),
                     usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
-                    ship_kills_last_hour = hour?.ShipKills,
-                    pod_kills_last_hour = hour?.PodKills,
+                    ship_kills_last_hour = hasHourly ? hour?.ShipKills ?? 0 : (long?)null,
+                    pod_kills_last_hour = hasHourly ? hour?.PodKills ?? 0 : (long?)null,
                     window_coverage = row.Coverage,
                     totals_are_lower_bounds = row.TotalsAreLowerBounds,
                     pvp_kills_window = row.KillCount,
@@ -249,6 +269,7 @@ public static class StrategyTools
                 flag,
                 jumps = route.Count - 1,
                 window_hours = window,
+                kill_feed = hourly is null ? "unavailable" : "available",
                 worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
                 usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
                 systems,

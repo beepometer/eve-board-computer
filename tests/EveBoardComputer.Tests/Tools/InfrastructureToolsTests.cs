@@ -52,8 +52,10 @@ public sealed class InfrastructureToolsTests : IDisposable
     {
         _handler.Queue404();
 
-        var result = await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "shortest", null, CancellationToken.None);
+        var (result, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () =>
+            await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "shortest", null, CancellationToken.None));
 
+        Assert.True(failed);
         Assert.StartsWith("Could not calculate route", result);
     }
 
@@ -154,7 +156,7 @@ public sealed class InfrastructureToolsTests : IDisposable
 
         var result = await InfrastructureTools.GetDogmaAttribute(_svc, 999999, CancellationToken.None);
 
-        Assert.Equal("Dogma attribute not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Dogma attribute not found."}""", result);
     }
 
     [Fact]

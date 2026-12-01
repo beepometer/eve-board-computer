@@ -18,15 +18,16 @@ public static class SearchTools
         SearchService svc,
         [Description("Comma-separated names to resolve (e.g., 'Jita,Tritanium,CCP Games')")] string names,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync(() =>
+        => ToolRunner.RunAsync(async () =>
         {
             var nameList = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             if (nameList.Count > MaxNames)
                 throw new ArgumentException($"Too many names ({nameList.Count}). ESI accepts at most {MaxNames} per request.", nameof(names));
             if (nameList.Count == 0)
                 throw new ArgumentException("Give at least one name.", nameof(names));
-            return svc.ResolveNamesToIdsAsync(nameList, ct);
-        }, "No matches found.");
+            return await svc.ResolveNamesToIdsAsync(nameList, ct)
+                ?? throw new HttpRequestException("ESI name lookup returned no response.");
+        });
 
     [McpServerTool(Name = "eve_resolve_ids_to_names"), Description("Resolve EVE Online IDs to names and categories. Invalid inputs are listed under rejected.")]
     public static Task<string> ResolveIdsToNames(

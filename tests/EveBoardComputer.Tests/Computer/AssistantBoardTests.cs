@@ -143,6 +143,21 @@ public sealed class AssistantBoardTests
     }
 
     [Fact]
+    public void AHighBidCannotOffsetAnotherUnitBelowTheFloor()
+    {
+        var draft = Plan() with { HaulRoute = Route with { Units = 2 }, FloorPrice = 100m, MaxSpend = 100m };
+        var origin = new MarketQuotes.Quote([new() { Price = 25, VolumeRemain = 2 }], [], "complete", Now, Now.AddMinutes(1));
+        var destination = origin with
+        {
+            Bids = [new() { Price = 150, VolumeRemain = 1 }, new() { Price = 50, VolumeRemain = 1 }]
+        };
+
+        Assert.Equal("below_floor", AssistantBoard.Evaluate(draft, origin, destination, Now).Invalidation);
+        destination.Bids[1].Price = 100;
+        Assert.Null(AssistantBoard.Evaluate(draft, origin, destination, Now).Invalidation);
+    }
+
+    [Fact]
     public void EvaluateRequiresFreshCompleteDepthAndChecksFullLoadThresholds()
     {
         MarketQuotes.Quote Origin(double ask) => new([new MarketOrder { Price = ask, VolumeRemain = 10 }], [],

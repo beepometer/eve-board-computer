@@ -382,7 +382,7 @@ public sealed class BoardComputer : BackgroundService
         catch (OperationCanceledException) when (stop.IsCancellationRequested || _ownerStop.IsCancellationRequested || WhenActive.IsCanceled) { }
     }
 
-    private async Task RunOwnedAsync(CancellationToken stop)
+    internal async Task RunOwnedAsync(CancellationToken stop)
     {
         _ownerStop = stop;
         _started = Now;
@@ -390,7 +390,15 @@ public sealed class BoardComputer : BackgroundService
         _logger.LogInformation("Board computer: active");
         _activated.TrySetResult();
 
-        // Check installed data before the features start, including archives that exist but cannot be rebuilt.
+        var setup = Task.Run(() => PrepareStaticDataAsync(stop), stop);
+        var map = Task.Run(() => _position.RunSdeAsync(stop), stop);
+        var baseline = Settings.Current.DangerBaseline ? RefreshBaselineAsync(stop) : Task.CompletedTask;
+        await Task.WhenAll(_features.Select(f => Guard(f.Name, f.RunAsync, stop)).Append(setup).Append(map).Append(baseline));
+    }
+
+    private async Task PrepareStaticDataAsync(CancellationToken stop)
+    {
+        // Setup can wait on the network while local features run.
         if (!_setup.SdeInstalled || !_setup.StaticsInstalled)
             _setupStatus = "Downloading EVE data (~100 MB)…";
         try
@@ -403,12 +411,6 @@ public sealed class BoardComputer : BackgroundService
             _logger.LogWarning(ex, "Static data download failed");
             _setupStatus = "Static data unavailable";
         }
-
-        // Retried every minute by the position feature when it fails (e.g. after "Update static data" in the tray)
-        await _position.LoadSdeAsync(stop);
-
-        var baseline = Settings.Current.DangerBaseline ? RefreshBaselineAsync(stop) : Task.CompletedTask;
-        await Task.WhenAll(_features.Select(f => Guard(f.Name, f.RunAsync, stop)).Append(baseline));
     }
 
     private async Task RefreshBaselineAsync(CancellationToken stop)

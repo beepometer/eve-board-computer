@@ -79,15 +79,15 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
     internal long Revision => Interlocked.Read(ref _revision);
     internal event Action? Changed;
 
-    internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null)
-        => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef);
+    internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null, Guid? id = null)
+        => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef, id);
 
-    private IReadOnlyList<BoardResultView> Results(long pilotId, string? kind, Func<BoardResultDraft, bool> match)
+    private IReadOnlyList<BoardResultView> Results(long pilotId, string? kind, Func<BoardResultDraft, bool> match, Guid? id = null)
     {
         lock (_gate)
         {
             var now = time.GetUtcNow();
-            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind) && match(r.Draft))
+            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind) && (id is null || r.Id == id) && match(r.Draft))
                 .TakeLast(100).Reverse().Select(r => new BoardResultView(r, State(r, now))).ToArray();
         }
     }
@@ -229,16 +229,14 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
         MarketQuotes.Quote origin, MarketQuotes.Quote destination, DateTimeOffset now)
     {
         if (draft.ExpiresAt <= now || !HasThresholds(draft)) return ("stale", null);
-        if (origin.Coverage != "complete" || destination.Coverage != "complete"
-            || origin.ObservedAt is null || destination.ObservedAt is null
-            || origin.FreshUntil is not { } originUntil || originUntil <= now
-            || destination.FreshUntil is not { } destinationUntil || destinationUntil <= now)
+        if (!origin.Fresh(now, requireBids: false) || !destination.Fresh(now)
+            || origin.FreshUntil is not { } originUntil || destination.FreshUntil is not { } destinationUntil)
             return (null, null);
 
         var units = draft.HaulRoute!.Units;
         var buy = origin.BuyNow(units);
         var sell = destination.InstantSell(units);
-        if (sell.Quantity == units && sell.ExactTotal is { } proceeds && proceeds / units < draft.FloorPrice!.Value)
+        if (sell.Quantity == units && destination.InstantSell(units, draft.FloorPrice).Quantity < units)
             return ("below_floor", null);
         if (buy.Quantity != units || sell.Quantity != units || buy.ExactTotal is not { } cost
             || sell.ExactTotal is null || cost > draft.MaxSpend!.Value)

@@ -44,7 +44,8 @@ internal sealed partial class MainWindow
     {
         var card = Column(card: true);
         var logins = _computer.IsDemo ? null : _sso.ReadLogins();
-        var characters = logins?.Characters ?? TradingDemoRoster();
+        var characters = logins?.Characters ?? TradingDemoRoster().Concat(
+            [new StoredCharacter(3, "Demo Scout", "", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow)]).ToList();
         var followed = Followed(characters);
         if (logins?.Recovery is { } recovery)
             card.Controls.Add(Caption(recovery, color: Theme.Warn));
@@ -70,15 +71,30 @@ internal sealed partial class MainWindow
                 if (enabled) c.TradingAlts.Add(pilot.CharacterId);
                 else c.TradingAlts.Remove(pilot.CharacterId);
             }));
-            trading.Enabled = pilot.Scopes.Contains(TradingOrderService.OrdersScope);
             trading.MinimumSize = new Size(105, 0);
             trading.AccessibleName = $"Trading alt · {pilot.Name}";
+            var orderAccess = Action("Order access", async () =>
+            {
+                if (!await GrantAsync(pilot, TradingOrderService.OrdersScope)) return;
+                if (!active) Set(c => c.TradingAlts.Add(pilot.CharacterId));
+                ShowSetting("Characters");
+            });
+            var orderScope = pilot.Scopes.Contains(TradingOrderService.OrdersScope);
+            Control tradingAccess = orderScope ? trading : orderAccess;
+            if (!orderScope && enrolled)
+            {
+                tradingAccess = Column().Also(panel =>
+                {
+                    panel.Margin = Padding.Empty;
+                    panel.Controls.AddRange([trading, orderAccess]);
+                });
+            }
             var access = Action("Data access", async () =>
             {
                 if (await GrantAsync(pilot, SsoOptions.DefaultReadScopes.ToArray())) ShowSetting("Characters");
             });
             access.Enabled = !SsoOptions.DefaultReadScopes.All(pilot.Scopes.Contains);
-            card.Controls.Add(Row(name, follow, trading, access, Action("Remove", () =>
+            card.Controls.Add(Row(name, follow, tradingAccess, access, Action("Remove", () =>
             {
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
