@@ -39,7 +39,8 @@ before updating the source locks.
 
 Each recovered roster records its revision and the ordinal of its source table
 within the tier. Member starting states link to the corresponding profile in
-the manifest. Starting percentages are approximate guide values. The
+the manifest. The manifest also supplies local observations for the rebuilt
+pack. Starting percentages are approximate guide values. The
 Firestorm-specific percentages apply only to members with a documented
 Firestorm value. An explicit room fraction applies to weather-adjusted maximum
 HP and takes precedence over dogma. Otherwise the NPC starts with its SDE shield
@@ -54,18 +55,18 @@ Recorded structures in archived tables are evidence for the hazard gap.
 | Tier | Previous variants | Current variants | Previous pending | Current pending |
 | --- | ---: | ---: | ---: | ---: |
 | T0 | 25 | 26 | 3 | 2 |
-| T1 | 25 | 47 | 15 | 13 |
+| T1 | 25 | 50 | 15 | 13 |
 | T2 | 17 | 19 | 6 | 5 |
 | T3 | 10 | 15 | 12 | 10 |
 | T4 | 2 | 10 | 11 | 10 |
 | T5 | 9 | 11 | 5 | 4 |
 | T6 | 2 | 2 | 4 | 4 |
-| Total | 90 | 130 | 56 | 48 |
+| Total | 90 | 133 | 56 | 48 |
 
 Eight source tables are now represented in full within their documented scope.
 These are T0 Lucid Escort/Aegis, T1 Grip Tessera and solo Drekavacs, T2 Twilit
 Overmind, T3 Bathyic Overmind and Scylla/Ephialtes, T4 Deepwatcher escorts and
-T5 Deepwatchers. The 40 additions include 32 variants from archived tables. The licensed roster sources leave observed weather and
+T5 Deepwatchers. The 43 additions include 35 variants from archived tables. The licensed roster sources leave observed weather and
 entry class unspecified. The model runs its existing conditional scenarios for
 all five weathers, leaves coverage scopes unverified, and retains the existing
 verdict policy.
@@ -73,7 +74,7 @@ verdict policy.
 ### Tables still pending
 
 - **T0** — Needle Tessella swarm, mixed Needle and Lance Tessellas.
-- **T1** — Pacifier/Skybreaker group, Needle/Lance swarm, Photic Overmind, Lucifer frigate trio, Cynabal escort, Ixion escort, Lucid/Ephialtes mixed swarm, Lucid cruiser escort, Karybdis Foothold escort and starting HP, Damavik trio, Vila fleet, Leshak with optional drone escort, Devoted frigate trio.
+- **T1** — Pacifier/Skybreaker group, Needle/Lance swarm, Photic Overmind, Lucifer frigate trio, Cynabal escort, Ixion escort, Lucid/Ephialtes mixed swarm, Lucid cruiser escort, Karybdis Foothold escort limits and weather-specific starting HP, Damavik trio, Vila fleet, Leshak with optional drone escort, Devoted frigate trio.
 - **T2** — EDENCOM battleship/cruiser/frigate mix, Embergrip/Blastgrip escorts, Lucifer cruiser/frigate mix, Striking/Tangling Leshak starting HP, Sansha.
 - **T3** — EDENCOM mix, Lance/Rodiva roster, Grip Tessera escorts, Elite Cynabal escorts, Deepwatcher escorts, Lucid Firewatcher/cruiser mix, Karybdis Frontline escort and starting HP, Kikimora/Rodiva/Drekavac combinations, Leshak/Gazedimmer and Renewing Leshak starting HP, Sansha.
 - **T4** — EDENCOM mix, five Grip Tessera escorts, Elite Cynabal/Ixion escorts, Karybdis Vanguard escort, Lucid/Drifter cruiser and frigate alternatives, Vedmak/Damavik mix, Leshak mix, Vila mix, Kikimora/Rodiva/Drekavac combinations, Sansha.
@@ -246,8 +247,10 @@ destroyers when the initial mode was unobserved. Active booster effects and
 in-run module state changes can be absent from the fit evidence. Compare
 observed combat with modeled hostile-clear seconds, incoming HP/s and applied DPS. Modeled
 pocket time also includes the approach to the gate and activation. Rooms
-with no matching pack entry are labeled `missing_from_pack`. Karybdis
-Tyrannos appeared in both replays without a matching T1 entry.
+with no matching pack entry are labeled `missing_from_pack`. The report
+resolves the shared Karybdis Tyrannos and Scylla Tyrannos combat-log names
+against the CCP Drifter types in each candidate roster. Tier, weather and
+trace evidence still constrain the candidates.
 
 The report has an empty `samples` collection for timestamped HUD values.
 A future sampler can append samples for a pilot and run start via
@@ -285,6 +288,73 @@ still fails all eight fresh-entry cases against the Knight. In the earliest
 ship loss, the model uses both charges, first misses a repair due to
 capacitor at 67 s and loses the ship at 103 s. Those are modeled times. The logged
 capacitor warning came 126 s after first contact.
+
+### T1 Karybdis observations
+
+The pinned T0 Sleeper tables list a solo Ephialtes Lancer and no Karybdis.
+For T1, revision 213993 table 16 lists Foothold alone or with one Lancer,
+table 17 pairs Foothold with the scrambling Scylla (Nullwarp), and table 18
+pairs that Scylla with a Lancer. Revision 165921 tables 13 and 14 also list
+solo Foothold and Foothold with the scrambler. The older table 3 allows up to
+two Lancers, while revision 232812 T1 Sleeper table 3 caps the group at two
+NPCs. The modeled Lancer pair follows the overlap. The second Lancer
+remains unresolved. T2 Sleeper table 5 already supplies Rearguard with
+two Ephialtes Obfuscators. Frontline is listed under T3 in the pinned source.
+[UniWiki revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812) · [Revision 213993](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=213993) · [Revision 165921](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=165921)
+
+The Confessor log records both Karybdis and an Ephialtes Illuminator. The pinned
+T0–T2 tables provide no joint roster for them. The checker includes the
+observed minimum of one of each for T1 Exotic destroyer entries and counts
+it as an observation. Both weather strengths are simulated because the
+log leaves the roll unknown. The Arbitrator room matches the archived
+one-Lancer roster by observed names and minimum counts.
+
+The CCP build 3754864 dogma below uses shield, armor and hull order for HP
+and base resistances. Turret damage is per cycle. Both Ephialtes launch
+Praedormitan Missiles (type 30428) every 10 s. Karybdis has no dogma orbit
+radius. The model uses its existing 15 km fallback. UniWiki describes
+Karybdis retreating at about 300 m/s and following an accompanying Lancer
+in orbit. [CCP build 3754864](https://developers.eveonline.com/static-data/tranquility/eve-online-static-data-3754864-jsonl.zip) · [UniWiki mechanics revision 233224](https://wiki.eveuniversity.org/index.php?title=Abyssal_Deadspace&oldid=233224#Drifters_and_Seekers)
+
+| CCP type | Max HP | Starting HP in Exotic | Resists in each damage type | Turret and missile damage | EWAR | Max / cruise speed, dogma orbit |
+| --- | --- | --- | --- | --- | --- | --- |
+| Foothold (47953) | 40,000 / 10,000 / 20,000 | 3,356 / 431 / 10,710 | 50% / 50% / 0% | 125 each damage type every 5 s, 60 km optimal + 20 km falloff | None | 300 / 300 m/s, absent |
+| Rearguard (47954) | 40,000 / 10,000 / 20,000 | 9,112 / 1,617 / 9,982 | 50% / 50% / 0% | 250 each damage type every 5 s, same range | None | 300 / 300 m/s, absent |
+| Lancer (48234) | 2,500 / 1,500 / 1,000 | Full | 10% / 10% / 0% | 60 EM + 60 thermal every 4 s, 12 km optimal + 10 km falloff. Missile 33.2 kinetic + 33.2 explosive | None | 1,400 / 1,000 m/s, 10 km |
+| Illuminator (48237) | 2,500 / 1,500 / 1,000 | Full | 10% / 10% / 0% | 40 EM + 40 thermal every 4 s, same range. Missile 24.9 kinetic + 24.9 explosive | 25% target paint, 5 s cycle, 20 km + 40 km falloff | 1,400 / 1,000 m/s, 10 km |
+
+Foothold has no shield recharge or repair in the SDE. The older wiki
+estimate starts it at half hull with empty shields and armor. The newer
+prose describes low shield and armor and roughly 40% hull, while its table
+describes half damage on all layers. The model uses the SDE shield charge
+and armor and hull damage attributes. Their sum in Exotic is 14,497 HP.
+The two logs record 14,495 HP (133 Hammerhead hits) and 14,502 HP (33
+grouped laser hits) dealt to Karybdis. Both are consistent with the dogma
+total using a tolerance of one HP per rounded damage line. The logs cannot
+establish the individual layer starts. [Revision 213993](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=213993) · [Revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812)
+
+The fit diagnostics in `AbyssCalibrationTests.KarybdisRun` use fresh entries,
+all-V skills, no implants or combat drugs, and the supplied fits. The Confessor
+starts in sharpshooter mode. Modeled times run from pocket entry to hostile
+clear. Logged times span first to last hostile contact. Incoming comparisons
+use applied NPC damage and exclude 890 boundary damage from the Arbitrator.
+
+| Fit | Logged combat | Modeled clear | Logged NPC incoming | Modeled NPC incoming |
+| --- | ---: | ---: | ---: | ---: |
+| Arbitrator | 252 s | 108–117 s | 2,635 HP (10.46 HP/s) | 229–394 HP (1.96–3.65 HP/s) |
+| Confessor | 197 s | 99–123.5 s | 891 HP (4.52 HP/s) | 291–297 HP (2.39–2.96 HP/s) |
+
+Both sets of scenarios model effectively zero damage from Karybdis. The
+logs record 2,577 from ten hits on the Arbitrator and 439 from two hits on
+the Confessor. The poor-tracking turret is sensitive to range, heading
+and angular velocity. The model uses its generic orbit and policy-driven
+flight paths. The logs lack geometry and show that the Arbitrator hit
+Karybdis first at 110 s and returned fire to the Lancer after Karybdis's
+last logged hit. The model clears the Lancer at 29–35 s and then finishes
+Karybdis. The first damaging Confessor volley on Karybdis came 117 s in,
+and 20 laser volleys missed Karybdis. These timing and incoming gaps remain
+uncalibrated. The test asserts the room coverage, simulated clears and
+starting-HP agreement and reports the combat deltas.
 
 ### Abyssal.Space and QSNA
 

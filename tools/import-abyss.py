@@ -261,7 +261,9 @@ def room_pack(wiki, names, tiers, manifest, archives):
                 license=base["license"], license_url=base["license_url"],
                 changes="Selected encounter variants, normalized counts, recovered older tables, resolved CCP type IDs and recorded gaps.",
                 class_scope="unverified", weather_scope="unverified", hazard_scope="unverified",
-                sequence_scope="unverified", sources=manifest["sources"], starting_hp_sources=manifest["starting_hp"],
+                sequence_scope="unverified", sources=manifest["sources"],
+                local_observations=[row for row in manifest["local_observations"] if row["tier"] in tiers],
+                starting_hp_sources=manifest["starting_hp"],
                 completed_tables=completed, rooms=rooms, pending=pending)
 
 
