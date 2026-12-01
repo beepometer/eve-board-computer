@@ -5,6 +5,7 @@ using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
+using ZkillAttacker = EveBoardComputer.Models.ZkillAttacker;
 using Station = EveBoardComputer.Models.Station;
 using UniverseName = EveBoardComputer.Models.UniverseName;
 
@@ -172,7 +173,7 @@ internal static class RouteService
     internal static async Task<Preview> CheckAsync(PilotFix fix, string origin, string destination, SdeLite sde,
         SearchService search, ZkillClient zkill, GameplayService gameplay, CancellationToken ct,
         (TradeHub Origin, TradeHub Destination)? haul = null, IProgress<Preview>? progress = null,
-        Galaxy.RoutePreference preference = Galaxy.RoutePreference.Safer, CharacterDataService? me = null)
+        Galaxy.RoutePreference preference = Galaxy.RoutePreference.Safer, CharacterDataService? me = null, ThreatField? field = null)
     {
         var from = haul is { } pickup ? sde.StationSystem.GetValueOrDefault(pickup.Origin.StationId)
             : string.IsNullOrWhiteSpace(origin) ? fix.SystemId : sde.TryResolveSystem(origin) ?? 0;
@@ -200,7 +201,7 @@ internal static class RouteService
         var samePath = preferred.SequenceEqual(alternate);
 
         var checks = new Dictionary<long, Observation>();
-        var field = new ThreatField();
+        field ??= new ThreatField();
         var requestsLeft = SystemCheckLimit;
         var detailsLeft = 18;
         Publish();
@@ -265,7 +266,7 @@ internal static class RouteService
                 var complete = !page.IsPartial;
                 var kills = new List<ThreatField.Kill>();
                 var untimed = new List<long>();
-                foreach (var kill in page.Kills.Where(k => k.Zkb?.Npc != true).DistinctBy(k => k.KillmailId))
+                foreach (var kill in page.Kills.Where(k => !ZkillAttacker.NpcOnly(k.Attackers, k.Zkb)).DistinctBy(k => k.KillmailId))
                 {
                     if (kill.Zkb?.LocationId is not > 0)
                     {
@@ -274,9 +275,8 @@ internal static class RouteService
                     }
                     var gateId = sde.GateDestinations.ContainsKey(kill.Zkb.LocationId.Value) ? kill.Zkb.LocationId : null;
                     var at = kill.KillmailTime;
-                    var attackers = kill.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
-                        a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
-                    long? victimGroup = null;
+                    var attackers = GateReport.Attackers(sde, kill.Attackers);
+                    var victim = kill.Victim;
                     if (gateId is not null && (at == default || attackers.Count == 0)
                         && kill.Zkb.Hash is { Length: 40 } hash && Interlocked.Decrement(ref detailsLeft) >= 0)
                     {
@@ -286,9 +286,14 @@ internal static class RouteService
                                 && mail.SolarSystemId == system)
                             {
                                 at = mail.KillmailTime;
-                                victimGroup = GateReport.Type(sde, mail.Victim?.ShipTypeId)?.GroupId;
-                                attackers = (mail.Attackers ?? []).Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
-                                    a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+                                if (mail.Victim is { } v)
+                                    victim = new() { CharacterId = v.CharacterId, CorporationId = v.CorporationId,
+                                        AllianceId = v.AllianceId, ShipTypeId = v.ShipTypeId };
+                                attackers = (mail.Attackers ?? [])
+                                    .Where(a => a.CharacterId > 0 || a.CorporationId >= 98_000_000)
+                                    .Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
+                                        a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+                                if (mail.Attackers is { Count: > 0 } && attackers.Count == 0) continue;
                             }
                         }
                         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or EsiApiException
@@ -299,8 +304,7 @@ internal static class RouteService
                         if (gateId is { } unknownGate) untimed.Add(unknownGate);
                         continue;
                     }
-                    kills.Add(new(at, system, gateId, victimGroup ?? 0, "ship",
-                        victimGroup == ThreatField.CapsuleGroup, attackers, page.Observed));
+                    kills.Add(GateReport.Sighting(sde, kill.KillmailId, at, system, gateId, victim, attackers, kill.Zkb, page.Observed));
                 }
                 return (system, new(complete, page.Observed, kills, untimed));
             }

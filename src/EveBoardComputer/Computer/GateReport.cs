@@ -45,6 +45,24 @@ internal sealed record GateReport(string System, string Gate, int Jumps, string 
         return closest;
     }
 
+    internal static ThreatField.Kill Sighting(SdeLite sde, long id, DateTime time, long system, long? gate,
+        LiveVictim? victim, List<ThreatField.Attacker> attackers, ZkillMeta? meta, DateTime? received)
+    {
+        var hull = Type(sde, victim?.ShipTypeId);
+        return new(time, system, gate, hull?.GroupId ?? 0, hull?.Name ?? "ship",
+            hull?.GroupId == ThreatField.CapsuleGroup, attackers, received)
+        {
+            KillmailId = id, VictimId = victim?.CharacterId, VictimType = victim?.ShipTypeId,
+            VictimCorp = victim?.CorporationId, VictimAlliance = victim?.AllianceId,
+            HighSec = sde.Systems.ContainsKey(system) ? Galaxy.IsHighSec(sde, system) : null,
+            Ganked = meta?.Ganked == true
+        };
+    }
+
+    internal static List<ThreatField.Attacker> Attackers(SdeLite sde, List<ZkillAttacker> attackers)
+        => attackers.Where(a => a.Player).Select(a => Attacker(sde, a.CharacterId, a.CorporationId,
+            a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
+
     internal static ThreatField.Attacker Attacker(SdeLite sde, long? id, long? corp, long? alliance, long? ship, long? weapon)
         => new(id, corp, alliance, Type(sde, ship)?.GroupId, Type(sde, ship)?.Name, Type(sde, weapon)?.GroupId == 72);
 

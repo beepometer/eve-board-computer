@@ -33,7 +33,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         foreach (var leg in legs)
         {
             foreach (var camp in camps.Where(c => c.SystemId == leg.System && leg.Side(sde, c.GateId) is not null
-                && (c.ObservedKills >= 2 || c.Kills > 0 && now - c.LastKill < TimeSpan.FromMinutes(20))))
+                && (c.Interceptions >= 2 || (c.Kills > 0 || c.Probability >= 0.5) && now - c.LastKill < TimeSpan.FromMinutes(20))))
             {
                 reports.Add(GateReport.FromCamp(camp, leg, sde));
             }
@@ -64,7 +64,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         _alerts = alerts;
         _pilot = pilot;
         _logger = logger;
-        _checkpointPath = options is null ? null : Path.Combine(options.Folder, "killfeed-checkpoint.json");
+        _checkpointPath = options is null ? null : Path.Combine(options.Folder, CheckpointFile);
     }
 
     public string Name => "killfeed";
@@ -94,7 +94,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
             {
                 system = Sys(c.SystemId), gate = sde?.GateName(c.GateId) ?? "a stargate", jumps = Jumps(c.SystemId), probability = c.Probability,
                 verdict = c.Probability >= 0.7 ? "avoid" : "scout or wait",
-                kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
+                interceptions = c.Interceptions, kills = c.Kills, pods = c.Pods, pilots = c.Pilots, smartbombs = c.Smartbombs, ships = c.Ships,
                 minutes_ago = Math.Round((now - c.LastKill).TotalMinutes), last_seen = c.LastKill, observed = c.Received, why = c.Reasons,
                 elsewhere = c.Elsewhere is { } id ? Sys(id) : null, elsewhere_at = c.ElsewhereAt
             }).ToList();
@@ -138,36 +138,16 @@ public sealed partial class KillfeedFeature : IBoardFeature
     private void TrackThreats(PilotFix fix, LiveKill kill, LiveKillEsi esi, int? jumps, DateTime observed, bool notify)
     {
         var now = Now;
-        if (fix.Sde is not { } sde || kill.Zkb?.Npc == true
-            || esi.KillmailTime > now || now - esi.KillmailTime > ThreatField.Memory) return;
-        var victim = GateReport.Type(sde, esi.Victim?.ShipTypeId);
-        var attackers = esi.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId, a.AllianceId,
-            a.ShipTypeId, a.WeaponTypeId)).ToList();
-        var gate = GateReport.GateId(sde, kill);
-        var sighting = new ThreatField.Kill(esi.KillmailTime, esi.SolarSystemId, gate, victim?.GroupId ?? 0,
-            victim?.Name ?? "ship", victim?.GroupId == ThreatField.CapsuleGroup, attackers, observed)
-        {
-            KillmailId = kill.KillmailId
-        };
+        if (fix.Sde is not { } sde || esi.KillmailTime > now || now - esi.KillmailTime > ThreatField.Memory) return;
+        var sighting = GateReport.Sighting(sde, kill.KillmailId, esi.KillmailTime, esi.SolarSystemId,
+            GateReport.GateId(sde, kill), esi.Victim, GateReport.Attackers(sde, esi.Attackers), kill.Zkb, observed);
         _threats.Add(sighting);
         if (!notify || jumps is not <= 10 || !fix.Online || !Fresh(esi)) return;
         var system = sde.Systems.GetValueOrDefault(esi.SolarSystemId)?.Name ?? "?";
-
-        // A camp in or next to the pilot's system
-        if (gate is { } g && _threats.Camps(now).FirstOrDefault(c => c.SystemId == esi.SolarSystemId && c.GateId == g) is { Probability: >= 0.7 } camp
-            && WarnRouteCamp?.Invoke(camp, fix.Who?.CharacterId) != true && jumps <= 2)
-        {
-            var where = $"on {GateName(g)} in {system}";
-            _alerts.Raise(jumps == 0 ? 2 : 1, "intel",
-                $"Likely camp {where} · {camp.Reasons}",
-                $"Probable camp {where}. {camp.Kills} kills, {(camp.Smartbombs ? "smartbombs" : $"{camp.Pilots} pilots")}.",
-                key: $"camp:{g}", cooldown: TimeSpan.FromMinutes(20),
-                facts: new AlertFacts("threat.camp", camp.Probability, esi.SolarSystemId, GateName(g),
-                    new { gate_id = g, jumps, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots, last_kill = camp.LastKill, smartbombs = camp.Smartbombs }, fix.Who?.CharacterId));
-        }
+        WarnCamp(fix, sighting, jumps.Value);
 
         // Gangs on this kill heading the pilot's way
-        foreach (var gang in _threats.Gangs(now).Where(g => ReferenceEquals(g.LastKill, sighting) && g.Pilots >= 2))
+        foreach (var gang in _threats.Gangs(now).Where(g => g.LastKill.KillmailId == sighting.KillmailId && g.Pilots >= 2))
         {
             if (ThreatField.Approach(gang, id => JumpsTo(fix, id), now) is not { } ap || ap.Jumps > 4 || (!ap.Closing && ap.Jumps > 2) || ap.Jumps == 0) continue;
             var ships = gang.Ships.Count > 0 ? string.Join(", ", gang.Ships.Take(3)) : "unknown ships";
@@ -179,6 +159,28 @@ public sealed partial class KillfeedFeature : IBoardFeature
                 facts: new AlertFacts("threat.gang", gang.Probability, esi.SolarSystemId, gang.Key,
                     new { pilots = gang.Pilots, jumps = ap.Jumps, closing = ap.Closing, earliest_arrival_min = Math.Round(ap.Earliest.TotalMinutes, 1), alliance_id = gang.AllianceId, corporation_id = gang.CorporationId, attacker_ids = gang.LastPilots }, fix.Who?.CharacterId));
         }
+    }
+
+    private void WarnCamp(PilotFix fix, ThreatField.Kill sighting, int jumps)
+    {
+        if (sighting.GateId is not long gate || _threats.Camps(Now).FirstOrDefault(c => c.GateId == gate)
+            is not { Probability: >= 0.5 } camp) return;
+        if (WarnRouteCamp?.Invoke(camp, fix.Who?.CharacterId) == true || jumps > 2) return;
+        var likely = camp.Probability >= 0.7;
+        var verdict = likely ? "Likely camp" : "Possible camp";
+        var where = $"on {GateName(gate)} in {fix.Sde?.Systems.GetValueOrDefault(camp.SystemId)?.Name}";
+        var evidence = camp.Interceptions switch
+        {
+            0 => $"{camp.ObservedKills} observed kills",
+            1 => "One pilot intercepted",
+            _ => $"{camp.Interceptions} pilots intercepted"
+        };
+        _alerts.Raise(likely && jumps == 0 ? 2 : 1, "intel", $"{verdict} {where} · {camp.Reasons}",
+            $"{verdict} {where}. {evidence}.",
+            key: $"camp:{gate}:{likely}", cooldown: TimeSpan.FromMinutes(20),
+            facts: new AlertFacts(likely ? "threat.camp" : "threat.possible_camp", camp.Probability, camp.SystemId, GateName(gate),
+                new { gate_id = gate, jumps, interceptions = camp.Interceptions, kills = camp.Kills, pods = camp.Pods,
+                    pilots = camp.Pilots, last_kill = camp.LastKill, smartbombs = camp.Smartbombs }, fix.Who?.CharacterId));
     }
 
     private bool Fresh(LiveKillEsi esi) => Now - esi.KillmailTime.ToUniversalTime() < TimeSpan.FromMinutes(10);
@@ -203,8 +205,11 @@ public sealed partial class KillfeedFeature : IBoardFeature
             if (!Valid(kill)) return;
             if (!FirstReceipt(kill.KillmailId, observed))
             {
-                if (kill.Zkb?.LocationId is { } gate && _pilot.Now.Sde?.GateDestinations.ContainsKey(gate) == true)
-                    _threats.AddGate(kill.KillmailId, gate);
+                var fix = _pilot.Now;
+                if (fix.Sde is { } sde && _threats.Enrich(kill.KillmailId, GateReport.GateId(sde, kill),
+                    kill.Zkb?.Ganked == true, observed) is { } updated && notify && fix.Online
+                    && Fresh(kill.Esi!) && JumpsTo(fix, updated.SystemId) is int jumps && jumps <= 10)
+                    WarnCamp(fix, updated, jumps);
                 return;
             }
             PublishKill(kill, kill.Esi!, observed, notify);
@@ -224,15 +229,13 @@ public sealed partial class KillfeedFeature : IBoardFeature
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { _logger.LogWarning(ex, "Abyss kill evidence could not be saved"); }
         // A player kill confirms the intel reports on its system
-        if (kill.Zkb?.Npc != true)
-            _reporters?.Kill(esi.SolarSystemId, esi.KillmailTime.ToUniversalTime(), Now);
+        if (ZkillAttacker.NpcOnly(esi.Attackers, kill.Zkb)) return;
+        _reporters?.Kill(esi.SolarSystemId, esi.KillmailTime.ToUniversalTime(), Now);
         // Follow both the gates and campers' later sightings, including kills outside the alert radius.
         TrackThreats(fix, kill, esi, JumpsTo(fix, esi.SolarSystemId), observed, notify);
         // Offline: keep the picture for the phone, but don't talk about kills the pilot can't act on;
         // nor about old kills (zKillboard sometimes receives killmails hours late)
         if (!notify || !fix.Online || !Fresh(esi) || !fix.Near.TryGetValue(esi.SolarSystemId, out var jumps))
-            return;
-        if (kill.Zkb?.Npc == true)
             return;
         if (fix.Who is { } who && esi.Victim?.CharacterId == who.CharacterId)
             return; // The trust feature reports the pilot's own losses.

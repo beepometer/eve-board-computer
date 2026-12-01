@@ -250,7 +250,7 @@ public static class StrategyTools
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or OperationCanceledException) { }
             }
             var now = DateTime.UtcNow;
-            var camps = RouteGateCamps(sde, coverage, now);
+            var camps = RouteGateCamps(sde, coverage, now, KillfeedFeature.RouteField(hazard.Store, now));
 
             var groupIds = coverage.Values.SelectMany(r => r.Page?.Kills ?? []).SelectMany(k => k.Attackers)
                 .Select(a => a.AllianceId ?? a.CorporationId ?? 0).Where(id => id > 0);
@@ -369,7 +369,7 @@ public static class StrategyTools
 
     internal sealed record RouteKills(string Coverage, ZkillRecentKills? Page = null)
     {
-        public List<ZkillKill> PlayerKills { get; } = (Page?.Kills ?? []).Where(k => k.Zkb?.Npc != true).ToList();
+        public List<ZkillKill> PlayerKills { get; } = (Page?.Kills ?? []).Where(k => !ZkillAttacker.NpcOnly(k.Attackers, k.Zkb)).ToList();
         public bool TotalsAreLowerBounds => Page?.IsPartial == true;
         public int? KillCount => Page is null ? null : PlayerKills.Count;
         public double? IskLost => Page is null ? null : Math.Round(PlayerKills.Sum(k => k.Zkb?.TotalValue ?? 0));
@@ -428,7 +428,7 @@ public static class StrategyTools
     }
 
     internal static Dictionary<(long System, long Gate), ThreatField.Camp> RouteGateCamps(SdeLite sde,
-        IReadOnlyDictionary<long, RouteKills> coverage, DateTime now)
+        IReadOnlyDictionary<long, RouteKills> coverage, DateTime now, ThreatField? field = null)
     {
         var freshSince = now.AddMinutes(-GateReport.KillWindowMinutes);
         var recent = coverage.SelectMany(entry => entry.Value.PlayerKills
@@ -437,13 +437,10 @@ public static class StrategyTools
             {
                 var gate = kill.Zkb?.LocationId is { } location && sde.GateDestinations.ContainsKey(location)
                     ? location : (long?)null;
-                var group = GateReport.Type(sde, kill.Victim?.ShipTypeId)?.GroupId ?? 0;
-                var attackers = kill.Attackers.Select(a => GateReport.Attacker(sde, a.CharacterId, a.CorporationId,
-                    a.AllianceId, a.ShipTypeId, a.WeaponTypeId)).ToList();
-                return new ThreatField.Kill(kill.KillmailTime, entry.Key, gate, group, "ship",
-                    group == ThreatField.CapsuleGroup, attackers, entry.Value.Page?.Observed);
+                return GateReport.Sighting(sde, kill.KillmailId, kill.KillmailTime, entry.Key, gate, kill.Victim,
+                    GateReport.Attackers(sde, kill.Attackers), kill.Zkb, entry.Value.Page?.Observed);
             })).ToList();
-        return new ThreatField().Camps(recent, now).ToDictionary(camp => (camp.SystemId, camp.GateId));
+        return (field ?? new ThreatField()).Camps(recent, now).ToDictionary(camp => (camp.SystemId, camp.GateId));
     }
 
     internal static RouteGate[] RouteGates(SdeLite sde, RouteWatch.Leg leg, IReadOnlyList<ZkillKill> kills,

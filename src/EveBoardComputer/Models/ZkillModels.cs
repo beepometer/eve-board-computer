@@ -23,6 +23,7 @@ public sealed class LiveKillEsi
 
 public sealed class LiveVictim
 {
+    [JsonPropertyName("alliance_id")] public long? AllianceId { get; set; }
     [JsonPropertyName("position")] public KillPosition? Position { get; set; }
     [JsonPropertyName("character_id")] public long? CharacterId { get; set; }
     [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
@@ -47,6 +48,10 @@ public sealed class ZkillKill
 
 public sealed class ZkillAttacker
 {
+    [JsonIgnore] public bool Player => CharacterId > 0 || CorporationId >= 98_000_000;
+    internal static bool NpcOnly(List<ZkillAttacker> attackers, ZkillMeta? meta) =>
+        attackers.Count > 0 ? attackers.All(a => !a.Player) : meta?.Npc == true;
+
     [JsonPropertyName("alliance_id")] public long? AllianceId { get; set; }
     [JsonPropertyName("corporation_id")] public long? CorporationId { get; set; }
     [JsonPropertyName("ship_type_id")] public long? ShipTypeId { get; set; }
@@ -56,6 +61,8 @@ public sealed class ZkillAttacker
 
 public sealed class ZkillMeta
 {
+    [JsonPropertyName("labels")] public string[]? Labels { get; set; }
+    [JsonIgnore] public bool Ganked => Labels?.Contains("ganked") == true;
     [JsonPropertyName("locationID")] public long? LocationId { get; set; }
     [JsonPropertyName("hash")] public string? Hash { get; set; }
     [JsonPropertyName("totalValue")] public double? TotalValue { get; set; }

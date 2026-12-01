@@ -666,7 +666,7 @@ public sealed partial class RouteFeature : IBoardFeature
             var alert = _owner._alerts.Raise(camp.Probability >= 0.7 && leg.Jumps <= 2 ? 2 : 1, "intel",
                 $"Camp {(camp.Probability >= 0.7 ? "likely" : "possible")} on {gate} in {system}, {ahead} on your route (your {side} gate): {camp.Reasons}.",
                 $"{warning} on {gate} in {system}, {ahead}.",
-                key: $"route-camp:{camp.GateId}:{stage}", cooldown: TimeSpan.FromMinutes(20),
+                key: $"route-camp:{camp.GateId}:{stage}:{camp.Probability >= 0.7}", cooldown: TimeSpan.FromMinutes(20),
                 facts: new AlertFacts("route.camp_ahead", camp.Probability, leg.System, gate,
                     new { gate_id = camp.GateId, jumps = leg.Jumps, side, kills = camp.Kills, pods = camp.Pods, pilots = camp.Pilots,
                         last_kill = camp.LastKill, smartbombs = camp.Smartbombs, route = route.Source }, fix.Who?.CharacterId), delivery: delivery);

@@ -7,7 +7,7 @@ namespace EveBoardComputer.Computer;
 /// The hour-of-week hazard prior (<see cref="Services.HazardProfile"/>), when given, shifts the camp
 /// and gang scores: a gate in a system that is usually busy at this hour starts likelier.
 /// </summary>
-public sealed class ThreatField
+public sealed partial class ThreatField
 {
     /// <param name="hazard">System and time → the prior's log-odds shift (0 = no opinion); null: no prior.</param>
     public ThreatField(Func<long, DateTime, double>? hazard = null) => _hazard = hazard;
@@ -20,12 +20,21 @@ public sealed class ThreatField
         DateTime? Received = null)
     {
         public long KillmailId { get; init; }
+        public long? VictimId { get; init; }
+        public long? VictimCorp { get; init; }
+        public long? VictimAlliance { get; init; }
+        public long? VictimType { get; init; }
+        public bool? HighSec { get; init; }
+        public bool KnownCampers { get; init; }
+        public DateTime? EnrichedAt { get; init; }
+        public bool Ganked { get; init; }
     }
 
     public sealed record Camp(long SystemId, long GateId, double Probability, int Kills, int Pods, int Pilots, bool Smartbombs,
         List<string> Ships, DateTime LastKill, string Reasons, DateTime? Received, int ObservedKills,
         long? Elsewhere, DateTime? ElsewhereAt)
     {
+        public int Interceptions { get; init; }
         internal int SpanMinutes { get; init; }
     }
 
@@ -46,7 +55,7 @@ public sealed class ThreatField
     // Hull groups (SDE): fast roamers jump quicker; gate-gun tankers say "camp"
     private static readonly HashSet<long> Fast = [25, 324, 420, 541, 830, 831, 834, 893, 1283, 1305, 1527, 1534];
     private static readonly HashSet<long> Cruisers = [26, 358, 832, 833, 894, 906, 963, 1972];
-    private static readonly HashSet<long> GateTankers = [27, 381, 419, 963, 894, 1201];
+    private static readonly HashSet<long> GateTankers = [27, 381, 419, 963, 1201];
     public const long CapsuleGroup = 29;
 
     private readonly List<Kill> _kills = [];
@@ -54,91 +63,38 @@ public sealed class ThreatField
 
     public int Count { get { lock (_kills) return _kills.Count; } }
 
-    public void Add(Kill kill)
+    public void Add(Kill kill) => Add(kill, learn: true);
+
+    internal void Add(Kill kill, bool learn)
     {
         lock (_kills)
         {
+            _kills.RemoveAll(k => (kill.Received ?? kill.Time) - k.Time > Memory);
+            if (learn) kill = Learn(kill);
             _kills.Add(kill);
-            _kills.RemoveAll(k => kill.Time - k.Time > Memory);
         }
     }
 
-    internal void AddGate(long killmailId, long gateId)
+    internal Kill? Enrich(long killmailId, long? gate, bool ganked, DateTime received)
     {
         lock (_kills)
         {
-            var index = _kills.FindIndex(kill => kill.KillmailId == killmailId && kill.GateId is null);
-            if (index >= 0) _kills[index] = _kills[index] with { GateId = gateId };
+            var i = _kills.FindIndex(k => k.KillmailId == killmailId);
+            if (i < 0) return null;
+            var old = _kills[i];
+            var updated = old with { GateId = old.GateId ?? gate, Ganked = old.Ganked || ganked };
+            if (updated == old) return null;
+            updated = updated with { EnrichedAt = received };
+            if (old.GateId is null) updated = Learn(updated);
+            return _kills[i] = updated;
         }
-    }
-
-    // ---- gate camps ----
-
-    /// <summary>Gates with recent kills, scored as a camp (logistic over the classic camp signs).</summary>
-    public List<Camp> Camps(DateTime now, int minutes = 45)
-    {
-        List<Kill> recentKills;
-        lock (_kills) recentKills = _kills.Where(k => k.Time <= now && now - k.Time <= TimeSpan.FromMinutes(minutes)).ToList();
-        return Camps(recentKills, now);
-    }
-
-    internal List<Camp> Camps(IEnumerable<Kill> recentKills, DateTime now)
-    {
-        var camps = new List<Camp>();
-        foreach (var g in recentKills.Where(k => k.GateId is not null).GroupBy(k => (k.SystemId, Gate: k.GateId!.Value)))
-        {
-            var list = g.OrderBy(k => k.Time).ToList();
-            var ships = list.Where(k => !k.Pod).ToList();
-            var pods = list.Count(k => k.Pod);
-            var span = (int)Math.Ceiling((list[^1].Time - list[0].Time).TotalMinutes);
-            var reasons = new List<string> { $"{list.Count:N0} observed {(list.Count == 1 ? "kill" : "kills")}" };
-            if (list.Count > 1) reasons.Add(span > 0 ? $"{span} min span" : "<1 min span");
-            double score = -1.5;
-            var recent = list.Where(k => now - k.Time < TimeSpan.FromMinutes(30)).ToList();
-            if (recent.Count >= 2) score += 2.0;
-            if (list.Count >= 4) score += 0.8;
-            // The same people on every kill: a camp holds the gate, a roam passes through
-            var sets = list.Select(k => k.Attackers.Where(a => a.CharacterId is not null).Select(a => a.CharacterId!.Value).ToHashSet()).Where(s => s.Count > 0).ToList();
-            if (sets.Count >= 2 && Pairs(sets).Any(p => Jaccard(p.Item1, p.Item2) >= 0.5)) { score += 1.5; reasons.Add("same attackers"); }
-            if (pods > 0 && list.Where(k => k.Pod).Any(p => ships.Any(s => (p.Time - s.Time).Duration() < TimeSpan.FromMinutes(2))))
-            { score += 1.0; reasons.Add("pod losses"); }
-            var smart = list.Any(k => k.Attackers.Any(a => a.Smartbomb));
-            if (smart) { score += 1.5; reasons.Add("smartbombs"); }
-            if (list.Any(k => k.Attackers.Any(a => a.ShipGroupId is { } sg && GateTankers.Contains(sg)))) score += 0.8;
-            if (list.Any(k => k.Attackers.Any(a => a.ShipGroupId == 541))) reasons.Add("interdictor");
-            if (ships.Select(k => k.VictimGroupId).Distinct().Count() >= 2) { score += 0.7; reasons.Add("mixed victims"); }
-            var quiet = now - list[^1].Time;
-            if (quiet > TimeSpan.FromMinutes(40)) score -= 2.5;
-            var last = list[^1];
-            var lastPilots = last.Attackers.Select(a => a.CharacterId).OfType<long>().ToHashSet();
-            var elsewhere = list.Count < 2 ? null : recentKills
-                .Where(k => k.SystemId != g.Key.SystemId && k.Time > last.Time
-                    && k.Attackers.Any(a => a.CharacterId is { } id && lastPilots.Contains(id)))
-                .MaxBy(k => k.Time);
-            if (elsewhere is not null) score -= 1.5;
-            var prior = Prior(g.Key.SystemId, now);
-            score += prior;
-            if (prior >= 0.5) reasons.Add("usually busy at this hour");
-            else if (prior <= -0.5) reasons.Add("usually quiet at this hour");
-            var p = 1 / (1 + Math.Exp(-score));
-            var pilots = list.SelectMany(k => k.Attackers).Where(a => a.CharacterId is not null).Select(a => a.CharacterId).Distinct().Count();
-            var hulls = list.SelectMany(k => k.Attackers).Where(a => a.Ship is not null).GroupBy(a => a.Ship!)
-                .OrderByDescending(x => x.Count()).Select(x => x.Key).Take(4).ToList();
-            camps.Add(new Camp(g.Key.SystemId, g.Key.Gate, Math.Round(p, 2), ships.Count, pods, pilots, smart, hulls, last.Time, string.Join(" · ", reasons), last.Received, list.Count, elsewhere?.SystemId, elsewhere?.Time)
-                { SpanMinutes = span });
-        }
-        return camps.OrderByDescending(c => c.Probability).ToList();
-    }
-
-    private static IEnumerable<(HashSet<long>, HashSet<long>)> Pairs(List<HashSet<long>> sets)
-    {
-        for (var i = 0; i < sets.Count; i++)
-            for (var j = i + 1; j < sets.Count; j++)
-                yield return (sets[i], sets[j]);
     }
 
     internal static double Jaccard(HashSet<long> a, HashSet<long> b)
-        => a.Count + b.Count == 0 ? 0 : a.Intersect(b).Count() / (double)a.Union(b).Count();
+    {
+        var shared = a.Count <= b.Count ? a.Count(b.Contains) : b.Count(a.Contains);
+        return shared == 0 ? 0 : shared / (double)(a.Count + b.Count - shared);
+    }
 
     // ---- gangs ----
 

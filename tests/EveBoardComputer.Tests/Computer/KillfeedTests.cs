@@ -461,6 +461,60 @@ public sealed class KillfeedTests
         Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));
     }
 
+    [Fact]
+    public async Task ReturningCampersAreRecognisedAtTheirGateAfterRestart()
+    {
+        using var replay = new ReplayEngine(Start, new ComputerConfig());
+        replay.Pilot.MoveTo(ReplayEngine.Tama, 5);
+        var feed = replay.Killfeed;
+        await feed.StepAsync(default);
+        for (var i = 1; i <= 2; i++)
+        {
+            var mail = Traveller(i, Start.AddMinutes(i));
+            replay.Time.SetUtcNow(mail.Esi!.KillmailTime);
+            replay.Feed.Publish(mail);
+            await feed.StepAsync(default);
+        }
+        await feed.FlushCheckpointAsync();
+        replay.Time.Advance(TimeSpan.FromDays(2));
+        var later = replay.Time.GetUtcNow().UtcDateTime;
+        var resumed = Restart(replay);
+        await resumed.StepAsync(default);
+        Assert.Empty(resumed.Threats.Camps(later));
+        resumed.ProcessKill(Traveller(3, later));
+        Assert.Contains("known campers", Assert.Single(resumed.Threats.Camps(later)).Reasons);
+        var manual = KillfeedFeature.RouteField(replay.Get<HazardPriorStore>(), later);
+        var recorded = Assert.Single(resumed.Threats.Recent(later)) with { KnownCampers = false };
+        Assert.Contains("known campers", Assert.Single(manual.Camps([recorded], later)).Reasons);
+        Assert.Equal(2, resumed.Threats.Checkpoint(later).History.Hours.Single(h => h.At == Start).Pilots);
+
+        var other = Traveller(4, later);
+        other.Zkb!.LocationId = 50000009;
+        replay.Pilot.Now.Sde!.GateDestinations[50000009] = ReplayEngine.Kedama;
+        resumed.ProcessKill(other);
+        var gates = resumed.Threats.Camps(later).ToDictionary(c => c.GateId);
+        Assert.DoesNotContain("known campers", gates[50000009].Reasons);
+        Assert.True(gates[ReplayEngine.TamaNourvukaikenGate].Probability > gates[50000009].Probability);
+
+        var stranger = Traveller(5, later.AddHours(2));
+        stranger.Esi!.Attackers = [new() { CharacterId = 777 }];
+        replay.Time.SetUtcNow(stranger.Esi.KillmailTime);
+        resumed.ProcessKill(stranger);
+        Assert.DoesNotContain("known campers", Assert.Single(resumed.Threats.Camps(stranger.Esi.KillmailTime)).Reasons);
+        var expired = later.AddDays(6);
+        replay.Time.SetUtcNow(expired);
+        resumed.ProcessKill(Traveller(6, expired));
+        Assert.DoesNotContain("known campers", Assert.Single(resumed.Threats.Camps(expired)).Reasons);
+
+        static LiveKill Traveller(long id, DateTime at)
+        {
+            var mail = Kill(id, at);
+            mail.Esi!.Victim = new() { CharacterId = 100 + id, ShipTypeId = 670 };
+            mail.Esi.Attackers = [new() { CharacterId = 91 }, new() { CharacterId = 92 }];
+            return mail;
+        }
+    }
+
     private static LiveKill Kill(long id, DateTime at) => new()
     {
         KillmailId = id,
