@@ -10,6 +10,7 @@ public sealed partial class KillfeedFeature
     private sealed record Window(DateTime From, DateTime Through);
     private DateTime? _coverageStarted;
     private List<Window> _liveWindows = [];
+    private List<Window> _sequenceWindows = [];
     private Dictionary<long, List<Window>> _systemWindows = [];
     private readonly Dictionary<long, DateTime> _historyRetry = [];
     private TimeSpan _historyBackoff;
@@ -30,7 +31,7 @@ public sealed partial class KillfeedFeature
         {
             var state = !_settings.Current.Enabled || !_settings.Current.Killfeed ? "Off"
                 : !Listening ? "Waiting"
-                : source.State == "Live" && source.Through < Now - Freshness ? "Catching up" : source.State;
+                : source.State == "Live" && source.LastHeadAt < Now - Freshness ? "Catching up" : source.State;
             return new(state, source.Through);
         }
     }
@@ -55,9 +56,11 @@ public sealed partial class KillfeedFeature
     private static Window Join(Window a, Window b) => new(
         a.From < b.From ? a.From : b.From, a.Through > b.Through ? a.Through : b.Through);
 
-    private IEnumerable<Window> Coverage(long system)
+    private IEnumerable<Window> Coverage(long system, bool includeSequences = false)
     {
-        var windows = _systemWindows.TryGetValue(system, out var history) ? _liveWindows.Concat(history) : _liveWindows;
+        IEnumerable<Window> windows = _liveWindows;
+        if (includeSequences) windows = windows.Concat(_sequenceWindows);
+        if (_systemWindows.TryGetValue(system, out var history)) windows = windows.Concat(history);
         Window? current = null;
         foreach (var window in windows.OrderBy(w => w.From))
         {
@@ -71,34 +74,48 @@ public sealed partial class KillfeedFeature
         if (current is not null) yield return current;
     }
 
-    internal DateTime? CoveredThrough(long system, DateTime from)
+    // Outcome checks still require evidence about kill times.
+    internal DateTime? CoveredThrough(long system, DateTime from) => CoveredThrough(system, from, includeSequences: false);
+
+    internal DateTime? RouteCoveredThrough(long system, DateTime from) => CoveredThrough(system, from, includeSequences: true);
+
+    private DateTime? CoveredThrough(long system, DateTime from, bool includeSequences)
     {
         if (!Listening) return null;
         lock (_coverageGate)
-            return Coverage(system).FirstOrDefault(window => window.From <= from && window.Through >= from)?.Through;
+            return Coverage(system, includeSequences).FirstOrDefault(window => window.From <= from && window.Through >= from)?.Through;
     }
 
     internal bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource = true)
+        => Covers(systems, from, through, requireLiveSource, includeSequences: false);
+
+    internal bool CoversRoute(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource = true)
+        => Covers(systems, from, through, requireLiveSource, includeSequences: true);
+
+    private bool Covers(IEnumerable<long> systems, DateTime from, DateTime through, bool requireLiveSource, bool includeSequences)
     {
         if (!Listening) return false;
         lock (_coverageGate)
             return (!requireLiveSource || Current(_r2z2) || Current(_eveKillSource))
-                && systems.All(system => Coverage(system).Any(window => window.From <= from && window.Through >= through));
+                && systems.All(system => Coverage(system, includeSequences).Any(window => window.From <= from && window.Through >= through));
 
-        bool Current(Source source) => source.State == "Live" && source.Through >= Now - Freshness;
+        bool Current(Source source) => source.State == "Live" && source.LastHeadAt >= Now - Freshness;
     }
 
     private Window? MissingWindow(long system, DateTime now)
     {
-        if (_coverageStarted is not { } started || _liveWindows.Count == 0) return null;
+        if (_coverageStarted is not { } started) return null;
         var cursor = started > now - ThreatField.Memory ? started : now - ThreatField.Memory;
+        // Give upstream caches time to age past the history endpoint's publication delay.
+        var eligibleThrough = now - ZkillClient.HistoryDelay - TimeSpan.FromMinutes(1);
         foreach (var window in Coverage(system))
         {
+            if (window.Through < cursor) continue;
             if (window.From > cursor)
-                return new(cursor, window.From);
+                return window.From <= now - ZkillClient.HistoryDelay ? new(cursor, window.From) : null;
             if (window.Through > cursor) cursor = window.Through;
         }
-        return null;
+        return eligibleThrough - cursor >= TimeSpan.FromMinutes(1) ? new(cursor, eligibleThrough) : null;
     }
 
     internal async Task<TimeSpan> StepBackfillAsync(CancellationToken stop)
@@ -112,8 +129,7 @@ public sealed partial class KillfeedFeature
         Window? missing = null;
         lock (_coverageGate)
         {
-            if (_liveWindows.All(window => now - window.Through > Freshness))
-                return TimeSpan.FromSeconds(10);
+
             foreach (var id in _historyRetry.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
                 _historyRetry.Remove(id);
             _historyState = "Ready";
@@ -146,7 +162,7 @@ public sealed partial class KillfeedFeature
                     if (!_systemWindows.TryGetValue(system, out var windows))
                         _systemWindows[system] = windows = [];
                     AddWindow(windows, missing);
-                    SaveCheckpoint(force: true);
+                    _checkpointRevision++;
                 }
             }
             return TimeSpan.FromSeconds(1);

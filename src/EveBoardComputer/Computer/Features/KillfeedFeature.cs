@@ -64,7 +64,7 @@ public sealed partial class KillfeedFeature : IBoardFeature
         _alerts = alerts;
         _pilot = pilot;
         _logger = logger;
-        _checkpointPath = options is null ? null : Path.Combine(options.Folder, "killfeed.json");
+        _checkpointPath = options is null ? null : Path.Combine(options.Folder, "killfeed-checkpoint.json");
     }
 
     public string Name => "killfeed";

@@ -43,7 +43,8 @@ internal sealed partial class MainWindow
                 new(2, "Demo Trader", [new("Industry", now, now, "ready", [new("jobs_ready", Count: 2)]),
                     new("Contracts", now, now, "ready", [new("contract_due", now.AddHours(4), Subject: "Jita delivery")]),
                     new("War notices", now, now, "ready", [new("war_starts", now.AddMinutes(17), Subject: "#1472")]),
-                    new("Skills", now, now.AddMinutes(-42), "stale", [])])
+                    new("Skills", now, now.AddMinutes(-42), "stale", []),
+                    new("PI", default, null, "permission_required", [])])
             ];
             matches =
             [
@@ -103,6 +104,8 @@ internal sealed partial class MainWindow
                     deadlineCard.Controls.Add(InboxRow(check.Source, time: time, status: status));
                 }
             }
+            if (checks.Any(check => check.State == "permission_required"))
+                deadlineCard.Controls.Add(Action("Data access", () => ShowSetting("Characters")));
             if (rows.Length == 0 && checks.All(c => c.State == "ready"))
                 deadlineCard.Controls.Add(InboxRow("No deadlines", color: Theme.Dim));
         }
@@ -211,6 +214,7 @@ internal sealed partial class MainWindow
         "ready" => (null, checkedAt is { } checkedTime ? EveTime.Clock(checkedTime) : null),
         "stale" => (new("Stale", Theme.Warn), checkedAt is { } at ? EveTime.Age(at, now) : null),
         "partial" => (new(partial, Theme.Warn), null),
+        "permission_required" => (new("Permission required", Theme.Warn), null),
         "unavailable" => (new("Unavailable", Theme.Warn), null),
         _ => (new("Pending", Theme.Dim), null)
     };

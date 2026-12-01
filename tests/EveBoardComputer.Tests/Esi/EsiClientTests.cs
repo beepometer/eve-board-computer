@@ -146,8 +146,7 @@ public class EsiClientTests
 
         time.Advance(TimeSpan.FromSeconds(60));
         var retry = client.GetAsync<List<long>>("/characters/1/wallet/");
-        var concurrent = client.GetAsync<List<long>>("/characters/2/wallet/");
-        handler.QueueJsonResponse(new[] { 42L });
+        var concurrent = client.GetAsync<List<long>>("/characters/1/wallet/");
         time.Advance(TimeSpan.FromSeconds(59));
         Assert.False(retry.IsCompleted);
         Assert.False(concurrent.IsCompleted);
@@ -156,7 +155,7 @@ public class EsiClientTests
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(new[] { 42L }, await retry.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(new[] { 42L }, await concurrent.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]

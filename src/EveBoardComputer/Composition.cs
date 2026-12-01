@@ -41,11 +41,12 @@ public static class Composition
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15)
             });
 
-        // One shared EsiClient so the response cache and ESI error-limit state see all traffic
+        // One response cache per process, with shared rate-limit state for the tray and MCP.
         services.AddSingleton(sp => new EsiClient(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(EsiClient)),
             sp.GetRequiredService<EsiClientOptions>(),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EsiClient>()));
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EsiClient>(),
+            sharedRateFolder: sp.GetService<DataPathOptions>()?.Root));
 
         services.AddSingleton<UniverseService>();
         services.AddSingleton<MarketService>();

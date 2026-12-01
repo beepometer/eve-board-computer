@@ -55,16 +55,21 @@ public sealed class MainWindowTests
             Assert.StartsWith("War starts, Demo Trader", rows[0]);
             Assert.EndsWith("in 17m", rows[0]);
             Assert.Contains(rows, row => row.StartsWith("2 extractors idle, Demo Pilot · Siseide III", StringComparison.Ordinal));
+            Assert.Contains(Descendants(view), control => control.AccessibleName == "PI, Permission required");
             computer.Configure(c => { c.Enabled = false; c.Watchers = false; });
             window.RefreshView();
             Assert.DoesNotContain(Descendants(view), control => control is Label { Text: "Order exceptions" });
+            Assert.DoesNotContain(Descendants(view), control => control is Button { Text: "Data access" });
             Click("Resume board");
             Assert.True(computer.Config.Enabled);
             Assert.False(computer.Config.Watchers);
             Assert.DoesNotContain(Descendants(view), control => control is Label { Text: "Order exceptions" });
+            Assert.DoesNotContain(Descendants(view), control => control is Button { Text: "Data access" });
             Click("Enable checks");
             Assert.True(computer.Config.Watchers);
             Assert.Contains(Descendants(view), control => control.AccessibleName?.StartsWith("War starts, Demo Trader", StringComparison.Ordinal) == true);
+            Click("Data access");
+            Assert.Contains(Descendants(view), control => control is Label { Text: "Demo Scout" });
             return Task.CompletedTask;
 
             void Click(string title) => Descendants(view).OfType<Button>().Single(button => button.Text == title).PerformClick();
