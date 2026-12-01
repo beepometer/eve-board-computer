@@ -31,16 +31,19 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
 
     internal static FightReview Build(Debrief? fight, Autopsy? loss)
     {
-        var timeline = fight?.Timeline.ToList() ?? loss?.Timeline.Where(e => !e.Context && !e.Estimated).ToList() ?? [];
+        var timeline = fight?.Timeline.ToList() ?? loss?.Timeline.Where(e => !e.Context && !e.Estimated).Select(FightCallText.HistoricalTimeline).OfType<AutopsyEvent>().ToList() ?? [];
         if (fight is not null)
         {
-            timeline.AddRange(fight.Calls.Where(c => c.Rule != "fight.duel").Select(c => new AutopsyEvent(c.At, c.Said, c.Outcome, c.Why)));
+            timeline.AddRange(fight.Calls.Where(c => c.Rule != "fight.duel" && !FightCallText.Retired(c.Rule))
+                .Select(c => new AutopsyEvent(c.At, FightCallText.ForDisplay(c.Rule, c.Said), c.Outcome, c.Why)));
             if (fight.LeftAt is { } exit) timeline.Add(new(exit, fight.Ending));
             else if (loss is null) timeline.Add(new(fight.End, fight.Ending));
             if (loss is not null) timeline.Add(new(loss.At, "Ship destroyed"));
         }
         else if (loss is { RecordedAt: null })
             timeline = [new(loss.At, "Ship destroyed")];
+        var counterfactual = loss?.Counterfactual is { } summary ? FightCallText.HistoricalSummary(summary) : null;
+        var finding = loss is null ? fight?.Change.Select(FightCallText.FindingForDisplay).FirstOrDefault(line => line is not null) : null;
         var evidence = loss?.Evidence ?? fight?.Evidence;
         if (loss is not null && evidence is not null && !evidence.Markers.Any(m => m.Kind == FightMarker.Loss))
             evidence = evidence.Through(loss.At, FightMarker.Loss);
@@ -54,7 +57,7 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
             loss?.Id ?? fight?.AutopsyId, loss?.Attackers, evidence?.DamageIn, evidence?.DamageOut,
             timeline.Where(e => loss is null || e.At <= (evidence?.End ?? loss.At)).OrderBy(e => e.At).TakeLast(30).ToList(),
             evidence?.HasLogGap == true ? null : loss is null ? fight?.Estimate : loss.Estimate ?? (fight?.Estimate is { } e && e.At <= loss.At ? e : null),
-            evidence?.HasLogGap == true ? null : loss?.Counterfactual, loss is null ? fight?.Change.FirstOrDefault() : null)
+            evidence?.HasLogGap == true ? null : counterfactual, finding)
         {
             Evidence = evidence,
             Duels = fight?.Calls.Where(c => c.Rule == "fight.duel" && (loss is null || c.At <= loss.At)).ToList() ?? loss?.Duels ?? []

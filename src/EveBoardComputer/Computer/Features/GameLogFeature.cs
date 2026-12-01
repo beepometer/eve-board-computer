@@ -294,9 +294,9 @@ public sealed partial class GameLogFeature : IBoardFeature
                 _history.AddSession(characterId, report);
                 if (followed)
                 {
-                    var coach = e.Review is { } rv ? FightCoach.Spoken(rv) : null;
-                    _alerts.Raise(1, "session", SessionText(report) + (e.Review is { Advice.Count: > 0 } r2 ? " " + string.Join(" ", r2.Advice) : ""),
-                        PilotSession.Speak(report, usual) + (coach is null ? "" : " " + coach),
+                    var combatSummary = e.Review is { } rv ? FightCoach.Spoken(rv) : null;
+                    _alerts.Raise(1, "session", SessionText(report) + (e.Review is { Findings.Count: > 0 } r2 ? " " + string.Join(" ", r2.Findings) : ""),
+                        PilotSession.Speak(report, usual) + (combatSummary is null ? "" : " " + combatSummary),
                         facts: new AlertFacts("session.report", Subject: report.StartSystem, Payload: new
                         {
                             start = report.Start, end = report.End, bounty_isk = Math.Round(report.BountyIsk), isk_per_hour = report.IskPerHour is { } iph ? Math.Round(iph) : (double?)null,

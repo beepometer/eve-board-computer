@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Learning: the pilot's reaction time to exit calls, measured in each debrief, feeds the leave call's
+/// Learning: the time from tank warning to observed departure, measured in each debrief, feeds the hull warning's
 /// lead time only as a proposal on the Trust page; nothing changes until the pilot accepts it (a settings
 /// change through the settings store, like any other).
 /// </summary>
@@ -16,7 +16,7 @@ public sealed partial class TrustFeature
     /// <summary>What was learned (trust-state.json). Read and changed under <see cref="_stateLock"/>.</summary>
     private TrustState State => _state ??= TrustState.Load(_folder);
 
-    /// <summary>The leave call's reaction allowance: the pilot's setting, else the default.</summary>
+    /// <summary>The hull warning's reaction allowance: the pilot's setting, else the default.</summary>
     private double ReactionSetting => _settings.Current.ReactionSeconds ?? ReactionLearning.DefaultSeconds;
 
     partial void ApplySettings()

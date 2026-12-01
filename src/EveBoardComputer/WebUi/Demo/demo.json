@@ -320,7 +320,7 @@
     "Id": "32000000-0000-0000-0000-000000000001", "Actor": "Claude", "SavedAt": "@-480",
     "Draft": {
       "Kind": "fight_debrief", "PilotId": 1, "ObjectRef": "1-30002544-20261129190000",
-      "Conclusion": "Align on first contact. The scram attempt came after the Svipul appeared on grid.",
+      "Conclusion": "The scram attempt came 8 s after the Svipul appeared on grid.",
       "EvidenceRefs": ["combat-log"], "EvidenceAt": "@-1080", "DedupeKey": "demo-fight"
     }
   },
@@ -386,7 +386,7 @@
     "Id": "1-30002544-20261129190000", "PilotId": 1, "Pilot": "Demo Pilot",
     "Ship": "Confessor", "System": "Amamake", "Start": "@-1080", "At": "@-1037",
     "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
-    "Change": "Align when the first player joins.",
+    "Change": "The jump came 30 s after the scram attempt.",
     "Estimate": { "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16 },
     "Duels": [{ "At": "@-1063", "Rule": "fight.duel", "Said": "Svipul · 3 loss fits · 3 with tackle · 1 with neuts", "Outcome": "fact" }],
     "Evidence": {
@@ -405,6 +405,7 @@
     "Timeline": [
       { "At": "@-1075", "Text": "Player contact · Svipul" },
       { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
+      { "At": "@-1045", "Text": "Estimated time to hull: 16 s.", "Outcome": "estimate" },
       { "At": "@-1037", "Text": "Jumped out" }
     ]
   },
