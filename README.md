@@ -4,14 +4,67 @@
 
 <h1 align="center">EVE Board Computer</h1>
 
-<p align="center">An EVE Online companion for Windows that warns you about gate camps on your route, steers your autopilot around them, flags tackle attempts on your phone, reviews your fights, tracks trading across your alts, and gives Claude, Codex, or any stdio MCP client your live game state.</p>
+<p align="center">An EVE Online companion for Windows and macOS that warns you about gate camps on your route, steers your autopilot around them, flags tackle attempts on your phone, reviews your fights, tracks trading across your alts, and gives Claude, Codex, or any stdio MCP client your live game state.</p>
 
 ## Download & quick start
+
+On macOS, follow the [Mac quick start](#mac-quick-start).
 
 1. **Download.** Get `eve-board-computer-win-x64.zip` from [Releases](https://github.com/beepometer/eve-board-computer/releases) and extract it, or [build from source](#build). Run `eve-board-computer.exe` and open the board from the tray icon.
 2. **Sign in.** Choose **Connect EVE** and sign in through EVE SSO.
 3. **Set a route.** In **Route**, enter a destination and click **Check**. Choose **Set destination & watch** and confirm the waypoints.
 4. **Connect your Assistant.** Open **Settings → Assistant**. Set up Claude Code or Codex, download the Claude Desktop bundle, or copy the command for another stdio client. For manual setup, use the full path to `eve-board-computer-mcp.exe` with no arguments. Keep it next to `eve-board-computer.exe`.
+
+## Mac quick start
+
+Install the .NET 10 SDK. From the checkout, build and start the headless engine. These examples use the SDK under `~/.dotnet`.
+
+```bash
+~/.dotnet/dotnet build EveBoardComputer.sln -c Release
+APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
+~/.dotnet/dotnet "$APP" --computer
+```
+
+**Claude Code.** Run these commands from a second terminal in the checkout. Claude starts the MCP process, which can start the engine on demand. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+
+```bash
+APP="$PWD/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll"
+claude mcp add --transport stdio --scope user eve-board-computer \
+  -- "$HOME/.dotnet/dotnet" "$APP" --mcp
+claude mcp get eve-board-computer
+```
+
+**Claude Desktop.** Merge the entry below into `~/Library/Application Support/Claude/claude_desktop_config.json`. Use your absolute `dotnet` and DLL paths, then quit and reopen Claude Desktop. [Desktop configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/)
+
+```json
+{
+  "mcpServers": {
+    "eve-board-computer": {
+      "command": "/Users/you/.dotnet/dotnet",
+      "args": [
+        "/Users/you/Code/eve-board-computer/src/EveBoardComputer/bin/Release/net10.0/eve-board-computer.dll",
+        "--mcp"
+      ]
+    }
+  }
+}
+```
+
+**EVE login.** Ask Claude to run `eve_auth_login` and sign in through EVE SSO in your Mac browser. The default callback is `http://localhost:8642/callback`. If the browser stays closed, open the authorization URL from the tool on the same Mac while MCP is running. In the default catalogue, call `eve_auth_login` with `{"arguments":{}}`. Verify the login with `eve_catalog_read` using `{"name":"eve_auth_status","arguments":{}}` and check the engine with `eve_computer` using `{"action":"status"}`.
+
+**Phone.** With the engine running, issue a PIN from the second terminal.
+
+```bash
+~/.dotnet/dotnet "$APP" --pair-phone
+```
+
+Open a printed LAN URL on a phone on the same network and enter the PIN. On the Mac, the default local URL is `http://127.0.0.1:8790/`. A PIN lasts 15 minutes and pairs one device. Run the command again for another device. Set `"WebUi": false` in `computer.json` to stop sharing.
+
+**Speech.** Set `"Voice": true` in `computer.json`. Try `eve_computer_write` with `{"arguments":{"action":"say","text":"Board computer ready."}}`. Set `"Voice": false` to mute.
+
+**Data.** The default folder is `~/Library/Application Support/EVE Board Computer/`. It contains `computer.json`, `computer-private.json`, `tokens.json`, `webui-sessions.json`, `history/`, `sde/sde.zip` and its caches, and `wormholes/`. The engine downloads missing static data in the background. EVE logs default to `~/Documents/EVE/logs`. If Claude Desktop cannot read those logs, check its macOS Documents access.
+
+`DataPath` or `EVEBC_DATA` changes the data root, `Computer__DataPath` the settings folder, `Sde__Path` the archive folder, `EveSso__TokenFile` the token file, and `EveLogs__Path` the folder containing `Gamelogs` and `Chatlogs`. Use matching overrides in the terminal and in Claude's MCP environment. Use `0700` permissions for custom data and settings folders.
 
 ## How auto reroute works
 
@@ -114,13 +167,13 @@ The app reads EVE’s own log files and uses CCP’s official ESI for waypoints.
 
 ## Privacy
 
-- The app stores its data and reads game logs locally. Revoke paired phones in **Settings → Phone**.
-- Windows DPAPI encrypts refresh tokens for your Windows user. Access tokens stay in memory.
+- The app stores its data and reads game logs locally. On Windows, revoke paired phones in **Settings → Phone**.
+- Windows DPAPI encrypts refresh tokens for your Windows user. On macOS, `tokens.json` contains readable refresh tokens and has `0600` permissions. Access tokens stay in memory.
 - Your MCP client receives the tool results it requests, including chat lines from log tools. The client controls what goes to its provider. [Data access and outgoing connections](SECURITY.md)
 
 ## Build
 
-Requires Windows and the .NET 10 SDK. [Development and test data](CONTRIBUTING.md)
+For macOS, see [Mac quick start](#mac-quick-start). Windows builds require the .NET 10 SDK. [Development and test data](CONTRIBUTING.md)
 
 ```powershell
 dotnet build EveBoardComputer.sln -c Release

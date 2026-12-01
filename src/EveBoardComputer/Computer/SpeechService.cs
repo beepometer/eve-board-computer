@@ -56,7 +56,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         lock (_audio)
         {
-            if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Notifications.");
+            if (!_settings.Current.Voice) throw new ToolUserException(OperatingSystem.IsMacOS()
+                ? "Set Voice to true in computer.json." : "Enable speech in Notifications.");
             if (IsMuted) throw new ToolUserException("Speech is muted.");
             if (_session is not { Stop.IsCancellationRequested: false } session)
                 throw new ToolUserException("Audio is unavailable. Open the active instance or wait for startup.");
@@ -114,9 +115,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         if (_session is not { } session) return;
         while (session.Queue.Reader.TryRead(out _)) { }
         session.Arbiter.Clear();
-#if WINDOWS
         StopPlayback(session);
-#endif
     }
 
     internal void ResumeSpeech() => Interlocked.Exchange(ref _mutedUntilTicks, 0);
@@ -214,11 +213,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
     /// </summary>
     public Task RunAsync(CancellationToken stop)
-#if WINDOWS
-        => RunAudioAsync(RunSessionAsync, stop);
-#else
-        => Task.CompletedTask;
-#endif
+        => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? RunAudioAsync(RunSessionAsync, stop) : Task.CompletedTask;
 
     internal sealed class AudioSession(CancellationToken stop) : IDisposable
     {
@@ -228,7 +224,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         public SpeechArbiter Arbiter { get; } = new();
         public SemaphoreSlim Signal { get; } = new(0);
         public object Playback { get; } = new();
-        public volatile int PlayingPriority = -1;
+        public int PlayingPriority = -1;
 
         public void Dispose()
         {
@@ -289,11 +285,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         }
     }
 
-#if WINDOWS
     private Task RunSessionAsync(AudioSession session, CancellationToken stop)
         => RunWorkersAsync(ct => IntakeLoop(session, ct), ct => SpeakLoop(session, ct), stop);
-
-#endif
 
     internal static async Task RunWorkersAsync(Func<CancellationToken, Task> intake,
         Func<CancellationToken, Task> playback, CancellationToken stop)
@@ -319,20 +312,22 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         async Task Run(Func<CancellationToken, Task> worker) => await worker(pair.Token);
     }
 
-#if WINDOWS
     private async Task IntakeLoop(AudioSession session, CancellationToken stop)
     {
         while (await session.Queue.Reader.WaitToReadAsync(stop))
             while (!stop.IsCancellationRequested && session.Queue.Reader.TryRead(out var item))
             {
-                if (IsMuted) continue;
                 if (SpeechArbiter.Stale(item, Now))
                 {
                     _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
                     continue;
                 }
-                if (session.Arbiter.Add(item, session.PlayingPriority))
-                    VoiceOutput.Stop();
+                lock (_audio)
+                {
+                    if (IsMuted) continue;
+                    lock (session.Playback)
+                        if (session.Arbiter.Add(item, session.PlayingPriority)) VoiceOutput.Stop();
+                }
                 session.Signal.Release();
             }
     }
@@ -370,7 +365,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 }
                 finally
                 {
-                    session.PlayingPriority = -1;
+                    lock (session.Playback) session.PlayingPriority = -1;
                 }
             }
         }
@@ -383,8 +378,6 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
             VoiceOutput.Stop();
         }
     }
-
-#endif
 
     internal static async Task PlayBatchAsync(List<SpeechArbiter.Line> lines, Func<string, int, Task<bool>> play)
     {

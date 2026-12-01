@@ -321,7 +321,7 @@ public class EngineChannelTests : IDisposable
             headlessReady.SetResult();
             await openPipe.Task.WaitAsync(ct);
             var server = EngineChannel.ServeAsync(pipe, new FakeEngine(),
-                method => method == "yield" ? new JsonObject { ["yielding"] = true } : null, null, ct,
+                (method, _) => ValueTask.FromResult<JsonNode?>(method == "yield" ? new JsonObject { ["yielding"] = true } : null), null, ct,
                 method =>
                 {
                     if (method != "yield") return;
@@ -480,7 +480,8 @@ public class EngineChannelTests : IDisposable
         var view = replay.Get<IBoardComputerView>();
         var pipe = NewPipe();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var server = EngineChannel.ServeAsync(pipe, view, m => m == "hello" ? new JsonObject() : null, null, stop.Token);
+        var server = EngineChannel.ServeAsync(pipe, view,
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject() : null), null, stop.Token);
         var client = new RemoteBoardComputer(pipe, startEngine: null);
         var draft = new BoardResultDraft("fight_debrief", pilot, fight.Id, "Align after first contact.", ["contact"], now, "fight:1");
         try
@@ -561,7 +562,8 @@ public class EngineChannelTests : IDisposable
         var pipe = NewPipe();
         var engine = new FakeEngine();
         var stop = new CancellationTokenSource();
-        var server = EngineChannel.ServeAsync(pipe, engine, m => m == "hello" ? new JsonObject { ["host"] = "tray" } : null, null, stop.Token);
+        var server = EngineChannel.ServeAsync(pipe, engine,
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "tray" } : null), null, stop.Token);
         // Wait until the server answers: on a busy machine the client could otherwise try before the pipe exists
         await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), default);
         return (engine, new RemoteBoardComputer(pipe, startEngine: null), stop, server);
@@ -701,7 +703,8 @@ public class EngineChannelTests : IDisposable
     {
         var pipe = NewPipe();
         using var stop = new CancellationTokenSource();
-        _ = EngineChannel.ServeAsync(pipe, new FakeEngine(), m => m == "hello" ? new JsonObject { ["host"] = "computer" } : null, null, stop.Token);
+        _ = EngineChannel.ServeAsync(pipe, new FakeEngine(),
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "computer" } : null), null, stop.Token);
 
         var hello = await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), default);
 

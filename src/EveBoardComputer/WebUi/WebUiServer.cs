@@ -14,7 +14,7 @@ namespace EveBoardComputer.WebUi;
 /// <summary>
 /// The web control center: a dashboard for phones and other screens on the pilot's own network.
 /// Runs in the active board computer (tray or --computer), never in the MCP process. Every
-/// API call needs a device session, obtained by pairing with the PIN from the tray.
+/// API call needs a device session, obtained by pairing with a PIN issued by the engine.
 /// </summary>
 public sealed class WebUiServer : BackgroundService
 {
@@ -71,19 +71,54 @@ public sealed class WebUiServer : BackgroundService
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback))
             foreach (var a in nic.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
             {
-                var kind = AddressKind(a.Address, nic.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
-                    || nic.Description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase));
+                var kind = AddressKind(a.Address, OperatingSystem.IsWindows() &&
+                    (nic.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase)
+                    || nic.Description.Equals("Tailscale Tunnel", StringComparison.OrdinalIgnoreCase)));
                 if (kind is not null) list.Add(($"http://{a.Address}:{port}", kind));
             }
         return list.OrderBy(x => x.Item2 == "Tailscale").ToList();
     }
 
-    public string? Problem => _problem;
-    private volatile string? _problem;
+    public string? Problem => _binding?.Problem;
 
     internal sealed record Listener(int Port, IReadOnlyList<(string Url, string Kind)> PhoneAddresses);
-    private volatile Listener? _listener;
-    internal Listener? CurrentListener => _listener;
+    internal sealed record Pairing(string Pin, string[] Urls, bool HasPhoneAddress, string[] FailedAddresses);
+    private sealed record Binding(int Port, bool Tailscale, Listener? Listener, bool LoopbackBound,
+        string? Problem, string[] FailedAddresses);
+    private volatile Binding? _binding;
+    internal Listener? CurrentListener => _binding?.Listener;
+
+    internal async Task<Pairing> PairPhoneAsync(CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        if (!_computer.Config.WebUi) _computer.Configure(c => c.WebUi = true);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(TimeSpan.FromSeconds(12));
+        try
+        {
+            while (true)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                var c = _computer.Config;
+                if (!c.WebUi) throw new InvalidOperationException("Phone sharing is off.");
+                if (_binding is { } binding && binding.Port == c.WebUiPort && binding.Tailscale == c.WebUiTailscale)
+                {
+                    if (binding.Listener is not { } listener)
+                        throw new InvalidOperationException($"Could not open {string.Join(", ", binding.FailedAddresses)}.");
+                    var urls = listener.PhoneAddresses.Select(a => a.Url);
+                    if (binding.LoopbackBound) urls = urls.Append($"http://127.0.0.1:{listener.Port}");
+                    return new(WebUiAccess.NewPin(Clock), urls.ToArray(), listener.PhoneAddresses.Count != 0, binding.FailedAddresses);
+                }
+                // The background service owns the listeners. Wait for its next bind attempt for these settings.
+                await Task.Delay(TimeSpan.FromMilliseconds(100), deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("Timed out opening the phone dashboard.");
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stop)
     {
@@ -109,9 +144,11 @@ public sealed class WebUiServer : BackgroundService
         if (!enabled)
         {
             await StopAppAsync();
-            _problem = null;
             return;
         }
+
+        if (_binding is { } previous && (previous.Port != port || previous.Tailscale != tailscale))
+            _binding = null;
 
         if (!_enabled) WebUiAccess.RefreshSessions();
         _enabled = true;
@@ -121,7 +158,7 @@ public sealed class WebUiServer : BackgroundService
         var wanted = candidates.Keys.Prepend(loopback).ToHashSet();
         foreach (var retired in _apps.Keys.Where(a => !wanted.Contains(a)).ToArray())
         {
-            _listener = null;
+            _binding = null;
             var app = _apps[retired];
             _apps.Remove(retired);
             await StopAsync(app);
@@ -136,13 +173,14 @@ public sealed class WebUiServer : BackgroundService
             await StartAppAsync(address, stop);
         }
         var bound = candidates.Where(a => _apps.ContainsKey(a.Key)).Select(a => a.Value).ToArray();
-        _problem = string.Join(Environment.NewLine, _failed.Values.Select(f => f.Error)) is { Length: > 0 } problem ? problem : null;
-        _listener = _apps.Count == 0 ? null : new Listener(port, bound);
+        var problem = _failed.Count == 0 ? null : string.Join(Environment.NewLine, _failed.Values.Select(f => f.Error));
+        _binding = new(port, tailscale, _apps.Count == 0 ? null : new Listener(port, bound), _apps.ContainsKey(loopback),
+            problem, _failed.Keys.Select(a => a.GetLeftPart(UriPartial.Authority)).ToArray());
     }
 
     internal async Task StopAppAsync()
     {
-        _listener = null;
+        _binding = null;
         foreach (var app in _apps.Values)
             await StopAsync(app);
         _apps.Clear();

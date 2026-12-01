@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using EveBoardComputer.WebUi;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 #if WINDOWS
@@ -32,6 +33,7 @@ public static class EngineChannel
     internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
 
     private const int MaxLine = 1 << 20;
+    internal const string PairPhoneMethod = "pair_phone";
 
     public static string PipeName
     {
@@ -124,8 +126,8 @@ public static class EngineChannel
 #endif
 
     /// <summary>Answer requests on <paramref name="pipeName"/> until cancelled.</summary>
-    /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
-    internal static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra,
+    /// <param name="extra">Host-level methods. Return null to dispatch to the board computer view.</param>
+    internal static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, CancellationToken, ValueTask<JsonNode?>>? extra,
         ILogger? logger, CancellationToken stop, Action<string>? handled = null, EngineScope? scope = null)
     {
         const int maxHandlers = 8;
@@ -159,7 +161,7 @@ public static class EngineChannel
         finally { await Task.WhenAll(handlers); }
     }
 
-    private static async Task RunHandlerAsync(Stream server, IBoardComputerView view, Func<string, JsonNode?>? extra,
+    private static async Task RunHandlerAsync(Stream server, IBoardComputerView view, Func<string, CancellationToken, ValueTask<JsonNode?>>? extra,
         ILogger? logger, CancellationToken stop, Action<string>? handled, EngineScope? scope)
     {
         try
@@ -174,7 +176,7 @@ public static class EngineChannel
         catch (Exception ex) { logger?.LogWarning(ex, "Engine channel handler failed"); }
     }
 
-    private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, JsonNode?>? extra,
+    private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, CancellationToken, ValueTask<JsonNode?>>? extra,
         ILogger? logger, CancellationToken stop, Action<string>? handled, EngineScope? scope)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -192,7 +194,8 @@ public static class EngineChannel
             var method = request["m"]?.GetValue<string>() ?? throw new ArgumentException("no method");
             var p = request["p"] as JsonObject ?? [];
             cts.Token.ThrowIfCancellationRequested();
-            var result = extra?.Invoke(method) ?? await DispatchAsync(view, method, p, cts.Token);
+            var local = extra is null ? null : await extra(method, cts.Token);
+            var result = local ?? await DispatchAsync(view, method, p, cts.Token);
             response = new JsonObject { ["ok"] = true, ["r"] = result };
             completed = method;
         }
@@ -318,7 +321,7 @@ public static class EngineChannel
             ["scope"] = ToNode(scope)
         };
         var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
-        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "flight_mission" or "yield"
+        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "flight_mission" or "yield" or PairPhoneMethod
             || method == "route_watch" && p?["request"] is not null;
         JsonObject response;
         bool ok;
@@ -354,7 +357,10 @@ public static class EngineChannel
 internal sealed record EngineScope(string DataRoot, string SettingsFolder)
 {
     internal static EngineScope For(DataPathOptions paths, ComputerOptions options)
-        => new(Normalize(paths.Root), Normalize(options.Folder));
+        => ForFolder(paths, options.Folder);
+
+    internal static EngineScope ForFolder(DataPathOptions paths, string folder)
+        => new(Normalize(paths.Root), Normalize(folder));
 
     private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
@@ -552,7 +558,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 /// (a passive instance never answers), and lets the tray take over from an on-demand --computer.
 /// </summary>
 public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerView view, ComputerOptions options,
-    IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger, DataPathOptions paths) : BackgroundService
+    IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger, DataPathOptions paths, WebUiServer? webUi = null) : BackgroundService
 {
     private int _yielding;
 
@@ -575,7 +581,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
         }
     }
 
-    private JsonNode? Extra(string method)
+    private async ValueTask<JsonNode?> Extra(string method, CancellationToken stop)
     {
         switch (method)
         {
@@ -583,6 +589,8 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
                 return new JsonObject { ["protocol"] = EngineChannel.Protocol, ["host"] = options.Host, ["pid"] = Environment.ProcessId, ["active"] = computer.Summary.Active };
             case "yield":
                 return new JsonObject { ["yielding"] = options.Host != "tray" };
+            case EngineChannel.PairPhoneMethod when webUi is not null:
+                return JsonSerializer.SerializeToNode(await webUi.PairPhoneAsync(stop), EngineChannel.Wire);
             default:
                 return null;
         }

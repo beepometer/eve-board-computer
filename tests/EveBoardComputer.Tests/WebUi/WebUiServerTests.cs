@@ -270,6 +270,7 @@ public sealed class WebUiServerTests : IDisposable
     public async Task FailedPhoneAddressIsRetriedWithoutClosingLoopbackAndScopeControlsBinds()
     {
         using var services = CreateServices();
+        var board = services.GetRequiredService<BoardComputer>();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         occupied.Start();
@@ -283,7 +284,8 @@ public sealed class WebUiServerTests : IDisposable
         loopback.Stop();
         tailnet.Stop();
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance)
+        board.Settings.Freeze(new ComputerConfig { WebUiPort = port });
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
         {
             Clock = clock,
             Discover = _ => [(lanUrl, "local network"), (tailnetUrl, "Tailscale")]
@@ -291,10 +293,19 @@ public sealed class WebUiServerTests : IDisposable
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
         try
         {
+            var pairing = server.PairPhoneAsync(stop.Token);
+            Assert.True(board.Config.WebUi);
+            Assert.False(pairing.IsCompleted);
             await server.UpdateListenerAsync(true, port, stop.Token);
             Assert.Empty(server.CurrentListener!.PhoneAddresses);
             Assert.Contains(new Uri(lanUrl).Authority, server.Problem);
-            var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
+            var local = await pairing;
+            Assert.False(local.HasPhoneAddress);
+            Assert.Equal([$"http://127.0.0.1:{port}"], local.Urls);
+            Assert.Equal([lanUrl], local.FailedAddresses);
+            var session = WebUiAccess.Pair(local.Pin, "Demo phone", time: clock)!;
+            Assert.NotNull(session);
+            Assert.Null(WebUiAccess.Pair(local.Pin, "Second phone", time: clock));
             using var events = await Connect(client, session, stop.Token);
             using var stream = new StreamReader(await events.Content.ReadAsStreamAsync(stop.Token));
             await ReadEvent(stream, "status", stop.Token);
@@ -304,6 +315,14 @@ public sealed class WebUiServerTests : IDisposable
             await server.UpdateListenerAsync(true, port, stop.Token);
             Assert.Equal("local network", Assert.Single(server.CurrentListener!.PhoneAddresses).Kind);
             Assert.Null(server.Problem);
+            var first = await server.PairPhoneAsync(stop.Token);
+            var second = await server.PairPhoneAsync(stop.Token);
+            Assert.True(second.HasPhoneAddress);
+            Assert.Equal([lanUrl, $"http://127.0.0.1:{port}"], second.Urls);
+            Assert.Empty(second.FailedAddresses);
+            Assert.NotEqual(first.Pin, second.Pin);
+            Assert.False(WebUiAccess.IsCurrentPin(first.Pin));
+            Assert.True(WebUiAccess.IsCurrentPin(second.Pin));
             await ReadEvent(stream, "status", stop.Token);
 
             await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
@@ -311,6 +330,29 @@ public sealed class WebUiServerTests : IDisposable
             using var actual = await client.GetAsync(tailnetUrl, stop.Token);
             Assert.Equal(HttpStatusCode.OK, actual.StatusCode);
             await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(lanUrl, stop.Token));
+        }
+        finally { await server.StopAppAsync(); }
+    }
+
+    [Fact]
+    public async Task PairPhoneDoesNotIssueAPinWithoutABoundAddress()
+    {
+        using var services = CreateServices();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        occupied.Start();
+        var port = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var board = services.GetRequiredService<BoardComputer>();
+        board.Settings.Freeze(new ComputerConfig { WebUiPort = port });
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance) { Discover = _ => [] };
+        var oldPin = WebUiAccess.NewPin();
+        try
+        {
+            var pairing = server.PairPhoneAsync(stop.Token);
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => pairing);
+            Assert.Contains($"127.0.0.1:{port}", error.Message);
+            Assert.True(WebUiAccess.IsCurrentPin(oldPin));
         }
         finally { await server.StopAppAsync(); }
     }
