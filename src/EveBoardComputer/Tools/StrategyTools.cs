@@ -183,7 +183,14 @@ public static class StrategyTools
 
     // ---- route danger ----
 
-    [McpServerTool(Name = "eve_route_danger"), Description("Plan a stargate route (shortest/secure/insecure) and report recent and typical PvP activity. Gate evidence distinguishes route arrival and departure sides from activity at other gates. Supply character to return a checked_route for eve_set_destination.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<RouteView>))]
+    public enum RouteView
+    {
+        [JsonStringEnumMemberName("risk")] Risk,
+        [JsonStringEnumMemberName("path")] Path
+    }
+
+    [McpServerTool(Name = "eve_route_danger"), Description("Plan a gate path or assess gate risk and coverage. Name the pilot in risk view for a checked route.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
@@ -192,23 +199,41 @@ public static class StrategyTools
         ZkillClient zkill,
         HazardPriorService hazard,
         CharacterDataService me,
-        [Description("Origin system name or ID")] string origin,
-        [Description("Destination system or NPC station name or ID, or structure ID")] string destination,
-        [Description("'shortest' (default), 'secure' or 'insecure'")] string flag = "shortest",
-        [Description("Hours of kill history to check (1-24, default 3)")] int hours = 3,
-        [Description("Name or ID of the pilot who will fly this route")] string? character = null,
+        [Description("Origin system name or ID.")] string origin,
+        [Description("System or NPC station name or ID, or structure ID in risk view.")] string destination,
+        [Description("shortest (default), secure or insecure.")] string flag = "shortest",
+        [Description("Risk: hours of kill history (default 3, max 24).")] int? hours = null,
+        [Description("Risk: pilot name or ID for a checked route.")] string? character = null,
+        [Description("risk (default) or path.")] RouteView view = RouteView.Risk,
+        [Description("Comma-separated system IDs to avoid (max 100).")] string? avoid = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (view is not (RouteView.Path or RouteView.Risk))
+                throw new ArgumentException("view must be risk or path.", nameof(view));
+            if (view == RouteView.Path && (hours is not null || character is not null))
+                throw new ArgumentException("hours and character require view=risk.");
+            var avoidIds = ToolRunner.ParseIds(avoid, nameof(avoid), 100);
+            flag = flag.Trim().ToLowerInvariant();
+            var pilot = character is null ? null : me.ResolveCharacter(character);
+            var window = Math.Clamp(hours ?? 3, 1, 24);
+            var page = new ReferencePage(new { tool = "eve_route_danger", view, origin, destination, flag, avoidIds,
+                window = view == RouteView.Risk ? window : (int?)null,
+                pilot_id = pilot?.CharacterId, grant = pilot?.GrantId }, limit, cursor, ct);
+
+            if (view == RouteView.Path && long.TryParse(origin, out var startId) && startId > 0
+                && long.TryParse(destination, out var endId) && endId is > 0 and < 60_000_000)
+                return await RoutePath(infra, universe, startId, new(endId, endId, endId.ToString()), flag, avoidIds, page, ct);
+
             var sde = await sdeService.GetAsync(ct);
             var from = sde.ResolveSystem(origin);
-            var pilot = character is null ? null : me.ResolveCharacter(character);
             var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: true, ct, me, pilot);
-            var to = target.SystemId ?? throw new ArgumentException("Destination system unavailable.");
-            var route = await infra.GetRouteAsync(from, to, flag, null, ct)
-                        ?? throw new ArgumentException("No route between those systems.");
-            var window = Math.Clamp(hours, 1, 24);
+            if (view == RouteView.Path)
+                return await RoutePath(infra, universe, from, target, flag, avoidIds, page, ct);
 
+            var route = await LoadRoute(infra, from, target.SystemId!.Value, flag, avoidIds, ct);
             var hourly = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var coverage = await CheckRouteKillsAsync(zkill, sde, route,
                 id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly?.GetValueOrDefault(id)), window, ct);
@@ -243,8 +268,10 @@ public static class StrategyTools
                 return new
                 {
                     jump = leg.Jumps,
+                    system_id = id,
                     system = s?.Name ?? id.ToString(),
                     security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
+                    band = s is null ? null : SecurityBand(s.Security),
                     risk,
                     usually = prior?.Usually(now),
                     usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
@@ -259,29 +286,83 @@ public static class StrategyTools
                     isk_lost = row.IskLost,
                     attackers = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers)
                         .GroupBy(a => a.AllianceId ?? a.CorporationId ?? 0).Where(g => g.Key > 0)
-                        .OrderByDescending(g => g.Count()).Take(3)
+                        .OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(3)
                         .Select(g => names.GetValueOrDefault(g.Key, g.Key.ToString())).ToList(),
                     attacker_ships = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers).Select(a => a.ShipTypeId ?? 0)
-                        .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).Take(4)
+                        .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(4)
                         .Select(g => sde.TypeName(g.Key)).ToList()
                 };
             }).ToList();
 
-            return new
+            var selection = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route);
+            // Leave room for the route summary and a page of evidence next to an inline handoff.
+            var checkedRouteRef = selection is not null && ToolOutput.ByteCount(ToolOutput.Serialize(selection)) > ToolOutput.ByteBudget - 2048
+                ? CheckedRouteReferences.Add(selection, pilot!.GrantId) : (Guid?)null;
+            return page.Rows(systems, new
             {
                 from = sde.Systems[from].Name,
+                origin_id = from,
                 to = target.Name,
+                destination_id = target.Id,
+                destination_system_id = target.SystemId,
+                pilot_id = pilot?.CharacterId,
                 flag,
                 jumps = route.Count - 1,
-                checked_route = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route),
+                highsec_systems = systems.Count(s => s.band == "high"),
+                lowsec_systems = systems.Count(s => s.band == "low"),
+                nullsec_systems = systems.Count(s => s.band == "null"),
+                unknown_systems = systems.Count(s => s.band is null),
+                checked_route = checkedRouteRef is null ? selection : null,
+                checked_route_ref = checkedRouteRef,
                 window_hours = window,
+                observed_at = now,
                 kill_feed = hourly is null ? "unavailable" : "available",
-                worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
-                usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
-                systems,
-                window_coverage = systems.All(s => s.window_coverage == "complete") ? "complete" : "partial"
-            };
+                worst = systems.Where(s => s.risk is "likely gate camp" or "high").OrderBy(s => s.risk == "high")
+                    .Take(5).Select(s => $"{s.system} ({s.risk})").ToArray(),
+                high_risk_systems = systems.Count(s => s.risk is "likely gate camp" or "high"),
+                totals_are_lower_bounds = systems.Any(s => s.totals_are_lower_bounds),
+                usually_busy_systems = systems.Count(s => s.usually == "usually busy at this hour"),
+                window_coverage = systems.All(s => s.window_coverage == "complete") ? "complete" : "partial",
+                coverage_counts = systems.GroupBy(s => s.window_coverage).ToDictionary(group => group.Key, group => group.Count())
+            }, defaultLimit: 5);
         });
+
+    private static async Task<object> RoutePath(InfrastructureService infra, UniverseService universe, long from,
+        RouteService.Destination target, string flag, List<long> avoid, ReferencePage page, CancellationToken ct)
+    {
+        var to = target.SystemId!.Value;
+        var route = await LoadRoute(infra, from, to, flag, avoid, ct);
+        var systems = await Task.WhenAll(route.Select(id => universe.GetSystemAsync(id, ct, details: false)));
+        var hops = route.Zip(systems, (id, system) => new
+        {
+            system_id = id,
+            name = system?.Name,
+            security = system is null ? (double?)null : Math.Round(system.SecurityStatus, 1, MidpointRounding.AwayFromZero),
+            band = system is null ? null : SecurityBand(system.SecurityStatus)
+        }).ToArray();
+        return page.Rows(hops, new
+        {
+            origin_id = from,
+            from = hops[0].name,
+            destination_id = target.Id,
+            destination_system_id = to,
+            to = target.Id == to ? hops[^1].name : target.Name,
+            flag,
+            jumps = hops.Length - 1,
+            highsec_systems = hops.Count(h => h.band == "high"),
+            lowsec_systems = hops.Count(h => h.band == "low"),
+            nullsec_systems = hops.Count(h => h.band == "null"),
+            unknown_systems = hops.Count(h => h.band is null)
+        });
+    }
+
+    private static async Task<List<long>> LoadRoute(InfrastructureService infra, long from, long to, string flag,
+        List<long> avoid, CancellationToken ct)
+        => await infra.GetRouteAsync(from, to, flag, avoid, ct) is { Count: > 0 } route
+            ? route : throw new ToolUserException("Could not calculate route. Check the endpoints, preference and avoid list.");
+
+    internal static string SecurityBand(double security)
+        => security >= 0.45 ? "high" : security > 0.0 ? "low" : "null";
 
     internal sealed record RouteKills(string Coverage, ZkillRecentKills? Page = null)
     {
@@ -373,7 +454,7 @@ public static class StrategyTools
                 var kind = camps.TryGetValue((leg.System, group.Key), out var camp) ? GateReport.CampKind(camp) : "gate_kill";
                 return new RouteGate(group.Key, sde.GateName(group.Key) ?? group.Key.ToString(), leg.Side(sde, group.Key),
                     group.Count(), last, last is { } at ? (int)(now - at).TotalMinutes : null, kind);
-            }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ToArray();
+            }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ThenBy(gate => gate.Id).ToArray();
 
     internal static string RouteRisk(int pvp, IReadOnlyList<RouteGate> gates, bool complete, SystemKills? hour)
     {

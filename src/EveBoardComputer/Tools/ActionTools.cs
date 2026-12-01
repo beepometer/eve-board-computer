@@ -57,7 +57,7 @@ public static class ActionTools
         [property: JsonPropertyName("destination_id")] long DestinationId,
         [property: JsonPropertyName("systems")] List<long> Systems);
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set and watch the route returned by eve_route_danger, or add a waypoint to a managed route. Confirm the pilot and route before calling. The pilot must be online.")]
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set a checked route, add a managed waypoint, or set one unwatched waypoint. Confirm the online pilot, path and security exposure.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -65,22 +65,27 @@ public static class ActionTools
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
         [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
-        [Description("Copy checked_route from eve_route_danger. Required to replace a route unless waypointOnly is true.")] CheckedRoute? checkedRoute = null,
+        [Description("Use checked_route from eve_route_danger, or pass checkedRouteRef.")] CheckedRoute? checkedRoute = null,
         [Description("Write one waypoint with no path verification or watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
         Computer.IBoardComputerView? computer = null,
-        CancellationToken ct = default, McpServer? server = null)
+        CancellationToken ct = default, McpServer? server = null,
+        [Description("Use checked_route_ref from eve_route_danger in place of checkedRoute.")] Guid? checkedRouteRef = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             RequireScope(who, CharacterDataService.WaypointScope);
+            if (checkedRoute is not null && checkedRouteRef is not null)
+                throw new ArgumentException("Pass only one of checkedRoute or checkedRouteRef.");
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: !waypointOnly, ct, me, who);
+            if (checkedRouteRef is { } reference)
+                checkedRoute = CheckedRouteReferences.Resolve(reference, who.CharacterId, who.GrantId, target.Id);
             var path = ValidateCheckedRoute(who.CharacterId, target.Id, checkedRoute, addWaypoint, waypointOnly);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first, path,
                 actor: McpAssistant.Actor(server), source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute,
                 waypointOnly: waypointOnly, expectedGrant: who.GrantId);
             return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
-                character = who.Name, character_id = who.CharacterId, route_watch = watch };
+                character = who.Name, character_id = who.CharacterId, route_watch = ComputerTools.RouteSummary(watch) };
         });
 
     internal static List<long>? ValidateCheckedRoute(long characterId, long destinationId, CheckedRoute? route, bool append, bool waypointOnly)

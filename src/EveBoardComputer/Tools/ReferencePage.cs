@@ -16,6 +16,10 @@ internal sealed class ReferencePage
         _ct = ct;
     }
 
+    public int Offset => _position.Offset;
+
+    public int PageSize(int defaultLimit) => _limit ?? defaultLimit;
+
     public int UpstreamPage => _position.PageIndex + 1;
 
     public object? Record(object? record, bool untrusted = false, long? id = null, params string[] exclude)
@@ -59,7 +63,7 @@ internal sealed class ReferencePage
             return project is null ? slice : project(slice);
         }
 
-        var page = ToolOutput.Page(rows.Count, _limit ?? defaultLimit, _position,
+        var page = ToolOutput.Page(rows.Count, PageSize(defaultLimit), _position,
             (count, next) => Envelope(count, next ?? EndOfPage(), Slice(count)), _ct);
         if (page is not null)
             return page;

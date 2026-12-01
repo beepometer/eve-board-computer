@@ -25,23 +25,30 @@ public sealed class UniverseToolsTests : IDisposable
     public void Dispose() => _sde.Dispose();
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ActivityDistinguishesUnknownSystemsFromZeroAndMissingFeeds(bool available)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ActivityDistinguishesUnknownSystemsFromZeroAndMissingFeeds(bool killsAvailable, bool jumpsAvailable)
     {
         var (esi, handler) = TestEsiClientFactory.Create();
         var universe = new UniverseService(esi, _sde.Tables, _sde.Service);
         var search = new SearchService(esi);
-        for (var i = 0; i < 3; i++)
+        foreach (var available in new[] { killsAvailable, jumpsAvailable, killsAvailable })
             if (available) handler.QueueJsonResponse(Array.Empty<object>());
             else handler.Queue404();
 
-        using var jumps = JsonDocument.Parse(await UniverseTools.GetSystemJumps(universe, search, "30000142,1"));
-        using var kills = JsonDocument.Parse(await UniverseTools.GetSystemKills(universe, search, "30000142,1"));
-        foreach (var (root, field) in new[] { (jumps.RootElement, "ship_jumps"), (kills.RootElement, "ship_kills") })
+        using var activity = JsonDocument.Parse(await NavTools.HotSystems(_sde.Service, universe, search, null!,
+            NavTools.ActivityScope.Systems, systemIds: "30000142,1"));
+        var summary = activity.RootElement.GetProperty("summary");
+        var rows = activity.RootElement.GetProperty("data");
+        foreach (var (available, feed, field) in new[]
         {
-            Assert.Equal(available ? "available" : "unavailable", root.GetProperty("feed").GetString());
-            var rows = root.GetProperty("systems");
+            (jumpsAvailable, "jump_feed", "ship_jumps"), (killsAvailable, "kill_feed", "ship_kills"),
+            (killsAvailable, "kill_feed", "pod_kills"), (killsAvailable, "kill_feed", "npc_kills")
+        })
+        {
+            Assert.Equal(available ? "available" : "unavailable", summary.GetProperty(feed).GetString());
             Assert.Equal(available, rows[0].TryGetProperty(field, out var metric));
             if (available) Assert.Equal(0, metric.GetInt64());
             Assert.Equal("unknown_system", rows[1].GetProperty("status").GetString());
@@ -51,8 +58,68 @@ public sealed class UniverseToolsTests : IDisposable
         using var danger = JsonDocument.Parse(await NavTools.Danger(_sde.Service, universe,
             new DangerBaselineStore(new DataPathOptions(_sde.Folder)), "Jita"));
         var row = danger.RootElement.GetProperty("systems")[0];
-        Assert.Equal(available, row.TryGetProperty("verdict", out _));
-        Assert.Equal(available, row.TryGetProperty("ship_kills_last_hour", out _));
+        Assert.Equal(killsAvailable, row.TryGetProperty("verdict", out _));
+        Assert.Equal(killsAvailable, row.TryGetProperty("ship_kills_last_hour", out _));
+    }
+
+    [Fact]
+    public async Task GlobalActivityRanksPublicFeedsWithoutStaticDataOrPilot()
+    {
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var universe = new UniverseService(esi);
+        var search = new SearchService(esi);
+        for (var i = 0; i < 2; i++)
+        {
+            handler.QueueJsonResponse(new[]
+            {
+                new { system_id = 30002813, ship_kills = 9, pod_kills = 2, npc_kills = 0 },
+                new { system_id = 30000142, ship_kills = 1, pod_kills = 2, npc_kills = 3 }
+            });
+            handler.Queue404();
+            handler.QueueJsonResponse(i == 0
+                ? new[] { new { id = 30000142, name = "Jita", category = "solar_system" } }
+                : new[] { new { id = 30002813, name = "Tama", category = "solar_system" } });
+        }
+
+        using var first = JsonDocument.Parse(await Read());
+        var row = Assert.Single(first.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal("Jita", row.GetProperty("name").GetString());
+        Assert.Equal(2, row.GetProperty("pod_kills").GetInt32());
+        Assert.Equal("unavailable", first.RootElement.GetProperty("summary").GetProperty("jump_feed").GetString());
+
+        using var second = JsonDocument.Parse(await Read(first.RootElement.GetProperty("next_cursor").GetString()));
+        row = Assert.Single(second.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal("Tama", row.GetProperty("name").GetString());
+        Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.All(handler.Requests, request => Assert.StartsWith("/universe/", request.RequestUri!.AbsolutePath));
+
+        Task<string> Read(string? cursor = null) => NavTools.HotSystems(null!, universe, search, null!,
+            NavTools.ActivityScope.Global, metric: "pod", limit: 1, cursor: cursor);
+    }
+
+    [Fact]
+    public async Task NearbyActivityRanksJumpsWithoutLocationWhenCentreIsGiven()
+    {
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var universe = new UniverseService(esi, _sde.Tables, _sde.Service);
+        handler.Queue404().QueueJsonResponse(new[]
+        {
+            new { system_id = 30000142, ship_jumps = 1 },
+            new { system_id = 30002813, ship_jumps = 5 },
+            new { system_id = 30009999, ship_jumps = 10 }
+        });
+
+        using var result = JsonDocument.Parse(await NavTools.HotSystems(_sde.Service, universe, null!, null!,
+            metric: "jumps", near: "Jita", radius: 1));
+        var summary = result.RootElement.GetProperty("summary");
+        Assert.Equal("Jita", summary.GetProperty("centre").GetString());
+        Assert.Equal(2, summary.GetProperty("systems_in_range").GetInt32());
+        Assert.Equal("unavailable", summary.GetProperty("kill_feed").GetString());
+        var rows = result.RootElement.GetProperty("data");
+        Assert.Equal("Tama", rows[0].GetProperty("name").GetString());
+        Assert.Equal(1, rows[0].GetProperty("jumps_away").GetInt32());
+        Assert.Equal(5, rows[0].GetProperty("ship_jumps").GetInt32());
+        Assert.False(rows[0].TryGetProperty("ship_kills", out _));
     }
 
     [Fact]

@@ -5,58 +5,13 @@ using ModelContextProtocol.Server;
 namespace EveBoardComputer.Tools;
 
 /// <summary>
-/// MCP tools for routes, industry, sovereignty, dogma, and loyalty stores.
+/// MCP tools for industry, sovereignty, and loyalty stores.
 /// The galaxy-wide feeds (industry indices ≈ 2 MB, sov map ≈ 400 KB, sov
 /// structures ≈ 640 KB) are filtered server-side; they never go out whole.
 /// </summary>
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class InfrastructureTools
 {
-
-    /// <summary>EVE's bands use the true value: high ≥ 0.45 (shown as 0.5), low &gt; 0.0, null ≤ 0.0.</summary>
-    internal static string SecurityBand(double security)
-        => security >= 0.45 ? "high" : security > 0.0 ? "low" : "null";
-
-    [McpServerTool(Name = "eve_get_route"), Description("Plan a route between two solar systems. Returns each jump with system name and security status, plus counts of high/low/null-sec systems on the way.")]
-    public static Task<string> GetRoute(
-        InfrastructureService svc,
-        UniverseService universe,
-        [Description("Origin solar system ID")] long originId,
-        [Description("Destination solar system ID")] long destinationId,
-        [Description("'shortest' (default), 'secure' (prefer high-sec) or 'insecure' (prefer low/null-sec)")] string flag = "shortest",
-        [Description("Optional: comma-separated solar system IDs to avoid")] string? avoid = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
-        {
-            var avoidIds = ToolRunner.ParseIds(avoid, nameof(avoid), 100);
-            var route = await svc.GetRouteAsync(originId, destinationId, flag, avoidIds, ct);
-            if (route is null)
-                throw new ToolUserException("Could not calculate route. Check both system IDs and try a different route preference or avoid list.");
-
-            // Names and security from the static data on disk (no ESI calls per hop)
-            var systems = await Task.WhenAll(route.Select(id => universe.GetSystemAsync(id, ct, details: false)));
-
-            var hops = route.Zip(systems, (id, s) => new
-            {
-                system_id = id,
-                name = s?.Name,
-                // Displayed value, as the game shows it (0.45 → 0.5)
-                security = s is null ? (double?)null : Math.Round(s.SecurityStatus, 1, MidpointRounding.AwayFromZero),
-                band = s is null ? null : SecurityBand(s.SecurityStatus)
-            }).ToList();
-
-            return new
-            {
-                flag,
-                jumps = Math.Max(0, hops.Count - 1),
-                // Counts of systems on the route, origin and destination included
-                highsec_systems = hops.Count(h => h.band == "high"),
-                lowsec_systems = hops.Count(h => h.band == "low"),
-                nullsec_systems = hops.Count(h => h.band == "null"),
-                route = hops
-            };
-        });
-
     [McpServerTool(Name = "eve_get_industry_facilities"), Description("Public (NPC station) industry facilities in a region or in given solar systems.")]
     public static Task<string> GetIndustryFacilities(
         InfrastructureService svc,

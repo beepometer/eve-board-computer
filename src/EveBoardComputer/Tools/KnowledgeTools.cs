@@ -152,8 +152,8 @@ public static class EvePrompts
 
     [McpServerPrompt(Name = "undock_check"), Description("Is it safe to undock and go where I am heading?")]
     public static string UndockCheck([Description("Destination system (optional)")] string? destination = null) =>
-        $"Undock safety check. Use eve_session and eve_me_overview for where I am and what I fly, eve_danger for my system (live kills against its usual level for this hour), eve_hot_systems around me (metric ship and pod), " +
-        (destination is null ? "" : $"eve_route_danger from my system to {destination} (also flag=secure), ") +
+        $"Undock safety check. Use eve_session and eve_me_overview for where I am and what I fly, eve_danger for my system (live kills against its usual level for this hour), eve_hot_systems with scope=nearby (rank by ship and pod kills), " +
+        (destination is null ? "" : $"eve_route_danger with view=risk from my system to {destination} (also flag=secure), ") +
         "and eve_computer alerts for recent intel. Give a go/no-go with the reasons and a safer alternative if no-go.";
 
     [McpServerPrompt(Name = "plan_for_ship"), Description("Plan to fly a ship well: skills, time, fit and cost.")]

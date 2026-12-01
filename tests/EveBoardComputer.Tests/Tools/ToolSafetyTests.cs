@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -54,6 +55,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
     public void McpHints_FollowTheAttribute()
     {
         var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true });
+        b.Services.AddDataServices(new DataPathOptions(Path.GetTempPath()));
         b.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
         using var sp = b.Services.BuildServiceProvider();
         var tools = sp.GetServices<McpServerTool>().ToDictionary(t => t.ProtocolTool.Name);
@@ -76,6 +78,7 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         var destination = tools["eve_set_destination"].ProtocolTool.InputSchema.GetProperty("properties");
         Assert.False(destination.GetProperty("addWaypoint").GetProperty("default").GetBoolean());
         Assert.True(destination.GetProperty("checkedRoute").GetProperty("properties").TryGetProperty("systems", out _));
+        Assert.True(destination.TryGetProperty("checkedRouteRef", out _));
         Assert.True(tools["eve_calendar"].ProtocolTool.Annotations!.ReadOnlyHint);
         Assert.True(tools["eve_fleet"].ProtocolTool.Annotations!.ReadOnlyHint);
         var save = tools["eve_board_save"].ProtocolTool;
@@ -90,15 +93,22 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
             ("eve_map", "kind", ["region", "constellation", "system", "star", "station", "stargate", "planet", "moon"]),
             ("eve_item_catalog", "kind", ["type", "group", "category", "market_group", "dogma_attribute", "dogma_effect"]),
             ("eve_entity", "kind", ["character", "corporation", "alliance", "faction", "race", "bloodline", "ancestry"]),
-            ("eve_resolve", "direction", ["names", "ids"])
+            ("eve_resolve", "direction", ["names", "ids"]),
+            ("eve_exploration", "kind", ["wormhole", "signature"]),
+            ("eve_hot_systems", "scope", ["nearby", "global", "systems"]),
+            ("eve_route_danger", "view", ["risk", "path"])
         })
         {
             var tool = tools[name].ProtocolTool;
             var properties = tool.InputSchema.GetProperty("properties");
             Assert.True(tool.Annotations!.ReadOnlyHint);
             Assert.Equal(choices, properties.GetProperty(selector).GetProperty("enum").EnumerateArray().Select(choice => choice.GetString()));
-            Assert.DoesNotContain(properties.EnumerateObject(), property => property.Name is "svc" or "universe" or "market" or "infrastructure" or "characters");
+            Assert.DoesNotContain(properties.EnumerateObject(), property => property.Name is "svc" or "universe" or "market" or "infrastructure" or "characters"
+                or "sdeService" or "search" or "me" or "wormholes" or "infra" or "zkill" or "hazard");
         }
+
+        Assert.DoesNotContain(tools.Keys, name => name is
+            "eve_get_system_jumps" or "eve_get_system_kills" or "eve_get_route" or "eve_signature" or "eve_wormhole");
 
         var listing = new ListToolsResult { Tools = tools.Values.Select(tool => tool.ProtocolTool).ToArray() };
         output.WriteLine($"tools/list result: {JsonSerializer.SerializeToUtf8Bytes(listing, McpJsonUtilities.DefaultOptions).Length:N0} bytes");

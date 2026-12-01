@@ -111,16 +111,16 @@ public class EngineChannelTests
             Pilot = new PilotNow("Demo Pilot", hasLogLocation ? "InSpace" : "Unknown", null, null, false, false, now, null, id)
         };
 
-        using var result = JsonDocument.Parse(await ComputerTools.Session(engine, history, me, logs, sessions: 2));
+        using var result = JsonDocument.Parse(await ComputerTools.Session(engine, history, me, logs, limit: 2));
         var root = result.RootElement;
-        var recent = root.GetProperty("recent_sessions");
+        var recent = root.GetProperty("data");
         Assert.Equal(2, recent.GetArrayLength());
         Assert.Equal(1000, recent[0].GetProperty("bounty_isk").GetDouble());
         Assert.Equal(42, recent[0].GetProperty("damage_taken").GetInt64());
         Assert.Equal("Jita", recent[0].GetProperty("from_system").GetString());
         Assert.Equal(1, recent[0].GetProperty("jumps").GetInt32());
         Assert.Equal(0, recent[1].GetProperty("bounty_isk").GetDouble());
-        var pilot = root.GetProperty("pilot");
+        var pilot = root.GetProperty("summary").GetProperty("pilot");
         Assert.Equal(hasLogLocation ? "InSpace" : "Docked", pilot.GetProperty("where").GetString());
         if (hasLogLocation)
             Assert.Empty(http.Requests);
@@ -475,7 +475,7 @@ public class EngineChannelTests
             var secondSession = new RemoteBoardComputer(pipe, startEngine: null);
             using var boardRead = JsonDocument.Parse(await ComputerTools.Computer(secondSession, "board",
                 id: id.ToString(), characterId: pilot, ct: stop.Token));
-            var item = Assert.Single(boardRead.RootElement.GetProperty("items").EnumerateArray());
+            var item = Assert.Single(boardRead.RootElement.GetProperty("data").EnumerateArray());
             Assert.Equal(id, item.GetProperty("Result").GetProperty("Id").GetGuid());
             Assert.Equal("current", item.GetProperty("State").GetString());
             var denied = await ComputerTools.Computer(secondSession, "board", id: id.ToString(), characterId: 99, ct: stop.Token);
@@ -515,16 +515,16 @@ public class EngineChannelTests
             Assert.Equal("Okkamon", watch.Destination);
             using var proposed = JsonDocument.Parse(await ComputerTools.Computer(client, "watches", characterId: pilot,
                 tripId: watch.TripId, ct: stop.Token));
-            Assert.Equal("proposed", proposed.RootElement.GetProperty("watches")[0].GetProperty("State").GetString());
-            Assert.False(proposed.RootElement.GetProperty("watches")[0].GetProperty("armed").GetBoolean());
+            Assert.Equal("proposed", proposed.RootElement.GetProperty("data")[0].GetProperty("State").GetString());
+            Assert.False(proposed.RootElement.GetProperty("data")[0].GetProperty("armed").GetBoolean());
             replay.Get<AssistantWatches>().SetState(pilot, watch.Id, "proposed", "armed");
             using var armed = JsonDocument.Parse(await ComputerTools.Computer(client, "watches", characterId: pilot,
                 id: watch.Id.ToString(), ct: stop.Token));
-            Assert.Equal("waiting", armed.RootElement.GetProperty("watches")[0].GetProperty("State").GetString());
-            Assert.True(armed.RootElement.GetProperty("watches")[0].GetProperty("armed").GetBoolean());
+            Assert.Equal("waiting", armed.RootElement.GetProperty("data")[0].GetProperty("State").GetString());
+            Assert.True(armed.RootElement.GetProperty("data")[0].GetProperty("armed").GetBoolean());
             using var receipts = JsonDocument.Parse(await ComputerTools.Computer(client, "receipts", characterId: pilot,
                 id: watch.Id.ToString(), ct: stop.Token));
-            Assert.Contains(receipts.RootElement.GetProperty("receipts").EnumerateArray(),
+            Assert.Contains(receipts.RootElement.GetProperty("data").EnumerateArray(),
                 r => r.GetProperty("Actor").GetString() == "Assistant" && r.GetProperty("Outcome").GetString() == "Proposed");
         }
         finally

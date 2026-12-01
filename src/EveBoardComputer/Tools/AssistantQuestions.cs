@@ -29,7 +29,7 @@ internal static class AssistantQuestions
 
     internal static AskQuestion Fight(Guid shareId) => new("Debrief",
         EvePrompts.PostFight("").TrimEnd()
-        + $"\nRead the shared evidence with eve_computer (action=fight_share, id={shareId:D})."
+        + $"\nRead the shared evidence with eve_computer (action=fight_share, id={shareId:D}). Follow any next_cursor. Use summary.evidence_at when saving."
         + $" If the evidence supports a conclusion, save a short fight_debrief with eve_board_save (objectRef={shareId:D}). Use the share ID as the evidence reference.");
 
     internal static AskQuestion Scan(ScanMemory.ScanResult scan) => scan.Previous is { } previous
@@ -43,5 +43,5 @@ internal static class AssistantQuestions
         $"Should I relist EVE order {orderId} for pilot {pilotId}? Use eve_me_orders with character={pilotId} and orderId={orderId}. Compare depth, observed fills, relist fees and available cost basis. Give one action supported by the evidence."));
 
     internal static AskQuestion Haul(long pilotId, string quoteId, HaulBoardRoute route) => new("Plan", FormattableString.Invariant(
-        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger. If the evidence supports the trip, save a haul_plan with eve_board_save using the refreshed quote_id, evidence_at and haul_route. Ask for my floor price and max spend if needed."));
+        $"Plan the haul for pilot {pilotId} using quote {quoteId}: {route.Units} units of type {route.TypeId}, {route.From} to {route.To}. Refresh this load with eve_haul_planner (quoteId={quoteId}). Check the route with eve_route_danger (view=risk). If the evidence supports the trip, save a haul_plan with eve_board_save using the refreshed quote_id, evidence_at and haul_route. Ask for my floor price and max spend if needed."));
 }

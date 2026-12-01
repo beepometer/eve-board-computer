@@ -56,8 +56,8 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 - `eve_me_market_fees(location_id=60003760)` · 7.5% sales tax at Jita 4-4.
 - `eve_haul_planner(from="amarr", to="jita", budget=100000000, cargo=5000)` · Four SARO Enforcement Boosters, 4 m³ (30 Nov 2026).
 - `eve_get_market_orders(regionId=10000002, typeId=98137, locationId=60003760, orderType="buy")` · Jita bid at 13.89M ISK for up to 14.
-- `eve_route_danger(character="Demo Pilot", origin="Amarr", destination="60003760", flag="shortest")` · 11 jumps via Ahbazon (0.4), with zero reported PvP kills there in three hours.
-- After you approve that path and its low-sec jumps, `eve_set_destination(character="Demo Pilot", destination="60003760", checkedRoute=<checked_route>, allowInsecureRoute=true)` sets the checked path.
+- `eve_route_danger(view="risk", character="Demo Pilot", origin="Amarr", destination="60003760", flag="shortest")` · 11 jumps via Ahbazon (0.4), with zero reported PvP kills there in three hours.
+- After you approve that path and its low-sec jumps, `eve_set_destination(character="Demo Pilot", destination="60003760", checkedRoute=<summary.checked_route>, allowInsecureRoute=true)` sets the checked path. For a long path, pass `summary.checked_route_ref` as `checkedRouteRef`.
 
 **Take the four boosters in your Council Diplomatic Shuttle.** They fit in its 10 m³ hold. Spend 36.136M ISK in Amarr VIII and instant-sell at Jita 4-4 for 15.257M ISK profit after sales tax.
 

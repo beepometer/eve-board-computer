@@ -488,11 +488,11 @@ public sealed class ActionToolsTests : IDisposable
 
         _handler.Queue404();
         using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Bob"));
-        Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
-        Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
-        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
+        Assert.False(bobSession.RootElement.GetProperty("summary").TryGetProperty("current_session", out _));
+        Assert.False(bobSession.RootElement.GetProperty("summary").TryGetProperty("pilot", out _));
+        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("data")[0].GetProperty("from_system").GetString());
         using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Test Pilot"));
-        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
+        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("summary").GetProperty("pilot").GetProperty("system").GetString());
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         var pilotView = (PilotView)(object)view;
@@ -767,9 +767,9 @@ public sealed class ActionToolsTests : IDisposable
         using var preview = JsonDocument.Parse(await StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client),
             universe, _search, replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me,
             "Tama", station.ToString(), character: pilotId.ToString()));
-        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", preview.RootElement.GetProperty("to").GetString());
-        Assert.Equal("available", preview.RootElement.GetProperty("kill_feed").GetString());
-        var selection = preview.RootElement.GetProperty("checked_route").Deserialize<ActionTools.CheckedRoute>()!;
+        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", preview.RootElement.GetProperty("summary").GetProperty("to").GetString());
+        Assert.Equal("available", preview.RootElement.GetProperty("summary").GetProperty("kill_feed").GetString());
+        var selection = preview.RootElement.GetProperty("summary").GetProperty("checked_route").Deserialize<ActionTools.CheckedRoute>()!;
         Assert.Equal(previewPath, selection.Systems);
         Assert.Equal(pilotId, selection.CharacterId);
         Assert.Equal(station, selection.DestinationId);
@@ -784,7 +784,9 @@ public sealed class ActionToolsTests : IDisposable
         replay.Pilot.MoveTo(origin, 5);
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         using var result = JsonDocument.Parse(await Set(selection));
-        Assert.Equal(previewPath, result.RootElement.GetProperty("route_watch").GetProperty("route").GetProperty("system_ids").Deserialize<long[]>());
+        Assert.True(result.RootElement.GetProperty("route_watch").GetProperty("watching").GetBoolean());
+        using var routeDetail = JsonDocument.Parse(await ComputerTools.Computer(view, "route", detail: "/route/system_ids"));
+        Assert.Equal(previewPath, routeDetail.RootElement.GetProperty("data").Deserialize<long[]>());
         Assert.Equal(previewPath, replay.Get<RouteFeature>().Watch.Current!.Systems);
         var posts = _handler.Requests.Where(r => r.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint").ToArray();
         Assert.Collection(posts,
@@ -793,6 +795,71 @@ public sealed class ActionToolsTests : IDisposable
 
         Task<string> Set(ActionTools.CheckedRoute? route) => ActionTools.SetDestination(me, _search, data.Service,
             station.ToString(), character: pilotId.ToString(), computer: view, checkedRoute: route);
+    }
+
+    [Fact]
+    public async Task OversizedCheckedRouteSetsTheFullPathFromItsReference()
+    {
+        const long pilotId = 90000001, end = 30000142;
+        long[] path = [.. Enumerable.Range(31000000, 920).Select(id => (long)id), end];
+        using var data = new FakeSde();
+        var map = await data.Service.GetAsync();
+        for (var i = 0; i < path.Length - 1; i++)
+        {
+            map.Systems[path[i]] = new($"Test System {i}", .5, 10000002, 20000020);
+            map.Gates[path[i]] = i == 0 ? [path[i + 1]] : [path[i - 1], path[i + 1]];
+        }
+        map.Gates[end] = [path[^2]];
+
+        var universe = new UniverseService(_me.Client, data.Tables, data.Service);
+        var me = new CharacterDataService(_me.Client, _sso, universe, _search, _me.Market);
+        var who = me.RequireCharacter(pilotId);
+        _tokens.Upsert(new StoredCharacter(pilotId + 1, "Other Pilot", "refresh", who.Scopes, DateTimeOffset.UtcNow));
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: b => b.Services.AddSingleton(me));
+        replay.Pilot.SetWho(who);
+        replay.Pilot.SetSde(map);
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(path[0], 5);
+        var view = replay.Get<IBoardComputerView>();
+
+        var inline = new ActionTools.CheckedRoute(pilotId, end, path.ToList());
+        Assert.True(ToolOutput.ByteCount(ToolOutput.Serialize(inline)) > ToolOutput.ByteBudget);
+        _handler.QueueJsonResponse(new { route = path }).QueueJsonResponse(Array.Empty<object>());
+        var preview = await StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client),
+            universe, _search, replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me,
+            path[0].ToString(), end.ToString(), character: pilotId.ToString(), avoid: "30002813");
+        using var routingRequest = JsonDocument.Parse(_handler.RequestBodies[0]!);
+        Assert.Equal(new long[] { 30002813 }, routingRequest.RootElement.GetProperty("avoid_systems").Deserialize<long[]>());
+        Assert.True(ToolOutput.ByteCount(preview) <= ToolOutput.ByteBudget);
+        using var result = JsonDocument.Parse(preview);
+        Assert.True(result.RootElement.TryGetProperty("next_cursor", out _));
+        var summary = result.RootElement.GetProperty("summary");
+        var reference = summary.GetProperty("checked_route_ref").GetGuid();
+        Assert.False(summary.TryGetProperty("checked_route", out _));
+        Assert.Equal(path.Length, summary.GetProperty("highsec_systems").GetInt32());
+        Assert.Equal(path.Length, summary.GetProperty("coverage_counts").GetProperty("skipped").GetInt32());
+
+        Assert.Contains("only one", await Set(pilotId, end, inline));
+        Assert.Contains("does not match", await Set(pilotId + 1, end));
+        Assert.Contains("does not match", await Set(pilotId, 30002813));
+        Assert.Throws<ArgumentException>(() => CheckedRouteReferences.Resolve(reference, pilotId, Guid.NewGuid(), end));
+        Assert.DoesNotContain(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+        var written = await Set(pilotId, end);
+        Assert.True(ToolOutput.ByteCount(written) <= ToolOutput.ByteBudget);
+        using var acknowledgement = JsonDocument.Parse(written);
+        var watch = acknowledgement.RootElement.GetProperty("route_watch");
+        Assert.True(watch.GetProperty("watching").GetBoolean());
+        Assert.True(watch.TryGetProperty("trip_id", out _));
+        Assert.Equal(path, replay.Get<RouteFeature>().Watch.Current!.Systems);
+        var post = Assert.Single(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+        Assert.Contains($"destination_id={end}", post.RequestUri!.Query);
+
+        Task<string> Set(long pilot, long destination, ActionTools.CheckedRoute? route = null)
+            => ActionTools.SetDestination(me, _search, data.Service, destination.ToString(), character: pilot.ToString(),
+                computer: view, checkedRoute: route, checkedRouteRef: reference);
     }
 
     [Fact]

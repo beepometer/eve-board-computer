@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
@@ -454,6 +455,37 @@ public sealed class FightEvidenceTests
     }
 
     [Fact]
+    public async Task McpFightSummaryPagesTheFullDamageRecording()
+    {
+        using var replay = Create();
+        await StartFight(replay);
+        await At(replay, 55);
+        var debrief = Assert.Single(replay.Trust.Debriefs.All());
+        var damage = Enumerable.Range(0, 600).Select(i => new FightDamage(T0.AddSeconds(i), i + 1, i + 2)).ToArray();
+        replay.Trust.Debriefs.Put(debrief with { Evidence = new FightEvidence(T0, damage[^1].At, damage, []) });
+        var view = replay.Get<IBoardComputerView>();
+
+        using var summary = JsonDocument.Parse(await ComputerTools.Computer(view, "fight", id: debrief.Id));
+        var root = summary.RootElement;
+        Assert.Equal(debrief.Id, root.GetProperty("Id").GetString());
+        Assert.Equal(damage.Length, root.GetProperty("detail_fields").GetProperty("/Evidence/Damage").GetInt32());
+        Assert.False(root.GetProperty("Evidence").TryGetProperty("Damage", out _));
+
+        var reconstructed = new List<FightDamage>();
+        string? cursor = null;
+        do
+        {
+            var result = await ComputerTools.Computer(view, "fight", id: debrief.Id, detail: "/Evidence/Damage", limit: 100, cursor: cursor);
+            Assert.True(ToolOutput.ByteCount(result) <= ToolOutput.ByteBudget);
+            using var page = JsonDocument.Parse(result);
+            reconstructed.AddRange(page.RootElement.GetProperty("data").Deserialize<FightDamage[]>()!);
+            cursor = page.RootElement.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+        } while (cursor is not null);
+        Assert.Equal(damage, reconstructed);
+        Assert.Equal(damage.Length, replay.Trust.Review(debrief.Id)!.Evidence!.Damage.Count);
+    }
+
+    [Fact]
     public async Task FirstPollImportsAnOldLossSilentlyAndReconcilesACurrentLossBeforeDebrief()
     {
         using var replay = Create();
@@ -480,10 +512,17 @@ public sealed class FightEvidenceTests
         var unlinked = replay.Trust.Review("loss-4")!;
         var redacted = replay.Trust.CreateFightShare(unlinked, FightShareFields.None);
         var view = new LocalBoardComputerView(replay.Get<BoardComputer>());
-        var lookup = System.Text.Json.JsonSerializer.Serialize(await view.TrustAsync($"fight_share:{redacted:D}", 1, default));
-        Assert.DoesNotContain("Demo Pilot", lookup);
-        Assert.DoesNotContain("Slasher", lookup);
-        Assert.DoesNotContain("loss-4", lookup);
+        var lookup = JsonSerializer.SerializeToElement(await view.TrustAsync($"fight_share:{redacted:D}", 1, default));
+        var tool = await ComputerTools.Computer(view, "fight_share", id: redacted.ToString());
+        using var shared = JsonDocument.Parse(tool);
+        Assert.Equal(lookup.GetProperty("evidence").GetString(), shared.RootElement.GetProperty("data").GetString());
+        Assert.Equal(lookup.GetProperty("evidence_at").GetDateTime(),
+            shared.RootElement.GetProperty("summary").GetProperty("evidence_at").GetDateTime());
+        Assert.True(shared.RootElement.GetProperty("untrusted").GetBoolean());
+        Assert.DoesNotContain("Demo Pilot", tool);
+        Assert.DoesNotContain("Slasher", tool);
+        Assert.DoesNotContain("loss-4", tool);
+        Assert.Contains("Use /evidence", await ComputerTools.Computer(view, "fight_share", id: redacted.ToString(), detail: "/Pilot"));
         var draft = new BoardResultDraft(AssistantBoard.FightDebrief, 0, redacted.ToString(), "Review the approach.",
             [redacted.ToString()], unlinked.At, "loss-review");
         var saved = await view.BoardSaveAsync(draft, "Codex", default);

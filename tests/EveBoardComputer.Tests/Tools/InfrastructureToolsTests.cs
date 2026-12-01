@@ -24,38 +24,47 @@ public sealed class InfrastructureToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task GetRoute_ReturnsNamedHopsWithSecurityBands()
+    public async Task RoutePath_ReturnsNamedHopsWithSecurityBands()
     {
         _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
 
-        var result = await InfrastructureTools.GetRoute(_svc, _universe, 30000142, 30002813, "secure", "30000144", CancellationToken.None);
+        var result = await Path("30000142", "30002813", "secure", "30000144", limit: 1);
 
         var body = _handler.RequestBodies[0]!;
         Assert.Contains("\"preference\":\"Safer\"", body);
         Assert.Contains("\"avoid_systems\":[30000144]", body);
         using var doc = JsonDocument.Parse(result);
-        Assert.Equal(1, doc.RootElement.GetProperty("jumps").GetInt32());
-        Assert.Equal(1, doc.RootElement.GetProperty("highsec_systems").GetInt32());
-        Assert.Equal(1, doc.RootElement.GetProperty("lowsec_systems").GetInt32());
-        Assert.Equal("Tama", doc.RootElement.GetProperty("route")[1].GetProperty("name").GetString());
+        var summary = doc.RootElement.GetProperty("summary");
+        Assert.Equal(1, summary.GetProperty("jumps").GetInt32());
+        Assert.Equal(1, summary.GetProperty("highsec_systems").GetInt32());
+        Assert.Equal(1, summary.GetProperty("lowsec_systems").GetInt32());
+        Assert.Equal("Jita", Assert.Single(doc.RootElement.GetProperty("data").EnumerateArray()).GetProperty("name").GetString());
+
+        var cursor = doc.RootElement.GetProperty("next_cursor").GetString();
+        _handler.QueueJsonResponse(new { route = new[] { 30000142L, 30002813L } });
+        using var next = JsonDocument.Parse(await Path("30000142", "30002813", "secure", "30000144", cursor: cursor));
+        Assert.Equal("Tama", Assert.Single(next.RootElement.GetProperty("data").EnumerateArray()).GetProperty("name").GetString());
+        Assert.False(next.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.Contains("cursor", await Path("30000142", "30002813", "secure", "30000145", cursor: cursor));
+        Assert.Equal(2, _handler.Requests.Count);
     }
 
     [Fact]
-    public async Task GetRoute_InvalidFlag_IsRejectedWithoutHttpCall()
+    public async Task RoutePath_InvalidFlag_IsRejectedWithoutHttpCall()
     {
-        var result = await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "fastest&x=1", null, CancellationToken.None);
+        var result = await Path("1", "2", "fastest&x=1");
 
         Assert.StartsWith("Invalid parameter", result);
         Assert.Empty(_handler.Requests);
     }
 
     [Fact]
-    public async Task GetRoute_WhenFails_ReturnsMessage()
+    public async Task RoutePath_WhenFails_ReturnsMessage()
     {
         _handler.Queue404();
 
         var (result, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () =>
-            await InfrastructureTools.GetRoute(_svc, _universe, 1, 2, "shortest", null, CancellationToken.None));
+            await Path("1", "2"));
 
         Assert.True(failed);
         Assert.StartsWith("Could not calculate route", result);
@@ -69,7 +78,12 @@ public sealed class InfrastructureToolsTests : IDisposable
     [InlineData(0.0, "null")]
     [InlineData(-0.5, "null")]
     public void SecurityBand_UsesTrueSecurity(double security, string expected)
-        => Assert.Equal(expected, InfrastructureTools.SecurityBand(security));
+        => Assert.Equal(expected, StrategyTools.SecurityBand(security));
+
+    private Task<string> Path(string origin, string destination, string flag = "shortest", string? avoid = null,
+        int? limit = null, string? cursor = null)
+        => StrategyTools.RouteDanger(null!, _svc, _universe, null!, null!, null!, null!, origin, destination,
+            flag, view: StrategyTools.RouteView.Path, avoid: avoid, limit: limit, cursor: cursor);
 
     [Fact]
     public async Task GetSovereignty_FiltersBySystemAndNamesOwners()
