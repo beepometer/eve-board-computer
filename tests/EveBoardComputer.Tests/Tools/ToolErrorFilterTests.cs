@@ -35,15 +35,15 @@ public sealed class ToolErrorFilterTests
                     new McpServerToolCreateOptions { Name = "transport_failure" }),
                 McpServerTool.Create(() => new string('a', ToolOutput.ByteBudget + 1),
                     new McpServerToolCreateOptions { Name = "large_output" }),
-                McpServerTool.Create((string ids) => SearchTools.ResolveIdsToNames(search, ids),
-                    new McpServerToolCreateOptions { Name = "eve_resolve_ids_to_names" }),
+                McpServerTool.Create((SearchTools.ResolveDirection direction, string values) => SearchTools.Resolve(search, direction, values),
+                    new McpServerToolCreateOptions { Name = "eve_resolve" }),
                 McpServerTool.Create((string characterIds) => CharacterTools.GetCharacterAffiliations(characters, characterIds),
                     new McpServerToolCreateOptions { Name = "eve_get_character_affiliations" }),
                 McpServerTool.Create((long regionId, long typeId, long locationId, string orderType) =>
                     MarketTools.GetMarketOrders(market, regionId, orderType, typeId, locationId: locationId),
                     new McpServerToolCreateOptions { Name = "eve_get_market_orders" }),
-                McpServerTool.Create((long systemId) => UniverseTools.GetSolarSystem(universe, systemId, default),
-                    new McpServerToolCreateOptions { Name = "eve_get_solar_system" }),
+                McpServerTool.Create((UniverseTools.MapKind kind, long id) => UniverseTools.Map(universe, kind, id),
+                    new McpServerToolCreateOptions { Name = "eve_map" }),
                 McpServerTool.Create([Description("Count the entries.")] ([Description("Entries to count.")] string[] entries) => entries.Length.ToString(),
                     new McpServerToolCreateOptions { Name = "accepts_array" })
             ]
@@ -77,21 +77,27 @@ public sealed class ToolErrorFilterTests
         Assert.True(bad.IsError);
         Assert.Contains("'nope'", Assert.IsType<TextContentBlock>(bad.Content.Single()).Text);
 
-        foreach (var (name, parameter) in new[] { ("eve_resolve_ids_to_names", "ids"), ("eve_get_character_affiliations", "characterIds") })
+        foreach (var (name, parameter) in new[] { ("eve_resolve", "values"), ("eve_get_character_affiliations", "characterIds") })
         {
-            var oversized = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = string.Join(',', Enumerable.Range(1, 1001)) }, cancellationToken: stop.Token);
+            var arguments = new Dictionary<string, object?> { [parameter] = string.Join(',', Enumerable.Range(1, 1001)) };
+            if (name == "eve_resolve")
+                arguments["direction"] = "ids";
+            var oversized = await client.CallToolAsync(name, arguments, cancellationToken: stop.Token);
             Assert.True(oversized.IsError);
             Assert.Contains("at most 1000", Assert.IsType<TextContentBlock>(oversized.Content.Single()).Text);
         }
 
         foreach (var (name, parameter, value) in new (string, string, object)[]
         {
-            ("eve_resolve_ids_to_names", "ids", new[] { 34 }),
+            ("eve_resolve", "values", new[] { 34 }),
             ("accepts_array", "entries", "34"),
             ("accepts_array", "entries", new[] { 34 })
         })
         {
-            var badShape = await client.CallToolAsync(name, new Dictionary<string, object?> { [parameter] = value }, cancellationToken: stop.Token);
+            var arguments = new Dictionary<string, object?> { [parameter] = value };
+            if (name == "eve_resolve")
+                arguments["direction"] = "ids";
+            var badShape = await client.CallToolAsync(name, arguments, cancellationToken: stop.Token);
             Assert.True(badShape.IsError);
             Assert.Equal("Invalid argument type or format. Use the tool's input schema.", Assert.IsType<TextContentBlock>(badShape.Content.Single()).Text);
         }
@@ -110,8 +116,8 @@ public sealed class ToolErrorFilterTests
         Assert.NotEqual(true, marketResult.IsError);
         Assert.Contains("/markets/10000002/orders", handler.LastRequest.RequestUri!.AbsolutePath);
 
-        var absent = await client.CallToolAsync("eve_get_solar_system",
-            new Dictionary<string, object?> { ["systemId"] = 1 }, cancellationToken: stop.Token);
+        var absent = await client.CallToolAsync("eve_map",
+            new Dictionary<string, object?> { ["kind"] = "system", ["id"] = 1 }, cancellationToken: stop.Token);
         Assert.NotEqual(true, absent.IsError);
         using var absentPayload = System.Text.Json.JsonDocument.Parse(Assert.IsType<TextContentBlock>(absent.Content.Single()).Text);
         Assert.Equal("not_found", absentPayload.RootElement.GetProperty("status").GetString());

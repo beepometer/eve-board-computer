@@ -616,7 +616,7 @@ public static class MeTools
 
     // ---- search & raw ----
 
-    [McpServerTool(Name = "eve_search"), Description("Fuzzy search EVE names (partial matches, unlike eve_resolve_names_to_ids): items, ships, systems, stations, structures the character can see, corporations, alliances, characters, agents. Needs a logged-in character.")]
+    [McpServerTool(Name = "eve_search"), Description("Find partial names with a linked pilot, including visible structures. Use eve_resolve for exact public lookups.")]
     public static Task<string> Search(
         CharacterDataService me,
         [Description("Text to search for (at least 3 characters)")] string text,

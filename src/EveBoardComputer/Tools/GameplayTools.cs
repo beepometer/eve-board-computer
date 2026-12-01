@@ -22,27 +22,64 @@ public static class GameplayTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync(() => svc.GetKillmailAsync(killmailId, killmailHash, ct), "Killmail not found.");
 
-    [McpServerTool(Name = "eve_get_wars"), Description("Get a list of recent war IDs (up to 2000, most recent first). Optionally provide a max_war_id to paginate.")]
-    public static Task<string> GetWars(
+    [McpServerTool(Name = "eve_war"), Description("List recent wars or look up a war, allies or killmail references.")]
+    public static Task<string> War(
         GameplayService svc,
-        [Description("Optional: return only wars with ID less than this value for pagination")] long? maxWarId = null,
+        [Description("War ID. Omit for recent IDs.")] long? warId = null,
+        [Description("allies or killmails. Requires warId.")] string? detail = null,
+        [Description("List only IDs below this value.")] long? maxWarId = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetWarsAsync(maxWarId, ct));
+        => ToolRunner.RunAsync<object>(async () =>
+        {
+            const int warWindowSize = 2000;
+            if (warId is <= 0)
+                throw new ArgumentException("Give a positive war ID.", nameof(warId));
+            if (maxWarId is <= 0 || maxWarId is not null && warId is not null)
+                throw new ArgumentException("maxWarId must be positive and applies only to the war list.", nameof(maxWarId));
+            if (detail is not null && (warId is null || detail is not ("allies" or "killmails")))
+                throw new ArgumentException("Use allies or killmails with a war ID.", nameof(detail));
 
-    [McpServerTool(Name = "eve_get_war"), Description("Get details about a specific war including aggressor, defender, allies, mutual status, and dates.")]
-    public static Task<string> GetWar(
-        GameplayService svc,
-        [Description("The war ID")] long warId,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetWarAsync(warId, ct), "War not found.");
+            var page = new ReferencePage(new { tool = "eve_war", warId, detail, maxWarId }, limit, cursor, ct,
+                upstream: detail == "killmails");
+            if (warId is not long id)
+            {
+                var list = await svc.GetWarsAsync(maxWarId, ct);
+                if (list is null)
+                    throw new HttpRequestException("ESI war list returned no response.");
+                var ids = list.OrderDescending().ToArray();
+                return page.Rows(ids, new { window_count = ids.Length,
+                    next_max_war_id = ids.Length >= warWindowSize ? ids[^1] : (long?)null },
+                    defaultLimit: 50, totalKnown: false);
+            }
 
-    [McpServerTool(Name = "eve_get_war_killmails"), Description("Get killmails associated with a war.")]
-    public static Task<string> GetWarKillmails(
-        GameplayService svc,
-        [Description("The war ID")] long warId,
-        [Description("Page number (default: 1)")] int page = 1,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetWarKillmailsAsync(warId, page, ct));
+            if (detail == "killmails")
+            {
+                int upstreamPage = page.UpstreamPage;
+                var source = await svc.GetWarKillmailsPageAsync(id, upstreamPage, ct);
+                if (source.Data is null) return null;
+                return page.Rows(source.Data.OrderByDescending(row => row.KillmailId)
+                    .ThenBy(row => row.KillmailHash, StringComparer.Ordinal).ToArray(), new
+                    {
+                        war_id = id, upstream_page = upstreamPage, total_pages = source.TotalPages,
+                        upstream_count = source.Data.Count, observed_at = source.ObservedAt
+                    },
+                    totalKnown: source.TotalPages == 1, moreUpstream: upstreamPage < source.TotalPages);
+            }
+
+            var war = await svc.GetWarAsync(id, ct);
+            if (war is null) return null;
+            var summary = new
+            {
+                id = war.Id, declared = war.Declared, started = war.Started, finished = war.Finished,
+                retracted = war.Retracted, mutual = war.Mutual, open_for_allies = war.OpenForAllies,
+                aggressor = war.Aggressor, defender = war.Defender, ally_count = war.Allies.Count
+            };
+            return detail == "allies"
+                ? page.Rows(war.Allies.OrderBy(ally => ally.AllianceId).ThenBy(ally => ally.CorporationId).ToArray(), summary, defaultLimit: 5)
+                : page.Record(summary);
+        }, "War not found.", cancellationToken: ct);
 
     [McpServerTool(Name = "eve_get_incursions"), Description("Get all current incursions including constellation, staging system, state, and influence.")]
     public static Task<string> GetIncursions(GameplayService svc, CancellationToken ct)

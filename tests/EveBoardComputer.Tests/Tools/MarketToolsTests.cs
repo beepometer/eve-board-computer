@@ -9,6 +9,8 @@ public class MarketToolsTests
 {
     private readonly MarketService _svc;
     private readonly SearchService _search;
+    private readonly UniverseService _universe;
+    private readonly InfrastructureService _infrastructure;
     private readonly MockHttpMessageHandler _handler;
 
     public MarketToolsTests()
@@ -17,6 +19,8 @@ public class MarketToolsTests
         _handler = handler;
         _svc = new MarketService(client);
         _search = new SearchService(client);
+        _universe = new UniverseService(client);
+        _infrastructure = new InfrastructureService(client);
     }
 
     [Fact]
@@ -217,9 +221,22 @@ public class MarketToolsTests
     {
         _handler.Queue404();
 
-        var result = await MarketTools.GetMarketGroup(_svc, 999999, CancellationToken.None);
+        var result = await UniverseTools.ItemCatalog(_universe, _svc, _infrastructure, UniverseTools.ItemKind.MarketGroup, 999999);
 
-        Assert.Contains("""{"status":"not_found","message":"Market group not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Catalogue record not found."}""", result);
+    }
+
+    [Fact]
+    public async Task ItemCatalog_MarketGroupUsesItsOwnEsiHierarchy()
+    {
+        _handler.QueueJsonResponse(new { market_group_id = 25, parent_group_id = 11, name = "Market group", types = new[] { 34, 100 } });
+        using var result = JsonDocument.Parse(await UniverseTools.ItemCatalog(
+            _universe, _svc, _infrastructure, UniverseTools.ItemKind.MarketGroup, 25, "children", limit: 1));
+        var root = result.RootElement;
+        Assert.Equal(11, root.GetProperty("summary").GetProperty("parent_group_id").GetInt64());
+        Assert.Equal(34, root.GetProperty("data")[0].GetInt64());
+        Assert.Equal(2, root.GetProperty("total").GetInt32());
+        Assert.Contains("/markets/groups/25/", Assert.Single(_handler.Requests).RequestUri!.AbsolutePath);
     }
 
     [Fact]

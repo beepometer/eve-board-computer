@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
 
@@ -6,6 +8,7 @@ namespace EveBoardComputer.Tests.Tools;
 public class CharacterToolsTests
 {
     private readonly CharacterService _svc;
+    private readonly UniverseService _universe;
     private readonly MockHttpMessageHandler _handler;
 
     public CharacterToolsTests()
@@ -13,6 +16,7 @@ public class CharacterToolsTests
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         _svc = new CharacterService(client);
+        _universe = new UniverseService(client);
     }
 
     [Fact]
@@ -20,7 +24,7 @@ public class CharacterToolsTests
     {
         _handler.QueueJsonResponse(new { name = "Test Pilot", birthday = "2010-01-01T00:00:00Z", corporation_id = 98000001 });
 
-        var result = await CharacterTools.GetCharacter(_svc, 12345, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Character, 12345);
 
         Assert.Contains("Test Pilot", result);
         Assert.Contains("98000001", result);
@@ -31,9 +35,9 @@ public class CharacterToolsTests
     {
         _handler.Queue404();
 
-        var result = await CharacterTools.GetCharacter(_svc, 999, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Character, 999);
 
-        Assert.Contains("""{"status":"not_found","message":"Character not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Entity not found."}""", result);
     }
 
     [Fact]
@@ -41,7 +45,7 @@ public class CharacterToolsTests
     {
         _handler.Queue500();
 
-        var result = await CharacterTools.GetCharacter(_svc, 999, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Character, 999);
 
         Assert.StartsWith("ESI request failed", result);
         Assert.Contains("500", result);
@@ -85,7 +89,7 @@ public class CharacterToolsTests
     {
         _handler.QueueJsonResponse(new { name = "Test Corp", ticker = "TCOR", member_count = 42 });
 
-        var result = await CharacterTools.GetCorporation(_svc, 98000001, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Corporation, 98000001);
 
         Assert.Contains("Test Corp", result);
         Assert.Contains("42", result);
@@ -96,9 +100,9 @@ public class CharacterToolsTests
     {
         _handler.Queue404();
 
-        var result = await CharacterTools.GetCorporation(_svc, 999, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Corporation, 999);
 
-        Assert.Contains("""{"status":"not_found","message":"Corporation not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Entity not found."}""", result);
     }
 
     [Fact]
@@ -106,7 +110,7 @@ public class CharacterToolsTests
     {
         _handler.QueueJsonResponse(new { name = "Test Alliance", ticker = "TALI" });
 
-        var result = await CharacterTools.GetAlliance(_svc, 99000001, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Alliance, 99000001);
 
         Assert.Contains("Test Alliance", result);
     }
@@ -116,9 +120,9 @@ public class CharacterToolsTests
     {
         _handler.Queue404();
 
-        var result = await CharacterTools.GetAlliance(_svc, 999, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Alliance, 999);
 
-        Assert.Contains("""{"status":"not_found","message":"Alliance not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Entity not found."}""", result);
     }
 
     [Fact]
@@ -126,8 +130,30 @@ public class CharacterToolsTests
     {
         _handler.QueueJsonResponse(new[] { 98000001L, 98000002L });
 
-        var result = await CharacterTools.GetAllianceCorporations(_svc, 99000001, CancellationToken.None);
+        var result = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Alliance, 99000001, detail: "members");
 
         Assert.Contains("98000001", result);
+    }
+
+    [Fact]
+    public async Task Entity_PagesAnOversizedBioAsUntrustedText()
+    {
+        var bio = string.Concat(Enumerable.Repeat("飛🚀", 1500));
+        _handler.QueueJsonResponse(new { name = "Test Pilot", description = bio }, expiresIn: TimeSpan.FromMinutes(1));
+        var reconstructed = new StringBuilder();
+        string? cursor = null;
+        do
+        {
+            var json = await CharacterTools.Entity(_svc, _universe, CharacterTools.EntityKind.Character, 12345, "bio", cursor: cursor);
+            Assert.InRange(Encoding.UTF8.GetByteCount(json), 1, 8192);
+            using var result = JsonDocument.Parse(json);
+            var page = result.RootElement;
+            Assert.True(page.GetProperty("untrusted").GetBoolean());
+            Assert.Equal(reconstructed.Length, page.GetProperty("offset").GetInt32());
+            reconstructed.Append(page.GetProperty("data").GetString());
+            cursor = page.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+        } while (cursor is not null);
+        Assert.Equal(bio, reconstructed.ToString());
+        Assert.Single(_handler.Requests);
     }
 }

@@ -8,6 +8,7 @@ public sealed class InfrastructureToolsTests : IDisposable
 {
     private readonly FakeSde _sde = new();
     private readonly InfrastructureService _svc;
+    private readonly MarketService _market;
     private readonly UniverseService _universe;
     private readonly SearchService _search;
     private readonly MockHttpMessageHandler _handler;
@@ -17,6 +18,7 @@ public sealed class InfrastructureToolsTests : IDisposable
         var (client, handler) = TestEsiClientFactory.Create();
         _handler = handler;
         _svc = new InfrastructureService(client);
+        _market = new MarketService(client);
         _universe = new UniverseService(client, _sde.Tables, _sde.Service);
         _search = new SearchService(client);
     }
@@ -144,9 +146,10 @@ public sealed class InfrastructureToolsTests : IDisposable
             description = "Maximum velocity"
         });
 
-        var result = await InfrastructureTools.GetDogmaAttribute(_svc, 37, CancellationToken.None);
+        var result = await UniverseTools.ItemCatalog(_universe, _market, _svc, UniverseTools.ItemKind.DogmaAttribute, 37);
 
         Assert.Contains("maxVelocity", result);
+        Assert.Contains("/dogma/attributes/37/", Assert.Single(_handler.Requests).RequestUri!.AbsolutePath);
     }
 
     [Fact]
@@ -154,9 +157,9 @@ public sealed class InfrastructureToolsTests : IDisposable
     {
         _handler.Queue404();
 
-        var result = await InfrastructureTools.GetDogmaAttribute(_svc, 999999, CancellationToken.None);
+        var result = await UniverseTools.ItemCatalog(_universe, _market, _svc, UniverseTools.ItemKind.DogmaAttribute, 999999);
 
-        Assert.Contains("""{"status":"not_found","message":"Dogma attribute not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Catalogue record not found."}""", result);
     }
 
     [Fact]

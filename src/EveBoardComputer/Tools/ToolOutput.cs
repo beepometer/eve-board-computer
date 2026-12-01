@@ -43,33 +43,40 @@ internal static class ToolOutput
     {
         private const int Size = 24;
         private readonly byte[] _scope;
+        private readonly int _scopeStart;
 
-        public Cursor(object scope, string? token)
+        public Cursor(object scope, string? token, bool upstream = false)
         {
             _scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(scope, CompactJson.Options));
+            _scopeStart = upstream ? 12 : 8;
             if (token is null)
                 return;
 
             Span<byte> bytes = stackalloc byte[Size];
             if (token.Length != 32 || !Convert.TryFromBase64String(token, bytes, out int written)
-                || written != Size || !bytes[8..].SequenceEqual(_scope.AsSpan(0, Size - 8)))
+                || written != Size || !bytes[_scopeStart..].SequenceEqual(_scope.AsSpan(0, Size - _scopeStart)))
                 throw InvalidCursor();
 
             Offset = BinaryPrimitives.ReadInt32BigEndian(bytes);
             FragmentOffset = BinaryPrimitives.ReadInt32BigEndian(bytes[4..]);
-            if (Offset < 0 || FragmentOffset < 0 || (Offset == 0 && FragmentOffset == 0))
+            PageIndex = upstream ? BinaryPrimitives.ReadInt32BigEndian(bytes[8..]) : 0;
+            if (Offset < 0 || FragmentOffset < 0 || PageIndex is < 0 or int.MaxValue
+                || (Offset == 0 && FragmentOffset == 0 && PageIndex == 0))
                 throw InvalidCursor();
         }
 
         public int Offset { get; }
         public int FragmentOffset { get; }
+        public int PageIndex { get; }
 
-        public string Encode(int offset, int fragmentOffset = 0)
+        public string Encode(int offset, int fragmentOffset = 0, int? pageIndex = null)
         {
             Span<byte> bytes = stackalloc byte[Size];
             BinaryPrimitives.WriteInt32BigEndian(bytes, offset);
             BinaryPrimitives.WriteInt32BigEndian(bytes[4..], fragmentOffset);
-            _scope.AsSpan(0, Size - 8).CopyTo(bytes[8..]);
+            if (_scopeStart == 12)
+                BinaryPrimitives.WriteInt32BigEndian(bytes[8..], pageIndex ?? PageIndex);
+            _scope.AsSpan(0, Size - _scopeStart).CopyTo(bytes[_scopeStart..]);
             return Convert.ToBase64String(bytes);
         }
     }

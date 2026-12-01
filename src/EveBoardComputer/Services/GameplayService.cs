@@ -38,10 +38,13 @@ public sealed class GameplayService
     public Task<War?> GetWarAsync(long warId, CancellationToken ct = default)
         => _client.GetAsync<War>($"/wars/{warId}/", ct);
 
-    public Task<List<WarKillmail>?> GetWarKillmailsAsync(long warId, int page = 1, CancellationToken ct = default)
+    public async Task<List<WarKillmail>?> GetWarKillmailsAsync(long warId, int page = 1, CancellationToken ct = default)
+        => (await GetWarKillmailsPageAsync(warId, page, ct)).Data;
+
+    internal Task<EsiPage<List<WarKillmail>>> GetWarKillmailsPageAsync(long warId, int page, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
-        return _client.GetAsync<List<WarKillmail>>($"/wars/{warId}/killmails/?page={page}", ct);
+        return _client.GetPageAsync<List<WarKillmail>>($"/wars/{warId}/killmails/?page={page}", ct);
     }
 
     public Task<List<Incursion>?> GetIncursionsAsync(CancellationToken ct = default)

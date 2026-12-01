@@ -85,6 +85,21 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
         Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
 
+        foreach (var (name, selector, choices) in new (string, string, string[])[]
+        {
+            ("eve_map", "kind", ["region", "constellation", "system", "star", "station", "stargate", "planet", "moon"]),
+            ("eve_item_catalog", "kind", ["type", "group", "category", "market_group", "dogma_attribute", "dogma_effect"]),
+            ("eve_entity", "kind", ["character", "corporation", "alliance", "faction", "race", "bloodline", "ancestry"]),
+            ("eve_resolve", "direction", ["names", "ids"])
+        })
+        {
+            var tool = tools[name].ProtocolTool;
+            var properties = tool.InputSchema.GetProperty("properties");
+            Assert.True(tool.Annotations!.ReadOnlyHint);
+            Assert.Equal(choices, properties.GetProperty(selector).GetProperty("enum").EnumerateArray().Select(choice => choice.GetString()));
+            Assert.DoesNotContain(properties.EnumerateObject(), property => property.Name is "svc" or "universe" or "market" or "infrastructure" or "characters");
+        }
+
         var listing = new ListToolsResult { Tools = tools.Values.Select(tool => tool.ProtocolTool).ToArray() };
         output.WriteLine($"tools/list result: {JsonSerializer.SerializeToUtf8Bytes(listing, McpJsonUtilities.DefaultOptions).Length:N0} bytes");
 

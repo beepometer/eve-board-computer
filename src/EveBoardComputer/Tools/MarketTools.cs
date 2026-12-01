@@ -151,13 +151,6 @@ public static class MarketTools
             };
         });
 
-    [McpServerTool(Name = "eve_get_market_group"), Description("Get details about a specific market group including its name, description, parent group, and child type IDs.")]
-    public static Task<string> GetMarketGroup(
-        MarketService svc,
-        [Description("The market group ID")] long marketGroupId,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetMarketGroupAsync(marketGroupId, ct), "Market group not found.");
-
     [McpServerTool(Name = "eve_get_types_in_region"), Description("Get a page of type IDs that have active market orders in a region, plus the total page count.")]
     public static Task<string> GetTypesInRegion(
         MarketService svc,

@@ -157,20 +157,6 @@ public static class InfrastructureTools
             return rows.Select(Row).ToList();
         });
 
-    [McpServerTool(Name = "eve_get_dogma_attribute"), Description("Get details about a specific dogma attribute (name, description, default value, high/low is good, etc.).")]
-    public static Task<string> GetDogmaAttribute(
-        InfrastructureService svc,
-        [Description("The dogma attribute ID")] long attributeId,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetDogmaAttributeAsync(attributeId, ct), "Dogma attribute not found.");
-
-    [McpServerTool(Name = "eve_get_dogma_effect"), Description("Get details about a specific dogma effect.")]
-    public static Task<string> GetDogmaEffect(
-        InfrastructureService svc,
-        [Description("The dogma effect ID")] long effectId,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetDogmaEffectAsync(effectId, ct), "Dogma effect not found.");
-
     [McpServerTool(Name = "eve_get_loyalty_store_offers"), Description("Get loyalty store offers for a specific corporation, including required LP, ISK, and items.")]
     public static Task<string> GetLoyaltyStoreOffers(
         InfrastructureService svc,

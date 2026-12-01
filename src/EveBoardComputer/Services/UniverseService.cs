@@ -191,10 +191,13 @@ public sealed class UniverseService
     public async Task<SdeLite?> LiteAsync(CancellationToken ct) => _sde is null ? null : await _sde.GetAsync(ct);
 
     public Task<EveType?> GetTypeAsync(long typeId, CancellationToken ct = default)
+        => GetTypeAsync(typeId, includeDogma: true, ct);
+
+    internal Task<EveType?> GetTypeAsync(long typeId, bool includeDogma, CancellationToken ct)
     {
         if (Tables.Find("types", typeId) is not { } t)
             return Done<EveType>(null);
-        var dogma = Tables.Find("typeDogma", typeId);
+        var dogma = includeDogma ? Tables.Find("typeDogma", typeId) : null;
         return Done(new EveType
         {
             TypeId = typeId,
@@ -219,11 +222,15 @@ public sealed class UniverseService
         });
     }
 
-    public async Task<ItemGroup?> GetGroupAsync(long groupId, CancellationToken ct = default)
+    public Task<ItemGroup?> GetGroupAsync(long groupId, CancellationToken ct = default)
+        => GetGroupAsync(groupId, includeTypes: true, ct);
+
+    internal async Task<ItemGroup?> GetGroupAsync(long groupId, bool includeTypes, CancellationToken ct)
     {
         if (Tables.Find("groups", groupId) is not { } g)
             return null;
-        var types = _sde is null ? [] : (await _sde.GetAsync(ct)).Types.Where(kv => kv.Value.GroupId == groupId).Select(kv => kv.Key).Order().ToList();
+        var types = !includeTypes || _sde is null ? [] : (await _sde.GetAsync(ct)).Types
+            .Where(kv => kv.Value.GroupId == groupId).Select(kv => kv.Key).Order().ToList();
         return new ItemGroup
         {
             GroupId = groupId,
