@@ -1,3 +1,4 @@
+using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -6,6 +7,8 @@ public sealed partial class RouteFeature
 {
     internal const string AutopilotStopped = "route.autopilot_stopped";
     internal const string HoldBeforeJump = "route.hold";
+    internal const string CampBrakeStopped = "route.camp_brake";
+    internal const string CampBrakeClear = "route.camp_brake_clear";
 
     internal bool ObserveAutopilot(long pilotId, bool engaged, bool waypointReached, DateTime at)
         => RouteFor(pilotId).ObserveAutopilot(engaged, waypointReached, at);
@@ -16,6 +19,7 @@ public sealed partial class RouteFeature
     }
 
     internal bool IsStopCurrent(AlertDelivery delivery) => RouteFor(delivery.PilotId).IsStopCurrent(delivery);
+    internal bool IsCampBrakeCurrent(AlertDelivery delivery) => RouteFor(delivery.PilotId).IsCampBrakeCurrent(delivery);
 
     private sealed partial class PilotRoute
     {
@@ -27,8 +31,26 @@ public sealed partial class RouteFeature
             internal int Alerts;
         }
 
+        private sealed record CampBrakeWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Incident Camp,
+            RouteNotice Warning, string Reason)
+        {
+            internal string IncidentId { get; } = $"camp-brake:{Guid.NewGuid():N}";
+            internal long Next => Route.Systems[Route.Index + 1];
+            internal string System => CampName(Warning, Position);
+            internal string HoldText => $"Autopilot stopped: camp in {System}. Hold.";
+            internal bool Succeeded;
+            internal bool Cleared;
+            internal bool Resumed;
+
+            internal bool OnApproach(PilotFix fix, RouteWatch.State? route)
+                => fix.Who?.GrantId == Position.Who!.GrantId && fix.SystemId == Position.SystemId && fix.Docked != true
+                    && route is { Following: true, JumpsLeft: > 0 } && route.TripId == Route.TripId && route.Here == fix.SystemId
+                    && route.Systems[route.Index + 1] == Next;
+        }
+
         private AutopilotStop? _stop;
-        private Guid? _autopilotOffGrant;
+        private (Guid Grant, bool Engaged)? _autopilot;
+        private CampBrakeWrite? _campBrake;
         private (Guid Trip, long System)? _visitedPin;
         private bool _hintShown;
         private DateTime? _writingSince;
@@ -38,7 +60,7 @@ public sealed partial class RouteFeature
         {
             lock (_routeGate)
             {
-                if (forgetState) _autopilotOffGrant = null;
+                if (forgetState) _autopilot = null;
                 _recentWrite = null;
                 _stop = null;
             }
@@ -55,14 +77,15 @@ public sealed partial class RouteFeature
                 var watching = WatchingAutopilot(fix, route);
                 if (fix.Who is not { } pilot || at > now || now - at > TimeSpan.FromSeconds(15))
                     return watching;
-                _autopilotOffGrant = engaged ? null : pilot.GrantId;
+                _autopilot = (pilot.GrantId, engaged);
                 if (engaged)
                 {
+                    if (_campBrake is { Cleared: true } brake) brake.Resumed = true;
                     if (_stop is not null || _recentWrite is { } write && at >= write.Finished)
                         _recentWrite = null;
                     _stop = null;
                 }
-                else if ((watching || _writingSince is not null) && !fix.ConfirmedDocked(now)
+                else if (!SuppressStop(fix, route) && (watching || _writingSince is not null) && !fix.ConfirmedDocked(now)
                     && (_stop is null || _stop.Trip != route?.TripId || _stop.Grant != pilot.GrantId)
                     && (route is null || at.AddSeconds(1) >= route.SetAt || _writingSince is not null
                         || WriteReason(route.TripId, at) is not null))
@@ -73,6 +96,123 @@ public sealed partial class RouteFeature
                 }
                 return watching;
             }
+        }
+
+        private bool AutopilotIs(PilotFix fix, bool engaged)
+            => _autopilot is { } state && state.Grant == fix.Who?.GrantId && state.Engaged == engaged;
+
+        private bool CanBrake(PilotFix fix, DateTime now)
+        {
+            var config = _owner._settings.Current;
+            return config.CampBrake && config.Enabled && config.Killfeed && CanSetRoute(fix, now) && fix.Docked != true
+                && AutopilotIs(fix, engaged: true);
+        }
+
+        private bool BrakeAttempted(PilotFix fix, Incident camp)
+            => _campBrake is { } brake && brake.Camp == camp && brake.Position.SystemId == fix.SystemId
+                && brake.Position.Who!.GrantId == fix.Who?.GrantId;
+
+        private async Task ApplyCampBrakeAsync(CampBrakeWrite brake, CancellationToken stop)
+        {
+            var pilot = brake.Position.Who!;
+            List<RouteService.Destination> queue;
+            lock (_routeGate)
+            {
+                var fix = Fix;
+                if (!SameQueueContext(fix)) return;
+                if (!CanBrake(fix, Now) || brake.Warning.Expires <= Now)
+                {
+                    MarkNotRerouted(brake.Warning, brake.Camp, brake.Reason);
+                    return;
+                }
+                _campBrake = brake;
+                _writingSince = Now;
+                queue = _waypoints!;
+            }
+
+            using var timeout = new CancellationTokenSource(WriteBudget, _owner._time);
+            using var batch = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+            var failure = await ReplaceWaypointsAsync(pilot.CharacterId, queue, pilot.GrantId, Validate, batch.Token, ValidateFirst);
+            var sameGrant = HasGrant(pilot.CharacterId, pilot.GrantId);
+            lock (_routeGate)
+            {
+                var fix = Fix;
+                var complete = failure is null && sameGrant && StillCurrent(fix);
+                if (!complete && (failure is null || failure.MayHaveChanged) && _managedRouteId == brake.RouteId
+                    && _managedGrant == pilot.GrantId && Watch.Current?.TripId == brake.Route.TripId)
+                {
+                    // Keep the local watch, but drop authority over an unconfirmed queue.
+                    _managedGrant = null;
+                }
+                if (Watch.Current != brake.Route) return;
+                if (!complete)
+                {
+                    if (failure is { MayHaveChanged: false, Error: WaypointContextChangedException } && _campBrake == brake)
+                        _campBrake = null;
+                    MarkNotRerouted(brake.Warning, brake.Camp, WaypointAccess);
+                    return;
+                }
+
+                brake.Succeeded = true;
+                _stop = null;
+                _recentWrite = null;
+                MarkNotRerouted(brake.Warning, brake.Camp, brake.Reason);
+                if (brake.Warning.Expires is { } expires && expires > Now)
+                    RaiseCampBrake(brake, cleared: false, expires);
+            }
+
+            bool StillCurrent(PilotFix fix) => _campBrake == brake && SameQueueContext(fix);
+
+            bool SameQueueContext(PilotFix fix) => _managedRouteId == brake.RouteId
+                && Watch.Current == brake.Route && SamePosition(brake.Position, fix) && fix.Docked != true
+                && CanSetRoute(fix, Now) && HasWaypointAccess(fix, brake.Route) && MapMatchesArchive(fix.Sde);
+
+            void Validate()
+            {
+                lock (_routeGate)
+                    if (!StillCurrent(Fix)) throw new WaypointContextChangedException();
+            }
+
+            void ValidateFirst()
+            {
+                lock (_routeGate)
+                {
+                    var fix = Fix;
+                    if (!StillCurrent(fix) || !CanBrake(fix, Now) || brake.Warning.Expires <= Now)
+                        throw new WaypointContextChangedException();
+                }
+            }
+        }
+
+        private bool SuppressStop(PilotFix fix, RouteWatch.State? route)
+            => _campBrake is { Succeeded: true, Resumed: false } brake && brake.OnApproach(fix, route);
+
+        private void CheckCampBrakeClear(PilotFix fix, RouteWatch.State route, DateTime now, bool camped)
+        {
+            if (camped || _campBrake is not { Succeeded: true, Cleared: false } brake
+                || !brake.OnApproach(fix, route) || !fix.HasCurrentPosition(now)) return;
+
+            brake.Cleared = true;
+            RaiseCampBrake(brake, cleared: true, now.AddSeconds(30));
+        }
+
+        internal bool IsCampBrakeCurrent(AlertDelivery delivery)
+        {
+            lock (_routeGate)
+                return _owner._settings.Current.Killfeed && _campBrake is { Succeeded: true } brake
+                    && brake.IncidentId == delivery.Incident && brake.OnApproach(Fix, Watch.Current) && Fix.HasCurrentPosition(Now)
+                    && (delivery.Stage == 1 ? !brake.Cleared && _routeWarning is { Braked: true }
+                        : brake.Cleared && !brake.Resumed && _routeWarning?.Crossing != 1);
+        }
+
+        private void RaiseCampBrake(CampBrakeWrite brake, bool cleared, DateTime expires)
+        {
+            var text = cleared ? $"{brake.System} clear. Re-engage autopilot." : brake.HoldText;
+            var warning = brake.Warning;
+            _owner._alerts.Raise(2, "route", text, facts: new(cleared ? CampBrakeClear : CampBrakeStopped, CharacterId: warning.PilotId),
+                delivery: new(brake.IncidentId, cleared ? 2 : 1, text, warning.PilotId, warning.Pilot, warning.Place,
+                    Now, expires, expires, cleared ? AwayAlerts.Autopilot : AwayAlerts.Autopilot | AwayAlerts.Gate,
+                    FromSystem: brake.Position.SystemId, NextSystem: brake.Next));
         }
 
         private void WroteWaypoints(DateTime started, string reason)
@@ -102,7 +242,8 @@ public sealed partial class RouteFeature
         }
 
         private bool StopOnRoute(PilotFix fix, RouteWatch.State? route)
-            => _stop is { } stop && stop.Grant == _autopilotOffGrant && route is not null && stop.Trip == route.TripId
+            => _stop is { } stop && AutopilotIs(fix, engaged: false) && !SuppressStop(fix, route)
+                && route is not null && stop.Trip == route.TripId
                 && fix.Who?.GrantId == stop.Grant && stop.System == fix.SystemId && fix.Online
                 && !fix.ConfirmedDocked(Now) && WatchingAutopilot(fix, route);
 

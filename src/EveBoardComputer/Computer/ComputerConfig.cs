@@ -100,6 +100,7 @@ public sealed class ComputerConfig
     public bool Killfeed { get; set; } = true;
     public bool WarningLeadTime { get; set; }
     public bool AutoReroute { get; set; } = true;
+    public bool CampBrake { get; set; } = true;
     public int AutopilotReminderSeconds { get; set; } = 20;
     public HashSet<long> ShortestRoutePilots { get; set; } = [];
     public bool ChatIntel { get; set; } = true;

@@ -148,6 +148,7 @@ public static class ComputerTools
         [Description("configure: jumps around you that count as near (0-30)")] int? radius = null,
         [Description("configure: comma-separated intel channel names/substrings")] string? intelChannels = null,
         [Description("configure: killfeed on/off")] bool? killfeed = null,
+        [Description("configure: Camp brake on/off")] bool? campBrake = null,
         [Description("configure: chat intel on/off")] bool? chatIntel = null,
         [Description("configure: tackle/combat alerts on/off")] bool? combatAlerts = null,
         [Description("configure: system entry reports on/off")] bool? systemReports = null,
@@ -165,7 +166,7 @@ public static class ComputerTools
             return action.Trim().ToLowerInvariant() switch
             {
                 "configure" => await Configure(computer, Patch(radius, intelChannels, killfeed, chatIntel,
-                    combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
+                    combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice, campBrake), ct, actor),
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct, actor, characterId),
                 "route_clear" => RouteAcknowledgement(await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor,
@@ -198,13 +199,15 @@ public static class ComputerTools
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
     internal static JsonObject Patch(int? radius = null, string? intelChannels = null, bool? killfeed = null,
         bool? chatIntel = null, bool? combatAlerts = null, bool? systemReports = null, bool? watchers = null,
-        string? character = null, string? events = null, string? contractWatch = null, double? contractMinDiscount = null, double? contractMaxPrice = null)
+        string? character = null, string? events = null, string? contractWatch = null, double? contractMinDiscount = null,
+        double? contractMaxPrice = null, bool? campBrake = null)
     {
         var p = new JsonObject();
         if (radius is { } r) p["Radius"] = r;
         if (intelChannels is not null)
             p["IntelChannels"] = new JsonArray(intelChannels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(x => (JsonNode)x).ToArray());
         if (killfeed is { } k) p["Killfeed"] = k;
+        if (campBrake is { } brake) p["CampBrake"] = brake;
         if (chatIntel is { } ci) p["ChatIntel"] = ci;
         if (combatAlerts is { } ca) p["CombatAlerts"] = ca;
         if (systemReports is { } sr) p["SystemReports"] = sr;

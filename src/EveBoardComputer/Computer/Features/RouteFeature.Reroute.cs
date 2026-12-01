@@ -47,7 +47,7 @@ public sealed partial class RouteFeature
         RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
         string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null,
-        string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null);
+        string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null, bool Braked = false);
     internal sealed record RerouteState(RouteNotice? Warning, RouteNotice? Change, RouteNotice? AvoidedCamp = null);
 
     private static bool WriteUnconfirmed(Exception ex)
@@ -448,6 +448,7 @@ public sealed partial class RouteFeature
             var watching = _owner._settings.Current.Killfeed;
             var warning = _routeWarning is { } cue && cue.PilotId == pilot.CharacterId && cue.Expires > now
                 && _warningRoute is { } route && route == Watch.Current && route.Here == fix.SystemId
+                && (!cue.Braked || _campBrake?.OnApproach(fix, route) == true)
                 && watching ? cue : null;
             var avoided = watching && _autoStopped && _avoidedCamp is { } camp && camp.PilotId == pilot.CharacterId
                 && camp.Expires > now && camp.Place != warning?.Place ? camp : null;
@@ -480,22 +481,23 @@ public sealed partial class RouteFeature
             try
             {
                 DiversionWrite? write;
-                lock (_routeGate) write = AssessRoute(Fix, allowHourlyLookup: _owner._universe is not null);
-                if (write is null) return;
+                CampBrakeWrite? brake;
+                lock (_routeGate) (write, brake) = AssessRoute(Fix, allowHourlyLookup: _owner._universe is not null);
 
                 EsiPage<List<SystemKills>>? hourly = null;
-                if (write.NeedsHourlyKills)
+                if (write is { NeedsHourlyKills: true })
                 {
                     hourly = await _owner.ReadHourlyKillsAsync(ct);
                     lock (_routeGate)
                     {
                         var fix = Fix;
-                        if (!IsCurrent(write, fix) || AssessRoute(fix, hourly) is not { } reconsidered) return;
-                        write = reconsidered;
+                        if (!IsCurrent(write, fix)) return;
+                        (write, brake) = AssessRoute(fix, hourly);
                     }
                 }
                 ct.ThrowIfCancellationRequested();
-                await ApplyDiversionAsync(write, hourly, ct);
+                if (write is not null) await ApplyDiversionAsync(write, hourly, ct);
+                else if (brake is not null) await ApplyCampBrakeAsync(brake, ct);
             }
             finally
             {
@@ -516,18 +518,20 @@ public sealed partial class RouteFeature
             if (!fix.HasOnlineEvidence(now)) return PositionUnknown;
             if (!fix.Online) return PilotOffline;
             if (!fix.HasPositionEvidence(now)) return PositionUnknown;
-            if (crossing == 1 && !FreeToReroute(fix, now) && !atPendingFork) return NextGate;
-            if (_owner._characters is null || fix.Who?.Scopes.Contains(CharacterDataService.WaypointScope) != true
-                || _managedRouteId is null || !OwnsWaypoints(fix) || !route.Pinned || !QueueMatches(route, _waypoints)
-                || Watch.WaypointVisitPending())
-                return WaypointAccess;
-            return null;
+            if (crossing == 1 && !FreeToReroute(fix, now) && !atPendingFork && !CanBrake(fix, now)) return NextGate;
+            return HasWaypointAccess(fix, route) ? null : WaypointAccess;
         }
 
-        private bool FreeToReroute(PilotFix fix, DateTime now) => fix.ConfirmedDocked(now)
-            || _autopilotOffGrant is { } grant && grant == fix.Who?.GrantId;
+        private bool HasWaypointAccess(PilotFix fix, RouteWatch.State route)
+            => _owner._characters is not null && fix.Who?.Scopes.Contains(CharacterDataService.WaypointScope) == true
+                && _managedRouteId is not null && OwnsWaypoints(fix) && route.Pinned && QueueMatches(route, _waypoints)
+                && !Watch.WaypointVisitPending();
 
-        private DiversionWrite? AssessRoute(PilotFix fix, EsiPage<List<SystemKills>>? hourly = null, bool allowHourlyLookup = false)
+        private bool FreeToReroute(PilotFix fix, DateTime now) => fix.ConfirmedDocked(now)
+            || AutopilotIs(fix, engaged: false);
+
+        private (DiversionWrite? Diversion, CampBrakeWrite? Brake) AssessRoute(PilotFix fix,
+            EsiPage<List<SystemKills>>? hourly = null, bool allowHourlyLookup = false)
         {
             var pending = _pendingFork;
             _pendingFork = null;
@@ -536,7 +540,7 @@ public sealed partial class RouteFeature
             var now = Now;
             FollowMoves(now, fix);
             if (fix.Who is not { } pilot || Watch.Current is not { } route
-                || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return null;
+                || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return default;
 
             var signals = _owner._killfeed.Threats.Camps(now)
                 .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
@@ -565,6 +569,7 @@ public sealed partial class RouteFeature
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
             var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
+            CheckCampBrakeClear(fix, route, now, bySide[(path[0], path[1])].Any() || bySide[(path[1], path[0])].Any());
             var chat = HostileGateIntel(pilot.CharacterId, now);
             for (var crossing = 1; crossing <= horizon; crossing++)
             {
@@ -617,34 +622,43 @@ public sealed partial class RouteFeature
                             if (fork > 1 && !FreeToReroute(fix, now))
                             {
                                 _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
-                                return null;
+                                return default;
                             }
-                            return new(_managedRouteId!.Value, fix, route, signal, warning, incident,
-                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup);
+                            return (new(_managedRouteId!.Value, fix, route, signal, warning, incident,
+                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup), null);
                         }
                         reason = NoSaferRoute;
                     }
                 }
 
                 // A hold at the next crossing takes precedence over any later diversion.
+                if (crossing == 1 && reason != WaypointAccess && CanBrake(fix, now)
+                    && HasWaypointAccess(fix, route) && !BrakeAttempted(fix, incident))
+                    return (null, new(_managedRouteId!.Value, fix, route, incident, warning, reason));
                 MarkNotRerouted(warning, incident, reason);
                 if (crossing == 1 || !incident.Attempted) break;
             }
-            return null;
+            return default;
         }
 
+        private static string CampName(RouteNotice warning, PilotFix fix)
+            => warning.CampSide == "departure" ? SystemName(fix, fix.SystemId) : warning.CampSystem!;
+
         private static string HoldText(RouteNotice warning, PilotFix fix)
-        {
-            var system = warning.CampSide == "departure" ? SystemName(fix, fix.SystemId) : warning.CampSystem;
-            return $"Camp ahead in {system}. Hold before jumping.";
-        }
+            => $"Camp ahead in {CampName(warning, fix)}. Hold before jumping.";
 
         private void MarkNotRerouted(RouteNotice warning, Incident incident, string reason)
         {
             var hold = warning.Crossing == 1;
-            var decision = warning with { Title = hold ? "Hold before jumping" : NotRerouted, Reason = reason };
+            var brake = hold && _campBrake is { Succeeded: true, Cleared: false } stopped
+                && stopped.OnApproach(Fix, Watch.Current) ? stopped : null;
+            var decision = warning with
+            {
+                Title = brake?.HoldText ?? (hold ? "Hold before jumping" : NotRerouted), Reason = reason, Braked = brake is not null
+            };
             if (_routeWarning is null || _routeWarning.Crossing == warning.Crossing)
                 _routeWarning = decision;
+            if (brake is not null) return;
             var announcement = hold ? HoldBeforeJump : reason;
             if (incident.AnnouncedReason == announcement) return;
             incident.AnnouncedReason = announcement;

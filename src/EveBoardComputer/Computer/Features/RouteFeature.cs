@@ -547,6 +547,7 @@ public sealed partial class RouteFeature : IBoardFeature
             while (Moves.TryDequeue(out var move))
             {
                 if (move.CharacterId != fix.Who?.CharacterId || move.Grant != fix.Who?.GrantId || fix.Sde is null) continue;
+                _campBrake = null;
                 if (move.GateCrossing)
                 {
                     _lastCrossing = move;
