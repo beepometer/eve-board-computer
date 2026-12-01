@@ -33,6 +33,54 @@ public sealed class WebUiTests
         Assert.Equal("JSON required", WebUiEndpoints.Reject(Request("POST", "localhost:8790", contentType: "text/plain"), hosts)); // no-cors fetch
     }
 
+    [Theory]
+    [InlineData("100.64.0.0:8790", true)]
+    [InlineData("100.90.247.76:8790", true)]
+    [InlineData("100.127.255.255:8790", true)]
+    [InlineData("mac.example.TS.NET:8790", true)]
+    [InlineData("100.63.255.255:8790", false)]
+    [InlineData("100.128.0.0:8790", false)]
+    [InlineData("100.90.63452:8790", false)]
+    [InlineData("[::ffff:100.90.247.76]:8790", false)]
+    [InlineData("192.168.1.10:8790", false)]
+    [InlineData("ts.net:8790", false)]
+    [InlineData(".ts.net:8790", false)]
+    [InlineData("mac.example.ts.net.attacker.example:8790", false)]
+    [InlineData("attacker.example:8790", false)]
+    public void TailnetHostsRequireOptIn(string host, bool accepted)
+    {
+        string[] hosts = ["localhost", "127.0.0.1"];
+        var http = Request("GET", host);
+        Assert.Equal("unknown host", WebUiEndpoints.Reject(http, hosts));
+        Assert.Equal(accepted ? null : "unknown host", WebUiEndpoints.Reject(http, hosts, allowTailnetHosts: true));
+    }
+
+    [Theory]
+    [InlineData("http://100.90.247.76:8790", "application/json", "same-origin", null)]
+    [InlineData("http://100.90.247.76:3000", "application/json", "same-origin", "foreign origin")]
+    [InlineData("http://100.90.247.76:8790", "application/json", "same-site", "cross-site request")]
+    [InlineData("http://100.90.247.76:8790", "text/plain", "same-origin", "JSON required")]
+    public void TailnetPostsMustStillPassTheRequestGuard(string origin, string contentType, string site, string? rejection)
+    {
+        var http = Request("POST", "100.90.247.76:8790", origin, contentType, site);
+        Assert.Equal(rejection, WebUiEndpoints.Reject(http, ["localhost", "127.0.0.1"], allowTailnetHosts: true));
+    }
+
+    [Theory]
+    [InlineData("100.90.247.76\n", "100.90.247.76")]
+    [InlineData(" 100.64.0.0\r\n", "100.64.0.0")]
+    [InlineData("100.127.255.255", "100.127.255.255")]
+    [InlineData("", null)]
+    [InlineData("Tailscale is stopped", null)]
+    [InlineData("100.90.247.76\n100.90.247.77", null)]
+    [InlineData("100.90.247.76:8790", null)]
+    [InlineData("100.90.63452", null)]
+    [InlineData("100.128.0.1", null)]
+    [InlineData("192.168.0.1", null)]
+    [InlineData("fd7a:115c:a1e0::1", null)]
+    public void ParsesOnlyOneTailscaleIpv4Address(string output, string? address)
+        => Assert.Equal(address, TailscaleIp.ParseOutput(output)?.ToString());
+
     [Fact]
     public void Api_NeedsALiveSession()
     {

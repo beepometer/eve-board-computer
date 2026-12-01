@@ -1,0 +1,86 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace EveBoardComputer.WebUi;
+
+internal static class TailscaleIp
+{
+    private static readonly object CacheLock = new();
+    private static (long Timestamp, IPAddress? Address)? _cached;
+
+    internal static bool IsInRange(IPAddress address)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+        var bytes = address.GetAddressBytes();
+        return bytes[0] == 100 && bytes[1] is >= 64 and < 128;
+    }
+
+    internal static IPAddress? ParseLiteral(string value)
+        => IPAddress.TryParse(value, out var address) && IsInRange(address) && value == address.ToString() ? address : null;
+
+    internal static IPAddress? ParseOutput(string output) => ParseLiteral(output.Trim());
+
+    internal static IPAddress? Find()
+    {
+        lock (CacheLock)
+        {
+            if (_cached is { } cached && Stopwatch.GetElapsedTime(cached.Timestamp) < TimeSpan.FromSeconds(10))
+                return cached.Address;
+            var address = Probe();
+            _cached = (Stopwatch.GetTimestamp(), address);
+            return address;
+        }
+    }
+
+    private static IPAddress? Probe()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var socket = Environment.GetEnvironmentVariable("TS_SOCKET");
+        string[] commands = OperatingSystem.IsMacOS()
+            ? ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "local", "bin", "tailscale")]
+            : ["tailscale"];
+        foreach (var command in commands)
+        {
+            if (deadline.IsCancellationRequested) break;
+            var start = new ProcessStartInfo(command)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            if (!string.IsNullOrEmpty(socket))
+            {
+                start.ArgumentList.Add("--socket");
+                start.ArgumentList.Add(socket);
+            }
+            start.ArgumentList.Add("ip");
+            start.ArgumentList.Add("-4");
+            if (Run(start, deadline.Token) is { } ip) return ip;
+        }
+        return null;
+    }
+
+    private static IPAddress? Run(ProcessStartInfo start, CancellationToken stop)
+    {
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            if (!process.Start()) return null;
+            var output = process.StandardOutput.ReadToEndAsync(stop);
+            var errors = process.StandardError.ReadToEndAsync(stop);
+            Task.WhenAll(process.WaitForExitAsync(stop), output, errors).WaitAsync(stop).GetAwaiter().GetResult();
+            return process.ExitCode == 0 ? ParseOutput(output.Result) : null;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(); }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException) { }
+        return null;
+    }
+}
