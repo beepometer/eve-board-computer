@@ -44,7 +44,7 @@ public sealed partial class KillfeedFeature
                 {
                     if (kill.KillmailId > 0 && kill.Attackers is not null && kill.Time <= now && now - kill.Time <= ThreatField.Memory
                         && kill.Received is { } received && received >= kill.Time && received <= now && FirstReceipt(kill.KillmailId, received))
-                        _threats.Add(kill with { Nearby = _pilot.JumpsTo(kill.SystemId) is <= 10 });
+                        _threats.Add(kill);
                 }
 
                 bool Recent(Window window) => window.Through <= now && window.Through >= now - ThreatField.Memory

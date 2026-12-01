@@ -898,6 +898,7 @@ public sealed class RouteWatchTests
         using var replay = new ReplayEngine(T0, new ComputerConfig());
         replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow));
         replay.Pilot.SetSde(Sde);
+        replay.Pilot.SetOnline(true);
         replay.Pilot.MoveTo(Charlie, 5);
         var route = replay.Get<RouteFeature>();
         route.Apply(new RouteRequest(Delta, Systems: [Charlie, Delta]));
@@ -925,6 +926,55 @@ public sealed class RouteWatchTests
         Assert.Equal(warning.Delivery.Incident, escalated.Delivery!.Incident);
         Assert.Equal(smartbomb.Time, escalated.Delivery.Observed);
         Assert.NotEqual(warning.Id, escalated.Id);
+    }
+
+    [Fact]
+    public async Task OfflineAndStalePositionKeepCampEvidenceWithoutLiveDelivery()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig { Voice = true });
+        var computer = replay.Get<BoardComputer>();
+        replay.Pilot.SetWho(new EveBoardComputer.Auth.StoredCharacter(1, "Demo Pilot", "", [], T0));
+        replay.Pilot.SetSde(Sde);
+        replay.Pilot.MoveTo(Charlie, 5);
+        var route = replay.Get<RouteFeature>();
+        route.Apply(new RouteRequest(Delta, Systems: [Charlie, Delta]));
+        var threats = replay.Killfeed.Threats;
+        threats.Add(GateKill(T0.AddSeconds(-15), Delta, DeltaToCharlie));
+        threats.Add(GateKill(T0.AddSeconds(-5), Delta, DeltaToCharlie));
+
+        route.Step();
+        Assert.Contains("likely_camp", System.Text.Json.JsonSerializer.Serialize(route.PhoneRoute(replay.Pilot.Now)));
+        Assert.DoesNotContain(replay.Alerts.All, a => a.Delivery is not null);
+        Assert.Empty(replay.Speech.All);
+
+        replay.Pilot.SetOnline(true);
+        route.Step();
+        Assert.Empty(replay.Speech.All);
+        replay.Pilot.MoveTo(Charlie, 5);
+        route.Step();
+        var alert = Assert.Single(replay.Alerts.All, a => a.Delivery is not null);
+        var queued = Assert.Single(replay.Speech.All);
+        Assert.True(computer.CanInterrupt(alert));
+        var arbiter = new SpeechArbiter();
+        arbiter.Add(new("Demo alert", 2, "combat", computer.UtcNow), -1);
+        arbiter.Add(queued, -1);
+        var batch = arbiter.TakeForPlayback(computer.UtcNow.AddSeconds(1), false);
+        Assert.Equal(2, batch.Count);
+
+        replay.Time.Advance(TimeSpan.FromSeconds(46));
+        Assert.False(computer.CanInterrupt(alert));
+        Assert.True(SpeechArbiter.Stale(queued, computer.UtcNow));
+        replay.Pilot.MoveTo(Charlie, 5);
+        replay.Pilot.SetOnline(false);
+        Assert.False(computer.CanInterrupt(alert));
+        Assert.True(SpeechArbiter.Stale(queued, computer.UtcNow));
+        var played = new List<string>();
+        await SpeechService.PlayBatchAsync(batch, (text, _) =>
+        {
+            played.Add(text);
+            return Task.FromResult(true);
+        });
+        Assert.Equal(["Demo alert"], played);
     }
 
     [Fact]

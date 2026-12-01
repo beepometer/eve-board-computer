@@ -17,7 +17,40 @@ public sealed partial class GameLogFeature
         internal readonly Queue<FightRecording> Completed = new();
         internal string? Log;
         internal volatile bool LogAvailable;
-        internal DateTime ProfileAt;
+        private DateTime _profileAt;
+        private DateTime _profileRequiredAfter;
+        private long _profileRequest;
+
+        internal void InvalidateProfile(DateTime boundary)
+        {
+            lock (Fight)
+            {
+                _profileRequiredAfter = boundary > _profileRequiredAfter ? boundary : _profileRequiredAfter;
+                _profileAt = default;
+                _profileRequest++;
+                Fight.Ship = null;
+            }
+        }
+
+        internal long? BeginProfileRefresh(DateTime now, bool force)
+        {
+            lock (Fight)
+            {
+                if (!force && now - _profileAt < TimeSpan.FromMinutes(Fight.Ship is null ? 1 : 15)) return null;
+                _profileAt = now;
+                return ++_profileRequest;
+            }
+        }
+
+        internal bool PublishProfile(long request, FitParser.ParsedFit fit, FightState.ShipProfile profile, DateTime now)
+        {
+            lock (Fight)
+            {
+                if (request != _profileRequest || !fit.HasChargeDataAfter(_profileRequiredAfter, now)) return false;
+                Fight.Ship = profile with { ItemId = fit.ShipItemId, TypeId = fit.ShipTypeId };
+                return true;
+            }
+        }
 
         // Caller holds the fight lock.
         internal FightRecording[] TakeCompletedRecordings()
@@ -266,19 +299,24 @@ public sealed partial class GameLogFeature
         var fix = character is null ? _pilot.Now : FixFor(character.CharacterId);
         if (_dogma is null || fix.Who is not { } who) return;
         var live = LiveFor(fix);
-        lock (live.Fight)
-        {
-            if (!force && Now - live.ProfileAt < TimeSpan.FromMinutes(15)) return;
-            live.ProfileAt = Now;
-        }
+        if (live.BeginProfileRefresh(Now, force) is not { } request) return;
         try
         {
             var analysis = new FitAnalysisService(_dogma, _sdeService, _me);
             var prepare = await analysis.PrepareAsync(new("current", "mine", Character: who.CharacterId.ToString()),
-                requireLogin: undockedAt.HasValue, stop);
+                requireLogin: true, stop);
             var context = await prepare("current");
             var fit = context.Fit;
+            if (fit.Unknown.Count != 0) return;
             var engine = context.BuildChosen(fit);
+            var s = FitStats.Compute(engine, null);
+            // The main weapon (most damage) and its loaded charge, for the ammunition advice
+            var main = s.Damage.Weapons.MaxBy(w => w.Dps);
+            var profile = new FightState.ShipProfile(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,
+                s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
+                s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares(),
+                TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank), main?.Weapon, main?.Charge);
+            if (FixFor(who.CharacterId).Who?.GrantId != who.GrantId || !live.PublishProfile(request, fit, profile, Now)) return;
             if (undockedAt is { } at && IsFollowed(who.CharacterId) && _pilot.Now.Who?.GrantId == who.GrantId)
             {
                 var missing = UndockMissingCharges(engine, fit, SessionFor(who.CharacterId), at, Now);
@@ -289,19 +327,10 @@ public sealed partial class GameLogFeature
                         CharacterId: who.CharacterId), delivery: delivery);
                 }
             }
-            var s = FitStats.Compute(engine, null);
-            // The main weapon (most damage) and its loaded charge, for the ammunition advice
-            var main = s.Damage.Weapons.MaxBy(w => w.Dps);
-            var profile = new FightState.ShipProfile(fit.Name, s.Tank.Layer("shield").Hp, s.Tank.Layer("armor").Hp, s.Tank.Layer("hull").Hp,
-                s.Tank.ArmorRepHpPerSecond ?? 0, s.Tank.ShieldBoostHpPerSecond ?? 0, s.Navigation.Align(),
-                s.Capacitor.Capacity, s.Capacitor.RechargeSeconds, s.Capacitor.UsagePerSecond, s.Damage.ByTypeDps.Shares(),
-                TurretGeometry.From(s.Damage.Weapons), FightProfiles.Resonance(s.Tank), main?.Weapon, main?.Charge);
-            lock (live.Fight)
-                if (FixFor(who.CharacterId).Who?.GrantId == who.GrantId) live.Fight.Ship = profile;
             _logger.LogInformation("Fight profile: {Ship} {Shield}/{Armor}/{Hull} HP, reps {Rep}/s, align {Align}s", profile.Ship, profile.Shield, profile.Armor, profile.Hull, profile.ArmorRepPerSecond + profile.ShieldRepPerSecond, profile.AlignSeconds);
         }
         catch (Exception ex) when (ex is Esi.EsiApiException or HttpRequestException or ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException or Auth.SsoException
-                                   or TaskCanceledException or IOException or UnauthorizedAccessException)
+                                   or TaskCanceledException or IOException or UnauthorizedAccessException or NotLoggedInException)
         {
             _logger.LogDebug(ex, "Fight profile not refreshed");
         }

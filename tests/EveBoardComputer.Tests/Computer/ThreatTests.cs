@@ -1,4 +1,5 @@
 using EveBoardComputer.Computer;
+using System.Text.Json;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tests.Computer.Replay;
@@ -114,6 +115,34 @@ public sealed class ThreatTests
         var ap = ThreatField.Approach(g, JumpsTo, T0.AddMinutes(5))!.Value;
         Assert.Equal((1, true), (ap.Jumps, ap.Closing));
         Assert.Equal(TimeSpan.FromSeconds(45), ap.Earliest);
+    }
+
+    [Fact]
+    public void GangHistoryFollowsCurrentPositionAndPilot()
+    {
+        using var replay = new ReplayEngine(T0, new ComputerConfig());
+        var first = new EveBoardComputer.Auth.StoredCharacter(101, "Demo Pilot", "", [], T0);
+        var second = new EveBoardComputer.Auth.StoredCharacter(102, "Demo Pilot 2", "", [], T0);
+        replay.Pilot.SetRoster([first, second], first);
+        replay.Pilot.MoveTo(ReplayEngine.Jita, 5);
+        replay.Pilot.MoveTo(ReplayEngine.Tama, () => 5, characterId: second.CharacterId);
+        replay.Killfeed.ProcessKill(Sighting(replay, 1, ReplayEngine.Sujarento, 1, 2));
+        replay.Time.Advance(TimeSpan.FromMinutes(1));
+        replay.Killfeed.ProcessKill(Sighting(replay, 2, ReplayEngine.Okkamon, 1, 2));
+
+        Assert.Empty(Gangs());
+        replay.Pilot.SetRoster([first, second], second);
+        var gang = Assert.Single(Gangs());
+        Assert.Equal(2, gang.GetProperty("jumps").GetInt32());
+        Assert.True(gang.GetProperty("closing").GetBoolean());
+        Assert.Equal(["Sujarento", "Okkamon"], gang.GetProperty("trail").EnumerateArray().Select(x => x.GetString()));
+        replay.Pilot.MoveTo(ReplayEngine.Jita, 5);
+        Assert.Empty(Gangs());
+        replay.Pilot.MoveTo(ReplayEngine.Kedama, 5);
+        Assert.Equal(1, Assert.Single(Gangs()).GetProperty("jumps").GetInt32());
+
+        JsonElement.ArrayEnumerator Gangs() => JsonSerializer.SerializeToElement(replay.Killfeed.ThreatSnapshot())
+            .GetProperty("gangs").EnumerateArray();
     }
 
     [Theory]

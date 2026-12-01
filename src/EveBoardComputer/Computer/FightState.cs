@@ -20,7 +20,11 @@ public sealed partial class FightState
     public sealed record ShipProfile(string Ship, double Shield, double Armor, double Hull,
         double ArmorRepPerSecond, double ShieldRepPerSecond, double AlignSeconds,
         double CapCapacity = 0, double CapRechargeSeconds = 0, double CapUsagePerSecond = 0, double[]? DamageMix = null,
-        TurretGeometry? Turret = null, double[][]? Resonance = null, string? Weapon = null, string? Charge = null);
+        TurretGeometry? Turret = null, double[][]? Resonance = null, string? Weapon = null, string? Charge = null)
+    {
+        internal long? ItemId { get; init; }
+        internal long? TypeId { get; init; }
+    }
 
     /// <summary>The mission being flown (from the planner): waves in order, each with its trigger.</summary>
     public sealed record MissionWave(string Title, string? TriggerName, string Summary)
@@ -113,6 +117,7 @@ public sealed partial class FightState
     private double _anchorShield, _anchorArmor, _anchorHull;
     private string _anchorSource = "Assumed full at start";
     private long _damageSinceAnchor, _remoteRepsSinceAnchor;
+    private long _fightDamage, _fightRemoteReps;
     private DateTime? _repStateSince;
     private bool? _repRunning;
     private (double On, double Unknown) _repairHistory;
@@ -143,9 +148,29 @@ public sealed partial class FightState
         [MethodImpl(MethodImplOptions.Synchronized)]
         set
         {
+            var previous = _ship;
             _ship = value is { } profile && HasTankCapacity(profile) ? profile : null;
+            var changed = previous?.ItemId != _ship?.ItemId || previous?.TypeId != _ship?.TypeId
+                || previous?.Shield != _ship?.Shield || previous?.Armor != _ship?.Armor || previous?.Hull != _ship?.Hull;
+            if (_ship is null || changed)
+            {
+                _anchorTime = null;
+                _damageSinceAnchor = _fightDamage;
+                _remoteRepsSinceAnchor = _fightRemoteReps;
+                if (previous is not null || _ship is null)
+                {
+                    _repRunning = null;
+                    _repStateSince = null;
+                    _repairHistory = default;
+                }
+                _shieldHits.Clear();
+                ShieldBack();
+            }
             if (_anchorTime is null && Started is { } start && _ship is { } loaded)
+            {
                 AssumeFullAtStart(loaded, start);
+                Recording.Ship = loaded.Ship;
+            }
         }
     }
     public DateTime? Started { get; private set; }
@@ -207,6 +232,7 @@ public sealed partial class FightState
                 if (RecordIncoming(time, who, player, weapon, quality, amount, miss: false) is { } shieldGone) calls.Add(shieldGone);
                 _in.Add((time, amount, who));
                 _damageSinceAnchor += amount;
+                _fightDamage += amount;
                 calls.AddRange(Saw(who, ship, player, amount, time, miss: false));
             }
             else
@@ -261,7 +287,11 @@ public sealed partial class FightState
             if (fresh) calls.Add(new Call(1, $"Neutralized by {who} ({n.Groups[1].Value} GJ).", $"Neut on you. {Short(who)}.", "The combat log shows energy neutralized by an attacker.") { Rule = "fight.neut" });
         }
         else if (RemoteRep().Match(text) is { Success: true } rr)
-            _remoteRepsSinceAnchor += long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
+        {
+            var amount = long.Parse(rr.Groups[1].Value, CultureInfo.InvariantCulture);
+            _remoteRepsSinceAnchor += amount;
+            _fightRemoteReps += amount;
+        }
 
         Trim(time);
         var at = now > time ? now : time;
@@ -370,6 +400,7 @@ public sealed partial class FightState
         if (Ship is { } s) AssumeFullAtStart(s, time);
         _damageSinceAnchor = _remoteRepsSinceAnchor = 0;
         _repRunning = null;
+        _fightDamage = _fightRemoteReps = 0;
         _repStateSince = null;
         _repairHistory = default;
     }

@@ -43,25 +43,31 @@ let stopping;
 let stopError;
 let dismissGatePopover;
 let openedEvent;
-let eventDetail;
 const eventHash = hash => /^#event=([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.exec(hash)?.[1];
 
-async function openLinkedEvent() {
+async function openLinkedEvent(retry = false) {
   const id = eventHash(location.hash);
-  if (pairing || id === openedEvent) return;
-  openedEvent = id;
-  eventDetail = null;
+  if (pairing) return;
+  if (id !== openedEvent?.id) openedEvent = id ? { id } : undefined;
+  const request = openedEvent;
+  if (!request || !connected || request.loading || request.detail || (request.failed && !retry)) {
+    render();
+    return;
+  }
+  request.loading = true;
+  request.failed = false;
   render();
-  if (!id) return;
   try {
     const detail = await api("/api/event/" + id);
-    if (openedEvent === id && id === eventHash(location.hash) && !pairing) eventDetail = detail;
+    if (openedEvent === request && id === eventHash(location.hash)) request.detail = detail;
   } catch (error) {
-    if (openedEvent !== id || id !== eventHash(location.hash)) return;
+    if (openedEvent !== request || id !== eventHash(location.hash)) return;
     if (error instanceof Unauthorized) return showPair();
-    eventDetail = { Title: "Event unavailable" };
+    request.failed = true;
+  } finally {
+    request.loading = false;
   }
-  render();
+  if (openedEvent === request) render();
 }
 
 function closeEvent() {
@@ -71,11 +77,13 @@ function closeEvent() {
 
 function accept(next) {
   if (connected && snapshot && stamp(next.At) < stamp(snapshot.At)) return;
+  const reconnected = !connected;
   snapshot = next;
   connected = true;
   received = performance.now();
   if (!routeControls(next).some(control => control.StopRouteId === stopError)) stopError = null;
-  render();
+  if (reconnected) void openLinkedEvent(true);
+  else render();
 }
 
 function disconnect() {
@@ -160,48 +168,67 @@ function render() {
   if (connectionLabel.textContent !== connectionText) connectionLabel.textContent = connectionText;
   $("#utc").textContent = time.format(now) + " UTC";
 
+  const mute = $("#alert-mute");
+  const muteText = current?.MutedUntil && stamp(current.MutedUntil) > now
+    ? "Muted until " + time.format(stamp(current.MutedUntil)) + " UTC" : "";
+  mute.hidden = !muteText;
+  if (mute.textContent !== muteText) mute.textContent = muteText;
+
+  const route = current?.Route;
+  const clear = current?.Enabled && current.Position === "space"
+    && route?.Gates[0]?.State === "clear" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
+  const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
+    : { Title: current ? "Paused" : label };
+  const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
+  const others = current?.OtherCues ?? [];
+  const eventCombat = openedEvent ? [cue, ...others].filter(item => combatCue(item.Tone)) : [];
+  const flightCue = openedEvent ? eventCombat[0] ?? idle : cue;
+  const flightCues = openedEvent ? eventCombat.slice(1) : others;
+  const actions = new Map(routeControls(current).map(action => [action.PilotId, action]));
+  const stopFor = item => {
+    if (item.Tone !== "reroute") return null;
+    const pilotId = item.PilotId ?? current?.CharacterId;
+    const action = actions.get(pilotId);
+    if (!action?.StopRouteId) return null;
+    actions.delete(pilotId);
+    return action;
+  };
+  const primaryStop = stopFor(flightCue);
+  const otherCues = flightCues.map(item => [item, stopFor(item)]);
+  const receipts = [...actions.values()];
+  const flightReceipts = openedEvent
+    ? receipts.filter(action => eventCombat.length && action.StopRouteId)
+    : route ? [] : receipts;
+  $("#flight").hidden = Boolean(openedEvent && current && !eventCombat.length);
+  fill("#flight", [flightCue, primaryStop, otherCues, current?.System, current?.CharacterId, flightReceipts, stopping ?? null, stopError], () =>
+    [cueSlab(flightCue, current, primaryStop), ...otherCues.map(([item, stop]) => smallCue(item, stop)),
+      ...flightReceipts.map(action => routeReceipt(action, current.CharacterId))]);
+
   $("#board").hidden = Boolean(openedEvent);
   $("#event").hidden = !openedEvent;
   if (openedEvent) {
-    fill("#event", eventDetail ?? null, () => {
+    dismissGatePopover?.();
+    const { detail, failed } = openedEvent;
+    const title = detail?.Title ?? (failed ? "Event unavailable" : "Loading event");
+    fill("#event", [openedEvent.id, detail, title, failed, connected], () => {
       const close = h("button", { type: "button" }, "Close");
       close.addEventListener("click", closeEvent);
+      const retry = failed ? h("button", { type: "button", disabled: !connected }, "Retry") : null;
+      retry?.addEventListener("click", () => void openLinkedEvent(true));
       return [
-        h("div", { class: "summary" }, h("strong", {}, eventDetail?.Title ?? "Loading"), close),
-        eventDetail?.Text ? h("p", {}, eventDetail.Text) : null,
-        h("p", { class: "muted" }, join(eventDetail?.Pilot, eventDetail?.Place, eventDetail?.Source),
-          eventDetail?.At ? [" · ", h("time", { datetime: eventDetail.At, "data-age": eventDetail.At, "data-ago": true })] : null)
+        h("div", { class: "summary" }, h("strong", {}, title), close),
+        detail?.Text ? h("p", {}, detail.Text) : null,
+        detail ? h("p", { class: "muted" }, join(detail.Pilot, detail.Place, detail.Source),
+          detail.At ? [" · ", h("time", { datetime: detail.At, "data-age": detail.At, "data-ago": true })] : null) : null,
+        retry ? h("p", {}, retry) : null
       ];
     });
   } else {
-    const route = current?.Route;
-    const clear = current?.Enabled && current.Position === "space"
-      && route?.Gates[0]?.State === "clear" && !route.Gates.some(gate => gate.State === "camp" || gate.State === "kill");
-    const idle = current?.Enabled ? position[current.Position] ?? { Title: "Position unknown" }
-      : { Title: current ? "Paused" : label };
-    const cue = current?.Cue ?? (clear ? { Tone: "clear", Title: "Clear" } : idle);
-    const others = current?.OtherCues ?? [];
-    const actions = new Map(routeControls(current).map(action => [action.PilotId, action]));
-    const stopFor = item => {
-      if (item.Tone !== "reroute") return null;
-      const pilotId = item.PilotId ?? current?.CharacterId;
-      const action = actions.get(pilotId);
-      if (!action?.StopRouteId) return null;
-      actions.delete(pilotId);
-      return action;
-    };
-    const primaryStop = stopFor(cue);
-    const otherCues = others.map(item => [item, stopFor(item)]);
-    const receipts = [...actions.values()];
-    const flightReceipts = route ? [] : receipts;
-    fill("#flight", [cue, primaryStop, otherCues, current?.System, flightReceipts, stopping ?? null, stopError], () =>
-      [cueSlab(cue, current, primaryStop), ...otherCues.map(([item, stop]) => smallCue(item, stop)),
-        ...flightReceipts.map(action => routeReceipt(action, current.CharacterId))]);
     $("#route").hidden = !route;
     const crossing = cue.PilotId == null ? cue.Crossing : null;
     const routePilot = (cue.PilotId != null || others.some(other => other.PilotId != null)
       || receipts.some(action => action.PilotId !== current.CharacterId)) ? current.Character : null;
-    fill("#route", [route, crossing, cue.Tone, routePilot, cue.Title, receipts, stopping ?? null, stopError], () => {
+    fill("#route", [route, crossing, cue.Tone, routePilot, cue.Title, current?.CharacterId, receipts, stopping ?? null, stopError], () => {
       dismissGatePopover?.();
       return route ? routePanel(route, cue, crossing, routePilot, receipts, current.CharacterId) : [];
     });
@@ -246,7 +273,8 @@ function cueSlab(cue, current, stop) {
       h("div", { class: "cue-title" }, h("h1", {}, Title), Pilot && !watch ? h("p", { class: "cue-pilot" }, Pilot) : null),
       Pilot && watch ? h("span", { class: "watch-pilot", title: Pilot }, Pilot) : null,
       delta == null ? null : h("span", { class: "delta" }, delta, h("small", {}, "JUMPS")),
-      HullSeconds == null ? null : h("span", { class: "hull-seconds", "aria-label": `${HullSeconds} seconds to hull` }, HullSeconds + "s")),
+      HullSeconds == null ? null : h("span", { class: "hull-seconds", role: "img",
+        "aria-label": `About ${HullSeconds} seconds to hull` }, h("small", {}, "HULL"), "~" + HullSeconds + "s")),
     foot.some(Boolean) ? h("div", { class: "cue-foot" }, foot) : null);
 }
 
@@ -387,8 +415,11 @@ function showPair() {
   events?.close();
   events = null;
   pairing = true;
+  connected = false;
+  snapshot = null;
   openedEvent = undefined;
-  eventDetail = null;
+  $("#flight").hidden = true;
+  $("#alert-mute").hidden = true;
   $("#board").hidden = true;
   $("#event").hidden = true;
   $("#pair").hidden = false;
@@ -409,10 +440,10 @@ async function start() {
     $("#pair").hidden = true;
     $("#connection").hidden = false;
     accept(next);
-    void openLinkedEvent();
   } catch (error) {
     if (error instanceof Unauthorized) return showPair();
     disconnect();
+    void openLinkedEvent();
   }
   if (!snapshotsOnly && !events) connectEvents();
 }

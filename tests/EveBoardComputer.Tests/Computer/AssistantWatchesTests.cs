@@ -38,6 +38,37 @@ public sealed class AssistantWatchesTests
     }
 
     [Fact]
+    public void CurrentMatchRefreshesDuringCooldownAndClearRemovesItOnBothDisplays()
+    {
+        using var flight = NewFlight(config: new ComputerConfig
+        {
+            Killfeed = false, ChatIntel = true, IntelChannels = ["Intel"]
+        });
+        var watches = flight.Get<AssistantWatches>();
+        var rule = watches.Propose(Draft(SetTrip(flight)) with { Delivery = "both" }, "Codex");
+        watches.SetState(Pilot, rule.Id, "proposed", "armed");
+        flight.Chat.HandleIntel("Intel", "[ 2026.11.30 16:00:00 ] Demo Pilot > Okkamon gate in Kedama +3 reds");
+        watches.Step();
+        var first = Assert.Single(Alerts(flight));
+        var place = first.Subject;
+        Assert.NotNull(watches.DesktopAlert(Pilot, rule.Id, place, Now));
+
+        flight.Time.Advance(TimeSpan.FromMinutes(4));
+        flight.Chat.HandleIntel("Intel", "[ 2026.11.30 16:04:00 ] Demo Pilot > Okkamon gate in Kedama +3 reds");
+        watches.Step();
+        flight.Time.Advance(TimeSpan.FromMinutes(2));
+        Assert.Single(Alerts(flight));
+        Assert.Equal(Now.AddMinutes(4), watches.CurrentAlert(Pilot, phone: true)?.LastMatch?.EvidenceAt);
+        Assert.Equal(Now.AddMinutes(4), watches.CurrentAlert(Pilot, phone: false)?.LastMatch?.EvidenceAt);
+        Assert.Null(watches.DesktopAlert(Pilot, rule.Id, place, Now));
+
+        flight.Chat.HandleIntel("Intel", "[ 2026.11.30 16:06:00 ] Demo Pilot > Okkamon gate in Kedama clear");
+        Assert.Null(watches.CurrentAlert(Pilot, phone: true));
+        Assert.Null(watches.CurrentAlert(Pilot, phone: false));
+        Assert.Null(Assert.Single(watches.Views(Pilot)).LastMatch);
+    }
+
+    [Fact]
     public async Task OnlyAnArmedRuleMatchesFreshEvidenceOnTheRemainingCrossings()
     {
         using var flight = NewFlight();
@@ -86,7 +117,8 @@ public sealed class AssistantWatchesTests
         watches.SetState(Pilot, rule.Id, "paused", "armed");
         watches.Step();
         Assert.Equal(2, Alerts(flight).Length); // the previously out-of-range camp on crossing three
-        Assert.Equal("Okkamon / Sujarento gate", Assert.Single(watches.Views(Pilot)).LastMatch!.Place);
+        var nearest = Assert.IsType<WatchMatch>(Assert.Single(watches.Views(Pilot)).LastMatch);
+        Assert.Equal(("Kedama / Okkamon gate", 1), (nearest.Place, nearest.Jumps));
 
         flight.Pilot.MoveTo(Sujarento, 5);
         watches.Step();

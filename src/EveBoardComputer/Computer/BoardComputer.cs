@@ -83,6 +83,7 @@ public sealed class BoardComputer : BackgroundService
         Receipts = receipts;
         if (receipts is not null) Settings.Written += RecordSettings;
         _pilot.Resize(() => Settings.Current.Radius);
+        _bus.CanDispatchNextGate = CanInterrupt;
         _bus.OfferPush += alert =>
         {
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
@@ -142,7 +143,7 @@ public sealed class BoardComputer : BackgroundService
         var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
         if (delivery.NextSystem is { } next)
-            return Config.Killfeed
+            return Config.Killfeed && fix.HasCurrentPosition(Now)
                 && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.WatchFor(fix).Current is { Following: true, JumpsLeft: > 0 } route
                 && route.Here == fix.SystemId && route.Systems[route.Index + 1] == next;
 
