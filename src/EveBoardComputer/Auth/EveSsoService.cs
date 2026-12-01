@@ -110,7 +110,8 @@ public sealed class EveSsoService
     private readonly ILogger<EveSsoService> _logger;
     private readonly TimeProvider _time;
 
-    private readonly Dictionary<long, (Guid GrantId, string Token, DateTimeOffset Expires)> _accessTokens = new();
+    private sealed record Access(EsiAuth Auth, DateTimeOffset Expires, CancellationTokenSource Retirement);
+    private readonly Dictionary<long, Access> _accessTokens = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly SemaphoreSlim _tokenRequests = new(1, 1);
     private DateTimeOffset _tokenRetryAt;
@@ -356,9 +357,11 @@ public sealed class EveSsoService
                 if (claims.CharacterId != characterId)
                     throw new SsoException("The refreshed token belongs to a different character. Sign in again.");
                 var refreshed = stored with { Name = claims.Name, RefreshToken = tokens.RefreshToken, Scopes = claims.Scopes };
-                if (!_store.TrySaveRefresh(stored, refreshed, () => CacheAccess(refreshed, tokens)))
+                EsiAuth? refreshedAuth = null;
+                if (!_store.TrySaveRefresh(stored, refreshed, () =>
+                    refreshedAuth = CacheAccess(refreshed, tokens.AccessToken, TimeSpan.FromSeconds(tokens.ExpiresIn))))
                     throw new SsoException($"The login for {stored.Name} changed during refresh. Check eve_auth_status.");
-                return new EsiAuth(characterId, tokens.AccessToken, _options.ClientId);
+                return refreshedAuth!;
             }
         }
         finally
@@ -369,33 +372,43 @@ public sealed class EveSsoService
 
     private StoredCharacter CurrentGrant(long characterId)
     {
-        var snapshot = ReadLogins();
-        return snapshot.Characters.FirstOrDefault(c => c.CharacterId == characterId)
-            ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
+        // Reconcile the in-memory partition with the shared token file under its mutex,
+        // so this cannot race a login or refresh completing in this process.
+        return _store.WithSnapshot(snapshot =>
+        {
+            var grant = snapshot.Characters.FirstOrDefault(c => c.CharacterId == characterId);
+            lock (_accessTokens)
+                if (_accessTokens.TryGetValue(characterId, out var cached)
+                    && (grant is null || !Matches(cached.Auth, grant)))
+                    ClearAccess(characterId);
+            return grant ?? throw new SsoException(snapshot.Recovery ?? "This character is not logged in. Run eve_auth_login.");
+        });
     }
+
+    private static bool Matches(EsiAuth auth, StoredCharacter grant)
+        => auth.GrantId == grant.GrantId && auth.ScopeKey == EsiAuth.ScopePartition(grant.Scopes);
 
     private EsiAuth? CachedAuth(StoredCharacter grant)
     {
         lock (_accessTokens)
-            return _accessTokens.TryGetValue(grant.CharacterId, out var cached) && cached.GrantId == grant.GrantId
-                && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60)
-                ? new EsiAuth(grant.CharacterId, cached.Token, _options.ClientId) : null;
+            return _accessTokens.TryGetValue(grant.CharacterId, out var cached) && Matches(cached.Auth, grant)
+                && cached.Expires > DateTimeOffset.UtcNow.AddSeconds(60) ? cached.Auth : null;
     }
 
     /// <summary>Tests only: provide an access token without the SSO round trip.</summary>
     internal void SeedAccessToken(long characterId, string token, TimeSpan lifetime)
-    {
-        var grant = CurrentGrant(characterId);
-        lock (_accessTokens)
-            _accessTokens[characterId] = (grant.GrantId, token, DateTimeOffset.UtcNow + lifetime);
-    }
+        => CacheAccess(CurrentGrant(characterId), token, lifetime);
 
     public bool Logout(long characterId) => _store.Remove(characterId, () => ClearAccess(characterId));
 
     private void ClearAccess(long characterId)
     {
         lock (_accessTokens)
-            _accessTokens.Remove(characterId);
+            if (_accessTokens.Remove(characterId, out var old))
+            {
+                old.Retirement.Cancel();
+                old.Retirement.Dispose();
+            }
     }
 
     internal async Task<StoredCharacter> ExchangeCodeAsync(string code, string verifier, CancellationToken ct,
@@ -414,15 +427,28 @@ public sealed class EveSsoService
         if (requested is not null && requested.Except(claims.Scopes).Any())
             throw new SsoException("EVE permission missing.");
         var character = new StoredCharacter(claims.CharacterId, claims.Name, tokens.RefreshToken, claims.Scopes, DateTimeOffset.UtcNow);
-        if (!_store.SaveLogin(character, () => CacheAccess(character, tokens), expectedGrant))
+        if (!_store.SaveLogin(character, () => CacheAccess(character, tokens.AccessToken, TimeSpan.FromSeconds(tokens.ExpiresIn)), expectedGrant))
             throw new SsoException("Pilot login changed.");
         return character;
     }
 
-    private void CacheAccess(StoredCharacter grant, TokenResponse tokens)
+    private EsiAuth CacheAccess(StoredCharacter grant, string token, TimeSpan lifetime)
     {
         lock (_accessTokens)
-            _accessTokens[grant.CharacterId] = (grant.GrantId, tokens.AccessToken, DateTimeOffset.UtcNow.AddSeconds(tokens.ExpiresIn));
+        {
+            if (_accessTokens.TryGetValue(grant.CharacterId, out var old) && !Matches(old.Auth, grant))
+            {
+                ClearAccess(grant.CharacterId);
+                old = null;
+            }
+            var retirement = old?.Retirement ?? new CancellationTokenSource();
+            var auth = new EsiAuth(grant.CharacterId, token, _options.ClientId)
+            {
+                GrantId = grant.GrantId, ScopeKey = EsiAuth.ScopePartition(grant.Scopes), Retired = retirement.Token
+            };
+            _accessTokens[grant.CharacterId] = new(auth, DateTimeOffset.UtcNow + lifetime, retirement);
+            return auth;
+        }
     }
 
     private async Task<TokenResponse> RequestTokenAsync(Dictionary<string, string> form, CancellationToken ct)

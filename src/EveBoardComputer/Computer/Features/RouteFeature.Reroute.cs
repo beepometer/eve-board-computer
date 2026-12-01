@@ -76,6 +76,11 @@ public sealed partial class RouteFeature
     internal RerouteState StopReroute(long pilotId, Guid routeId, string actor = "You", WriteSource source = WriteSource.Manual)
         => _pilot.ForPilot(pilotId, fix => RouteFor(fix).StopReroute(fix, routeId, actor, source));
 
+    internal bool HasFeedCoverage(IEnumerable<long> systems, long system, DateTime killedAt, DateTime observed, DateTime now)
+        => observed >= killedAt
+            && _killfeed.RouteCoveredThrough(system, killedAt) >= observed
+            && _killfeed.CoversRoute(systems, now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+
     internal RerouteState? RerouteView(PilotFix fix) => RouteFor(fix).RerouteView(fix);
 
     internal Task CheckRerouteAsync(CancellationToken ct)
@@ -198,6 +203,10 @@ public sealed partial class RouteFeature
 
         private static bool CanSetRoute(PilotFix fix, DateTime now)
             => fix.Online && fix.HasOnlineEvidence(now) && fix.HasPositionEvidence(now);
+
+        // The archive can change while the position feature still has the previous graph.
+        private bool MapMatchesArchive(SdeLite? map)
+            => map is not null && (_owner._sde is not { } sde || map.Source is not { } source || source == sde.ZipStamp);
 
         private async Task<object> SetWaypointAsync(RouteRequest request, long characterId, long waypoint, CancellationToken ct)
         {
@@ -445,9 +454,10 @@ public sealed partial class RouteFeature
                 lock (_routeGate) write = AssessRoute(Fix, allowHourlyLookup: _owner._universe is not null);
                 if (write is null) return;
 
+                EsiPage<List<SystemKills>>? hourly = null;
                 if (write.NeedsHourlyKills)
                 {
-                    var hourly = await _owner.ReadHourlyKillsAsync(ct);
+                    hourly = await _owner.ReadHourlyKillsAsync(ct);
                     lock (_routeGate)
                     {
                         var fix = Fix;
@@ -456,13 +466,14 @@ public sealed partial class RouteFeature
                     }
                 }
                 ct.ThrowIfCancellationRequested();
-                await ApplyDiversionAsync(write, ct);
+                await ApplyDiversionAsync(write, hourly, ct);
             }
             finally { _waypointWrites.Release(); }
         }
 
         private bool IsCurrent(DiversionWrite write, PilotFix fix)
-            => _managedRouteId == write.RouteId && Watch.Current == write.Route && SamePosition(write.Position, fix);
+            => _managedRouteId == write.RouteId && Watch.Current == write.Route && SamePosition(write.Position, fix)
+                && MapMatchesArchive(fix.Sde);
 
         private string? Blocker(PilotFix fix, RouteWatch.State route, int crossing, DateTime now)
         {
@@ -486,7 +497,7 @@ public sealed partial class RouteFeature
             var now = Now;
             FollowMoves(now, fix);
             if (fix.Who is not { } pilot || Watch.Current is not { } route
-                || State(fix, route) != "watching" || fix.Sde is not { } sde) return null;
+                || State(fix, route) != "watching" || fix.Sde is not { } sde || !MapMatchesArchive(sde)) return null;
 
             var signals = _owner._killfeed.Threats.Camps(now)
                 .Where(camp => sde.GateDestinations.ContainsKey(camp.GateId))
@@ -515,7 +526,7 @@ public sealed partial class RouteFeature
             var lockedExit = fix.ZarzakhLock?.ExitSystem;
             var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : Math.Min(4, route.JumpsLeft);
             var bySide = incidents.Keys.ToLookup(signal => (signal.System, signal.Other));
-            var chat = _owner._chat?.Gates(pilot.CharacterId, now).Where(report => report.Hostile).ToList() ?? [];
+            var chat = HostileGateIntel(pilot.CharacterId, now);
             for (var crossing = 1; crossing <= horizon; crossing++)
             {
                 var from = path[crossing - 1];
@@ -604,9 +615,11 @@ public sealed partial class RouteFeature
 #endif
 
         private bool HasCoverage(Signal signal, RouteWatch.State route, RouteService.Diversion detour, DateTime now)
-            => signal.Observed is { } observed && observed >= signal.At
-                && _owner._killfeed.CoveredThrough(signal.System, signal.At) >= observed
-                && _owner._killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - KillfeedFeature.Freshness);
+            => signal.Observed is { } observed
+                && _owner.HasFeedCoverage(RerouteSystems(route, detour), signal.System, signal.At, observed, now);
+
+        private List<ChatIntelFeature.GateIntel> HostileGateIntel(long pilotId, DateTime now)
+            => _owner._chat?.Gates(pilotId, now).Where(report => report.Hostile).ToList() ?? [];
 
         private static IEnumerable<long> RerouteSystems(RouteWatch.State route, RouteService.Diversion detour)
             => route.Systems.Skip(route.Index).Concat(detour.Path).Distinct();
@@ -617,7 +630,7 @@ public sealed partial class RouteFeature
             List<ChatIntelFeature.GateIntel> chat, DateTime now)
             => signal.Observed is { } observed && signal.At <= observed && observed <= now
                 && chat.Any(report => report.System == signal.System && report.Other == signal.Other && now - report.At < CampFreshness)
-                && _owner._killfeed.Covers(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
+                && _owner._killfeed.CoversRoute(RerouteSystems(route, detour), now.AddMinutes(-45), now - CorroboratedGap, requireLiveSource: false);
 
         private static bool HasHourlyActivity(EsiPage<List<SystemKills>>? hourly, long system, DateTime now)
             => hourly is { FreshUntil: { } until, ModifiedAt: { } asOf, Data: { } kills }
@@ -649,7 +662,7 @@ public sealed partial class RouteFeature
             return detour;
         }
 
-        private async Task ApplyDiversionAsync(DiversionWrite write, CancellationToken stop)
+        private async Task ApplyDiversionAsync(DiversionWrite write, EsiPage<List<SystemKills>>? hourly, CancellationToken stop)
         {
             var pilotId = write.Warning.PilotId;
             var grant = write.Position.Who!.GrantId;
@@ -705,8 +718,13 @@ public sealed partial class RouteFeature
             bool CanFinish(PilotFix fix)
             {
                 var now = Now;
-                return IsCurrent(write, fix) && write.Warning.Expires > now
-                    && Blocker(fix, write.Route, write.Warning.Crossing!.Value, now) is null;
+                if (!IsCurrent(write, fix) || write.Warning.Expires is not { } expires || expires <= now
+                    || Blocker(fix, write.Route, write.Warning.Crossing!.Value, now) is not null) return false;
+                if (HasCoverage(write.Signal, write.Route, write.Detour, now)
+                    || HasHourlyActivity(hourly, write.Signal.System, now)
+                    && CanCorroborate(write.Signal, write.Route, write.Detour, HostileGateIntel(pilotId, now), now)) return true;
+                MarkNotRerouted(write.Warning, write.Incident, NoSaferRoute);
+                return false;
             }
 
             void Validate()
@@ -794,7 +812,7 @@ public sealed partial class RouteFeature
                 position = Fix;
                 FollowMoves(Now, position);
                 if (_managedRouteId != routeId || _managedGrant != grant || _autoStopped != wasStopped
-                    || !OwnsWaypoints(position) || !CanSetRoute(position, Now) || position.Sde is not { } map
+                    || !OwnsWaypoints(position) || !CanSetRoute(position, Now) || position.Sde is not { } map || !MapMatchesArchive(map)
                     || Watch.Current is not { Following: true } current || current.Here != position.SystemId
                     || !QueueMatches(current, _waypoints) || Watch.WaypointVisitPending()
                     || !RouteService.WaypointsForcePath(map, current.Systems.Skip(current.Index).ToList(), current.Destinations,
@@ -811,7 +829,7 @@ public sealed partial class RouteFeature
             bool StillCurrent()
             {
                 var fix = Fix;
-                return SamePosition(position, fix) && CanSetRoute(fix, Now) && OwnsWaypoints(fix)
+                return SamePosition(position, fix) && CanSetRoute(fix, Now) && OwnsWaypoints(fix) && MapMatchesArchive(fix.Sde)
                     && Watch.Current == route && _managedRouteId == routeId && _autoStopped == wasStopped;
             }
 

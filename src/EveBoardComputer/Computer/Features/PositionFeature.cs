@@ -39,7 +39,6 @@ public sealed class PositionFeature : IBoardFeature
     }
 
     private readonly ConcurrentDictionary<Guid, Poll> _polls = new();
-    private DateTime _sdeTried;
     private PilotFix? _pendingReport;
     private (long System, DateTime At) _lastReport;
     private readonly object _reportLock = new();
@@ -132,20 +131,35 @@ public sealed class PositionFeature : IBoardFeature
             grant: fix.Who?.GrantId, positionAt: at);
     }
 
-    /// <summary>The static data, loaded at start; retried every minute by the loop when that failed.</summary>
+    internal async Task RunSdeAsync(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            await LoadSdeAsync(stop);
+            await Task.Delay(TimeSpan.FromSeconds(_pilot.Now.Sde is null ? 5 : 15), _time, stop);
+        }
+    }
+
     internal async Task LoadSdeAsync(CancellationToken stop)
     {
-        try { _pilot.SetSde(await _sdeService.GetAsync(stop)); }
+        try
+        {
+            var previous = _pilot.Now.Sde;
+            if (!_sdeService.HasArchive && previous is null) return;
+            var map = await _sdeService.GetCurrentAsync(stop);
+            if (ReferenceEquals(map, previous)) return;
+            SdeService.VerifyCore(map);
+            _pilot.SetSde(map);
+            CheckOnlineSoon();
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
-            // Retried every minute by the position loop (e.g. after "Update static data" in the tray)
             _logger.LogWarning("Board computer needs the SDE: {Message}", ex.Message);
         }
     }
 
     public async Task RunAsync(CancellationToken stop)
     {
-        _sdeTried = Now;
         var clientWas = false;
         var waitingSince = Now;
         while (!stop.IsCancellationRequested)
@@ -154,12 +168,6 @@ public sealed class PositionFeature : IBoardFeature
             var appeared = (client && !clientWas) || _onlineCheckNow || Now - waitingSince > TimeSpan.FromSeconds(25);
             clientWas = client;
             _onlineCheckNow = false;
-            if (_pilot.Now.Sde is null && Now - _sdeTried > TimeSpan.FromMinutes(1))
-            {
-                _sdeTried = Now;
-                await LoadSdeAsync(stop);
-            }
-
             await PollPositionsAsync(client, appeared, stop);
             if (Interlocked.Exchange(ref _pendingReport, null) is { } report && _settings.Current.Enabled
                 && report.Who?.CharacterId == _pilot.Now.Who?.CharacterId)

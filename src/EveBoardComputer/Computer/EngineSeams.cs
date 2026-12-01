@@ -25,8 +25,8 @@ public interface IAlertSink
 /// <summary>zKillboard's live feed (R2Z2): one kill per sequence number.</summary>
 public interface IKillFeed
 {
-    /// <summary>The newest sequence number.</summary>
-    Task<long> LiveSequenceAsync(CancellationToken ct);
+    /// <summary>A recent advertised sequence and any provider-guaranteed kill-time watermark.</summary>
+    Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct);
 
     /// <summary>The kill at a sequence number, or null when it does not exist yet. Throws <see cref="ZkillBusyException"/> when told to back off.</summary>
     Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct);
@@ -37,8 +37,13 @@ public interface IEveKillFeed
     Task<EveKillPage> PollAsync(long after, CancellationToken ct);
 }
 
-public sealed record EveKillEntry(long Sequence, LiveKill Kill);
-public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries);
+public sealed record KillFeedHead(long Sequence, DateTime? CompleteThrough = null);
+public sealed record EveKillEntry(long Sequence, LiveKill? Kill);
+public sealed record EveKillPage(long Head, IReadOnlyList<EveKillEntry> Entries, DateTime? CompleteThrough = null)
+{
+    public bool UnsequencedRows { get; init; }
+    public DateTime? ObservedAt { get; init; }
+}
 
 public interface IKillHistory
 {
@@ -94,7 +99,7 @@ public sealed class AlertTextLog(ComputerOptions options) : IAlertSink
 /// <summary>The live feed from zKillboard.</summary>
 public sealed class ZkillKillFeed(ZkillClient zkill) : IKillFeed
 {
-    public Task<long> LiveSequenceAsync(CancellationToken ct) => zkill.LiveSequenceAsync(ct);
+    public async Task<KillFeedHead> LiveSequenceAsync(CancellationToken ct) => new(await zkill.LiveSequenceAsync(ct));
     public Task<LiveKill?> LiveKillAsync(long sequence, CancellationToken ct) => zkill.LiveKillAsync(sequence, ct);
 }
 

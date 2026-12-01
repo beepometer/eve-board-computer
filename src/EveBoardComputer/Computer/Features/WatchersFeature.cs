@@ -34,18 +34,28 @@ public sealed partial class WatchersFeature : IBoardFeature
     private readonly ConcurrentDictionary<(Guid Grant, string Source), DeadlineCheck> _deadlines = new();
     private readonly Dictionary<Guid, HashSet<long>> _seenNotifications = new();
 
-    private static readonly string[] Sources = ["Skills", "Industry", "PI", "Contracts", "War notices"];
+    private static readonly Dictionary<string, string> RequiredScopes = new()
+    {
+        ["Skills"] = "esi-skills.read_skillqueue.v1",
+        ["Industry"] = "esi-industry.read_character_jobs.v1",
+        ["PI"] = "esi-planets.manage_planets.v1",
+        ["Contracts"] = "esi-contracts.read_character_contracts.v1",
+        ["War notices"] = "esi-characters.read_notifications.v1"
+    };
+
+    private static bool HasAccess(StoredCharacter who, string source) => who.Scopes.Contains(RequiredScopes[source]);
 
     internal PilotDeadlines[] Deadlines()
     {
         var watching = _settings.Current is { Enabled: true, Watchers: true };
         var now = Now;
         return _me.Characters.Select(who => new PilotDeadlines(who.CharacterId, who.Name, watching
-            ? Sources.Select(source => DeadlineView(who, source, now)).ToArray() : [])).ToArray();
+            ? RequiredScopes.Keys.Select(source => DeadlineView(who, source, now)).ToArray() : [])).ToArray();
     }
 
     private DeadlineCheck DeadlineView(StoredCharacter who, string source, DateTime now)
     {
+        if (!HasAccess(who, source)) return new(source, default, null, "permission_required", []);
         var check = _deadlines.GetValueOrDefault((who.GrantId, source));
         if (check is null) return new(source, default, null, "pending", []);
         var state = check.State;
@@ -159,7 +169,7 @@ public sealed partial class WatchersFeature : IBoardFeature
     /// Once a day: has CCP published breaking ESI changes since the date this build pins?
     /// Logged (not spoken) so a broken tool can be traced to its cause quickly.
     /// </summary>
-    private async Task CheckEsiChangelogAsync(CancellationToken stop)
+    internal async Task CheckEsiChangelogAsync(CancellationToken stop)
     {
         if (Now - _changelogChecked < TimeSpan.FromHours(24)) return;
         _changelogChecked = Now;
@@ -168,7 +178,7 @@ public sealed partial class WatchersFeature : IBoardFeature
             var log = await _me.Client.GetAsync<JsonElement>("/meta/changelog", stop);
             if (log.ValueKind != JsonValueKind.Object || !log.TryGetProperty("changelog", out var days)) return;
             var pinned = _me.Client.CompatibilityDate;
-            var marker = Path.Combine(_options.Folder, "esi-changelog-seen.txt");
+            var marker = Path.Combine(_options.Folder, "esi-changelog-checked.txt");
             var seen = File.Exists(marker) ? File.ReadAllText(marker).Trim() : pinned;
             var newest = seen;
             var breaking = new List<string>();
@@ -176,14 +186,14 @@ public sealed partial class WatchersFeature : IBoardFeature
             {
                 if (string.CompareOrdinal(day.Name, newest) > 0) newest = day.Name;
                 foreach (var e in day.Value.EnumerateArray())
-                    if (e.TryGetProperty("is_breaking", out var b) && b.ValueKind == JsonValueKind.True
+                    if (e.TryGetProperty("type", out var type) && type.GetString() is "breaking" or "removed"
                         && e.TryGetProperty("compatibility_date", out var cd) && string.CompareOrdinal(cd.GetString(), pinned) > 0)
                         breaking.Add($"{e.GetProperty("method").GetString()} {e.GetProperty("path").GetString()}");
             }
             if (breaking.Count > 0)
             {
                 _logger.LogWarning("ESI published breaking changes after our pinned date {Pinned}: {Routes}", pinned, string.Join("; ", breaking.Take(20)));
-                _alerts.Raise(0, "system", facts: new AlertFacts("esi.changelog", Payload: new { pinned, breaking = breaking.Take(20).ToList() }), text: $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}). Tools keep working until an update moves to them.");
+                _alerts.Raise(0, "system", facts: new AlertFacts("esi.changelog", Payload: new { pinned, breaking = breaking.Take(20).ToList() }), text: $"CCP published {breaking.Count} breaking ESI change(s) newer than this build ({string.Join(", ", breaking.Take(3))}{(breaking.Count > 3 ? ", …" : "")}).");
             }
             if (newest != seen)
             {
@@ -216,6 +226,11 @@ public sealed partial class WatchersFeature : IBoardFeature
         async Task Check(string source, Func<Task<(IReadOnlyList<Deadline> Items, bool Complete)?>> read)
         {
             var key = (who.GrantId, source);
+            if (!HasAccess(who, source))
+            {
+                _deadlines.TryRemove(key, out _);
+                return;
+            }
             var previous = _deadlines.GetValueOrDefault(key);
             var now = Now;
             if (previous is not null && !Cadence.JobDue(previous.Attempted, now, Interval(source))) return;
