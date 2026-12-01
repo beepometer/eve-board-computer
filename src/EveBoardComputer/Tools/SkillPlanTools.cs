@@ -18,17 +18,20 @@ public static class SkillPlanTools
     private static readonly TrainingAttributes DefaultAttributes = new(19, 20, 20, 20, 20);
     private static readonly TrainingAttributes NoImplants = new(0, 0, 0, 0, 0);
 
-    [McpServerTool(Name = "eve_skill_plan"), Description("Training estimate and prerequisite order for ships, modules, drones and skill levels. For a new or hypothetical pilot, explicitly use baseline fresh_alpha or fresh_omega, even if a character is logged in. Use exact in-game names, e.g. 'Paladin, Mega Pulse Laser II' or 'Drones IV'. Returns an Omega ETA and an Alpha ETA when the whole plan fits free Alpha training.")]
+    [McpServerTool(Name = "eve_skill_plan"), Description("Plan prerequisites and Alpha or Omega training for a linked or fresh pilot.")]
     public static Task<string> SkillPlan(
         SdeService sdeService,
         CharacterDataService me,
         [Description("Comma-separated exact type names or IDs. Append a level to a skill name, e.g. 'Drones IV'. Unspecified skill levels default to V.")] string targets,
-        [Description("'character', 'fresh_alpha', or 'fresh_omega'. Defaults to character with a login, fresh_omega without one.")] string? baseline = null,
+        [Description("'character', 'fresh_alpha', or 'fresh_omega'. Use a fresh baseline for a hypothetical pilot. Defaults to character with a login, fresh_omega without one.")] string? baseline = null,
         [Description("Logged-in character name or ID for the character baseline. Required when several are logged in.")] string? character = null,
         [Description("Fresh pilot's starting empire: Amarr (default), Caldari, Gallente, or Minmatar.")] string? empire = null,
         [Description("Fresh pilot's base attributes as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 17–27, totaling 99. Default: 19,20,20,20,20.")] JsonElement? attributes = null,
         [Description("Fresh pilot's implant bonuses as a comma-separated string in this order: " + AttributeOrder + ". Also accepts an object with those keys. Each value is 0–5. Default: 0,0,0,0,0.")] JsonElement? implants = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var names = targets?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
@@ -84,6 +87,7 @@ public static class SkillPlanTools
 
             SkillLevels levels;
             string? pilot = null;
+            long? pilotId = null;
             string clone;
             if (baseline == Character)
             {
@@ -92,6 +96,7 @@ public static class SkillPlanTools
                     throw new ToolUserException($"{who.Name}'s login lacks {SkillScope}. Grant skill access or choose a fresh baseline.");
                 (levels, effective) = await SkillService.LoadSkillsAsync(me, who, ct, requireComplete: true);
                 pilot = who.Name;
+                pilotId = who.CharacterId;
                 clone = SkillService.LooksAlpha(levels) ? "alpha" : "undetermined";
             }
             else
@@ -114,7 +119,9 @@ public static class SkillPlanTools
             var freeSp = Math.Max(0, SkillLevels.AlphaFreeTrainingLimit - levels.TotalSp);
             var alphaStatus = needed.Any(kv => planner.AlphaCap(kv.Key) < kv.Value)
                 ? "omega_required" : sp > freeSp ? "free_sp_limit" : "available";
-            return new
+            var page = new ReferencePage(new { tool = "eve_skill_plan", names, baseline, pilotId, empire,
+                attributes, implants, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 baseline,
                 character = pilot,
@@ -163,8 +170,8 @@ public static class SkillPlanTools
                     omega_only = s.OmegaOnly,
                     attributes = s.Attributes
                 })
-            };
-        });
+            }, page, detail, "steps", 20, preview: ["/targets"]);
+        }, cancellationToken: ct);
 
     private static SkillLevels StartingLevels(SdeLite sde, SkillPlanner planner, string empire, bool alpha)
     {

@@ -96,7 +96,10 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
             ("eve_resolve", "direction", ["names", "ids"]),
             ("eve_exploration", "kind", ["wormhole", "signature"]),
             ("eve_hot_systems", "scope", ["nearby", "global", "systems"]),
-            ("eve_route_danger", "view", ["risk", "path"])
+            ("eve_route_danger", "view", ["risk", "path"]),
+            ("eve_price_check", "view", ["quote", "compare_hubs"]),
+            ("eve_reprocess", "view", ["lot", "ore_rank"]),
+            ("eve_lp_store", "view", ["ranked", "catalog"])
         })
         {
             var tool = tools[name].ProtocolTool;
@@ -108,7 +111,8 @@ public sealed class ToolSafetyTests(ITestOutputHelper output)
         }
 
         Assert.DoesNotContain(tools.Keys, name => name is
-            "eve_get_system_jumps" or "eve_get_system_kills" or "eve_get_route" or "eve_signature" or "eve_wormhole");
+            "eve_get_system_jumps" or "eve_get_system_kills" or "eve_get_route" or "eve_signature" or "eve_wormhole"
+            or "eve_compare_hubs" or "eve_ore_values" or "eve_get_loyalty_store_offers");
 
         var listing = new ListToolsResult { Tools = tools.Values.Select(tool => tool.ProtocolTool).ToArray() };
         output.WriteLine($"tools/list result: {JsonSerializer.SerializeToUtf8Bytes(listing, McpJsonUtilities.DefaultOptions).Length:N0} bytes");

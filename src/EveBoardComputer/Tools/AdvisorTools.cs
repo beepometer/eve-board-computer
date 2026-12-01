@@ -346,13 +346,16 @@ public static class AdvisorTools
 
     // ---- remap ----
 
-    [McpServerTool(Name = "eve_remap_plan"), Description("Compare legal base attribute remaps for the current skill queue or given targets. Returns a faster allocation with estimated savings or recommends keeping current attributes.")]
+    [McpServerTool(Name = "eve_remap_plan"), Description("Compare legal attribute remaps for the current queue or given training targets.")]
     public static Task<string> RemapPlan(
         SdeService sdeService,
         CharacterDataService me,
         [Description("Optional: comma-separated targets (like eve_skill_plan). Default: the current skill queue.")] string? targets = null,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -431,7 +434,8 @@ public static class AdvisorTools
             var savings = now - bestTime;
             var savingsPercent = now > 0 ? savings / now * 100 : 0;
             var regularAvailable = rawAttrs.RemapAvailable is null || rawAttrs.RemapAvailable <= DateTime.UtcNow;
-            return new
+            var page = new ReferencePage(new { tool = "eve_remap_plan", pilotId = who.CharacterId, targets, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 plan = source,
@@ -451,18 +455,21 @@ public static class AdvisorTools
                     regular_remap = regularAvailable ? "available now" : $"available {rawAttrs.RemapAvailable:yyyy-MM-dd}"
                 },
                 note = "Omega estimates use current ESI attributes or base remap attributes plus known implants."
-            };
-        });
+            }, page, detail);
+        }, cancellationToken: ct);
 
     // ---- masteries ----
 
-    [McpServerTool(Name = "eve_ship_mastery"), Description("CCP ship mastery for a ship (levels I-V from the SDE certificates): which level the character has reached and the skills plus training time to reach the next level(s). Mastery is CCP's own guide to flying a hull well.")]
+    [McpServerTool(Name = "eve_ship_mastery"), Description("Check trained and active ship mastery, training time and next steps.")]
     public static Task<string> ShipMastery(
         SdeService sdeService,
         CharacterDataService me,
         [Description("Ship name, e.g. 'Gnosis', 'Confessor', 'Retriever'")] string ship,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -504,18 +511,20 @@ public static class AdvisorTools
                     to_train = steps.Count == 0 ? null : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
                     certificates = masteryLevels[level].Select(c => sde.Certificates.GetValueOrDefault(c)?.Name).OfType<string>().ToList(),
                     next_steps = steps.Count == 0 || level > reached ? null
-                        : steps.Take(12).Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList()
+                        : steps.Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList()
                 });
             }
-            return new
+            var page = new ReferencePage(new { tool = "eve_ship_mastery", pilotId = who.CharacterId, hit.Id, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 ship = hit.Name,
                 mastery_reached = reached == 0 ? "none" : Format.Roman(reached),
                 levels = rows,
                 note = "'trained' counts trained levels (what Omega gives you); 'usable_now' uses active levels (Alpha caps apply)."
-            };
-        });
+            }, page, detail, "levels", 5,
+                projectRow: row => ToolProjection.Summary(row, ["/certificates", "/next_steps"]));
+        }, cancellationToken: ct);
 
     // ---- missions ----
 
@@ -551,13 +560,16 @@ public static class AdvisorTools
         return hit.Key is null ? null : NpcDamage[hit.Value.Id].Deals;
     }
 
-    [McpServerTool(Name = "eve_mission_info"), Description("Mission intel from CCP's static data by mission name (partial names work): kill or courier, enemy faction per variant, what damage the enemy deals (tank) and is weak to (shoot), site description/threat, ship restrictions, courier cargo and volume, rewards and time bonus, and the briefing. Damage profiles are the common community reference for each NPC faction.")]
+    [McpServerTool(Name = "eve_mission_info"), Description("Find CCP mission variants, rewards, ship restrictions, cargo and faction damage.")]
     public static Task<string> MissionInfo(
         SdeService sdeService,
         SearchService search,
         [Description("Mission name, e.g. 'The Blockade', 'Gone Berserk', 'Recon'")] string name,
         [Description("Optional: the enemy shown in your mission offer (e.g. 'Guristas', 'Blood Raiders', 'Angel Cartel') for tank/damage advice")] string? enemy = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -568,9 +580,11 @@ public static class AdvisorTools
             if (matches.Count == 0)
                 throw new ArgumentException($"No mission named like '{name}'.", nameof(name));
 
+            var page = new ReferencePage(new { tool = "eve_mission_info", name, enemy, detail }, limit, cursor, ct);
             var names = matches.Select(m => m.Value.Name).Distinct().ToList();
-            if (names.Count > 1 && names.Count <= 25 && !matches.Any(m => m.Value.Name.Equals(text, StringComparison.OrdinalIgnoreCase)))
-                return new { matches = names.Order().ToList(), note = "Several missions match; ask again with the full name." };
+            if (names.Count > 1 && !matches.Any(m => m.Value.Name.Equals(text, StringComparison.OrdinalIgnoreCase)))
+                return ToolProjection.Decision(new { matches = names.Order(StringComparer.Ordinal), note = "Select the full mission name." },
+                    page, detail, "matches");
 
             long? FactionOf(SdeMission m, out bool inferred)
             {
@@ -593,7 +607,7 @@ public static class AdvisorTools
                 var groups = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Groups ?? [])
                     .Select(g => sde.Groups.GetValueOrDefault(g)?.Name).OfType<string>().Distinct().ToList();
                 var types = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Types ?? [])
-                    .Select(t => sde.Types.GetValueOrDefault(t)?.Name).OfType<string>().Distinct().Take(15).ToList();
+                    .Select(t => sde.Types.GetValueOrDefault(t)?.Name).OfType<string>().Distinct().ToList();
                 var all = groups.Concat(types).ToList();
                 return all.Count == 0 ? "restricted (see in game)" : string.Join(", ", all);
             }
@@ -630,8 +644,8 @@ public static class AdvisorTools
 
             // Identical variants (same enemy, site, cargo, rewards) collapse into one row with a count
             var grouped = variants.GroupBy(v => JsonSerializer.Serialize(v))
-                .Select(g => new { count = g.Count(), variant = g.First() })
-                .OrderByDescending(g => g.count).Take(15).ToList();
+                .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => new { count = g.Count(), variant = g.First() }).ToList();
             object? fight = null;
             if (!string.IsNullOrWhiteSpace(enemy))
             {
@@ -641,7 +655,7 @@ public static class AdvisorTools
                     ? $"No damage profile for '{enemy}'. Known: Guristas, Serpentis, Blood Raiders, Sansha, Angel Cartel, Mordu's Legion, Amarr, Caldari, Gallente, Minmatar, Ammatar, Khanid."
                     : new { enemy = hit.Value.Name, they_deal = NpcDamage[hit.Value.Id].Deals, tank = NpcDamage[hit.Value.Id].Deals, shoot_with = NpcDamage[hit.Value.Id].Weak };
             }
-            return new
+            return ToolProjection.Decision(new
             {
                 mission = matches[0].Value.Name,
                 fight,
@@ -650,27 +664,32 @@ public static class AdvisorTools
                 by_variant = grouped,
                 site_data = variants.All(v => v.site is null) ? "CCP's static data has no site details for this mission; enemy comes from the mission text where possible." : null,
                 note = "Variants are the same mission for different enemy factions/levels; your agent's faction and level decide which you get."
-            };
-        });
+            }, page, detail, "by_variant", 5,
+                projectRow: row => ToolProjection.Summary(row, ["/variant/possible_enemies"]));
+        }, cancellationToken: ct);
 
     // ---- killmails ----
 
-    [McpServerTool(Name = "eve_me_killmails"), Description("Review the character's recent kills and losses: when and where, ship lost/killed, attackers, final blow, estimated ISK, and zKillboard links. Good for learning from losses.")]
+    [McpServerTool(Name = "eve_me_killmails"), Description("Summarize recent pilot kills and losses, final blows and estimated value.")]
     public static Task<string> Killmails(
         CharacterDataService me,
         GameplayService gameplay,
         SdeService sdeService,
-        [Description("How many recent killmails (default 10, max 30)")] int limit = 10,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
-            var refs = await me.GetAsync<List<KillmailRef>>(who, "killmails/recent", ct) ?? [];
+            var page = new ReferencePage(new { tool = "eve_me_killmails", pilotId = who.CharacterId }, limit, cursor, ct);
+            var refs = await me.GetAsync<List<KillmailRef>>(who, "killmails/recent", ct);
+            if (refs is null) return new { character = who.Name, status = "unavailable" };
+            var sample = refs.Take(30).ToArray();
             var prices = await me.GetReferencePricesAsync(ct);
             var mails = new List<Models.Killmail>();
-            foreach (var r in refs.Take(Math.Clamp(limit, 1, 30)))
+            foreach (var r in sample)
                 if (await gameplay.GetKillmailAsync(r.KillmailId, r.KillmailHash, ct) is { } k)
                     mails.Add(k);
             var people = await me.Search.TryGetNamesAsync(mails.SelectMany(k => new long?[]
@@ -688,6 +707,7 @@ public static class AdvisorTools
                             + CargoValue(k.Victim?.Items, prices);
                 return new
                 {
+                    killmail_id = k.KillmailId,
                     time = k.KillmailTime,
                     result = lost ? "LOSS" : "kill",
                     system = sde.Systems.GetValueOrDefault(k.SolarSystemId)?.Name,
@@ -701,19 +721,22 @@ public static class AdvisorTools
                     estimated_isk = Math.Round(value),
                     zkillboard = $"https://zkillboard.com/kill/{k.KillmailId}/"
                 };
-            }).OrderByDescending(r => r.time).ToList();
+            }).OrderByDescending(r => r.time).ThenByDescending(r => r.killmail_id).ToArray();
 
-            return new
+            var summary = new
             {
                 character = who.Name,
+                references_observed = refs.Count,
+                references_checked = sample.Length,
+                details_unavailable = sample.Length - rows.Length,
                 losses = rows.Count(r => r.result == "LOSS"),
                 kills = rows.Count(r => r.result == "kill"),
                 isk_lost = Math.Round(rows.Where(r => r.result == "LOSS").Sum(r => r.estimated_isk)),
                 isk_killed = Math.Round(rows.Where(r => r.result == "kill").Sum(r => r.estimated_isk)),
-                killmails = rows,
                 note = refs.Count == 0 ? "ESI returns killmails from about the last 90 days." : null
             };
-        });
+            return page.Rows(rows, summary, field: "killmails");
+        }, cancellationToken: ct);
 
     private static double CargoValue(List<KillmailItem>? items, IReadOnlyDictionary<long, double> prices)
         => items?.Sum(item => prices.GetValueOrDefault(item.ItemTypeId)
@@ -721,39 +744,46 @@ public static class AdvisorTools
 
     // ---- notifications ----
 
-    [McpServerTool(Name = "eve_me_notifications"), Description("Digest of in-game notifications over the last N days: counts by type, unread, important ones first (wars, attacks, kill reports, insurance, structures, locator results), with sender and a trimmed text.")]
+    [McpServerTool(Name = "eve_me_notifications"), Description("Count and page recent notifications, with important entries first.")]
     public static Task<string> Notifications(
         CharacterDataService me,
         [Description("Days back (default 7, max 30)")] int days = 7,
-        [Description("Max notifications listed (default 15, max 50)")] int limit = 15,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             var since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 30));
-            var notes = (await me.GetAsync<List<NotificationRow>>(who, "notifications", ct) ?? [])
-                .Where(n => n.Timestamp >= since).OrderByDescending(n => n.Timestamp).ToList();
+            var page = new ReferencePage(new { tool = "eve_me_notifications", pilotId = who.CharacterId, days, detail }, limit, cursor, ct);
+            var feed = await me.GetAsync<List<NotificationRow>>(who, "notifications", ct);
+            if (feed is null) return new { character = who.Name, status = "unavailable" };
+            var notes = feed.Where(n => n.Timestamp >= since).ToList();
             var senders = await me.Search.TryGetNamesAsync(notes.Select(n => n.SenderId), ct);
-            return new
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
-                total = notes.Count,
+                notification_count = notes.Count,
                 unread = notes.Count(n => n.IsRead != true),
-                by_type = notes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).ToDictionary(g => g.Key, g => g.Count()),
+                by_type = notes.GroupBy(n => n.Type).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
                 notifications = notes.OrderByDescending(n => ImportantNotification(n.Type)).ThenByDescending(n => n.Timestamp)
-                    .Take(Math.Clamp(limit, 1, 50))
+                    .ThenByDescending(n => n.NotificationId)
                     .Select(n => new
                     {
+                        notification_id = n.NotificationId,
                         time = n.Timestamp,
                         type = n.Type,
                         important = ImportantNotification(n.Type) ? true : (bool?)null,
                         unread = n.IsRead != true ? true : (bool?)null,
                         from = senders.GetValueOrDefault(n.SenderId, n.SenderType),
-                        text = n.Text is { Length: > 220 } t ? t[..220] + "…" : n.Text
+                        text = n.Text is null ? null : ToolOutput.Excerpt(n.Text, 220),
+                        full_text = n.Text is { Length: > 220 } ? n.Text : null
                     }).ToList()
-            };
-        });
+            }, page, detail, "notifications", untrusted: true, preview: ["/by_type"], detailOnly: ["/by_type"],
+                projectRow: row => ToolProjection.Summary(row));
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_static_data_status"), ToolSafety(ToolSafety.ReadOnly),
      Description("Read the installed CCP static data build and wormhole data readiness.")]

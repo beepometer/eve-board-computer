@@ -81,23 +81,22 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         return plan with { Title = variant };
     }
 
-    internal async Task<object> AnalyzeAsync(string name, int level, string? faction, string? character, CancellationToken ct)
+    internal async Task<(object Plan, long? PilotId)> AnalyzeAsync(string name, int level, string? faction, string? character, CancellationToken ct)
     {
         var candidates = await FindPlansAsync(name, level, faction, ct);
         var plan = candidates.FirstOrDefault(t => t.Page.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)).Plan
             ?? (candidates.Count == 1 ? candidates[0].Plan : null);
         if (plan is null)
         {
-            if (candidates.Count == 0) return new { status = "not_found" };
-            return new
+            if (candidates.Count == 0) return (new { status = "not_found" }, null);
+            return (new
             {
                 status = "choose_variant",
-                variants = candidates.Take(8).Select(p => new { name = p.Page, p.Plan.Level, p.Plan.Faction }),
-                omitted = Math.Max(0, candidates.Count - 8)
-            };
+                variants = candidates.Select(p => new { name = p.Page, p.Plan.Level, p.Plan.Faction })
+            }, null);
         }
         var who = me.ResolveCharacter(character);
-        return await MissionPlan.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
+        return (await MissionPlan.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>()), who.CharacterId);
     }
 
     public static List<FightState.MissionWave> Waves(MissionPlan.Plan plan)

@@ -141,7 +141,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
             return (prices[o.TypeId] * o.Quantity - o.IskCost - o.RequiredItems.Sum(r => prices[r.TypeId] * r.Quantity)) / o.LpCost;
         }
         var eligible = offers.Where(o => o.LpCost > 0 && o.Quantity > 0 && o.IskCost >= 0 && o.RequiredItems.All(r => r.Quantity > 0));
-        var ranked = eligible.OrderByDescending(DiscoveryScore).ToArray();
+        var ranked = eligible.OrderByDescending(DiscoveryScore).ThenBy(o => o.OfferId).ToArray();
         long? Points() => points?.Data is { } balances && IsFresh(points)
             ? balances.FirstOrDefault(b => b.CorporationId == corpId)?.LoyaltyPoints ?? 0 : null;
         var lp = Points();

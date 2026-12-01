@@ -41,22 +41,41 @@ internal sealed class ReferencePage
 
     public ToolOutput.PagePayload Rows<T>(IReadOnlyList<T> rows, object? summary = null, int defaultLimit = 20,
         bool untrusted = false, bool totalKnown = true, bool moreUpstream = false,
-        Func<IReadOnlyList<T>, object>? project = null)
+        Func<IReadOnlyList<T>, object>? project = null, string? field = null)
     {
         var offset = _position.Offset;
+        var namedSummary = field is null || summary is null ? [] : Fields(summary, false, []);
         string? EndOfPage() => moreUpstream ? _position.Encode(0, pageIndex: UpstreamPage) : null;
-        object Envelope(int count, string? next, object? data = null, string? fragment = null) => new
+        object Envelope(int count, string? next, object? data = null, string? fragment = null)
         {
-            summary,
-            untrusted = untrusted ? true : (bool?)null,
-            offset,
-            returned = count,
-            total = totalKnown ? rows.Count : (int?)null,
-            next_cursor = next,
-            data,
-            fragment,
-            fragment_offset = fragment is null ? (int?)null : _position.FragmentOffset
-        };
+            if (field is null)
+                return new
+                {
+                    summary,
+                    untrusted = untrusted ? true : (bool?)null,
+                    offset,
+                    returned = count,
+                    total = totalKnown ? rows.Count : (int?)null,
+                    next_cursor = next,
+                    data,
+                    fragment,
+                    fragment_offset = fragment is null ? (int?)null : _position.FragmentOffset
+                };
+
+            var output = new Dictionary<string, object?>(namedSummary);
+            if (untrusted) output["untrusted"] = true;
+            output["offset"] = offset;
+            output["returned"] = count;
+            if (totalKnown) output.TryAdd("total", rows.Count);
+            if (next is not null) output["next_cursor"] = next;
+            if (data is not null) output[field] = data;
+            if (fragment is not null)
+            {
+                output["fragment"] = fragment;
+                output["fragment_offset"] = _position.FragmentOffset;
+            }
+            return output;
+        }
         object Slice(int count)
         {
             var slice = rows.Skip(offset).Take(count).ToArray();

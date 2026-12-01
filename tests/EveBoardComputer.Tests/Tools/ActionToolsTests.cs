@@ -309,6 +309,16 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal("omega_required", training.GetProperty("alpha_status").GetString());
         Assert.False(training.TryGetProperty("alpha_time", out _));
         var steps = root.GetProperty("steps").EnumerateArray().Select(row => row.GetProperty("skill").GetString()).ToList();
+        var page = root;
+        while (page.TryGetProperty("next_cursor", out var cursor))
+        {
+            var text = await SkillPlanTools.SkillPlan(data, _me, targets, cursor: cursor.GetString());
+            Assert.True(ToolOutput.ByteCount(text) <= ToolOutput.ByteBudget);
+            using var next = JsonDocument.Parse(text);
+            page = next.RootElement.Clone();
+            steps.AddRange(page.GetProperty("steps").EnumerateArray().Select(row => row.GetProperty("skill").GetString()));
+        }
+        Assert.Equal(training.GetProperty("steps").GetInt32(), steps.Distinct().Count());
         Assert.Contains("Marauders I", steps);
         Assert.Contains("Large Pulse Laser Specialization I", steps);
         Assert.DoesNotContain("Gunnery IV", steps);

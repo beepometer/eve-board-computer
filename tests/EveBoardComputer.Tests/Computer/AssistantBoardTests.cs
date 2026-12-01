@@ -79,7 +79,8 @@ public sealed class AssistantBoardTests
     public async Task RefreshIssuesNewQuoteAndBoundEvidenceForExecutableLoad()
     {
         using var folder = new FakeSde();
-        var ids = new HaulQuoteIds(new ComputerOptions { DataPath = folder.Folder });
+        var options = new ComputerOptions { DataPath = folder.Folder };
+        var ids = new HaulQuoteIds(options);
         var old = ids.Issue(Route, Now, Now);
         var (esi, http) = TestEsiClientFactory.Create();
         var market = new MarketService(esi);
@@ -88,13 +89,24 @@ public sealed class AssistantBoardTests
         http.QueueJsonResponse(new[] { new { order_id = 2, location_id = 60008494, volume_remain = 10, price = 120, is_buy_order = true } },
             expiresIn: TimeSpan.FromMinutes(3));
 
-        var result = JsonSerializer.SerializeToElement(await HaulPlanning.RefreshHaulQuoteAsync(market, ids, old, default));
+        using var response = JsonDocument.Parse(await WorldTools.HaulPlanner(null!, market, null!, null!, ids, quoteId: old));
+        var result = response.RootElement;
         var refreshed = result.GetProperty("quote_id").GetString();
         var evidence = result.GetProperty("evidence_at").GetDateTimeOffset();
         Assert.Equal(old, result.GetProperty("previous_quote_id").GetString());
         Assert.NotEqual(old, refreshed);
         Assert.NotNull(refreshed);
         Assert.True(ids.Verify(Route, refreshed, evidence, DateTimeOffset.UtcNow));
+        var board = new AssistantBoard(options, market, TimeProvider.System, ids);
+        var route = result.GetProperty("haul_route").Deserialize<HaulBoardRoute>();
+        Assert.Equal(Route, route);
+        Assert.NotEqual(Guid.Empty, board.Save(Plan() with
+        {
+            ObjectRef = refreshed,
+            EvidenceAt = evidence,
+            ExpiresAt = evidence.AddMinutes(5),
+            HaulRoute = route
+        }, "Codex"));
     }
 
     [Fact]

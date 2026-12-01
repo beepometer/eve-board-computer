@@ -21,6 +21,10 @@ internal static class ToolOutput
         ? page.Json
         : JsonSerializer.Serialize(value, CompactJson.Options);
 
+    public static string Excerpt(string text, int length)
+        => text.Length <= length ? text
+            : text[..(char.IsSurrogatePair(text, length - 1) ? length - 1 : length)] + "…";
+
     public static string BoundError(string message)
     {
         if (ByteCount(message) <= ByteBudget)

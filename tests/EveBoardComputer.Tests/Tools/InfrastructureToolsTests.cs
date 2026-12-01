@@ -205,16 +205,31 @@ public sealed class InfrastructureToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task GetLoyaltyStoreOffers_ReturnsOffers()
+    public async Task LpCataloguePagesRawOffersWithoutPilotStaticDataOrPrices()
     {
-        _handler.QueueJsonResponse(new[]
+        var offers = new[]
         {
-            new { offer_id = 1, type_id = 34, quantity = 1000, lp_cost = 100 }
-        });
+            new { offer_id = 2, type_id = 34, quantity = 1000, lp_cost = 100, isk_cost = 50, ak_cost = 4,
+                required_items = new[] { new { type_id = 35, quantity = 10 } } },
+            new { offer_id = 1, type_id = 36, quantity = 2000, lp_cost = 200, isk_cost = 100, ak_cost = 7,
+                required_items = new[] { new { type_id = 37, quantity = 15 } } }
+        };
+        _handler.QueueJsonResponse(offers).QueueJsonResponse(offers);
 
-        var result = await InfrastructureTools.GetLoyaltyStoreOffers(_svc, 1000125, CancellationToken.None);
+        Task<string> Read(string? cursor = null) => MarketAdvisorTools.LpStore(null!, null!, _svc, null!, "1000125",
+            view: MarketAdvisorTools.LpView.Catalog, limit: 1, cursor: cursor);
 
-        Assert.Contains("34", result);
+        using var first = JsonDocument.Parse(await Read());
+        Assert.Equal(1, first.RootElement.GetProperty("offers")[0].GetProperty("offer_id").GetInt64());
+        Assert.Equal(2, first.RootElement.GetProperty("total").GetInt32());
+        using var second = JsonDocument.Parse(await Read(first.RootElement.GetProperty("next_cursor").GetString()));
+        var offer = Assert.Single(second.RootElement.GetProperty("offers").EnumerateArray());
+        Assert.Equal(2, offer.GetProperty("offer_id").GetInt64());
+        Assert.Equal(4, offer.GetProperty("ak_cost").GetInt64());
+        Assert.Equal(35, offer.GetProperty("required_items")[0].GetProperty("type_id").GetInt64());
+        Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.All(_handler.Requests, request => Assert.EndsWith("/loyalty/stores/1000125/offers/",
+            request.RequestUri!.AbsolutePath));
     }
 
     public void Dispose() => _sde.Dispose();

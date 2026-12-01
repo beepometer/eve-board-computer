@@ -34,7 +34,7 @@ flowchart TD
 
 - `eve_fit_stats(fit="current", skills="mine")` · Demo Pilot’s fitted Confessor and stats in all three modes.
 - `eve_fit_stats(fit=<budget fit>, skills="mine")` · Simulated the four T2 swaps with the same skills.
-- `eve_price_check(hub="amarr", items=<current fit>)` · 402M ISK to replace.
+- `eve_price_check(view="quote", hub="amarr", items=<current fit>)` · 402M ISK to replace.
 - `eve_fit_check(eft=<budget fit>, hub="amarr")` · 96.1M ISK to replace. Demo Pilot can fly it now.
 
 **Keep the Confessor.** Spend 3.56M ISK on Heat Sink II, 200mm Steel Plates II, Small Armor Repairer II and 1MN Afterburner II. Keep 50 of your 492 nanite paste aboard. Sharpshooter DPS goes from 449 to 439, Defense EHP from 11.1k to 10.9k, and cap is stable at 39%. Rep drops from 94 to 76 EHP/s and Propulsion speed from 943 to 835 m/s. Amarr buy orders quote 149.8M ISK before tax for the four takeoffs.

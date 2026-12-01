@@ -68,6 +68,7 @@ public static class ContractFinder
             .Where(x => x.A.NeedsItems ? o.IncludeNeedsItems : wantedTypes.Count > 0
                 || (!x.A.Unvalued && x.A.Profit >= o.MinProfit && x.A.DiscountPct >= o.MinDiscount))
             .OrderByDescending(x => wantedTypes.Count > 0 ? x.A.DiscountPct : x.A.Profit)
+            .ThenBy(x => x.Contract.ContractId)
             .ToList();
 
         // Place them (structures through ESI with the pilot's token), drop far or dangerous ones

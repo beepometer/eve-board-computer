@@ -540,6 +540,29 @@ public sealed class AbyssTests
                 roomDetail.GetProperty("roster").EnumerateArray(), npc =>
                     npc.GetProperty("type_id").GetInt64() == source.GetProperty("type_id").GetInt64()));
         }
+
+        var predictionId = result.GetProperty("prediction_id").GetString()!;
+        var roomId = warnings[0].GetProperty("room_id").GetString()!;
+        var caseId = warnings[0].GetProperty("case_id").GetInt32();
+        var rosterSize = 0;
+        string? cursor = null;
+        do
+        {
+            var page = await AbyssTools.RoomDetail(predictions, predictionId, roomId, caseId,
+                detail: "/detail/roster", limit: 1, cursor: cursor);
+            Assert.True(ToolOutput.ByteCount(page) <= ToolOutput.ByteBudget);
+            using var detail = JsonDocument.Parse(page);
+            var root = detail.RootElement;
+            Assert.Equal(predictionId, root.GetProperty("summary").GetProperty("prediction_id").GetString());
+            Assert.Equal(roomId, root.GetProperty("summary").GetProperty("room_id").GetString());
+            Assert.Equal(caseId, root.GetProperty("summary").GetProperty("case_id").GetInt32());
+            var member = Assert.Single(root.GetProperty("data").EnumerateArray());
+            Assert.True(member.GetProperty("type_id").GetInt64() > 0);
+            rosterSize++;
+            cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+            if (cursor is null) Assert.Equal(root.GetProperty("total").GetInt32(), rosterSize);
+        } while (cursor is not null);
+
         Assert.Equal(ToolSafety.ReadOnly, ToolSafetyAttribute.Of(ToolSafetyAttribute.ToolMethods["eve_abyss_check"]));
 
         var (error, invalid) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,

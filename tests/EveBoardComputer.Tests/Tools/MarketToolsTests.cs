@@ -37,7 +37,7 @@ public class MarketToolsTests
 
         Assert.Contains("Tritanium", result);
         using var doc = JsonDocument.Parse(result);
-        var item = Assert.Single(doc.RootElement.EnumerateArray());
+        var item = Assert.Single(doc.RootElement.GetProperty("prices").EnumerateArray());
         Assert.Equal("5.5", item.GetProperty("average_price").GetRawText());
         Assert.Equal("5.2", item.GetProperty("adjusted_price").GetRawText());
         Assert.DoesNotContain("9.9", result);
@@ -161,6 +161,34 @@ public class MarketToolsTests
         Assert.Equal(2, orders.GetArrayLength());
         Assert.Equal(4.0, orders[0].GetProperty("price").GetDouble());
         Assert.Equal(5.0, orders[1].GetProperty("price").GetDouble());
+    }
+
+    [Fact]
+    public async Task GetMarketOrders_ContinuesWithinAndAcrossEsiPages()
+    {
+        var first = new[]
+        {
+            new { order_id = 11, type_id = 34, price = 4.0 },
+            new { order_id = 10, type_id = 34, price = 4.0 }
+        };
+        _handler.QueueJsonResponse(first, pages: 2).QueueJsonResponse(first, pages: 2)
+            .QueueJsonResponse(new[] { new { order_id = 12, type_id = 34, price = 3.0 } }, pages: 2);
+
+        async Task<JsonDocument> Read(string? cursor = null)
+            => JsonDocument.Parse(await MarketTools.GetMarketOrders(_svc, 10000002, typeId: 34, limit: 1, cursor: cursor));
+
+        using var a = await Read();
+        var firstCursor = a.RootElement.GetProperty("next_cursor").GetString();
+        Assert.Equal(10, a.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.StartsWith("Invalid parameter", await MarketTools.GetMarketOrders(_svc, 10000002, typeId: 35, cursor: firstCursor));
+        using var b = await Read(firstCursor);
+        Assert.Equal(11, b.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.Equal(1, b.RootElement.GetProperty("page").GetInt32());
+        using var c = await Read(b.RootElement.GetProperty("next_cursor").GetString());
+        Assert.Equal(12, c.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.Equal(2, c.RootElement.GetProperty("page").GetInt32());
+        Assert.False(c.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.Contains("page=2", _handler.LastRequest.RequestUri!.Query);
     }
 
     [Theory]

@@ -42,15 +42,15 @@ public sealed class HaulPlannerTests
     [Fact]
     public async Task ChecksMorePairsWhenPromisingAggregateAsksAreGone()
     {
-        using var replay = new ReplayMarket([Hardener, Membrane, Aeolis]);
-        using var result = await PlanAsync(replay, top: 1);
+        using var replay = new ReplayMarket([Aeolis], 30, Hardener);
+        using var result = await PlanAsync(replay);
         var root = result.RootElement;
 
-        Assert.Equal(3, root.GetProperty("books_checked").GetInt32());
-        Assert.Equal(3, root.GetProperty("books_verified").GetInt32());
+        Assert.Equal(31, root.GetProperty("books_checked").GetInt32());
+        Assert.Equal(31, root.GetProperty("books_verified").GetInt32());
         Assert.False(root.TryGetProperty("items_with_incomplete_books", out _));
         Assert.Equal(Aeolis, root.GetProperty("deals")[0].GetProperty("haul_route").GetProperty("TypeId").GetInt64());
-        Assert.Equal(new long[] { Hardener, Membrane, Aeolis }, replay.OrderRequests.Distinct());
+        Assert.Equal(Aeolis, replay.OrderRequests.Distinct().Last());
     }
 
     [Theory]
@@ -143,7 +143,7 @@ public sealed class HaulPlannerTests
     }
 
     private static async Task<JsonDocument> PlanAsync(ReplayMarket replay, double budget = 500_000_000, double cargo = 5000,
-        double minMargin = 8, double minProfit = 1_000_000, int top = 15)
+        double minMargin = 8, double minProfit = 1_000_000)
     {
         using var data = new FakeSde();
         var sde = await data.Service.GetAsync();
@@ -164,7 +164,7 @@ public sealed class HaulPlannerTests
         var quoteIds = new HaulQuoteIds(new ComputerOptions { DataPath = data.Folder });
 
         var text = await WorldTools.HaulPlanner(data.Service, market, me, new FuzzworkClient(replay), quoteIds, from: "amarr", to: "jita",
-            cargo: cargo, budget: budget, minMargin: minMargin, minProfit: minProfit, top: top);
+            cargo: cargo, budget: budget, minMargin: minMargin, minProfit: minProfit);
         return JsonDocument.Parse(text);
     }
 

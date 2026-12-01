@@ -127,11 +127,4 @@ public static class InfrastructureTools
             }
             return rows.Select(Row).ToList();
         });
-
-    [McpServerTool(Name = "eve_get_loyalty_store_offers"), Description("Get loyalty store offers for a specific corporation, including required LP, ISK, and items.")]
-    public static Task<string> GetLoyaltyStoreOffers(
-        InfrastructureService svc,
-        [Description("The corporation ID")] long corporationId,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync(() => svc.GetLoyaltyStoreOffersAsync(corporationId, ct));
 }

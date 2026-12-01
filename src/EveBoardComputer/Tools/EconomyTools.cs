@@ -20,132 +20,159 @@ public static class EconomyTools
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
     private const long ReprocessingSkill = 3385, ReprocessingEfficiency = 3389, ScrapmetalProcessing = 12196, Industry = 3380, AdvancedIndustry = 3388;
 
-    private static async Task<SkillLevels?> SkillsOrNull(CharacterDataService me, string? character, CancellationToken ct)
-    {
-        try { return (await SkillService.LoadSkillsAsync(me, me.ResolveCharacter(character), ct)).Levels; }
-        catch (NotLoggedInException) { return null; }
-    }
-
     // ---- reprocess ----
 
-    [McpServerTool(Name = "eve_reprocess"), Description("Reprocess or sell? For items/ore/loot by name: value if sold as-is vs value of the reprocessed minerals at a hub (instant-sell prices), with the yield from the character's skills at an NPC station (or a yield you give).")]
+    [JsonConverter(typeof(JsonStringEnumConverter<ReprocessView>))]
+    public enum ReprocessView
+    {
+        [JsonStringEnumMemberName("lot")] Lot,
+        [JsonStringEnumMemberName("ore_rank")] OreRank
+    }
+
+    [McpServerTool(Name = "eve_reprocess"), Description("Compare raw and refined hub bid value for a lot or per m³ of ore.")]
     public static Task<string> Reprocess(
         SdeService sdeService, MarketService market, CharacterDataService me,
-        [Description("Items with quantities, like eve_price_check ('Veldspar x10000', inventory paste)")] string items,
-        [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
-        [Description("Optional: yield 0-1 (e.g. 0.72 at a good refinery). Default: from skills at a 50% NPC station.")] double? yield = null,
+        [Description("Lot: items and quantities. Ore rank: comma-separated ores, or omit for common ores.")] string? items = null,
+        [Description("Price hub (default jita).")] string hub = "jita",
+        [Description("Yield from 0 to 1. Defaults to pilot skills at a 50% station.")] double? yield = null,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("lot or ore_rank.")] ReprocessView view = ReprocessView.Lot,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!Enum.IsDefined(view))
+                throw new ArgumentException("Choose lot or ore_rank.", nameof(view));
+            if (view == ReprocessView.Lot && string.IsNullOrWhiteSpace(items))
+                throw new ArgumentException("Lot requires items.", nameof(items));
             if (yield is { } supplied && (!double.IsFinite(supplied) || supplied is < 0 or > 1))
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var input = ItemList.ParseItems(items, sde, fuzzy: false, requirePositiveQuantity: true);
-            var (lines, unknown, _) = input;
-            var skills = await SkillsOrNull(me, character, ct);
-            int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
+            var input = view == ReprocessView.Lot
+                ? ItemList.ParseItems(items!, sde, fuzzy: false, requirePositiveQuantity: true)
+                : null;
+            long? pilotId = null;
+            SkillLevels? skills = null;
+            if (yield is null)
+            {
+                try
+                {
+                    var who = me.ResolveCharacter(character);
+                    pilotId = who.CharacterId;
+                    skills = (await SkillService.LoadSkillsAsync(me, who, ct)).Levels;
+                }
+                catch (NotLoggedInException) { }
+            }
+
+            int Lvl(long id) => skills?.Active.GetValueOrDefault(id) ?? 0;
             var oreYield = yield ?? 0.5 * (1 + 0.03 * Lvl(ReprocessingSkill)) * (1 + 0.02 * Lvl(ReprocessingEfficiency));
             var scrapYield = yield ?? 0.5 * (1 + 0.02 * Lvl(ScrapmetalProcessing));
-
-            var merged = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).Take(40).ToList();
-            var outputs = merged.SelectMany(m => sde.TypeMaterials.GetValueOrDefault(m.Id) ?? []).Select(x => x.TypeId);
-            var quotes = await MarketQuotes.QuoteAsync(market, h, merged.Select(m => m.Id).Concat(outputs), ct);
-
-            var rows = merged.Select(m =>
+            var page = new ReferencePage(new { tool = "eve_reprocess", view, items, hub = h.Key, yield, pilotId, detail }, limit, cursor, ct);
+            if (input is not null)
             {
-                var y = IsOre(sde, m.Id) ? oreYield : scrapYield;
-                var hasRecipe = sde.TypeMaterials.GetValueOrDefault(m.Id) is { Count: > 0 };
-                var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(m.Id, 1));
-                var (leftover, mats) = hasRecipe ? Reprocessing.Refine(sde, m.Id, m.Qty, y) : (0L, []);
-                var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
-                    : mats.Count == 0 ? "no_material_yield" : null;
-                var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
-                var rawPrice = quotes[m.Id].BestBuy;
-                var asIs = rawPrice * m.Qty;
-                var leftoverValue = leftover == 0 ? 0 : rawPrice * leftover;
-                var reprocessed = mineralValue + leftoverValue;
-                var priced = asIs.HasValue && (mats.Count == 0 || reprocessed.HasValue);
-                return new
-                {
-                    item = m.Name,
-                    quantity = m.Qty,
-                    status = priced ? null : "missing_buy_prices",
-                    sell_as_is = RoundValue(asIs),
-                    reprocessed_value = RoundValue(reprocessed),
-                    refining_status = refiningStatus,
-                    portion_size = hasRecipe ? portion : (long?)null,
-                    better = !priced ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
-                    yield_used = Math.Round(y, 3),
-                    leftover = leftover > 0 ? leftover : (long?)null,
-                    leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
-                    minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Quantity)}").ToList()
-                };
-            }).ToList();
-            var complete = rows.Count > 0 && unknown.Count == 0 && lines.Select(l => l.TypeId).Distinct().Count() == rows.Count;
-            return new
-            {
-                warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
-                resolutions = FitInput.Notes(input.Resolutions),
-                hub = h.Name,
-                ore_yield = Math.Round(oreYield, 3),
-                scrap_yield = Math.Round(scrapYield, 3),
-                total_sell_as_is = complete ? CompleteValue(rows.Select(r => r.sell_as_is)) : null,
-                total_best = complete && rows.All(r => r.better is not null)
-                    ? rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is) : null,
-                unknown = unknown.Count > 0 ? unknown : null,
-                items = rows,
-                note = "Instant-sell (buy order) prices. Ore yield includes Reprocessing and Reprocessing Efficiency, not ore-specific processing skills or implants; station tax not included."
-            };
-        });
+                var lot = await ReprocessLotAsync(sde, market, h, input, oreYield, scrapYield, ct);
+                return ToolProjection.Decision(lot, page, detail, "items", 5, preview: ["/unknown", "/resolutions"]);
+            }
+            var ore = await RankOresAsync(sde, market, h, items, oreYield, ct);
+            return ToolProjection.Decision(ore, page, detail, "ores", preview: ["/unresolved", "/non_ore"]);
+        }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_ore_values"), Description("Which ore is worth mining: ISK per m³ for ores (default: the common high-sec ores) sold raw and reprocessed at the character's yield, at a hub. For a Retriever/Venture deciding which rocks to hit.")]
-    public static Task<string> OreValues(
-        SdeService sdeService, MarketService market, CharacterDataService me,
-        [Description("Optional: comma-separated ore names (default common high-sec ores)")] string? ores = null,
-        [Description("Hub: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () =>
+    private static async Task<object> ReprocessLotAsync(SdeLite sde, MarketService market, TradeHub h,
+        ItemList.ParsedItems input, double oreYield, double scrapYield, CancellationToken ct)
+    {
+        var (lines, unknown, _) = input;
+        var inventory = lines.GroupBy(l => l.TypeId).Select(g => (Id: g.Key, Name: g.First().Name, Qty: g.Sum(l => l.Quantity))).ToList();
+        var merged = inventory.Take(40).ToList();
+        var outputs = merged.SelectMany(m => sde.TypeMaterials.GetValueOrDefault(m.Id) ?? []).Select(x => x.TypeId);
+        var quotes = await MarketQuotes.QuoteAsync(market, h, merged.Select(m => m.Id).Concat(outputs), ct);
+
+        var rows = merged.Select(m =>
         {
-            var sde = await sdeService.GetAsync(ct);
-            var h = MarketAdvisorTools.ResolveHub(hub);
-            var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var resolved = names.Distinct(StringComparer.OrdinalIgnoreCase)
-                .Select(name => (Name: name, Type: sde.TryResolveType(name, fuzzy: false))).ToArray();
-            var ids = resolved.Where(x => x.Type is { } type && IsOre(sde, type.Id))
-                .Select(x => x.Type!.Value.Id).Distinct().ToArray();
-            var skills = await SkillsOrNull(me, character, ct);
-            var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(ReprocessingSkill) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
-            var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
-
-            var rows = ids.Select(id =>
-            {
-                var vol = sde.Types[id].Volume ?? 1;
-                var portion = sde.PortionSizes.GetValueOrDefault(id, 1);
-                var raw = quotes[id].BestBuy / vol;
-                var materials = sde.TypeMaterials.GetValueOrDefault(id) ?? [];
-                var refined = materials.Count == 0 ? null
-                    : CompleteValue(materials.Select(m => quotes[m.TypeId].BestBuy * m.Quantity * y)) / (portion * vol);
-                return new
-                {
-                    ore = sde.Types[id].Name,
-                    status = raw is null || materials.Count > 0 && refined is null ? "missing_buy_prices" : null,
-                    isk_per_m3_raw = RoundValue(raw, 1),
-                    isk_per_m3_reprocessed = RoundValue(refined, 1),
-                    best = raw is null || refined is null ? null : refined > raw ? "reprocess" : "sell raw"
-                };
-            }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw ?? 0, r.isk_per_m3_reprocessed ?? 0)).ToList();
+            var y = IsOre(sde, m.Id) ? oreYield : scrapYield;
+            var hasRecipe = sde.TypeMaterials.GetValueOrDefault(m.Id) is { Count: > 0 };
+            var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(m.Id, 1));
+            var (leftover, mats) = hasRecipe ? Reprocessing.Refine(sde, m.Id, m.Qty, y) : (0L, []);
+            var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
+                : mats.Count == 0 ? "no_material_yield" : null;
+            var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
+            var rawPrice = quotes[m.Id].BestBuy;
+            var asIs = rawPrice * m.Qty;
+            var leftoverValue = leftover == 0 ? 0 : rawPrice * leftover;
+            var reprocessed = mineralValue + leftoverValue;
+            var priced = asIs.HasValue && (mats.Count == 0 || reprocessed.HasValue);
             return new
             {
-                hub = h.Name, yield_used = Math.Round(y, 3), ores = rows,
-                unresolved = resolved.Where(x => x.Type is null).Select(x => x.Name).ToArray(),
-                non_ore = resolved.Where(x => x.Type is { } type && !IsOre(sde, type.Id)).Select(x => x.Name).ToArray(),
-                note = "Instant-sell prices."
+                item = m.Name,
+                quantity = m.Qty,
+                status = priced ? null : "missing_buy_prices",
+                sell_as_is = RoundValue(asIs),
+                reprocessed_value = RoundValue(reprocessed),
+                refining_status = refiningStatus,
+                portion_size = hasRecipe ? portion : (long?)null,
+                better = !priced ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
+                yield_used = Math.Round(y, 3),
+                leftover = leftover > 0 ? leftover : (long?)null,
+                leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
+                minerals = mats.Select(x => $"{sde.Types.GetValueOrDefault(x.TypeId)?.Name} x{Format.Number(x.Quantity)}").ToList()
             };
-        });
+        }).ToList();
+        var complete = rows.Count > 0 && unknown.Count == 0 && inventory.Count == rows.Count;
+        return new
+        {
+            warning = input.IsFit ? FitInput.Warning(unknown, "totals exclude them") : null,
+            resolutions = FitInput.Notes(input.Resolutions),
+            hub = h.Name,
+            ore_yield = Math.Round(oreYield, 3),
+            scrap_yield = Math.Round(scrapYield, 3),
+            total_sell_as_is = complete ? CompleteValue(rows.Select(r => r.sell_as_is)) : null,
+            total_best = complete && rows.All(r => r.better is not null)
+                ? rows.Sum(r => r.better == "REPROCESS" ? r.reprocessed_value : r.sell_as_is) : null,
+            unknown = unknown.Count > 0 ? unknown : null,
+            items = rows,
+            lots_omitted = inventory.Count - rows.Count,
+            note = "Instant-sell (buy order) prices. Ore yield includes Reprocessing and Reprocessing Efficiency, not ore-specific processing skills or implants; station tax not included."
+        };
+    }
+
+    private static async Task<object> RankOresAsync(SdeLite sde, MarketService market, TradeHub h, string? ores,
+        double y, CancellationToken ct)
+    {
+        var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var resolved = names.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(name => (Name: name, Type: sde.TryResolveType(name, fuzzy: false))).ToArray();
+        var ids = resolved.Where(x => x.Type is { } type && IsOre(sde, type.Id))
+            .Select(x => x.Type!.Value.Id).Distinct().ToArray();
+        var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
+
+        var rows = ids.Select(id =>
+        {
+            var vol = sde.Types[id].Volume ?? 1;
+            var portion = sde.PortionSizes.GetValueOrDefault(id, 1);
+            var raw = quotes[id].BestBuy / vol;
+            var materials = sde.TypeMaterials.GetValueOrDefault(id) ?? [];
+            var refined = materials.Count == 0 ? null
+                : CompleteValue(materials.Select(m => quotes[m.TypeId].BestBuy * m.Quantity * y)) / (portion * vol);
+            return new
+            {
+                ore = sde.Types[id].Name,
+                status = raw is null || materials.Count > 0 && refined is null ? "missing_buy_prices" : null,
+                isk_per_m3_raw = RoundValue(raw, 1),
+                isk_per_m3_reprocessed = RoundValue(refined, 1),
+                best = raw is null || refined is null ? null : refined > raw ? "reprocess" : "sell raw"
+            };
+        }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw ?? 0, r.isk_per_m3_reprocessed ?? 0)).ThenBy(r => r.ore, StringComparer.Ordinal).ToList();
+        return new
+        {
+            hub = h.Name, yield_used = Math.Round(y, 3), ores = rows,
+            unresolved = resolved.Where(x => x.Type is null).Select(x => x.Name).ToArray(),
+            non_ore = resolved.Where(x => x.Type is { } type && !IsOre(sde, type.Id)).Select(x => x.Name).ToArray(),
+            note = "Instant-sell prices."
+        };
+    }
 
     private static bool IsOre(SdeLite sde, long id)
         => sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 25;
@@ -171,7 +198,7 @@ public static class EconomyTools
     internal static bool NeedsOwnedBlueprint(SdeBlueprint bp, SdeType blueprint)
         => blueprint.MarketGroupId is null && bp.Materials is [{ TypeId: Tritanium, Quantity: 1 }];
 
-    [McpServerTool(Name = "eve_build_cost"), Description("Manufacturing cost and profit for an item: materials (with blueprint ME), job installation cost from the system's cost index (EIV + SCC surcharge + facility tax), build time (TE + Industry skills), and profit vs selling at a hub. Uses the character's own blueprint ME/TE if they own one.")]
+    [McpServerTool(Name = "eve_build_cost"), Description("Estimate blueprint materials, job cost, build time and hub margin.")]
     public static Task<string> BuildCost(
         SdeService sdeService, MarketService market, InfrastructureService infra, CharacterDataService me,
         [Description("Item to build, e.g. 'Hobgoblin II', 'Antimatter Charge S'")] string item,
@@ -182,7 +209,10 @@ public static class EconomyTools
         [Description("Facility tax % (NPC stations 0.25 by default)")] double facilityTax = 0.25,
         [Description("Hub for prices: jita (default), amarr, dodixie, rens, hek")] string hub = "jita",
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
@@ -201,11 +231,13 @@ public static class EconomyTools
             runs = Math.Clamp(runs, 1, 10000);
 
             // The character's own blueprint, if any
+            long? pilotId = null;
             int? ownMe = null, ownTe = null;
             SkillLevels? skills = null;
             try
             {
                 var who = me.ResolveCharacter(character);
+                pilotId = who.CharacterId;
                 var bps = await me.GetAllPagesAsync<OwnedBlueprint>(who, "blueprints", 5, ct);
                 var best = bps.Where(b => b.TypeId == bp.BlueprintId).OrderByDescending(b => b.MaterialEfficiency).FirstOrDefault();
                 ownMe = best?.MaterialEfficiency;
@@ -262,7 +294,8 @@ public static class EconomyTools
             double? Round(double? amount, int digits = 0) => amount is { } value ? Math.Round(value, digits) : null;
 
             var missing = skills is null ? null : planner.MissingFor(bp.BlueprintId, skills).Select(x => $"{x.Skill} {Format.Roman(x.Need)}").ToList();
-            return new
+            var page = new ReferencePage(new { tool = "eve_build_cost", item, runs, me_level, te_level, system, facilityTax, hub, pilotId, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 product = product.Name,
                 units,
@@ -291,8 +324,9 @@ public static class EconomyTools
                 unavailable_materials = missingMaterials.Count > 0 ? missingMaterials : null,
                 materials = materials.Select(m => new { m.item, m.qty, m.fillable, m.status, cost = Format.IskAmount(m.cost) }),
                 note = "Materials bought at hub sell orders; job cost = EIV × (cost index + 4% SCC + facility tax). Profit excludes broker fees/sales tax and blueprint cost."
-            };
-        });
+            }, page, detail, "materials", 10,
+                preview: ["/missing_adjusted_prices", "/skills_missing", "/unavailable_materials"]);
+        }, cancellationToken: ct);
 
     // ---- planets ----
 
@@ -356,19 +390,23 @@ public static class EconomyTools
 
     // ---- trading P&L ----
 
-    [McpServerTool(Name = "eve_me_trading"), Description("Personal market performance over completed UTC days. Reports recorded fills and the oldest stored fill, with coverage flags for the requested period. Uses stored FIFO purchase lots and posted wallet fees.")]
+    [McpServerTool(Name = "eve_me_trading"), Description("Read realized FIFO trading profit, posted fees and cost-basis coverage.")]
     public static Task<string> Trading(
         CharacterDataService me, TradingLedger ledger, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
         [Description("Completed UTC days to cover (default 7, max 3650)")] int days = 7,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             var until = DateTime.UtcNow.Date;
             var report = await ledger.GetPerformanceAsync([who], until.AddDays(-Math.Clamp(days, 1, 3650)), until, ct);
             var sde = await sdeService.GetAsync(ct);
-            return new
+            var page = new ReferencePage(new { tool = "eve_me_trading", pilotId = who.CharacterId, days, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 from_utc = report.From,
@@ -380,12 +418,12 @@ public static class EconomyTools
                 unallocated_fees = Format.IskAmount(report.UnallocatedFees),
                 net_realized = Format.IskAmount(report.Net),
                 net_per_day = Format.IskAmount(report.PerDay),
-                missing_lots = report.BasisGaps.Take(20).Select(g => new
+                missing_lots = report.BasisGaps.OrderByDescending(g => g.At).ThenBy(g => g.SaleId).Select(g => new
                 {
                     sale_id = g.SaleId, type_id = g.TypeId, location_id = g.LocationId, sold_at = g.At, units = g.Units
                 }).ToArray(),
                 items = report.Items.OrderByDescending(i => Math.Abs(i.Net ?? i.MatchedGross ?? 0))
-                    .ThenBy(i => i.TypeId).Take(40).Select(i => new
+                    .ThenBy(i => i.TypeId).Select(i => new
                     {
                         item = sde.Types.GetValueOrDefault(i.TypeId)?.Name ?? $"Type {i.TypeId}",
                         bought = i.Bought, sold = i.Sold, sale_proceeds = Format.IskAmount(i.SaleProceeds),
@@ -393,8 +431,8 @@ public static class EconomyTools
                         gross = Format.IskAmount(i.Gross), attributed_fees = Format.IskAmount(i.Fees), net = Format.IskAmount(i.Net),
                         matched_gross = i.Gross is null ? Format.IskAmount(i.MatchedGross) : null
                     }).ToList()
-            };
-        });
+            }, page, detail, "items", 10, preview: ["/missing_lots"]);
+        }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_me_market_fees"), Description("Estimates listing, relist and sales tax rates for a pilot and market venue. Upwell quotes need the owner-set rate, before the SCC surcharge.")]
     public static Task<string> MarketFees(
@@ -419,23 +457,28 @@ public static class EconomyTools
 
     // ---- wormhole shortcuts ----
 
-    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Travel shortcuts through Thera and Turnur wormholes (live EVE-Scout data). Shows routes that take fewer jumps than the gate route, with jumps saved, ship size limits, entry/exit security and expiry.")]
+    [McpServerTool(Name = "eve_wormhole_shortcut"), Description("Find shorter routes through Thera or Turnur with signatures, ship size and expiry.")]
     public static Task<string> WormholeShortcut(
         SdeService sdeService, CharacterDataService me, IHttpClientFactory httpFactory,
         [Description("Destination system name")] string destination,
         [Description("Origin system name (default: the character's current system)")] string? origin = null,
         [Description("Only use high-sec gates around the wormholes (default false)")] bool highSecOnly = false,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             long Sys(string n) => sde.ResolveSystem(n);
+            long? pilotId = null;
             long from;
             if (origin is not null) from = Sys(origin);
             else
             {
                 var who = me.ResolveCharacter(character);
+                pilotId = who.CharacterId;
                 from = (await me.GetAsync<CharLocation>(who, "location", ct))?.SolarSystemId ?? throw new ArgumentException("Give an origin.");
             }
             var to = Sys(destination);
@@ -472,8 +515,9 @@ public static class EconomyTools
                         }));
                     }
             }
-            var best = options.OrderBy(o => o.Jumps).Take(5).Select(o => o.Row).ToList();
-            return new
+            var best = options.OrderBy(o => o.Jumps).Select(o => o.Row).ToList();
+            var page = new ReferencePage(new { tool = "eve_wormhole_shortcut", from, to, highSecOnly, pilotId, detail }, limit, cursor, ct);
+            return ToolProjection.Decision(new
             {
                 from = sde.Systems[from].Name,
                 to = sde.Systems[to].Name,
@@ -483,8 +527,8 @@ public static class EconomyTools
                 worth_it = options.Count > 0 && direct is { } dj && options.Min(o => o.Jumps) < dj - 3,
                 note = direct is null ? "No stargate route to compare."
                     : "Wormhole space (Thera) is dangerous and unpredictable; Turnur is low-sec. Signatures from EVE-Scout, community-maintained."
-            };
-        });
+            }, page, detail, "shortcuts", 5);
+        }, cancellationToken: ct);
 
     private static int SizeRank(string? s) => s switch { "small" => 0, "medium" => 1, "large" => 2, "xlarge" => 3, "capital" => 4, _ => 5 };
 
