@@ -38,6 +38,8 @@ public static class MeTools
             var who = me.ResolveCharacter(character);
             filter = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
             var page = new ReferencePage(new { tool = "eve_me_skills", pilot = who.CharacterId, grant = who.GrantId, filter, onlyQueue, detail }, limit, cursor, ct);
+            EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/skills");
+            EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/skillqueue");
             var skills = onlyQueue ? null : await me.GetAsync<CharSkills>(who, "skills", ct);
             var queue = await me.GetAsync<List<SkillQueueEntry>>(who, "skillqueue", ct) ?? [];
             var attributes = await me.GetAsync<CharAttributes>(who, "attributes", ct);
@@ -220,8 +222,7 @@ public static class MeTools
             var who = me.ResolveCharacter(character);
             var page = new ReferencePage(new { tool = "eve_me_ships", who.CharacterId, who.GrantId, view, itemId, detail }, limit, cursor, ct);
             var inventory = await me.GetAssetsAsync(who, ct);
-            CharShip? active = null;
-            try { active = await me.GetAsync<CharShip>(who, "ship", ct); } catch (EsiApiException) { /* scope missing */ }
+            var active = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharShip>(who, "ship", ct), ct);
 
             var candidates = inventory.Rows.Where(a => itemId is null || a.ItemId == itemId).ToArray();
             var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag)).ToLookup(a => a.LocationId);
@@ -416,6 +417,7 @@ public static class MeTools
             if (buyExitPrice is not null && (buyExitPrice <= 0 || orderId is null))
                 throw new ArgumentException("A positive buyExitPrice requires an orderId.");
             var who = me.ResolveCharacter(character);
+            EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/orders");
             var page = new ReferencePage(new { tool = "eve_me_orders", who.CharacterId, who.GrantId, view, orderId, buyExitPrice }, limit, cursor, ct);
             if (view == OrdersView.Closed)
                 return await MeAnalyticsTools.ClosedOrdersAsync(who, trading, page, ct);
@@ -493,6 +495,14 @@ public static class MeTools
         {
             var who = me.ResolveCharacter(character);
             var page = new ReferencePage(new { tool = "eve_me_industry", who.CharacterId, who.GrantId, view }, limit, cursor, ct);
+            var route = view switch
+            {
+                IndustryView.Blueprints => "blueprints",
+                IndustryView.Jobs => "industry/jobs",
+                IndustryView.Mining => "mining",
+                _ => null
+            };
+            if (route is not null) EsiReadScopes.Require(who, $"/characters/{who.CharacterId}/{route}");
             if (view == IndustryView.Blueprints)
                 return await MeAnalyticsTools.BlueprintsAsync(me, sdeService, market, who, page, ct);
             if (view == IndustryView.Planets)
@@ -541,6 +551,9 @@ public static class MeTools
             }
 
             var planets = await CharacterDataService.TryReadAsync(() => me.GetAsync<List<PlanetRow>>(who, "planets", ct), ct);
+            var unavailable = new[] { "industry/jobs", "mining", "planets" }
+                .Select(suffix => EsiReadScopes.Missing(who, $"/characters/{who.CharacterId}/{suffix}"))
+                .OfType<string>().ToArray();
             return page.Record(new
             {
                 character = who.Name,
@@ -555,7 +568,8 @@ public static class MeTools
                 mined_types_observed = mined?.Length,
                 mined_units_observed = mined?.Sum(m => m.Units),
                 planets_available = planets is not null,
-                colonies = planets?.Count
+                colonies = planets?.Count,
+                unavailable = unavailable.Length > 0 ? unavailable : null
             });
         }, cancellationToken: ct);
 
@@ -606,6 +620,10 @@ public static class MeTools
                         loyalty = data.Deserialize<List<LpBalance>>();
                     else
                         result[key] = data;
+                }
+                catch (NotLoggedInException ex)
+                {
+                    coverage[key] = new { available = false, unavailable = ex.Message };
                 }
                 catch (EsiApiException ex)
                 {
@@ -690,7 +708,11 @@ public static class MeTools
             var who = me.ResolveCharacter(character);
             string path;
             if (r.StartsWith("corp:", StringComparison.OrdinalIgnoreCase))
-                path = $"/corporations/{await me.GetCorporationIdAsync(who, ct)}/{r[5..].TrimStart('/')}";
+            {
+                var suffix = body.TrimStart('/');
+                EsiReadScopes.Require(who, $"/corporations/0/{suffix}");
+                path = $"/corporations/{await me.GetCorporationIdAsync(who, ct)}/{suffix}";
+            }
             else
                 path = $"/characters/{who.CharacterId}/{r}";
 

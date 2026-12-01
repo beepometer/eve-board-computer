@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
@@ -41,6 +42,7 @@ public static class NavTools
     public static Task<string> Exploration(
         SdeService sdeService,
         WormholeStore wormholes,
+        DogmaService dogmaService,
         [Description("wormhole or signature.")] ExplorationKind kind,
         [Description("Wormhole code or J-space name, or site name or probe scanner paste.")] string query,
         [Description("Rows per page (max 100).")] int? limit = null,
@@ -53,13 +55,14 @@ public static class NavTools
             var page = new ReferencePage(new { tool = "eve_exploration", kind, query }, limit, cursor, ct);
             return kind switch
             {
-                ExplorationKind.Wormhole => page.Record(await Wormhole(sdeService, wormholes, query, ct)),
+                ExplorationKind.Wormhole => page.Record(await Wormhole(sdeService, wormholes, dogmaService, query, ct)),
                 ExplorationKind.Signature => Signatures(wormholes, query, page, ct),
                 _ => throw new ArgumentException("kind must be wormhole or signature.", nameof(kind))
             };
         });
 
-    private static async Task<object> Wormhole(SdeService sdeService, WormholeStore wormholes, string query, CancellationToken ct)
+    private static async Task<object> Wormhole(SdeService sdeService, WormholeStore wormholes, DogmaService dogmaService,
+        string query, CancellationToken ct)
     {
         var sde = await sdeService.GetAsync(ct);
         var q = query.Trim();
@@ -84,13 +87,14 @@ public static class NavTools
             return new { wormhole = WsHole(wh, info) };
         if (wh is not null && wh.SystemsByName.TryGetValue(q, out var js))
         {
+            var dogma = wh.NeedsDogma(js.Effect, js.Class) ? await dogmaService.GetAsync(sde, ct) : null;
             return new
             {
                 system = js.Name,
                 @class = wh.Area(js.Class),
                 region = sde.Systems.TryGetValue(js.Id, out var ks) ? sde.RegionNames.GetValueOrDefault(ks.RegionId) : null,
                 effect = js.Effect,
-                effect_strength = wh.EffectFor(js.Effect, js.Class),
+                effect_strength = wh.EffectFor(js.Effect, js.Class, sde, dogma),
                 shattered = js.Shattered ? "Shattered: no moons, no structures to anchor" + (js.Class == 13 ? "; frigate-size hulls only" : "") : null,
                 statics = js.Statics.Select(code => wh.Holes.TryGetValue(code, out var h) ? WsHole(wh, h) : new { code }).ToList(),
                 source = "WormholeSystems data (MIT); CCP static data"

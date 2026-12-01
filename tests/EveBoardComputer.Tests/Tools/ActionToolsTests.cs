@@ -1503,6 +1503,21 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task CharacterReadsReportMissingScopesBeforeCallingEsi()
+    {
+        using var pilot = new ActionToolsTests(SsoOptions.DefaultScopes.ToList());
+        const string prefix = "Test Pilot's login lacks ";
+        const string suffix = ". Use eve_auth_login with character 'Test Pilot' and scope 'read'.";
+        Assert.Equal(prefix + "esi-wallet.read_character_wallet.v1" + suffix, await MeTools.Wallet(pilot._me));
+        Assert.Equal(prefix + "esi-skills.read_skills.v1" + suffix, await MeTools.Skills(pilot._me));
+        Assert.Equal(prefix + "esi-calendar.read_calendar_events.v1" + suffix,
+            await MeTools.RawEsi(pilot._me, "calendar/42/attendees/?page=1"));
+        Assert.Equal(prefix + "esi-corporations.read_projects.v1" + suffix,
+            await MeTools.RawEsi(pilot._me, "corp:projects/84"));
+        Assert.Empty(pilot._handler.Requests);
+    }
+
+    [Fact]
     public async Task RawEsi_ScopesRequestsToTheCharacter()
     {
         _handler.QueueJsonResponse(new[] { new { contract_id = 1 } });

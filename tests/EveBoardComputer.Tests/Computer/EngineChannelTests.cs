@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Esi;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -42,6 +43,7 @@ public class EngineChannelTests : IDisposable
         public Func<RouteRequest?, CancellationToken, long?, Task<object>>? OnRoute { get; set; }
         public Func<BoardResultDraft, string, CancellationToken, Task<Guid>>? OnBoardSave { get; init; }
         public PilotNow? Pilot { get; init; }
+        public Func<Task<List<string>>>? OnBriefing { get; init; }
 
         public Task<object> StatusAsync(CancellationToken ct) => Task.FromResult<object>(new { running = true, system = "Amamake", kills = 12 });
         public Task<List<Alert>> RecentAsync(int count, CancellationToken ct)
@@ -49,7 +51,8 @@ public class EngineChannelTests : IDisposable
         public Task<PilotNow> PilotAsync(CancellationToken ct, long? characterId = null) => Task.FromResult(Pilot ?? new PilotNow("Demo Pilot", "InSpace", "Hek", null, false, true,
             new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc),
             new PilotSession.Report(new DateTime(2026, 11, 29, 11, 0, 0, DateTimeKind.Utc), new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc), "Hek", 12_000_000, 4, 500, 900, "Guristas", 3, 0, 40)));
-        public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct) => Task.FromResult(new List<string> { $"briefing for {characterId}" });
+        public Task<List<string>> BriefingAsync(long? characterId, CancellationToken ct)
+            => OnBriefing?.Invoke() ?? Task.FromResult(new List<string> { $"briefing for {characterId}" });
         public Task<object> FightAsync(CancellationToken ct) => Task.FromResult<object>(new { active = false });
         public Task<object> ThreatsAsync(CancellationToken ct) => Task.FromResult<object>(new { camps = Array.Empty<object>() });
         public Task<object> VoicesAsync(CancellationToken ct) => Task.FromResult<object>(new { engine = "windows" });
@@ -78,6 +81,59 @@ public class EngineChannelTests : IDisposable
                 ?? Task.FromResult<object>(new { route = new { destination = "Amamake", jumps_left = 4 } });
         }
         public Task<object> IntelAsync(CancellationToken ct) => Task.FromResult<object>(new { mean = 0.6 });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionKeepsHistoryWhenLocationOrNamesAndBriefingFail(bool namesFail)
+    {
+        const long id = 90000001;
+        using var data = new FakeSde();
+        var logs = new EveLogService(new EveLogOptions { Path = data.Folder });
+        var history = new HistoryStore(new ComputerOptions { DataPath = data.Folder });
+        var now = DateTime.UtcNow;
+        history.AddSession(id, new PilotSession.Report(now.AddMinutes(-5), now, "Jita", 1000, 1, 0, 0, null, 0, 0, 1));
+
+        var (esi, http) = TestEsiClientFactory.Create();
+        using var esiClient = esi;
+        using var ssoHttp = new HttpClient();
+        var options = new SsoOptions { ClientId = "test", TokenFile = Path.Combine(data.Folder, "tokens.bin") };
+        var tokens = new TokenStore(options);
+        tokens.Upsert(new StoredCharacter(id, "Demo Pilot", "refresh", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow));
+        var sso = new EveSsoService(options, tokens, ssoHttp, NullLogger<EveSsoService>.Instance);
+        sso.SeedAccessToken(id, "test-token", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, sso, new UniverseService(esi, data.Tables, data.Service),
+            new SearchService(esi), new MarketService(esi));
+        if (namesFail)
+            http.QueueJsonResponse(new { solar_system_id = 30000142, structure_id = 1000000000001L });
+        else
+            http.QueueResponse(HttpStatusCode.Unauthorized);
+        var engine = new FakeEngine
+        {
+            Pilot = new PilotNow("Demo Pilot", "Unknown", null, null, null, null, null, null, id),
+            OnBriefing = () => throw new InvalidOperationException("ESI rejected the request (401 Unauthorized).")
+        };
+
+        using var result = JsonDocument.Parse(await ComputerTools.Session(engine, history, me, logs));
+        var summary = result.RootElement.GetProperty("summary");
+        var unavailable = summary.GetProperty("unavailable").EnumerateArray().Select(value => value.GetString()!).ToArray();
+        Assert.Contains(unavailable, note => note.StartsWith("briefing:") && note.Contains("401"));
+        Assert.False(summary.TryGetProperty("briefing", out _));
+        Assert.Equal(1000, Assert.Single(result.RootElement.GetProperty("data").EnumerateArray()).GetProperty("bounty_isk").GetDouble());
+        Assert.Single(http.Requests);
+        if (namesFail)
+        {
+            var pilot = summary.GetProperty("pilot");
+            Assert.Equal("Jita", pilot.GetProperty("system").GetString());
+            Assert.False(pilot.TryGetProperty("station", out _));
+            Assert.Contains(unavailable, note => note.Contains(EsiReadScopes.Structure));
+        }
+        else
+        {
+            Assert.False(summary.TryGetProperty("pilot", out _));
+            Assert.Contains(unavailable, note => note.StartsWith("location:") && note.Contains("401"));
+        }
     }
 
     [Theory]

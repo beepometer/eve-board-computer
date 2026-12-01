@@ -85,10 +85,10 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
 
             var matches = await Index(("category", "ABYSS"), ("query", "room"), ("limit", 1));
             Assert.Equal(2, matches.GetProperty("total").GetInt32());
-            Assert.Equal("eve_abyss_check", matches.GetProperty("tools")[0].GetProperty("name").GetString());
+            Assert.Equal("eve_abyss_room_detail", matches.GetProperty("tools")[0].GetProperty("name").GetString());
             string next = matches.GetProperty("next_cursor").GetString()!;
             var second = await Index(("category", "abyss"), ("query", "room"), ("cursor", next));
-            Assert.Equal("eve_abyss_room_detail", second.GetProperty("tools")[0].GetProperty("name").GetString());
+            Assert.Equal("eve_abyss_check", second.GetProperty("tools")[0].GetProperty("name").GetString());
             Assert.False(second.TryGetProperty("next_cursor", out _));
             Assert.Contains("cursor", Error(await client.CallToolAsync(CatalogueTools.IndexName,
                 Args(("category", "market"), ("query", "room"), ("cursor", next)), cancellationToken: ct)));
@@ -154,6 +154,30 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
             Task<JsonElement> Index(params (string Key, object? Value)[] args)
                 => CallIndex(client, ct, args);
         });
+    }
+
+    [Fact]
+    public async Task IndexPrefersAllWordsAcrossFieldsAndFallsBackToRankedPartialMatches()
+    {
+        await WithClient(Builder(), async (client, ct) =>
+        {
+            var partial = await CallIndex(client, ct, ("query", "Mission\tagents"));
+            Assert.Contains("eve_find_agents", Names(partial));
+            Assert.Contains("eve_mission_info", Names(partial));
+            Assert.Contains("eve_mission_plan", Names(partial));
+
+            var all = await CallIndex(client, ct, ("query", "activities agents nearby"));
+            Assert.Equal(["eve_find_agents"], Names(all));
+
+            var ranked = await CallIndex(client, ct, ("query", "abyss room unmatched"), ("category", "abyss"));
+            Assert.Equal(["eve_abyss_room_detail", "eve_abyss_check", "eve_abyss_last_run"], Names(ranked));
+
+            var none = await CallIndex(client, ct, ("query", "unmatched xyz"));
+            Assert.Empty(Names(none));
+        });
+
+        static string[] Names(JsonElement result)
+            => result.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()!).ToArray();
     }
 
     [Fact]

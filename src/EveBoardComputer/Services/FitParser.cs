@@ -36,23 +36,20 @@ public static class FitParser
     {
         var t = text.Trim();
         if (sde.TypeByName.TryGetValue(t, out var exact)) return exact;
-        string? effect = null;
-        int? cls = null;
-        if (WormholeData.Load()?.SystemsByName.TryGetValue(t, out var js) == true)
+        string? name = null;
+        var match = Regex.Match(t, @"(?i)\b(?:c|class\s*)([1-6])\b");
+        if (match.Success)
         {
-            effect = js.Effect;
-            cls = js.Class;
+            var normalized = t.Replace("-", " ");
+            var effect = new[] { "Wolf Rayet", "Pulsar", "Magnetar", "Black Hole", "Cataclysmic Variable", "Red Giant" }
+                .FirstOrDefault(e => normalized.Contains(e, StringComparison.OrdinalIgnoreCase));
+            if (effect is not null) name = $"Class {match.Groups[1].Value} {effect} Effects";
         }
-        else
-        {
-            var m = Regex.Match(t, @"(?i)\b(?:c|class\s*)([1-6])\b");
-            if (m.Success) cls = int.Parse(m.Groups[1].Value);
-            effect = new[] { "Wolf-Rayet", "Wolf Rayet", "Pulsar", "Magnetar", "Black Hole", "Cataclysmic Variable", "Red Giant" }
-                .FirstOrDefault(e => t.Contains(e, StringComparison.OrdinalIgnoreCase) || t.Replace("-", " ").Contains(e.Replace("-", " "), StringComparison.OrdinalIgnoreCase));
-        }
-        if (effect is null || cls is null or < 1 or > 6)
+        else if (WormholeData.Load() is { } wormholes && wormholes.SystemsByName.TryGetValue(t, out var system))
+            name = wormholes.EffectTypeName(system.Effect, system.Class);
+
+        if (name is null)
             throw new ArgumentException($"'{text}': give a wormhole effect and class (e.g. 'Wolf-Rayet C4'), a J-system with an effect, or a system effect name.");
-        var name = $"Class {cls} {effect.Replace("-", " ")} Effects";
         return sde.TypeByName.TryGetValue(name, out var id) ? id : throw new ArgumentException($"No system effect named '{name}' in the static data.");
     }
 

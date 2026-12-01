@@ -430,7 +430,7 @@ public sealed class AuthTests : IDisposable
         var sso = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
         var completion = Task.FromResult(new EveSsoService.LoginResult(true, "Signed in.", null));
         using var result = JsonDocument.Parse(await AuthTools.Login(sso, () => ("url", completion, true), CancellationToken.None));
-        var expected = scopes is null ? SsoOptions.DefaultScopes.ToArray() : scopes.Split(' ');
+        var expected = scopes is null ? SsoOptions.DefaultReadScopes.ToArray() : scopes.Split(' ');
         Assert.Equal(expected, result.RootElement.GetProperty("requested_scopes").Deserialize<string[]>());
         var writes = expected.Intersect(SsoOptions.ActionScopes).ToArray();
         Assert.Equal(writes, result.RootElement.GetProperty("write_scopes").Deserialize<string[]>());
@@ -538,9 +538,8 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void DefaultScopes_OnlyFollowPilot()
-        => Assert.Equal(["publicData", "esi-location.read_location.v1", "esi-location.read_ship_type.v1",
-            "esi-location.read_online.v1"], new SsoOptions().RequestedScopes);
+    public void DefaultLoginRequestsReadScopes()
+        => Assert.Equal(SsoOptions.DefaultReadScopes, new SsoOptions().RequestedScopes);
 
     [Fact]
     public async Task IncrementalEveConsentStoresActionScopes()

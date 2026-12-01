@@ -83,7 +83,7 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
     private Task<string> Index(
         [Description("Exact canonical tool name.")] string? name = null,
         [Description("Category from the index.")] string? category = null,
-        [Description("Words to match in names and descriptions.")] string? query = null,
+        [Description("Words to match in names, descriptions and categories.")] string? query = null,
         [Description(ToolProjection.LimitParam)] int? limit = null,
         [Description(ToolProjection.CursorParam)] string? cursor = null,
         CancellationToken ct = default)
@@ -122,13 +122,21 @@ internal sealed class CatalogueTools(ToolCatalogue catalogue)
                         .Select(group => new { category = group.Key, count = group.Count(), examples = group.Take(2).Select(entry => entry.Name) })
                 });
 
-            var words = (query ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var matches = catalogue.Entries
-                .Where(entry => (category is null || category == entry.Category)
-                    && words.All(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase)
+            var words = query?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray() ?? [];
+            var candidates = catalogue.Entries.Where(entry => category is null || category == entry.Category)
+                .Select(entry =>
+                {
+                    var nameMatches = words.Count(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase));
+                    var wordMatches = words.Count(word => entry.Name.Contains(word, StringComparison.OrdinalIgnoreCase)
                         || entry.Description.Contains(word, StringComparison.OrdinalIgnoreCase)
-                        || entry.Category.Contains(word, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
+                        || entry.Category.Contains(word, StringComparison.OrdinalIgnoreCase));
+                    return (Entry: entry, Words: wordMatches, Name: nameMatches);
+                }).ToArray();
+            var minimum = candidates.Any(candidate => candidate.Words == words.Length) ? words.Length : 1;
+            var matches = candidates.Where(candidate => candidate.Words >= minimum)
+                .OrderByDescending(candidate => candidate.Words)
+                .ThenByDescending(candidate => candidate.Name)
+                .Select(candidate => candidate.Entry).ToArray();
             var page = new ToolOutput.Cursor(new { tool = IndexName, category, query }, cursor);
             var payload = ToolOutput.Page(matches.Length, ToolOutput.Limit(limit, 15), page, (count, next) => new
             {

@@ -216,7 +216,7 @@ public static class ContractFinder
                 ? (page.Data.GetProperty("solar_system_id").GetInt64(), page.Data.GetProperty("name").GetString() ?? "structure")
                 : null;
         }
-        catch (Esi.EsiApiException)
+        catch (Exception ex) when (ex is Esi.EsiApiException or NotLoggedInException)
         {
             return null;
         }

@@ -16,6 +16,7 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 - Windows, .NET 10 SDK. `dotnet build EveBoardComputer.sln` and `dotnet test EveBoardComputer.sln`.
 - macOS, .NET 10 SDK. `~/.dotnet/dotnet build EveBoardComputer.sln` and `~/.dotnet/dotnet test EveBoardComputer.sln --no-build --filter 'Platform!=Windows'`.
 - For static-data integration tests, set `EVEBC_SDE_ZIP` to the SDE zip, `EVEBC_WORMHOLES_CSV` to `system_static.csv` and `EVEBC_WORMHOLES_DIR` to the wormhole tables folder. The app downloads these into its data root. Tests with missing fixtures are skipped. See `tests/EveBoardComputer.Tests/TestData.cs`.
+- On macOS, download the pinned CI fixtures and run tests with `bash .github/scripts/Get-TestData.sh ~/.dotnet/dotnet test --filter 'Platform!=Windows'`. Use `--sde-only` before the command for fitting-reference tests.
 
 ## App modes
 

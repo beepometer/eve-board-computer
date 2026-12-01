@@ -13,7 +13,6 @@ public static class SkillPlanTools
     private const string Character = "character";
     private const string FreshAlpha = "fresh_alpha";
     private const string FreshOmega = "fresh_omega";
-    private const string SkillScope = "esi-skills.read_skills.v1";
     private const string AttributeOrder = "charisma, intelligence, memory, perception, willpower";
     private static readonly TrainingAttributes DefaultAttributes = new(19, 20, 20, 20, 20);
     private static readonly TrainingAttributes NoImplants = new(0, 0, 0, 0, 0);
@@ -92,8 +91,6 @@ public static class SkillPlanTools
             if (baseline == Character)
             {
                 var who = me.ResolveCharacter(character);
-                if (!who.Scopes.Contains(SkillScope))
-                    throw new ToolUserException($"{who.Name}'s login lacks {SkillScope}. Grant skill access or choose a fresh baseline.");
                 (levels, effective) = await SkillService.LoadSkillsAsync(me, who, ct, requireComplete: true);
                 pilot = who.Name;
                 pilotId = who.CharacterId;

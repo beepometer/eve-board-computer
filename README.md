@@ -50,7 +50,7 @@ claude mcp get eve-board-computer
 }
 ```
 
-**EVE login.** Ask Claude to run `eve_auth_login` and sign in through EVE SSO in your Mac browser. The default callback is `http://localhost:8642/callback`. If the browser stays closed, open the authorization URL from the tool on the same Mac while MCP is running. In the default catalogue, call `eve_auth_login` with `{"arguments":{}}`. Verify the login with `eve_catalog_read` using `{"name":"eve_auth_status","arguments":{}}` and check the engine with `eve_computer` using `{"action":"status"}`.
+**EVE login.** Ask Claude to run `eve_auth_login` and sign in through EVE SSO in your Mac browser. The first login requests the read scope set used by character-data tools. Approve action scopes separately as needed. The default callback is `http://localhost:8642/callback`. If the browser stays closed, open the authorization URL from the tool on the same Mac while MCP is running. In the default catalogue, call `eve_auth_login` with `{"arguments":{}}`. Verify the login with `eve_catalog_read` using `{"name":"eve_auth_status","arguments":{}}` and check the engine with `eve_computer` using `{"action":"status"}`.
 
 **Phone.** With the engine running, issue a PIN from the second terminal.
 
