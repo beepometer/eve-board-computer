@@ -110,15 +110,18 @@ public sealed class UniverseService
     }
 
     public Task<Station?> GetStationAsync(long stationId, CancellationToken ct = default)
+        => Done(GetStation(stationId));
+
+    internal Station? GetStation(long stationId)
     {
         if (Tables.Find("npcStations", stationId) is not { } s)
-            return Done<Station>(null);
+            return null;
         var operation = SdeTables.Long(s, "operationID") is { } op ? Tables.Find("stationOperations", op) : null;
         var services = operation is { } o
             ? SdeTables.Longs(o, "services").Select(id => Tables.Find("stationServices", id) is { } sv ? SdeTables.Text(sv, "serviceName") : null)
                 .OfType<string>().ToList()
             : null;
-        return Done(new Station
+        return new Station
         {
             StationId = stationId,
             Name = StationName(s, operation),
@@ -129,7 +132,7 @@ public sealed class UniverseService
             ReprocessingStationsTake = SdeTables.Double(s, "reprocessingStationsTake"),
             Services = services,
             Position = Pos(s)
-        });
+        };
     }
 
     public Task<Stargate?> GetStargateAsync(long stargateId, CancellationToken ct = default)

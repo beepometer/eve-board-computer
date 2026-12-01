@@ -79,15 +79,15 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
     internal long Revision => Interlocked.Read(ref _revision);
     internal event Action? Changed;
 
-    internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null)
-        => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef);
+    internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null, Guid? id = null)
+        => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef, id);
 
-    private IReadOnlyList<BoardResultView> Results(long pilotId, string? kind, Func<BoardResultDraft, bool> match)
+    private IReadOnlyList<BoardResultView> Results(long pilotId, string? kind, Func<BoardResultDraft, bool> match, Guid? id = null)
     {
         lock (_gate)
         {
             var now = time.GetUtcNow();
-            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind) && match(r.Draft))
+            return Read().Where(r => r.Draft.PilotId == pilotId && (kind is null || r.Draft.Kind == kind) && (id is null || r.Id == id) && match(r.Draft))
                 .TakeLast(100).Reverse().Select(r => new BoardResultView(r, State(r, now))).ToArray();
         }
     }

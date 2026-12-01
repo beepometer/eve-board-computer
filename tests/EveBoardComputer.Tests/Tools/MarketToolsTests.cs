@@ -219,7 +219,7 @@ public class MarketToolsTests
 
         var result = await MarketTools.GetMarketGroup(_svc, 999999, CancellationToken.None);
 
-        Assert.Equal("Market group not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Market group not found."}""", result);
     }
 
     [Fact]

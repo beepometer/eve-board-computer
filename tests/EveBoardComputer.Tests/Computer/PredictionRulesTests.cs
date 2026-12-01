@@ -53,8 +53,7 @@ public sealed class PredictionRulesTests
         Assert.Equal(("camp", 0.95, "likely", Gate, (long?)Nourvukaiken), (camp.Claim, camp.Confidence!.Value, camp.Band, camp.GateId!.Value, camp.GateTo));
         var leave = PredictionRules.Open(A("fight.leave"))!;
         Assert.Equal(("lose_if_stay", 0.85, "likely", true), (leave.Claim, leave.Confidence!.Value, leave.Band, leave.Implied));
-        var duel = PredictionRules.Open(A("fight.duel", 0.3, subject: "Hostile Pilot", payload: new { ship = "Sabre" }))!;
-        Assert.Equal(("duel_win", "probably", "Sabre"), (duel.Claim, duel.Band, duel.Ship)); // 30% to win = probably lose
+        Assert.Null(PredictionRules.Open(A("fight.duel", system: Tama)));
         var intel = PredictionRules.Open(A("intel.report", system: Tama, subject: "Tama", payload: new { speaker = "Scout Alpha" }))!;
         Assert.Equal(("hostiles", "unrated", "Scout Alpha"), (intel.Claim, intel.Band, intel.Source));
     }
@@ -123,30 +122,6 @@ public sealed class PredictionRulesTests
     }
 
     private static readonly FightEncounter Encounter = new(100, Tama, T0);
-    private const long Opponent = 200;
-
-    [Fact]
-    public void DuelRequiresTheSameEncounterAndTheNamedOpponent()
-    {
-        var low = PredictionRules.Open(A("fight.duel", 0.3, Tama, "Hostile Pilot", new { ship = "Sabre", opponent_id = Opponent }))!
-            with { Encounter = Encounter };
-        var win = Kill(40, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter };
-        var sameHull = win with { VictimId = 300 };
-        var wrongSystem = win with { SystemId = Kedama };
-        var laterFight = Kill(60, Tama, attacker: true, ship: "Sabre") with { CharacterId = 100, VictimId = Opponent, Encounter = Encounter with { Start = T0.AddMinutes(1) } };
-        var wrongCharacter = win with { CharacterId = 101 };
-        var loss = Kill(40, Tama, mine: true) with { CharacterId = 100, AttackerIds = [Opponent], Encounter = Encounter };
-        var unrelatedLoss = loss with { AttackerIds = [300] };
-        Assert.Null(Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss));
-        var won = Run(low, sameHull, wrongSystem, laterFight, wrongCharacter, unrelatedLoss, win)!;
-        Assert.Equal((PredictionOutcome.Wrong, true), (won.Outcome, won.Happened));
-        var lost = Run(low, unrelatedLoss, loss)!;
-        Assert.Equal((PredictionOutcome.Right, false), (lost.Outcome, lost.Happened));
-        Assert.Null(Run(low, win with { VictimShip = "Atron" }));
-        var apart = Run(low, new Evidence.FightEnded(T0.AddSeconds(50), Encounter, "combat ended", null),
-            new Evidence.FightChecked(T0.AddMinutes(7), Encounter, true))!;
-        Assert.Equal(PredictionOutcome.Unresolved, apart.Outcome);
-    }
 
     [Fact]
     public void ExitCallChecksOnlyTheOriginalEncounterAndWaitsForCompletedLossChecks()

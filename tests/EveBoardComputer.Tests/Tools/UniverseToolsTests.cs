@@ -71,7 +71,7 @@ public sealed class UniverseToolsTests : IDisposable
     {
         var result = await UniverseTools.GetRegion(_svc, 999999, CancellationToken.None);
 
-        Assert.Equal("Region not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Region not found."}""", result);
     }
 
     [Fact]

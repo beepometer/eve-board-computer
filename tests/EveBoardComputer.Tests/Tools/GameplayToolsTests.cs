@@ -75,7 +75,7 @@ public class GameplayToolsTests
 
         var result = await GameplayTools.GetKillmail(_svc, 999, ValidHash, CancellationToken.None);
 
-        Assert.Equal("Killmail not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Killmail not found."}""", result);
     }
 
     [Fact]

@@ -43,6 +43,24 @@ internal sealed record AbyssLogRun(DateTime Start, int? Tier, string? Weather, l
     bool? FleetActivation = null, int? Entrants = null, string? FilamentSource = null,
     long? LossKillmailId = null);
 
+internal sealed record AbyssRunReview(DateTime ObservedAt, int? Tier, string? Weather, string Outcome,
+    double? ElapsedS, AbyssRoomSplit[] Rooms)
+{
+    internal static AbyssRunReview From(AbyssLogRun run)
+    {
+        double? Split(DateTime start, DateTime? end) => end is { } at && at >= start ? (at - start).TotalSeconds : null;
+        var finished = run.Outcome is "completed" or "escaped" or "lost";
+        // An exit or loss can close the log record even if a room transition was missed.
+        var rooms = run.Rooms.Select((room, i) => new AbyssRoomSplit(room.Index > 0 ? room.Index : null,
+            room.Index > 0 && (i < run.Rooms.Count - 1 || room.Index == 3 && finished)
+                ? Split(room.Start, room.End) : null)).ToArray();
+        return new(run.Start, run.Tier, run.Weather, finished ? run.Outcome : "end_unobserved",
+            run.EntryMarked && finished ? Split(run.Start, run.End) : null, rooms);
+    }
+}
+
+internal sealed record AbyssRoomSplit(int? Room, double? ElapsedS);
+
 internal sealed record AbyssLoss(long KillId, DateTime At, long Hull, string Trace, long[] Npcs, string Source);
 internal sealed record AbyssPersonal(int Runs, int Comparable, IReadOnlyDictionary<string, int> Outcomes,
     int IdentifiedRooms, int ReachedRooms, IReadOnlyDictionary<string, int> FirstRoomTypes, int OccupancyUnknown);
@@ -388,6 +406,9 @@ public sealed partial class AbyssHistory(ComputerOptions options)
 
     internal IReadOnlyList<AbyssLoss> Losses(string trace, long hull) => Read<AbyssLoss>(LossPath)
         .Where(r => r.Trace == trace).OrderByDescending(r => r.Hull == hull).ThenByDescending(r => r.At).Take(8).ToArray();
+
+    internal AbyssRunReview? LastRun(long pilot)
+        => Runs(pilot).MaxBy(r => r.Start) is { } run ? AbyssRunReview.From(run) : null;
 
     internal IReadOnlyList<AbyssLogRun> Runs(long pilot) => Read<AbyssLogRun>(RunPath(pilot));
 

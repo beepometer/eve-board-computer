@@ -29,23 +29,24 @@ public static partial class MarketAdvisorTools
     internal sealed record ParsedItems(List<Line> Lines, List<string> Unknown, string? ShipName)
     {
         internal bool IsFit => ShipName is not null;
+        internal bool HasHull { get; init; }
         internal List<FitItemResolution> Resolutions { get; init; } = [];
     }
 
     /// <summary>Parse EFT fits, inventory copy-paste, quantities or comma-separated item names.</summary>
-    internal static ParsedItems ParseItems(string text, SdeLite sde, bool fuzzy = true)
+    internal static ParsedItems ParseItems(string text, SdeLite sde, bool fuzzy = true, bool requirePositiveQuantity = false)
     {
         var lines = new List<Line>();
         if (FitEft.HasHeader(text))
         {
-            var fit = FitEft.Parse(text, sde);
+            var fit = FitEft.Parse(text, sde, requirePositiveQuantity);
             if (fit.Hull is { } hull) lines.Add(new(hull.Id, hull.Name, 1, false));
             foreach (var line in fit.Lines)
             {
                 if (line.Item is { } item) lines.Add(new(item.Id, item.Name, line.Quantity, false));
                 if (line.Charge is { } charge) lines.Add(new(charge.Id, charge.Name, line.Quantity, true));
             }
-            return new(lines, fit.Unknown, fit.Hull?.Name ?? fit.HullName) { Resolutions = fit.Resolutions };
+            return new(lines, fit.Unknown, fit.Hull?.Name ?? fit.HullName) { HasHull = fit.Hull is not null, Resolutions = fit.Resolutions };
         }
 
         var unknown = new List<string>();
@@ -58,9 +59,10 @@ public static partial class MarketAdvisorTools
 
         void Add(string name, long qty)
         {
+            if ((!fuzzy || requirePositiveQuantity) && qty <= 0)
+                throw new ArgumentException($"Quantity for '{name}' must be positive.", "items");
             var hit = sde.TryResolveType(name, fuzzy);
             if (hit is null) { unknown.Add(name); return; }
-            if (!fuzzy && qty <= 0) throw new ArgumentException("Quantity must be positive");
             lines.Add(new(hit.Value.Id, hit.Value.Name, Math.Max(1, qty), false));
         }
 
@@ -70,9 +72,11 @@ public static partial class MarketAdvisorTools
             var tab = l.Split('\t');
             if (tab.Length >= 2 && long.TryParse(tab[1].Replace(",", "").Replace(".", "").Replace(" ", ""), out var tq))
                 Add(tab[0].Trim(), tq);
+            else if (requirePositiveQuantity && tab.Length >= 2 && !string.IsNullOrWhiteSpace(tab[1]))
+                throw new ArgumentException($"Invalid quantity for '{tab[0].Trim()}'.", "items");
             else
             {
-                var (name, quantity) = ItemQuantity(l, sde);
+                var (name, quantity) = ItemQuantity(l, sde, requirePositiveQuantity);
                 Add(name.Replace("/offline", "").Trim(), quantity);
             }
         }
@@ -98,25 +102,28 @@ public static partial class MarketAdvisorTools
         }
     }
 
-    private static (string Name, long Quantity) ItemQuantity(string entry, SdeLite sde)
+    private static (string Name, long Quantity) ItemQuantity(string entry, SdeLite sde, bool strict = false)
     {
         if (sde.TypeByName.ContainsKey(entry)) return (entry, 1);
         var suffix = QtySuffix().Match(entry);
-        if (suffix.Success && long.TryParse(suffix.Groups[2].Value.Replace(",", ""), out var amount))
-            return (suffix.Groups[1].Value.Trim(), amount);
+        if (suffix.Success)
+            return (suffix.Groups[1].Value.Trim(), ReadQuantity(suffix.Groups[2].Value));
         var prefix = QtyPrefix().Match(entry);
-        if (prefix.Success && long.TryParse(prefix.Groups[1].Value.Replace(",", ""), out amount))
-            return (prefix.Groups[2].Value.Trim(), amount);
+        if (prefix.Success)
+            return (prefix.Groups[2].Value.Trim(), ReadQuantity(prefix.Groups[1].Value));
         return (entry, 1);
+
+        long ReadQuantity(string amount) => long.TryParse(amount.Replace(",", ""), out var count) ? count
+            : strict ? throw new ArgumentException($"Invalid quantity in '{entry}'.", "items") : 1;
     }
 
     [GeneratedRegex(@",(?!(?<=\d,)\d{3}(?!\d))")]
     private static partial Regex ItemSeparator();
 
-    [GeneratedRegex(@"^(.+?)\s+x\s?([\d,]+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(.+?)\s+x\s?([+-]?[\d,]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QtySuffix();
 
-    [GeneratedRegex(@"^([\d,]+)\s?x\s+(.+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([+-]?[\d,]+)\s?x\s+(.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex QtyPrefix();
 
     // ---- pricing ----
@@ -267,17 +274,18 @@ public static partial class MarketAdvisorTools
         CancellationToken ct = default, DogmaService? dogmaService = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!FitEft.HasHeader(eft))
+                throw new ArgumentException("Provide an EFT fit with a [Ship, Fit name] header.", nameof(eft));
             var sde = await sdeService.GetAsync(ct);
             var h = ResolveHub(hub);
             var input = ParseItems(eft, sde, fuzzy: false);
+            if (!input.HasHull)
+                throw new ArgumentException($"Unrecognized ship hull '{input.ShipName}'.", nameof(eft));
             var (lines, unknown, shipName) = input;
             var warning = FitInput.Warning(unknown, "cost and skill checks exclude them");
             var resolutions = FitInput.Notes(input.Resolutions);
-            if (lines.Count == 0)
-                return new { ship = shipName, warning, unknown, resolutions };
-
             FitCharges.MissingCharge[]? missingCharges = null;
-            if (dogmaService is not null && shipName is not null && sde.TypeByName.ContainsKey(shipName))
+            if (dogmaService is not null)
             {
                 var dogma = await dogmaService.GetAsync(sde, ct);
                 var fit = FitParser.Parse(eft, sde, dogma);
@@ -300,13 +308,14 @@ public static partial class MarketAdvisorTools
                 skills = new
                 {
                     character = who.Name,
+                    eligibility_coverage = unknown.Count == 0 ? "complete" : "partial",
                     can_fly_everything_now = blocked.Count > 0 ? false : unknown.Count == 0 ? true : (bool?)null,
                     blocked_items = blocked.Select(b => new
                     {
                         item = b.Name,
                         needs = b.Missing.Select(x => $"{x.Skill} {Format.Roman(x.Need)} (have {x.Active}{(x.Trained > x.Active ? $", trained {x.Trained}" : "")})").ToList()
                     }).ToList(),
-                    training_to_fly_all = steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
+                    training_to_fly_all = unknown.Count > 0 ? null : steps.Count == 0 ? "nothing to train" : Format.Duration(steps.Sum(s => s.OmegaMinutes)),
                     training_steps = steps.Select(s => $"{s.Skill} {Format.Roman(s.Level)} ({Format.Duration(s.OmegaMinutes)})").ToList(),
                     capped_by_alpha = blocked.Any(b => b.Missing.Any(x => x.Trained >= x.Need)) ? "some blockers are trained skills capped by an Alpha clone: Omega fixes them" : null
                 };

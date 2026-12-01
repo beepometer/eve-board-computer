@@ -147,7 +147,7 @@ internal sealed partial class MainWindow
         var exitLabel = Theme.Label("Exit price · ISK", Theme.Small, Theme.Dim);
         exitLabel.Margin = new Padding(8, 12, 0, 0);
         var askRelist = AskActions(() => Selected() is { } row
-            ? AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction : null, "Ask about relisting");
+            ? AssistantQuestions.Order(row.PilotId, row.OrderId).Instruction : null, "Copy question about relisting");
         askRelist.Margin = Padding.Empty;
         var receipt = Caption("");
         var buttons = Row(open, copy, orderBasis, exitLabel, exit, askRelist);
