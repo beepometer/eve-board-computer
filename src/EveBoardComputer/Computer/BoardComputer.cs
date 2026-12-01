@@ -230,7 +230,14 @@ public sealed class BoardComputer : BackgroundService
         };
     }
 
-    public List<Alert> Recent(int count, DateTime? since = null) => _bus.Recent(count, since);
+    public List<Alert> Recent(int count, DateTime? since = null) => _bus.Recent(Math.Max(count, AlertJournal.Keep), since)
+        .Where(a => !FightCallText.Retired(a.RuleId))
+        .TakeLast(count)
+        .Select(a => a with
+        {
+            Text = FightCallText.ForDisplay(a.RuleId, a.Text),
+            Speech = a.Speech is { } speech ? FightCallText.ForDisplay(a.RuleId, speech) : null
+        }).ToList();
 
     /// <summary>Change settings on a copy (see <see cref="SettingsStore.Update"/>): a change that throws leaves them as they were.</summary>
     public void Configure(Action<ComputerConfig> change) => Settings.Update(change);

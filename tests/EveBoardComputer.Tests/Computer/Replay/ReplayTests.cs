@@ -219,7 +219,7 @@ public sealed class ReplayTests(ITestOutputHelper output)
         }
 
         Assert.Empty(spoken);
-        Assert.Contains(replay.Alerts.All, a => a.RuleId == "fight.leave");
+        Assert.Contains(replay.Alerts.All, a => a.RuleId == "fight.hull_soon");
     }
 
     [Fact]
@@ -246,9 +246,9 @@ public sealed class ReplayTests(ITestOutputHelper output)
             // Game log: the jump moves the pilot at once, then the fight on the other side
             (At(21, 6, 21), 1, "nav.arrived", "Autopilot: destination reached, Nourvukaiken."),
             (At(21, 6, 32), 2, "fight.player", "Player engaging: Hostile Pilot in a Sabre."),
-            (At(21, 6, 32), 2, "fight.leave", "Leave now"),
+            (At(21, 6, 32), 2, "fight.hull_soon", "Estimated time to hull"),
             (At(21, 6, 32), 2, "fight.tackle", "Scram attempt from Hostile Pilot (Sabre)."),
-            (At(21, 6, 32), 2, "fight.tackled_fading", "Tank fading after a tackle attempt"),
+            (At(21, 6, 32), 2, "fight.tank_fading_tackled", "Tank fading after a tackle attempt"),
             // Intel after the jump counts from Nourvukaiken: Tama is one jump now
             (At(21, 7, 31), 1, "intel.raw", "Tama Intel: Tama (1 jump out) — Scout Alpha: sabre left tama, now kedama"),
             // The fight's log has been quiet 45 s: its debrief (phase E)

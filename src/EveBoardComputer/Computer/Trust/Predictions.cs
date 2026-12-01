@@ -106,12 +106,12 @@ public static class PredictionRules
     /// <summary>Time allowed for in-window killmails to arrive after the forecast window.</summary>
     public static readonly TimeSpan IntelDeliveryGrace = ReporterReliability.FeedLag;
 
-    /// <summary>Confidence the wording of a fight call implies (the calls carry no number of their own).</summary>
+    /// <summary>Historical confidence for recorded ship-loss predictions.</summary>
     public static readonly IReadOnlyDictionary<string, double> ImpliedConfidence = new Dictionary<string, double>
     {
-        ["fight.leave"] = 0.85,          // "Warp out now": staying loses the ship, likely
-        ["fight.tackled_fading"] = 0.8,  // "Tank fading. N seconds."
-        ["fight.losing"] = 0.7,          // "Losing. Plan exit.": probably
+        ["fight.leave"] = 0.85,
+        ["fight.tackled_fading"] = 0.8,
+        ["fight.losing"] = 0.7,
     };
 
     /// <summary>Rules the ledger scores, with what they claim (for the Trust page).</summary>
@@ -129,9 +129,13 @@ public static class PredictionRules
     /// <summary>Claims without ground truth in the logs, listed on the Trust page as not scored.</summary>
     public static readonly IReadOnlyDictionary<string, string> NotScored = new Dictionary<string, string>
     {
-        ["fight.range"] = "the range estimate: the logs never say the real distance",
-        ["fight.shield_gone"] = "the HP estimate: the logs never say your real HP (pin it with \"armor sixty\")",
-        ["fight.capacitor"] = "capacitor time: the logs never say your real capacitor",
+        ["fight.range"] = "estimated range: the logs do not report distance",
+        ["fight.tracking"] = "estimated tracking limit: the logs do not report angular velocity",
+        ["fight.shield_gone"] = "the shield estimate: the logs do not report shield HP",
+        ["fight.hull_soon"] = "time to hull: the logs do not report shield or armor HP",
+        ["fight.tank_thinning"] = "tank thinning: the logs do not report shield or armor HP",
+        ["fight.tank_fading_tackled"] = "tank fading during tackle: the logs do not report shield or armor HP",
+        ["fight.capacitor"] = "estimated capacitor time: the logs do not report capacitor level",
     };
 
     /// <summary>The hedge word for a confidence: fact, likely (≥ 80%), probably (60–80%), maybe (30–60%), unlikely, unrated (none).</summary>
@@ -169,8 +173,8 @@ public static class PredictionRules
                 return Make("hostiles", a.Confidence, TimeSpan.FromMinutes(20)) with { Source = Str(a.Payload, "speaker") };
             case "intel.clear" when a.SystemId is not null:
                 return Make("clear", a.Confidence, TimeSpan.FromMinutes(15)) with { Source = Str(a.Payload, "speaker") };
-            case "fight.losing" or "fight.leave" or "fight.tackled_fading":
-                return Make("lose_if_stay", a.Confidence ?? ImpliedConfidence[rule], TimeSpan.FromMinutes(20), implied: a.Confidence is null);
+            case var legacy when ImpliedConfidence.TryGetValue(legacy, out var confidence):
+                return Make("lose_if_stay", a.Confidence ?? confidence, TimeSpan.FromMinutes(20), implied: a.Confidence is null);
             default:
                 return null;
         }

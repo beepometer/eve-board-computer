@@ -54,7 +54,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 
 ### Flight assistant (phase A)
 - Live fight state from the combat log: damage in and out, attackers, players, tackle and neuts, and an HP band per layer from your current fit (local repairs are not logged, so the band shows what they might have restored). Pin it by voice ("armor sixty", "rep on") or on the phone.
-- Spoken calls: scrambled/pointed, player engaging, losing, warp out now, tank fading while tackled. Voice questions: status, why, stay or go, who's on me.
+- Spoken calls report tackle attempts, player contact, tank pressure, and estimated time to hull. Voice questions include status, why, tank status, and who's on me.
 - Phone Fight screen: state colour for peripheral vision, tank bands, damage rates, attackers, armor pad, the reasoning behind the current call.
 - Optional modules (not in releases) can report measured shield/armor/hull, which then replaces the estimate.
 

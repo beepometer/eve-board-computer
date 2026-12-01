@@ -27,24 +27,23 @@ public sealed class FightCoachTests
         => Assert.Equal(faction, FightCoach.FactionOf(attacker));
 
     [Fact]
-    public void GlancingHits_And_ATankHint()
+    public void ReportsLoggedFactionAndGlancingHits()
     {
         var review = FightCoach.Analyze(GamelogAnalyzer.Analyze(Fight(glancing: 8, good: 6, incomingFromPithi: 10)));
 
         Assert.Equal("Guristas", review.TankAgainst);
         Assert.Equal(100, review.IncomingByFaction.Single().Share);
         Assert.True(review.WeakHitShare > 50);
-        Assert.Contains(review.Advice, a => a.Contains("enemy='Guristas'"));
-        Assert.Contains(review.Advice, a => a.Contains("glanced"));
+        Assert.Equal(["100% of incoming damage came from Guristas (kinetic and thermal damage profile).", "57% of hits glanced or grazed."], review.Findings);
         Assert.Equal("Mostly Guristas: kinetic and thermal damage. 57 percent of your hits were glancing.", FightCoach.Spoken(review));
     }
 
     [Fact]
-    public void CleanFight_SaysSo()
+    public void CleanFight_HasNoFindings()
     {
         var review = FightCoach.Analyze(GamelogAnalyzer.Analyze(Fight(glancing: 0, good: 15, incomingFromPithi: 0)));
 
-        Assert.Equal(["Clean fight: good application and no tank pressure worth changing the fit for."], review.Advice);
+        Assert.Empty(review.Findings);
         Assert.Null(FightCoach.Spoken(review));
     }
 }

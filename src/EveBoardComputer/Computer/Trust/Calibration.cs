@@ -24,15 +24,14 @@ public sealed record TrustReport(DateTime At, int Settled, int Scored, List<Band
 /// <summary>
 /// Scores the ledger: hit rates with an interval per rule and per hedge word, and self-demotion: a
 /// rule that says "likely" but is right far less often gets its spoken hedge stepped down
-/// (likely → probably → maybe), and steps back up as its record recovers. Safety calls (leave,
-/// tank fading while tackled) are shown with their record but never softened. Pure.
+/// (likely → probably → maybe), and steps back up as its record recovers. Historical safety-call records retain their original wording band.
 /// </summary>
 public static partial class Calibration
 {
     /// <summary>Scored claims a rule needs before its wording can change.</summary>
     public const int MinScored = 10;
 
-    /// <summary>Calls never softened, whatever their record: being told to leave late costs a ship.</summary>
+    /// <summary>Calls whose wording band was fixed.</summary>
     public static readonly HashSet<string> NeverSoften = ["fight.leave", "fight.tackled_fading", "fight.tackle"];
 
     private static readonly string[] Ladder = ["fact", "likely", "probably", "maybe", "unlikely"];

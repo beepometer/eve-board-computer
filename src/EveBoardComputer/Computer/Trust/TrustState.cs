@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace EveBoardComputer.Computer;
 
-/// <summary>How long the pilot took to act on an exit call.</summary>
-/// <param name="Seconds">Seconds from the exit call to the observed departure.</param>
+/// <summary>Time between a tank warning and an observed departure.</summary>
+/// <param name="Seconds">Seconds from the tank warning to the observed departure.</param>
 /// <param name="How">Jumped out or docked.</param>
 public sealed record ReactionSample(DateTime At, string Rule, double Seconds, string How);
 
@@ -60,22 +60,22 @@ public sealed class TrustState
     }
 }
 
-/// <summary>Reaction times and the leave call's lead time. Pure.</summary>
+/// <summary>Time from a tank warning to departure. Pure.</summary>
 public static class ReactionLearning
 {
     /// <summary>Reactions needed before a change is proposed.</summary>
     public const int MinSamples = 5;
 
-    /// <summary>The leave call's default reaction allowance (as in <see cref="FightState.ReactionSeconds"/>).</summary>
+    /// <summary>The hull warning's default reaction allowance (as in <see cref="FightState.ReactionSeconds"/>).</summary>
     public const double DefaultSeconds = 3;
 
     /// <summary>
-    /// Time from the first actionable exit call to an observed jump or dock.
+    /// Time from the first tank warning to an observed jump or dock.
     /// </summary>
     public static ReactionSample? FromDebrief(Debrief d, IReadOnlyList<FightSample> samples)
     {
         if (d.Lost || !d.Left || d.LeftAt is not { } left || d.Ending is not ("jumped out" or "docked")) return null;
-        foreach (var call in d.Calls.Where(c => c.Rule is "fight.losing" or "fight.leave"))
+        foreach (var call in d.Calls.Where(c => FightCallText.IsTankWarning(c.Rule)))
         {
             if (samples.LastOrDefault(s => s.At <= call.At) is not { Tackled: false }) continue;
             var waited = (left - call.At).TotalSeconds;
@@ -109,7 +109,7 @@ public static class ReactionLearning
         var shift = 1.5 * (learned - current);
         return new TrustFeature.Proposal(id,
             $"Exit reaction: {current:0.#} s → {learned:0.#} s",
-            $"{recent.Count} observed exits. Leave call about {Math.Abs(shift):0.#} s {(shift > 0 ? "earlier" : "later")}.",
+            $"{recent.Count} observed exits. Hull warning about {Math.Abs(shift):0.#} s {(shift > 0 ? "earlier" : "later")}.",
             "ReactionSeconds", current, learned);
     }
 }

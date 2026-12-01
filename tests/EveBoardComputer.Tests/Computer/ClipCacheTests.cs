@@ -27,10 +27,12 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void Phrases_CoverTheFightCalls()
     {
-        foreach (var s in new[] { "Warp out now.", "Scram attempt.", "Warp disruption attempt.", "Player.", "Losing.", "Plan exit.",
-                     "Tank fading.", "Cap 7 seconds.", "Pulse the rep.", "Hits are grazing.", "Check range.",
-                     "Contact.", "New wave." })
+        foreach (var s in new[] { "Hull 8 seconds.", "Scram attempt.", "Warp disruption attempt.", "Player.",
+                     "Tank thinning.", "Tank fading.", "Cap 7 seconds.", "Neut on you.", "Hits are grazing.",
+                     "Contact.", "New wave.", "Likely in falloff.", "Missing a lot." })
             Assert.True(ClipCache.IsKnown(s), s);
+        foreach (var s in new[] { "Warp out now.", "Plan exit.", "Pulse the rep.", "Check range.", "Tracking." })
+            Assert.False(ClipCache.IsKnown(s), s);
         Assert.False(ClipCache.IsKnown("61 seconds."));
         Assert.False(ClipCache.IsKnown("Hostile Pilot."));
         Assert.Equal(ClipCache.Phrases.Count, ClipCache.Phrases.Distinct().Count());
@@ -55,13 +57,13 @@ public sealed class ClipCacheTests : IDisposable
     [Fact]
     public void Plan_SplicesCachedSentencesWithTheVariableParts()
     {
-        Assert.Equal("+Warp out now.", Show("Warp out now."));
+        Assert.Equal("+Hull 8 seconds.", Show("Hull 8 seconds."));
         Assert.Equal("+Scram attempt.|-Hostile Pilot.", Show("Scram attempt. Hostile Pilot."));
         Assert.Equal("+Warp disruption attempt.|-Hostile Pilot.", Show("Warp disruption attempt. Hostile Pilot."));
-        Assert.Equal("+Tank fading.|-Focus Hostile Pilot or overheat.", Show("Tank fading. Focus Hostile Pilot or overheat."));
-        Assert.Equal("+Cap 9 seconds.|+Pulse the rep.", Show("Cap 9 seconds. Pulse the rep."));
+        Assert.Equal("+Tank fading.", Show("Tank fading."));
+        Assert.Equal("+Cap 9 seconds.", Show("Cap 9 seconds."));
         Assert.Equal("+New wave.|-Three frigates.", Show("New wave. Three frigates."));
-        Assert.Equal("+Losing.|+Plan exit.", Show("Losing. Plan exit."));
+        Assert.Equal("+Tank thinning.", Show("Tank thinning."));
     }
 
     [Fact]
@@ -83,18 +85,18 @@ public sealed class ClipCacheTests : IDisposable
         cache.Use(key);
         short[] pcm = [1, -2, 300, short.MaxValue, short.MinValue];
 
-        cache.Put(key, "Warp out now.", pcm);
+        cache.Put(key, "Hull 8 seconds.", pcm);
         cache.Put(key, "Hostile Pilot.", pcm); // not a known phrase: not stored
 
-        Assert.Equal(pcm, cache.Get(key, "Warp out now."));
+        Assert.Equal(pcm, cache.Get(key, "Hull 8 seconds."));
         Assert.Null(cache.Get(key, "Hostile Pilot."));
-        Assert.DoesNotContain("Warp out now.", cache.Missing(key));
+        Assert.DoesNotContain("Hull 8 seconds.", cache.Missing(key));
         Assert.Contains("Scram attempt.", cache.Missing(key));
 
         // A fresh instance (next start) loads it from disk
         var again = new ClipCache(_root);
         again.Use(key);
-        Assert.Equal(pcm, again.Get(key, "Warp out now."));
+        Assert.Equal(pcm, again.Get(key, "Hull 8 seconds."));
     }
 
     [Fact]
