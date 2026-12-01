@@ -89,10 +89,41 @@ public class SettingsStoreTests
     {
         using var store = new SettingsStore(null);
 
-        foreach (var key in new[] { "PushUrl", "ApprovedModules", "OptionalModules", "Voice", "Volume", "WebUi", "WebUiPort" })
+        foreach (var key in new[] { "PushUrl", "ApprovedModules", "OptionalModules", "Voice", "SpeechVoice", "Volume", "WebUi", "WebUiPort" })
             Assert.Throws<ArgumentException>(() => store.Apply(new JsonObject { [key] = JsonValue.Create("x"), ["Radius"] = 9 }, SettingsScope.Claude, strict: true));
 
         Assert.Equal(5, store.Current.Radius); // all or nothing
+    }
+
+    [Theory]
+    [InlineData("  nIcOlE ", "Nicole")]
+    [InlineData("system", "System")]
+    [InlineData("GEORGE", "George")]
+    [InlineData("", "George")]
+    [InlineData("Microsoft Zira Desktop", "George")]
+    [InlineData(null, "George")]
+    public void SpeechVoiceDefaultsAndSanitizesOnLoadAndPatch(string? input, string expected)
+    {
+        var folder = Directory.CreateTempSubdirectory("evebc-speech-settings-");
+        var path = Path.Combine(folder.FullName, "computer.json");
+        try
+        {
+            File.WriteAllText(path, """{"Voice":true}""");
+            using (var existing = new SettingsStore(path, watch: false))
+            {
+                Assert.True(existing.Current.Voice);
+                Assert.Equal("George", existing.Current.SpeechVoice);
+                existing.Apply(new JsonObject { ["SpeechVoice"] = JsonValue.Create(input) }, SettingsScope.Tray, strict: true);
+                Assert.Equal(expected, existing.Current.SpeechVoice);
+            }
+
+            using (var reopened = new SettingsStore(path, watch: false))
+                Assert.Equal(expected, reopened.Current.SpeechVoice);
+            File.WriteAllText(path, new JsonObject { ["SpeechVoice"] = JsonValue.Create(input) }.ToJsonString());
+            using var edited = new SettingsStore(path, watch: false);
+            Assert.Equal(expected, edited.Current.SpeechVoice);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

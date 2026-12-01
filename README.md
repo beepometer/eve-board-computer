@@ -62,7 +62,7 @@ Open a printed LAN URL on a phone on the same network and enter the PIN. On the 
 
 For userspace Tailscale, set `"WebUiTailscale": true` in `computer.json` and forward the web UI port to loopback in Tailscale. If `tailscaled` uses a custom socket, set `TS_SOCKET` to its path in the environment that starts `--computer`. Run `--pair-phone` and open the printed Tailscale URL from a phone on the same tailnet. Set `"WebUiTailscale": false` to switch back to LAN sharing.
 
-**Speech.** Set `"Voice": true` in `computer.json`. Try `eve_computer_write` with `{"arguments":{"action":"say","text":"Board computer ready."}}`. Set `"Voice": false` to mute.
+**Speech.** Set `"Voice": true` in `computer.json`. Use `"SpeechVoice": "George"` (default), `"Nicole"`, or `"System"`. George and Nicole download the Kokoro model on first use and use system speech while it installs. Try `eve_computer_write` with `{"arguments":{"action":"say","text":"Board computer ready."}}`. Set `"Voice": false` to mute.
 
 **Data.** The default folder is `~/Library/Application Support/EVE Board Computer/`. It contains `computer.json`, `computer-private.json`, `tokens.json`, `webui-sessions.json`, `history/`, `sde/sde.zip` and its caches, and `wormholes/`. The engine downloads missing static data in the background. EVE logs default to `~/Documents/EVE/logs`. If Claude Desktop cannot read those logs, check its macOS Documents access.
 
@@ -191,5 +191,6 @@ dotnet publish src/EveBoardComputer -c Release -r win-x64 --self-contained -p:Pu
 - Abyss room observations from [Abyssal.Space](https://abyssal.space/) by ShiVAs, with a T0 cross-check from [QSNA](https://www.qsna.eu/eve/abyss).
 - Game data from CCP’s ESI, Static Data Export and Monthly Economic Report. Kill and pilot intel from zKillboard and EVE-KILL. Market data from Fuzzwork, Mokaam and EVE Tycoon. Wormhole data from EVE-Scout, Pathfinder and WormholeSystems. [Data sources and licenses](NOTICE.md)
 - Reference text from the [EVE University wiki](https://wiki.eveuniversity.org) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- Voices: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Source is MIT; the built app includes eSpeak NG, so the app as a whole is GPL-3.0. [Details](NOTICE.md)
 
 <sub>© 2014 CCP hf. All rights reserved. “EVE”, “EVE Online”, “CCP”, and all related logos and images are trademarks or registered trademarks of CCP hf.</sub>

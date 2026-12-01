@@ -1,6 +1,6 @@
 # Third-party notices
 
-EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downloads or uses the following.
+EVE Board Computer's source code is MIT-licensed (see [LICENSE](LICENSE)). Its built app includes the sherpa-onnx native runtime, which contains eSpeak NG (GPL-3.0-or-later), so the distributed app as a whole is covered by the [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html). The complete source is this repository. It builds on, downloads or uses the following.
 
 ## Code
 
@@ -21,6 +21,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **Thera / Turnur connections** — [EVE-Scout](https://www.eve-scout.com).
 - **Market aggregates** — [Fuzzwork](https://market.fuzzwork.co.uk).
 - **Wiki text** — [EVE University wiki](https://wiki.eveuniversity.org), CC BY-SA 4.0.
+- **Kokoro v1.0** — [hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), Apache-2.0. The int8 export is downloaded from sherpa-onnx for optional neural speech.
 
 ## Libraries
 
@@ -29,6 +30,9 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
 - **HtmlAgilityPack** — MIT, ZZZ Projects and contributors (patch notes and wiki page parsing).
 - **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (paired phone dashboard).
+- **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** — Apache-2.0, k2-fsa and contributors (offline speech synthesis). Its native binaries use **[eSpeak NG](https://github.com/espeak-ng/espeak-ng)** (GPL-3.0-or-later) for phonemization.
+- **[ONNX Runtime](https://github.com/microsoft/onnxruntime)** — MIT, Microsoft (neural inference). Apple Silicon builds use the Microsoft 1.32.0 native library. Other builds use the library included with sherpa-onnx.
+- **[SharpZipLib](https://github.com/icsharpcode/SharpZipLib)** — MIT, SharpZipLib contributors (BZip2 decompression).
 
 ## Optional push
 

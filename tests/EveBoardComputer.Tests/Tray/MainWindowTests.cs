@@ -749,6 +749,42 @@ public sealed class MainWindowTests
     });
 
     [Fact]
+    public Task AFailedSpeechVoiceSaveRestoresTheLastSuccessfulSelection() => RunOnSta(_ =>
+    {
+        var folder = Directory.CreateTempSubdirectory("evebc-tray-settings-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "computer.json");
+            using var settings = new SettingsStore(path, watch: false);
+            using var picker = MainWindow.SpeechVoicePicker(() => settings.Current.SpeechVoice, selected =>
+            {
+                try { settings.Update(config => config.SpeechVoice = selected); return true; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            });
+
+            Assert.Equal("George", picker.SelectedItem);
+            Select("Nicole");
+            Assert.Equal("Nicole", settings.Current.SpeechVoice);
+            Assert.Equal("Nicole", picker.SelectedItem);
+
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Select("System");
+            Assert.Equal("Nicole", settings.Current.SpeechVoice);
+            Assert.Equal("Nicole", picker.SelectedItem);
+
+            void Select(string voice)
+            {
+                picker.SelectedItem = voice;
+                typeof(ComboBox).GetMethod("OnSelectionChangeCommitted",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                    .Invoke(picker, [EventArgs.Empty]);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task PushSetupHasADirectTestAndSavingLeavesTheListenerOff() => RunOnSta(async _ =>
     {
         using var http = new MockHttpMessageHandler();

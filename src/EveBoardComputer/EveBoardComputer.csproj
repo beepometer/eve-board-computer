@@ -30,6 +30,30 @@
     <Compile Remove="Tray\**\*.cs;Computer\VoiceOutput.Windows.cs" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-arm64' Or
+                        ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('OSX')))">
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" ExcludeAssets="all"
+                      PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <!-- Keep Sherpa's C API and use Microsoft's newer arm64 ConvInteger kernels on macOS.
+       Substitute the dylib in place for both portable builds and RID-specific publish. -->
+  <Target Name="UseFasterMacOnnxRuntime" AfterTargets="ResolvePackageAssets"
+          Condition="'$(PkgMicrosoft_ML_OnnxRuntime)' != ''">
+    <PropertyGroup>
+      <MacOrtAsset>runtimes/osx-arm64/native/libonnxruntime.dylib</MacOrtAsset>
+      <MacOrtLibrary>$(PkgMicrosoft_ML_OnnxRuntime)/$(MacOrtAsset)</MacOrtLibrary>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SherpaOrtPortable Include="@(RuntimeTargetsCopyLocalItems->WithMetadataValue('PathInPackage', '$(MacOrtAsset)'))" />
+      <_SherpaOrtNative Include="@(NativeCopyLocalItems->WithMetadataValue('PathInPackage', '$(MacOrtAsset)'))" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_SherpaOrtPortable)" />
+      <NativeCopyLocalItems Remove="@(_SherpaOrtNative)" />
+      <RuntimeTargetsCopyLocalItems Include="@(_SherpaOrtPortable->'$(MacOrtLibrary)')" />
+      <NativeCopyLocalItems Include="@(_SherpaOrtNative->'$(MacOrtLibrary)')" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
@@ -41,6 +65,8 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.8" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041.0'">
@@ -53,6 +79,8 @@
     <!-- Kestrel for the web control center on the local network (bundled in self-contained releases) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="WebUi\wwwroot\**" LogicalName="webui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Computer\ShipVoiceNoise.f32" LogicalName="ship-voice-noise.f32" />
+    <EmbeddedResource Include="Computer\KokoroModelManifest.tsv" LogicalName="kokoro-model-manifest.tsv" />
     <!-- Sample answers for the page in the render-web mode (README screenshots) -->
     <EmbeddedResource Include="Services\Abyss\rooms.json" LogicalName="abyss-rooms.json" />
     <None Update="Services\Abyss\LICENSE.txt" Link="ABYSS-ROOMS-LICENSE.txt"

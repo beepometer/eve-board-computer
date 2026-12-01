@@ -187,6 +187,10 @@ public static class Composition
             sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
         services.AddSingleton(sp => new AlertJournal(sp.GetRequiredService<ComputerOptions>().Folder));
         services.TryAddSingleton<ISpeechOutput>(sp => sp.GetRequiredService<SpeechService>());
+        services.TryAddSingleton<IKokoroSynthesizer, KokoroSynthesizer>();
+        services.TryAddSingleton(sp => new SpeechService(sp.GetRequiredService<SettingsStore>(),
+            sp.GetRequiredService<ComputerOptions>(), sp.GetRequiredService<ILogger<SpeechService>>(),
+            sp.GetService<TimeProvider>(), sp.GetService<Ambient>(), sp.GetRequiredService<IKokoroSynthesizer>()));
         services.AddSingleton<IAlertSink, AlertTextLog>();
         services.AddSingleton<AlertBus>();
         services.AddSingleton<PilotTracker>();

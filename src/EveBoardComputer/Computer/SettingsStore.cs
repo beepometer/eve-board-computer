@@ -221,6 +221,7 @@ public sealed class SettingsStore : IDisposable
         c.Radius = Math.Clamp(c.Radius, 0, 30);
         c.AutopilotReminderSeconds = Math.Clamp(c.AutopilotReminderSeconds, 5, 120);
         c.Volume = double.IsFinite(c.Volume) ? Math.Clamp(c.Volume, 0, 1) : 0.8;
+        c.SpeechVoice = KokoroVoice.Normalize(c.SpeechVoice);
         c.PushEvents &= AwayAlerts.Gate | AwayAlerts.Tackle | AwayAlerts.Deadlines | AwayAlerts.Autopilot;
         c.ContractMinDiscount = double.IsFinite(c.ContractMinDiscount) ? Math.Clamp(c.ContractMinDiscount, 0, 95) : 15;
         if (c.ContractMaxPrice is { } mp && !(mp > 0 && double.IsFinite(mp))) c.ContractMaxPrice = null;
