@@ -62,7 +62,7 @@ public sealed partial class TrustFeature
             RecordedAt = evidence?.Start ?? analysis.RecordedAt,
             Note = evidence is null ? analysis.Note : evidence.HasLogGap ? "Partial combat log." : "Combat log and killmail.",
             Duels = alerts.Where(a => a.RuleId == "fight.duel" && a.Time <= loss.Time)
-                .Select(a => new DebriefCall(a.Time, "fight.duel", a.Text, "pending", null, PredictionRules.Open(a)?.Id)).ToList()
+                .Select(a => new DebriefCall(a.Time, "fight.duel", a.Text, "fact", null)).ToList()
         };
         Autopsies.Put(autopsy);
         if (debrief is not null) Debriefs.Put(debrief with { Lost = true, AutopsyId = id });

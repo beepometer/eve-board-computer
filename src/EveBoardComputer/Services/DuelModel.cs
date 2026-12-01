@@ -2,12 +2,7 @@ using EveBoardComputer.Dogma;
 
 namespace EveBoardComputer.Services;
 
-/// <summary>
-/// The duel's arithmetic (flight assistant phase D), free of I/O so it can be tested: how much of a
-/// ship's damage lands at a range, which range the faster ship picks, the Monte Carlo win chance
-/// over candidate fits, heat, skills and hit quality, the bait penalty, and how an observed hit
-/// re-weights the candidate fits.
-/// </summary>
+/// <summary>Models applied damage by range and compares sampled fits with combat-log evidence.</summary>
 public static class DuelModel
 {
     /// <summary>One weapon group as the range model sees it.</summary>
@@ -102,24 +97,6 @@ public static class DuelModel
         return best;
     }
 
-    /// <summary>The chance that <paramref name="me"/> decides the range: the faster ship does, near-equal speeds are a toss-up.</summary>
-    public static double RangeControl(Ship me, Ship them)
-        => them.Speed <= 0 ? 0.95 : Math.Clamp(0.5 + (me.Speed / them.Speed - 1) * 2.5, 0.05, 0.95);
-
-    // ---- Monte Carlo ----
-
-    /// <summary>A candidate fit for them with its prior weight (recency and source).</summary>
-    public sealed record Prior(Ship Them, Ship Me, double Weight);
-
-    public sealed record Odds(double PWin, double Low, double High, List<double> PerCandidate);
-
-    /// <summary>Heat: guns +10 % DPS, prop +15 % speed, repairers +15 %.</summary>
-    public static Ship Heated(Ship s) => s with
-    {
-        Guns = s.Guns.Select(g => g with { Dps = g.Dps * 1.10 }).ToList(),
-        Speed = s.Speed * 1.15, Reps = s.Reps * 1.15, FlatDps = s.FlatDps * 1.10
-    };
-
     /// <summary>Their skills below all V: damage and repairs scale fully, tank and speed by half.</summary>
     public static Ship Skilled(Ship s, double m) => m >= 1 ? s : s with
     {
@@ -130,116 +107,25 @@ public static class DuelModel
     /// <summary>Skill multiplier from character age: under a year 0.85, under three 0.95, else 1.0 (null: unknown).</summary>
     public static double? SkillFromAge(int? ageDays) => ageDays switch { null => null, < 365 => 0.85, < 3 * 365 => 0.95, _ => 1.0 };
 
-    /// <summary>
-    /// Win chance by simulation: each draw picks a candidate fit by weight, heat on or off for each
-    /// side, their skill multiplier (from age, else 0.85/0.95/1.0), who controls range (speed), and a
-    /// hit-quality jitter per side (normal, 12 %). A draw is won when you kill them first; neither
-    /// dying counts half. Low and high are the 10th and 90th percentiles of the win chance across
-    /// fit and heat scenarios. Seeded, so the same inputs give the same answer.
-    /// </summary>
-    public static Odds Simulate(IReadOnlyList<Prior> priors, double? theirSkill, int draws = 4000, int seed = 31)
-    {
-        if (priors.Count == 0) return new Odds(0.5, 0.5, 0.5, []);
-        var rng = new Random(seed);
-        var total = priors.Sum(p => Math.Max(p.Weight, 1e-6));
-        var cells = new Dictionary<(int, bool, bool), (double Wins, int N)>();
-        double wins = 0;
-        for (var i = 0; i < draws; i++)
-        {
-            var pick = rng.NextDouble() * total;
-            var c = 0;
-            while (c < priors.Count - 1 && (pick -= Math.Max(priors[c].Weight, 1e-6)) > 0) c++;
-            bool heatMe = rng.NextDouble() < 0.5, heatThem = rng.NextDouble() < 0.5;
-            var skill = theirSkill ?? rng.Next(3) switch { 0 => 0.85, 1 => 0.95, _ => 1.0 };
-            var me = heatMe ? Heated(priors[c].Me) : priors[c].Me;
-            var them = Skilled(heatThem ? Heated(priors[c].Them) : priors[c].Them, skill);
-            var range = rng.NextDouble() < RangeControl(me, them) ? PreferredRange(me, them) : PreferredRange(them, me);
-            var (mine, theirs) = Applied(me, them, range);
-            mine *= Jitter(rng);
-            theirs *= Jitter(rng);
-            var iKill = DuelService.Ttk(them.Ehp, mine, them.Reps);
-            var theyKill = DuelService.Ttk(me.Ehp, theirs, me.Reps);
-            var w = double.IsInfinity(iKill) && double.IsInfinity(theyKill) ? 0.5 : iKill < theyKill ? 1 : iKill == theyKill ? 0.5 : 0;
-            wins += w;
-            var key = (c, heatMe, heatThem);
-            var cell = cells.GetValueOrDefault(key);
-            cells[key] = (cell.Wins + w, cell.N + 1);
-        }
-        var perCandidate = Enumerable.Range(0, priors.Count).Select(c =>
-        {
-            var n = cells.Where(kv => kv.Key.Item1 == c).Sum(kv => kv.Value.N);
-            return n == 0 ? 0.5 : cells.Where(kv => kv.Key.Item1 == c).Sum(kv => kv.Value.Wins) / n;
-        }).ToList();
-        var scenarios = cells.Values.Select(v => (P: v.Wins / v.N, v.N)).OrderBy(v => v.P).ToList();
-        return new Odds(wins / draws, Percentile(scenarios, 0.1), Percentile(scenarios, 0.9), perCandidate);
-    }
-
-    private static double Jitter(Random rng)
-    {
-        // Box-Muller
-        var n = Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
-        return Math.Clamp(1 + 0.12 * n, 0.6, 1.4);
-    }
-
-    private static double Percentile(List<(double P, int N)> sorted, double q)
-    {
-        var total = sorted.Sum(s => s.N);
-        var at = q * total;
-        foreach (var s in sorted)
-            if ((at -= s.N) <= 0) return s.P;
-        return sorted[^1].P;
-    }
-
-    /// <summary>"you win" above 0.65, "you lose" below 0.35, else "coin flip".</summary>
-    public static string VerdictOf(double pWin) => pWin > 0.65 ? "you win" : pWin < 0.35 ? "you lose" : "coin flip";
-
     // ---- range report ----
 
-    /// <summary>The range the fight likely happens at and what each side lands there.</summary>
+    /// <summary>Damage application at both sides’ modeled preferred ranges.</summary>
     public sealed record RangePlan(bool YouControl, double RangeKm, double YouApplyPct, double TheyApplyPct,
-        double YourBestKm, double TheirBestKm, double YourDpsApplied, double TheirDpsApplied, List<string> Notes);
+        double YourBestKm, double TheirBestKm, double YourDpsApplied, double TheirDpsApplied,
+        double YourDpsAtYourBest, double TheirDpsAtYourBest, double YourDpsAtTheirBest, double TheirDpsAtTheirBest);
 
     public static RangePlan PlanRange(Ship me, Ship them)
     {
         var mineBest = PreferredRange(me, them);
         var theirBest = PreferredRange(them, me);
-        var youControl = RangeControl(me, them) >= 0.5;
+        var youControl = me.Speed >= them.Speed;
         var range = youControl ? mineBest : theirBest;
         var (mine, theirs) = Applied(me, them, range);
         double Pct(double applied, Ship s) => s.PaperDps <= 0 ? 0 : Math.Round(100 * applied / s.PaperDps);
-        var notes = new List<string>();
-        // At the other side's preferred range: can this side still land anything?
-        var (mineAtTheirs, _) = Applied(me, them, theirBest);
-        var (_, theirsAtMine) = Applied(me, them, mineBest);
-        if (me.PaperDps > 0 && mineAtTheirs < 0.25 * me.PaperDps)
-            notes.Add($"you cannot apply damage at their range ({theirBest / 1000:0.#} km: {Pct(mineAtTheirs, me):0}% lands)");
-        if (them.PaperDps > 0 && theirsAtMine < 0.25 * them.PaperDps)
-            notes.Add($"they cannot apply damage at your range ({mineBest / 1000:0.#} km: {Pct(theirsAtMine, them):0}% lands)");
-        notes.Add(youControl ? $"you are faster: you pick the range ({range / 1000:0.#} km)" : $"they are faster: they pick the range ({range / 1000:0.#} km)");
-        return new RangePlan(youControl, range / 1000, Pct(mine, me), Pct(theirs, them), mineBest / 1000, theirBest / 1000, mine, theirs, notes);
-    }
-
-    // ---- bait ----
-
-    public sealed record Bait(int? MedianGang, int KillsSampled, int OthersInFight, int CorpMatesInLocal, double Penalty, bool Likely, string? Why);
-
-    /// <summary>
-    /// Their corp's usual gang (median attackers on its recent kills), other players already shooting
-    /// you, and their corp or alliance mates in Local, as a multiplier on the win chance.
-    /// </summary>
-    public static Bait JudgeBait(IReadOnlyList<int> gangSizes, int othersInFight, int corpMatesInLocal)
-    {
-        int? median = gangSizes.Count == 0 ? null : gangSizes.Order().ElementAt(gangSizes.Count / 2);
-        var penalty = 1.0;
-        var why = new List<string>();
-        if (median >= 5) { penalty *= 0.6; why.Add($"their corp usually kills in gangs of {median}"); }
-        else if (median >= 3) { penalty *= 0.8; why.Add($"their corp usually kills in gangs of {median}"); }
-        if (othersInFight >= 1) { penalty *= 0.7; why.Add($"{othersInFight} more player{(othersInFight == 1 ? "" : "s")} already on you"); }
-        if (corpMatesInLocal >= 2) { penalty *= 0.7; why.Add($"{corpMatesInLocal} corp mates in Local"); }
-        else if (corpMatesInLocal == 1) { penalty *= 0.85; why.Add("a corp mate in Local"); }
-        penalty = Math.Max(penalty, 0.3);
-        return new Bait(median, gangSizes.Count, othersInFight, corpMatesInLocal, Math.Round(penalty, 2), penalty <= 0.75,
-            why.Count == 0 ? null : string.Join(", ", why));
+        var (mineAtMine, theirsAtMine) = Applied(me, them, mineBest);
+        var (mineAtTheirs, theirsAtTheirs) = Applied(me, them, theirBest);
+        return new RangePlan(youControl, range / 1000, Pct(mine, me), Pct(theirs, them),
+            mineBest / 1000, theirBest / 1000, mine, theirs, mineAtMine, theirsAtMine, mineAtTheirs, theirsAtTheirs);
     }
 
     // ---- what they shot you with ----

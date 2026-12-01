@@ -43,6 +43,26 @@ public sealed class ActionToolsTests : IDisposable
         _sde = new SdeService(new SdeOptions { Path = Path.Combine(_dir, "no-sde") }, NullLogger<SdeService>.Instance);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "failed")]
+    [InlineData(HttpStatusCode.BadGateway, "outcome_unconfirmed")]
+    public async Task FleetInvitePreservesCompletedAndUnattemptedTargetsWhenEsiFails(HttpStatusCode status, string resultStatus)
+    {
+        _handler.QueueJsonResponse(new { fleet_id = 80, role = "fleet_commander" })
+            .QueueJsonResponse(new { characters = new[] {
+                new { id = 1, name = "Demo Pilot One" }, new { id = 2, name = "Demo Pilot Two" },
+                new { id = 3, name = "Demo Pilot Three" } } })
+            .QueueJsonResponse(new { })
+            .QueueResponse(status, new { error = "Invite did not return success" });
+
+        using var result = JsonDocument.Parse(await ActionTools.FleetWrite(_me, _sso, _search, "invite",
+            "Demo Pilot One, demo pilot one, Demo Pilot Two, Demo Pilot Three, Demo Pilot Missing"));
+        var rows = result.RootElement.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal(["completed", resultStatus, "unattempted", "not_found"], rows.Select(r => r.GetProperty("Status").GetString()));
+        Assert.Equal([true, true, false, false], rows.Select(r => r.GetProperty("Attempted").GetBoolean()));
+        Assert.Equal(2, _handler.Requests.Count(r => r.RequestUri!.AbsolutePath.Contains("/fleets/80/members")));
+    }
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]

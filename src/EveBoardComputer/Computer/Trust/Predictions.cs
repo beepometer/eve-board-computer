@@ -4,23 +4,22 @@ namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// One checkable claim the board computer made (flight assistant phase E): "probable camp on this
-/// gate", "Tama has hostiles", "you lose this if you stay", "about 30 percent against that Sabre".
+/// gate", "Tama has hostiles", "you lose this if you stay".
 /// Opened from an alert in the event journal (<see cref="PredictionRules.Open"/>), scored later from
 /// evidence (<see cref="PredictionRules.Resolve"/>): kills on the killfeed, the pilot's own killmails,
 /// the game log (jumps, docking, the fight ending, players shooting).
 /// </summary>
-/// <param name="Claim">What would make it right: camp, hostiles, clear, gang_closing, duel_win, lose_if_stay.</param>
-/// <param name="Confidence">The rule's own measure (camp probability, duel win chance), or the one its wording implies (see <see cref="Implied"/>); null: a report with no stated confidence.</param>
+/// <param name="Claim">What would make it right: camp, hostiles, clear, gang_closing, lose_if_stay.</param>
+/// <param name="Confidence">The rule's own measure (camp probability), or the one its wording implies (see <see cref="Implied"/>); null: a report with no stated confidence.</param>
 /// <param name="Band">The hedge word the confidence stands for: fact, likely, probably, maybe, unlikely, unrated.</param>
 /// <param name="Due">After this the claim is no longer checked (unresolved if nothing settled it).</param>
 /// <param name="GateId">Camp: the gate.</param>
 /// <param name="GateTo">Camp: the system on the other side of the gate (to see the pilot pass it).</param>
 /// <param name="Source">Intel: who reported it.</param>
-/// <param name="Ship">Duel: the enemy hull.</param>
 public sealed record Prediction(
     string Id, DateTime At, string RuleId, string Claim, double? Confidence, string Band,
     long? SystemId, string? Subject, DateTime Due, string Text,
-    long? GateId = null, long? GateTo = null, string? Source = null, string? Ship = null, bool Implied = false)
+    long? GateId = null, long? GateTo = null, string? Source = null, bool Implied = false)
 {
     /// <summary>Gang: the player attackers observed in the closing sighting.</summary>
     public long[]? GangPilots { get; init; }
@@ -37,14 +36,13 @@ public sealed record Prediction(
     public string? LeftHow { get; init; }
 
     public FightEncounter? Encounter { get; init; }
-    public long? OpponentId { get; init; }
     public long? CharacterId { get; init; }
     public DateTime? LeftAt { get; init; }
 }
 
 /// <summary>A prediction once settled.</summary>
 /// <param name="Outcome">right, wrong, untested (the pilot acted on it, so it was never put to the test), unresolved (no evidence either way).</param>
-/// <param name="Happened">Did the claimed event happen (duel: did you win)? Null when untested or unresolved. Used for the Brier score.</param>
+/// <param name="Happened">Did the claimed event happen? Null when untested or unresolved. Used for the Brier score.</param>
 /// <param name="Evidence">What settled it, in a sentence.</param>
 public sealed record PredictionOutcome(Prediction Prediction, string Outcome, DateTime ResolvedAt, string Evidence, bool? Happened = null)
 {
@@ -123,7 +121,6 @@ public static class PredictionRules
         ["threat.gang"] = "the gang comes within one jump of you within 30 minutes",
         ["intel.report"] = "hostiles in the system: a kill there or a player on you there within 20 minutes",
         ["intel.clear"] = "the system stays clear: no kill there and nobody on you there for 15 minutes",
-        ["fight.duel"] = "the win chance: you kill that ship, or it kills you",
         ["fight.losing"] = "staying loses the ship",
         ["fight.leave"] = "staying loses the ship",
         ["fight.tackled_fading"] = "the tank runs out unless the tackler dies first",
@@ -151,7 +148,6 @@ public static class PredictionRules
     public static string SpokenBand(string rule, double? confidence) => rule switch
     {
         "threat.gang" => "unrated",
-        "fight.duel" when confidence is { } win => BandOf(Math.Max(win, 1 - win)),
         _ => BandOf(confidence ?? (ImpliedConfidence.TryGetValue(rule, out var implied) ? implied : (double?)null))
     };
 
@@ -173,9 +169,6 @@ public static class PredictionRules
                 return Make("hostiles", a.Confidence, TimeSpan.FromMinutes(20)) with { Source = Str(a.Payload, "speaker") };
             case "intel.clear" when a.SystemId is not null:
                 return Make("clear", a.Confidence, TimeSpan.FromMinutes(15)) with { Source = Str(a.Payload, "speaker") };
-            case "fight.duel" when a.Confidence is { } win:
-                // The band is about the more likely side: "about 30 percent" says "you probably lose"
-                return Make("duel_win", win, TimeSpan.FromMinutes(20)) with { Ship = Str(a.Payload, "ship"), OpponentId = Long(a.Payload, "opponent_id") };
             case "fight.losing" or "fight.leave" or "fight.tackled_fading":
                 return Make("lose_if_stay", a.Confidence ?? ImpliedConfidence[rule], TimeSpan.FromMinutes(20), implied: a.Confidence is null);
             default:
@@ -205,7 +198,6 @@ public static class PredictionRules
             "hostiles" => Hostiles(p, e),
             "clear" => Clear(p, e),
             "gang_closing" => Gang(p, e),
-            "duel_win" => Duel(p, e),
             "lose_if_stay" => LoseIfStay(p, e),
             _ => e.Time > p.Due ? Settle(p, e, PredictionOutcome.Unresolved, "no rule checks this claim") : Step.None
         };
@@ -289,27 +281,6 @@ public static class PredictionRules
 
     private static Step RecordEnd(Prediction p, Evidence.FightEnded end)
         => Step.Update(p with { FightEndedAt = end.Time, Left = end.LeftAt is not null, LeftAt = end.LeftAt, LeftHow = end.How });
-
-    private static Step Duel(Prediction p, Evidence e)
-    {
-        var said = p.Confidence ?? 0.5;
-        switch (e)
-        {
-            case Evidence.Kill k when Matches(p, k) && k.PilotAttacker && !k.PilotVictim
-                                      && p.OpponentId is { } opponent && k.VictimId == opponent
-                                      && p.Ship is { } ship && string.Equals(k.VictimShip, ship, StringComparison.OrdinalIgnoreCase):
-                return Settle(p, e, said >= 0.5 ? PredictionOutcome.Right : PredictionOutcome.Wrong, $"you killed the {ship} at {T(k.Time)}", true);
-            case Evidence.Kill k when Matches(p, k) && k.PilotVictim
-                                      && p.OpponentId is { } attacker && k.AttackerIds.Contains(attacker):
-                return Settle(p, e, said < 0.5 ? PredictionOutcome.Right : PredictionOutcome.Wrong, $"you lost your {k.VictimShip ?? "ship"} at {T(k.Time)}", false);
-            case Evidence.FightEnded end when p.Encounter == end.Encounter:
-                return RecordEnd(p, end);
-            case Evidence.FightChecked check when p.Encounter == check.Encounter:
-            case Evidence.Clock c when p.FightEndedAt is null && c.Time > p.Due:
-                return Settle(p, e, PredictionOutcome.Unresolved, "no matching duel outcome");
-        }
-        return Step.None;
-    }
 
     private static Step LoseIfStay(Prediction p, Evidence e)
     {

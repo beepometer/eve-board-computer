@@ -33,7 +33,7 @@ public class CharacterToolsTests
 
         var result = await CharacterTools.GetCharacter(_svc, 999, CancellationToken.None);
 
-        Assert.Equal("Character not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Character not found."}""", result);
     }
 
     [Fact]
@@ -98,7 +98,7 @@ public class CharacterToolsTests
 
         var result = await CharacterTools.GetCorporation(_svc, 999, CancellationToken.None);
 
-        Assert.Equal("Corporation not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Corporation not found."}""", result);
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public class CharacterToolsTests
 
         var result = await CharacterTools.GetAlliance(_svc, 999, CancellationToken.None);
 
-        Assert.Equal("Alliance not found.", result);
+        Assert.Contains("""{"status":"not_found","message":"Alliance not found."}""", result);
     }
 
     [Fact]

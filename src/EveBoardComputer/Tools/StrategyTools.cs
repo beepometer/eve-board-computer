@@ -78,6 +78,15 @@ public static class StrategyTools
 
     // ---- agents ----
 
+    private static double RequiredStanding(int level) => 2 * level - 3;
+
+    internal static (double Best, bool Blocked, bool Usable) AgentAccess(int level, double? agent, double? corporation, double? faction)
+    {
+        var best = Math.Max(agent ?? 0, Math.Max(corporation ?? 0, faction ?? 0));
+        var blocked = level > 1 && (agent <= -2 || corporation <= -2 || faction <= -2);
+        return (best, blocked, level == 1 || !blocked && best >= RequiredStanding(level));
+    }
+
     [McpServerTool(Name = "eve_find_agents"), Description("Mission agents the character can use now, nearest first, using their standings (agent, corporation or faction; Connections/Diplomacy applied) and jump distance from where they are (optionally high-sec-only routes). Also lists the closest agents one level up and the standing still needed.")]
     public static Task<string> FindAgents(
         SdeService sdeService,
@@ -90,6 +99,8 @@ public static class StrategyTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (level is < 1 or > 5)
+                throw new ArgumentOutOfRangeException(nameof(level), "Agent level must be 1–5.");
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
@@ -109,7 +120,6 @@ public static class StrategyTools
                 throw new ArgumentException($"Unknown division '{division}'. Known: {string.Join(", ", sde.Divisions.Values.Distinct().Order())}.");
 
             var dist = Galaxy.Distances(sde, location.SolarSystemId, Math.Clamp(maxJumps, 0, 30), highSecOnly);
-            static double Required(int lvl) => lvl switch { 1 => -2.0, 2 => 1.0, 3 => 3.0, 4 => 5.0, _ => 7.0 };
 
             var candidates = sde.Agents
                 .Where(a => a.DivisionId == divisionId && a.AgentTypeId == 2) // BasicAgent: regular mission agents
@@ -117,18 +127,17 @@ public static class StrategyTools
                 {
                     var system = sde.StationSystem.GetValueOrDefault(a.LocationId);
                     sde.CorpFaction.TryGetValue(a.CorporationId, out var faction);
-                    var best = new[] { S(a.Id), S(a.CorporationId), faction > 0 ? S(faction) : null }.OfType<double>().DefaultIfEmpty(0).Max();
-                    var blockedByNegative = (S(a.CorporationId) ?? 0) <= -2 || (faction > 0 && (S(faction) ?? 0) <= -2);
-                    return (Agent: a, System: system, Faction: faction, Best: best, Blocked: blockedByNegative,
+                    var access = AgentAccess(a.Level, S(a.Id), S(a.CorporationId), S(faction));
+                    return (Agent: a, System: system, Best: access.Best, Blocked: access.Blocked, Usable: access.Usable,
                         Jumps: dist.TryGetValue(system, out var j) ? j : (int?)null);
                 })
                 .Where(x => x.Jumps is not null && x.System != 0)
                 .ToList();
 
-            var usable = candidates.Where(x => !x.Blocked && x.Best >= Required(x.Agent.Level)).ToList();
+            var usable = candidates.Where(x => x.Usable).ToList();
             var topLevel = level ?? (usable.Count > 0 ? usable.Max(x => x.Agent.Level) : 1);
 
-            object Row((SdeAgent Agent, long System, long Faction, double Best, bool Blocked, int? Jumps) x) => new
+            object Row((SdeAgent Agent, long System, double Best, bool Blocked, bool Usable, int? Jumps) x) => new
             {
                 agent = x.Agent.Name,
                 level = x.Agent.Level,
@@ -142,9 +151,9 @@ public static class StrategyTools
             };
 
             var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).Take(15).ToList();
-            var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < Required(x.Agent.Level))
+            var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < RequiredStanding(x.Agent.Level))
                 .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).Take(8)
-                .Select(x => new { gap = Math.Round(Required(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
+                .Select(x => new { gap = Math.Round(RequiredStanding(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
 
             return new
             {
@@ -157,7 +166,7 @@ public static class StrategyTools
                 agents = now.Select(Row).ToList(),
                 next_level_closest_to_unlock = next.Count > 0 ? next : null,
                 skills_applied = new { connections = levels.Active.GetValueOrDefault(connections), diplomacy = levels.Active.GetValueOrDefault(diplomacy) },
-                note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L4+ Security missions want a cruiser/battlecruiser or better."
+                note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L2–L5 also require each applicable standing above -2."
             };
         });
 

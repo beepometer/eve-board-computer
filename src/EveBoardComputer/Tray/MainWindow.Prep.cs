@@ -58,9 +58,11 @@ internal sealed partial class MainWindow
                     card.Controls.Add(Caption(string.Join(" · ", details)));
                     foreach (var finding in scan.Findings)
                         card.Controls.Add(Caption(finding, color: Theme.Text).Also(l => l.Margin = new Padding(0, 2, 0, 2)));
+                    if (scan.HullCounts.Count > 0)
+                        card.Controls.Add(Caption(string.Join(" · ", scan.HullCounts), color: Theme.Text));
                     var share = scan.Share();
                     var ask = key.Item3 && scan.Previous is not null
-                        ? AskActions(() => AssistantQuestions.Scan(scan).Text(share), "Ask about these scans") : null;
+                        ? AskActions(() => AssistantQuestions.Scan(scan).Text(share), "Copy question about these scans") : null;
                     card.Controls.Add(ShareActions(share, ask));
                 }
                 else card.Controls.Add(Caption("No capture"));
