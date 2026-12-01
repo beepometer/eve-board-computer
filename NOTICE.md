@@ -27,6 +27,7 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 - **SQLitePCLRaw** — Apache-2.0, SourceGear (SQLite bindings).
 - **SQLite** — public domain (wallet history database).
 - **QRCoder** — MIT, Raffael Herrmann and contributors (pairing QR code).
+- **HtmlAgilityPack** — MIT, ZZZ Projects and contributors (patch notes and wiki page parsing).
 - **ASP.NET Core (Kestrel)** — MIT, .NET Foundation (paired phone dashboard).
 
 ## Optional push

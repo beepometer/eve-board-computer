@@ -15,7 +15,7 @@ public static class NavTools
 
     // ---- wormholes ----
 
-    private static string ClassName(int c) => c switch
+    internal static string ClassName(int c) => c switch
     {
         >= 1 and <= 6 => $"C{c}",
         7 => "High-sec",
@@ -131,14 +131,19 @@ public static class NavTools
         @static = h.Static
     };
 
-    private static object Signatures(WormholeStore wormholes, string query, ReferencePage page, CancellationToken ct)
+    internal static List<WormholeData.Site> SignatureSites(WormholeData? wh)
     {
-        var wh = wormholes.Data;
         var downloaded = wh?.Sites ?? [];
         var curated = CurrentSignatureSites.All.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
         var existingNames = downloaded.Select(s => s.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var sites = downloaded.Select(s => curated.TryGetValue(s.Name, out var entry) ? s with { Aliases = entry.Aliases } : s)
+        return downloaded.Select(s => curated.TryGetValue(s.Name, out var entry) ? s with { Aliases = entry.Aliases } : s)
             .Concat(curated.Values.Where(s => !existingNames.Contains(s.Name))).ToList();
+    }
+
+    private static object Signatures(WormholeStore wormholes, string query, ReferencePage page, CancellationToken ct)
+    {
+        var wh = wormholes.Data;
+        var sites = SignatureSites(wh);
         string Area(int id) => wh?.AreaNames.GetValueOrDefault(id.ToString()) ?? ClassName(id);
         // A probe-scanner paste is tab-separated: ID, group, category, name, signal %, distance
         var lines = query.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

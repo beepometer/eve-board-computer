@@ -563,6 +563,21 @@ public static class AdvisorTools
         return hit.Key is null ? null : NpcDamage[hit.Value.Id].Deals;
     }
 
+    internal static string? ShipRule(SdeLite sde, SdeDungeon? d)
+    {
+        if (d is null || d.AllowedShipLists.Count == 0) return null;
+        var groups = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Groups ?? [])
+            .Select(g => sde.Groups.GetValueOrDefault(g)?.Name).OfType<string>().Distinct().ToList();
+        var types = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Types ?? [])
+            .Select(t => sde.Types.GetValueOrDefault(t)?.Name).OfType<string>().Distinct().ToList();
+        var all = groups.Concat(types).ToList();
+        return all.Count == 0 ? "restricted (see in game)" : string.Join(", ", all);
+    }
+
+    internal static IEnumerable<(string Name, string Deals, string Weak)> MissionEnemies(string[] words)
+        => NpcDamageNames.Where(n => words.Any(w => w.StartsWith(n.Key, StringComparison.OrdinalIgnoreCase)))
+            .Select(n => (n.Value.Name, NpcDamage[n.Value.Id].Deals, NpcDamage[n.Value.Id].Weak));
+
     [McpServerTool(Name = "eve_mission_info"), Description("Find CCP mission variants, rewards, ship restrictions, cargo and faction damage.")]
     public static Task<string> MissionInfo(
         SdeService sdeService,
@@ -604,17 +619,6 @@ public static class AdvisorTools
                 .Concat(matches.SelectMany(m => m.Value.MentionedFactions ?? [])).Distinct().ToList();
             var factionNames = await search.TryGetNamesAsync(factionIds, ct);
 
-            string? ShipRule(SdeDungeon? d)
-            {
-                if (d is null || d.AllowedShipLists.Count == 0) return null;
-                var groups = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Groups ?? [])
-                    .Select(g => sde.Groups.GetValueOrDefault(g)?.Name).OfType<string>().Distinct().ToList();
-                var types = d.AllowedShipLists.SelectMany(l => sde.TypeLists.GetValueOrDefault(l)?.Types ?? [])
-                    .Select(t => sde.Types.GetValueOrDefault(t)?.Name).OfType<string>().Distinct().ToList();
-                var all = groups.Concat(types).ToList();
-                return all.Count == 0 ? "restricted (see in game)" : string.Join(", ", all);
-            }
-
             var variants = matches.Select(m =>
             {
                 var mission = m.Value;
@@ -632,7 +636,7 @@ public static class AdvisorTools
                     enemy_weak_to = dmg?.Item2,
                     site = dungeon?.Name,
                     site_info = dungeon?.Description,
-                    ships_allowed = ShipRule(dungeon),
+                    ships_allowed = ShipRule(sde, dungeon),
                     cargo = cargo is null ? null : new
                     {
                         item = cargo.Name,

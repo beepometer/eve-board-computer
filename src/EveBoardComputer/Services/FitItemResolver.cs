@@ -112,7 +112,7 @@ internal sealed partial class FitItemResolver
         return name.Equals("Comet", StringComparison.OrdinalIgnoreCase) ? Lookup("Federation Navy Comet") : null;
     }
 
-    private Match? Lookup(string name)
+    internal Match? Lookup(string name)
     {
         if (long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
             && _sde.Types.TryGetValue(id, out var byId))

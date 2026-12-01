@@ -36,6 +36,7 @@ public static class ThirdPartyHttp
     internal static TimeSpan GapFor(string host) => host switch
     {
         "abyssal.space" or "www.qsna.eu" => TimeSpan.FromSeconds(1),
+        "www.eveonline.com" => TimeSpan.FromMilliseconds(350),
         "market.fuzzwork.co.uk" => TimeSpan.FromMilliseconds(150),
         "eve-kill.com" => TimeSpan.FromMilliseconds(120),
         "mokaam.dk" or "evetycoon.com" => TimeSpan.FromMilliseconds(100),

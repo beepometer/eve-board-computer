@@ -21,8 +21,8 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     private static readonly string[] Flight =
     [
         "eve_computer", "eve_danger", "eve_dscan", "eve_exploration", "eve_fleet", "eve_hot_systems", "eve_intel_pilots",
-        "eve_item_catalog", "eve_mission_info", "eve_news", "eve_route_danger", "eve_session", "eve_set_destination",
-        "eve_watch_propose", "eve_wiki"
+        "eve_lookup", "eve_route_danger", "eve_session", "eve_set_destination",
+        "eve_watch_propose"
     ];
 
     private static readonly string[] CompactWrites =
@@ -32,9 +32,9 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     ];
 
     [Theory]
-    [InlineData(null, 28)]
-    [InlineData("compact", 28)]
-    [InlineData("native", 87)]
+    [InlineData(null, 25)]
+    [InlineData("compact", 25)]
+    [InlineData("native", 88)]
     public async Task ProfileListsOnlyItsPublicToolsWithFlightFirst(string? profile, int expected)
     {
         var b = Builder(profile);
@@ -43,6 +43,10 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
             var tools = (await client.ListToolsAsync(cancellationToken: ct)).Select(tool => tool.ProtocolTool).ToArray();
             Assert.Equal(expected, tools.Length);
             Assert.Equal(Flight, tools.Take(Flight.Length).Select(tool => tool.Name));
+            var lookup = Assert.Single(tools, t => t.Name == "eve_lookup");
+            Assert.True(lookup.Annotations!.ReadOnlyHint);
+            Assert.Equal(["question", "detail", "limit", "cursor"],
+                lookup.InputSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name));
             var result = new ListToolsResult { Tools = tools };
             output.WriteLine($"{profile ?? "default"} tools/list result: {JsonSerializer.SerializeToUtf8Bytes(result, McpJsonUtilities.DefaultOptions).Length:N0} bytes");
 
@@ -75,14 +79,25 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public Task CompactLookupReturnsAbyssRulesWithoutHttpOrPilot()
+        => WithClient(Builder("compact"), async (client, ct) =>
+        {
+            var response = Payload(await client.CallToolAsync("eve_lookup",
+                Args(("question", "How do Gamma filaments work?"), ("detail", "abyss")), cancellationToken: ct));
+            var excerpt = Assert.Single(response.GetProperty("excerpts").EnumerateArray());
+            Assert.Equal("Abyss entry rules", excerpt.GetProperty("source").GetString());
+            Assert.Contains("matching filament", excerpt.GetProperty("excerpt").GetString());
+        });
+
+    [Fact]
     public async Task IndexPagesAllTiersAndResolvesEachToolToItsCallableEntry()
     {
         await WithClient(Builder(), async (client, ct) =>
         {
             await client.ListToolsAsync(cancellationToken: ct);
             var overview = Payload(await client.CallToolAsync(CatalogueTools.IndexName, cancellationToken: ct));
-            Assert.Equal(87, overview.GetProperty("total").GetInt32());
-            Assert.Equal(87, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
+            Assert.Equal(88, overview.GetProperty("total").GetInt32());
+            Assert.Equal(88, overview.GetProperty("categories").EnumerateArray().Sum(category => category.GetProperty("count").GetInt32()));
 
             var matches = await Index(("category", "ABYSS"), ("query", "room"), ("limit", 1));
             Assert.Equal(2, matches.GetProperty("total").GetInt32());
@@ -105,9 +120,9 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 cursor = page.TryGetProperty("next_cursor", out var n) ? n.GetString() : null;
             } while (cursor is not null);
 
-            Assert.Equal(87, entries.Count);
-            Assert.Equal(87, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
-            Assert.Equal([15, 36, 36], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
+            Assert.Equal(88, entries.Count);
+            Assert.Equal(88, entries.Select(entry => entry.GetProperty("name").GetString()).Distinct().Count());
+            Assert.Equal([12, 38, 38], entries.GroupBy(entry => entry.GetProperty("tier").GetString()).Select(group => group.Count()));
             int deferredReads = 0;
             foreach (var entry in entries)
             {
@@ -150,7 +165,7 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
                 else
                     Assert.Contains("Unknown argument 'unrecognized_argument'", error);
             }
-            Assert.Equal(61, deferredReads);
+            Assert.Equal(65, deferredReads);
 
             Task<JsonElement> Index(params (string Key, object? Value)[] args)
                 => CallIndex(client, ct, args);
