@@ -8,7 +8,7 @@ namespace EveBoardComputer.Modules;
 public static class ModuleApi
 {
     /// <summary>Changes that break built modules.</summary>
-    public const int Major = 1;
+    public const int Major = 2;
 
     /// <summary>Additions (new readings, new host members with defaults).</summary>
     public const int Minor = 0;

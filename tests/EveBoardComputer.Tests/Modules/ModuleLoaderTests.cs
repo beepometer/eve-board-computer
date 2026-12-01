@@ -12,7 +12,6 @@ public sealed class TestModule : IOptionalModule
 {
     public string Name => "Test";
     public string Description => "test";
-    public bool GreyArea => true;
     public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
 }
 
@@ -20,7 +19,6 @@ public abstract class AbstractModule : IOptionalModule
 {
     public string Name => "Abstract";
     public string Description => "";
-    public bool GreyArea => false;
     public Task RunAsync(IModuleHost host, CancellationToken stop) => Task.CompletedTask;
 }
 
@@ -52,10 +50,8 @@ public sealed class ModuleLoaderTests : IDisposable
     [Fact]
     public void FindsConcreteModules_Only()
     {
-        var found = ModuleLoader.FindIn(typeof(ModuleLoaderTests).Assembly).ToList();
-        Assert.Single(found);
-        Assert.Equal("Test", found[0].Name);
-        Assert.True(found[0].GreyArea);
+        var found = Assert.Single(ModuleLoader.FindIn(typeof(ModuleLoaderTests).Assembly));
+        Assert.Equal("Test", found.Name);
     }
 
     [Fact]
@@ -68,6 +64,7 @@ public sealed class ModuleLoaderTests : IDisposable
         var v = typeof(IOptionalModule).Assembly.GetName().Version!;
         Assert.Equal(ModuleApi.Version, new Version(v.Major, v.Minor));
         Assert.True(ModuleApi.Supports(ModuleApi.Version));
+        Assert.False(ModuleApi.Supports(new Version(1, 0)));
         Assert.False(ModuleApi.Supports(new Version(ModuleApi.Major + 1, 0)));
         Assert.False(ModuleApi.Supports(new Version(ModuleApi.Major, ModuleApi.Minor + 1)));
     }
@@ -128,14 +125,7 @@ public sealed class ModuleLoaderTests : IDisposable
             var done = Install(folder: ModuleLoader.Folder);
             var waiting = Install("WaitingProbe", ModuleLoader.Folder);
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(waiting)!, "settings.json"), """{"hold":"yes"}""");
-            var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
-            {
-                Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
-            });
-            b.Configuration["DataPath"] = _folder;
-            b.Configuration["Computer:DataPath"] = _folder;
-            b.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
-            using var services = b.Services.BuildServiceProvider();
+            using var services = CreateEngineServices();
             var settings = services.GetRequiredService<SettingsStore>();
             settings.Freeze(new ComputerConfig
             {
@@ -175,6 +165,49 @@ public sealed class ModuleLoaderTests : IDisposable
             }
         }
         finally { DataPaths.Current = previous; }
+    }
+
+    [Fact]
+    public async Task HostReportsApprovalNeededAndLoadedModules()
+    {
+        var previous = DataPaths.Current;
+        DataPaths.Root = _folder;
+        try
+        {
+            Install(folder: ModuleLoader.Folder);
+            var approved = ModuleLoader.Scan().ToDictionary(module => module.Name, module => module.Sha256);
+            Install("Pending", ModuleLoader.Folder);
+            using var services = CreateEngineServices();
+            services.GetRequiredService<SettingsStore>().Freeze(new ComputerConfig
+            {
+                OptionalModules = true,
+                Voice = false,
+                ApprovedModules = approved
+            });
+            var host = services.GetRequiredService<ModuleHostFeature>();
+            await host.RunAsync(default);
+
+            Assert.Equal("Probe", Assert.Single(host.Modules).Module.Name);
+            var alerts = services.GetRequiredService<AlertBus>().Recent(10);
+            var approval = Assert.Single(alerts, alert => alert.RuleId == "module.not_approved");
+            Assert.Equal(0, approval.Priority);
+            Assert.Equal("Approve Pending in Settings → Diagnostics → Modules.", approval.Text);
+            var loaded = Assert.Single(alerts, alert => alert.RuleId == "module.loaded");
+            Assert.Equal("Loaded modules · Probe", loaded.Text);
+        }
+        finally { DataPaths.Current = previous; }
+    }
+
+    private ServiceProvider CreateEngineServices()
+    {
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            Args = [], ContentRootPath = AppContext.BaseDirectory, DisableDefaults = true
+        });
+        builder.Configuration["DataPath"] = _folder;
+        builder.Configuration["Computer:DataPath"] = _folder;
+        builder.AddEveCore().AddBoardComputerEngine("tray", exitIfPassive: false);
+        return builder.Services.BuildServiceProvider();
     }
 
     [Fact]

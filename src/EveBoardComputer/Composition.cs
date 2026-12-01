@@ -148,8 +148,8 @@ public static class Composition
         });
 
     /// <summary>
-    /// The board computer engine: background intel with voice, the engine channel the MCP process
-    /// talks to, and the optional modules. Only the tray or --computer hosts it (one active per
+    /// The board computer engine provides background intel, voice, the MCP engine channel and
+    /// the host for approved modules. Only the tray or --computer hosts it (one active per
     /// Windows session, named mutex). Requires <see cref="AddEveCore"/>.
     /// </summary>
     /// <param name="host">"tray" or "computer", reported over the engine channel.</param>
