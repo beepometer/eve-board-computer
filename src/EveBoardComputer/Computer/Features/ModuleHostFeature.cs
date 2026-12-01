@@ -5,9 +5,8 @@ using Microsoft.Extensions.Logging;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Optional modules from the data folder (none in releases; the pilot builds and approves them):
-/// loads them once at start when enabled, runs each on its own task, and gives them a narrow host
-/// (announce, report a measured reading, read the pilot and the fight).
+/// Loads approved modules from the data folder at startup when enabled and runs each on its own
+/// task. Modules use the host to announce events, report readings and read pilot and fight snapshots.
 /// </summary>
 public sealed class ModuleHostFeature : IBoardFeature
 {
@@ -55,7 +54,7 @@ public sealed class ModuleHostFeature : IBoardFeature
         var result = ModuleLoader.LoadAll(_logger, _settings.Current.ApprovedModules);
         _modules = result.Loaded;
         foreach (var f in result.NotApproved)
-            _alerts.Raise(1, "status", $"Optional module {f.Name} is not approved (new or changed file): approve it in the board computer window, Data page.",
+            _alerts.Raise(0, "status", $"Approve {f.Name} in Settings → Diagnostics → Modules.",
                 facts: new AlertFacts("module.not_approved", Subject: f.Name));
         foreach (var f in result.Failed)
             _alerts.Raise(1, "status", $"Optional module {f.Module.Name} was not loaded: {f.Reason}.", facts: new AlertFacts("module.failed", Subject: f.Module.Name));
@@ -63,7 +62,7 @@ public sealed class ModuleHostFeature : IBoardFeature
         foreach (var loaded in _modules)
         {
             var m = loaded.Module;
-            _logger.LogInformation("Optional module: {Name}{Grey} (module API {Api})", m.Name, m.GreyArea ? " (grey area)" : "", ModuleApi.Version);
+            _logger.LogInformation("Starting module {Name} (module API {Api})", m.Name, ModuleApi.Version);
             var host = new Host(this, m.Name, Path.GetDirectoryName(loaded.Path)!);
             loaded.Running = true;
             running.Add(Task.Run(async () =>
@@ -80,8 +79,11 @@ public sealed class ModuleHostFeature : IBoardFeature
             }, CancellationToken.None));
         }
         if (_modules.Count > 0)
-            _alerts.Raise(0, "status", $"Optional modules: {string.Join(", ", _modules.Select(x => x.Module.Name + (x.Module.GreyArea ? " (grey area)" : "")))}.",
-                facts: new AlertFacts("module.loaded", Payload: new { modules = _modules.Select(x => x.Module.Name).ToList() }));
+        {
+            var names = _modules.Select(x => x.Module.Name).ToList();
+            _alerts.Raise(0, "status", $"Loaded modules · {string.Join(", ", names)}",
+                facts: new AlertFacts("module.loaded", Payload: new { modules = names }));
+        }
         await Task.WhenAll(running);
     }
 

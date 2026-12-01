@@ -10,7 +10,6 @@ public sealed class ExampleModule : IOptionalModule
 {
     public string Name => "Example";
     public string Description => "Template module: announces itself and system changes.";
-    public bool GreyArea => false;
 
     public async Task RunAsync(IModuleHost host, CancellationToken stop)
     {

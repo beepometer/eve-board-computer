@@ -21,6 +21,15 @@ internal sealed partial class MainWindow
     private bool _demoPaired;
     private bool _demoPhoneUnavailable;
     private HashSet<string> _devicesAtPin = [];
+    private ModuleLoader.Found[] _demoModules = [];
+
+    internal void ShowModulesDemo()
+    {
+        _demoModules = [new("Example", "", "example"), new("Sample", "", "sample")];
+        _computer.Settings.Freeze(new ComputerConfig { ApprovedModules = { ["Sample"] = "sample" } });
+        ShowSetting("Diagnostics");
+        _demoModules = [];
+    }
 
     private Control SettingsPage()
     {
@@ -548,34 +557,28 @@ internal sealed partial class MainWindow
                 connection.Controls.Add(Row(Field(kind), Caption(url)));
         body.Controls.Add(connection);
 
-        if (!_computer.IsDemo)
+        IReadOnlyList<ModuleLoader.Found> modules = _computer.IsDemo ? _demoModules : ModuleLoader.Scan();
+        if (modules.Count > 0)
         {
-            var modules = ModuleLoader.Scan();
-            if (modules.Count > 0)
+            var card = Column(card: true);
+            card.Controls.Add(Section("Modules"));
+            card.Controls.Add(Toggle("Enable on restart", _computer.Config.OptionalModules, value => Set(c => c.OptionalModules = value)));
+            foreach (var module in modules)
             {
-                var local = Column(card: true);
-                local.Controls.Add(Section("Local modules"));
-                local.Controls.Add(Toggle("Enable on restart", _computer.Config.OptionalModules, value => Set(c => c.OptionalModules = value)));
-                foreach (var module in modules)
+                var approved = _computer.Config.ApprovedModules.TryGetValue(module.Name, out var hash)
+                    && string.Equals(hash, module.Sha256, StringComparison.OrdinalIgnoreCase);
+                card.Controls.Add(Row(Caption(module.Name, 350, Theme.Text), Action(approved ? "Revoke" : "Approve", () =>
                 {
-                    var approved = _computer.Config.ApprovedModules.TryGetValue(module.Name, out var hash)
-                        && string.Equals(hash, module.Sha256, StringComparison.OrdinalIgnoreCase);
-                    local.Controls.Add(Row(Caption(module.Name, 350, Theme.Text), Action(approved ? "Revoke" : "Approve", () =>
+                    if (!Set(c =>
                     {
-                        if (!approved && MessageBox.Show(this,
-                            $"Runs with your Windows permissions.\n\nSHA-256: {module.Sha256}", $"Approve {module.Name}?",
-                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-                        if (!Set(c =>
-                        {
-                            if (approved) c.ApprovedModules.Remove(module.Name);
-                            else c.ApprovedModules[module.Name] = module.Sha256;
-                        })) return;
-                        ShowSetting("Diagnostics");
-                        Feedback("Restart to apply");
-                    })));
-                }
-                body.Controls.Add(local);
+                        if (approved) c.ApprovedModules.Remove(module.Name);
+                        else c.ApprovedModules[module.Name] = module.Sha256;
+                    })) return;
+                    ShowSetting("Diagnostics");
+                    Feedback("Restart to apply");
+                })));
             }
+            body.Controls.Add(card);
         }
 
         var system = Column(card: true);
