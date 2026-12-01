@@ -70,7 +70,7 @@ public sealed class FightCallTests
     }
 
     [Fact]
-    public void KillOrder_PutsTheScramblerFirst_AndCallsItWhenYouShootSomethingElse()
+    public void KillOrderAnalysis_DoesNotCallForATargetSwitch()
     {
         var f = New();
         Feed(f, 0, "60 from Corpum Arch Engraver - Hits");
@@ -78,9 +78,7 @@ public sealed class FightCallTests
         Feed(f, 1, "Warp scramble attempt from Corpii Herald to you!");
         Assert.Equal("Corpii Herald", f.KillOrder(T0.AddSeconds(1))[0].Name);
         var calls = Feed(f, 5, "120 to Corpum Arch Engraver - Small Focused Pulse Laser II - Hits");
-        Assert.Contains(calls, c => c.Speech.StartsWith("Primary Corpii Herald"));
-        // Not repeated while the situation is the same
-        Assert.DoesNotContain(Feed(f, 8, "120 to Corpum Arch Engraver - Small Focused Pulse Laser II - Hits"), c => c.Speech.StartsWith("Primary"));
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.kill_order");
     }
 
     [Fact]
@@ -93,7 +91,7 @@ public sealed class FightCallTests
         for (var i = 1; i <= 40; i++)
             calls.AddRange(Feed(f, i, i % 3 != 0 ? "Your Small Focused Pulse Laser II misses Corpum Arch Engraver completely"
                 : $"30 to Corpum Arch Engraver - Small Focused Pulse Laser II - {(i % 2 == 0 ? "Grazes" : "Glances Off")}"));
-        Assert.Single(calls, c => c.Speech == "Hits are grazing. Check range.");
+        Assert.Single(calls, c => c.Speech == "Hits are grazing.");
         // The misses are the range's, not a tracking problem
         Assert.DoesNotContain(calls, c => c.Rule == "fight.tracking");
     }
@@ -144,6 +142,6 @@ public sealed class FightCallTests
         Assert.True(later.Pct < early.Pct - 40, $"{later.Pct}%");
         Assert.NotNull(later.SecondsLeft);
         for (var s = 11; s <= 120; s += 3) calls.AddRange(Feed(f, s, "10 from Corpii Collector - Hits"));
-        Assert.Single(calls, c => c.Speech.StartsWith("Cap") && c.Speech.EndsWith("Pulse the rep.") && c.Priority == 2); // 20 s mark (45 passed at the same time)
+        Assert.Single(calls, c => c.Speech.StartsWith("Cap") && c.Speech.EndsWith(" seconds.") && c.Priority == 2); // 20 s mark (45 passed at the same time)
     }
 }

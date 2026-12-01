@@ -57,7 +57,7 @@ public sealed class CalibrationTests
         var losing = r.Rules.Single(x => x.RuleId == "fight.losing");
         Assert.Equal((16, 12, 5, 4, "probably", 1, true, "maybe"), (losing.Said, losing.Scored, losing.Right, losing.Untested, losing.StatedBand, losing.Demotion, losing.Applied, losing.SpokenAs));
         Assert.NotNull(losing.Brier);
-        // "Warp out now" has a poor record too, but a safety call is never softened
+        // The historical urgent call kept a fixed wording band.
         var leave = r.Rules.Single(x => x.RuleId == "fight.leave");
         Assert.Equal((2, false), (leave.Demotion, leave.Applied));
         Assert.Contains("never softened", leave.Note);
@@ -97,12 +97,22 @@ public sealed class CalibrationTests
     }
 
     [Theory]
+    [InlineData("fight.hull_soon")]
+    [InlineData("fight.tank_thinning")]
+    [InlineData("fight.tank_fading_tackled")]
+    public void TankEstimatesAreListedWithoutOpeningALossPrediction(string rule)
+    {
+        Assert.Contains(rule, PredictionRules.NotScored.Keys);
+        Assert.Null(PredictionRules.Open(new Alert(T0, 2, "combat", "Tank estimate.", RuleId: rule)));
+    }
+
+    [Theory]
     [InlineData("Probable camp on the Nourvukaiken gate.", 1, "Possible camp on the Nourvukaiken gate.")]
     [InlineData("Holding. Armor near sixty, likely.", 1, "Holding. Armor near sixty, probably.")]
     [InlineData("Holding. Armor near sixty, likely.", 2, "Holding. Armor near sixty, maybe.")]
     [InlineData("Likely camp, probably smartbombs.", 1, "Probably camp, probably smartbombs.")]
-    [InlineData("Losing. Plan exit.", 1, "Rough guess. Losing. Plan exit.")]
-    [InlineData("Losing. Plan exit.", 0, "Losing. Plan exit.")]
+    [InlineData("Tank thinning.", 1, "Rough guess. Tank thinning.")]
+    [InlineData("Tank thinning.", 0, "Tank thinning.")]
     public void Soften_StepsTheFirstHedgeWordDown(string speech, int steps, string expected)
         => Assert.Equal(expected, Calibration.Soften(speech, steps));
 

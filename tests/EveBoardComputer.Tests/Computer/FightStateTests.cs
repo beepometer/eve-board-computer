@@ -83,7 +83,7 @@ public sealed class FightStateTests
     public void TankRemainsUnknownUntilFitArrives_AndKeepsEarlierDamage()
     {
         var f = new FightState();
-        Assert.DoesNotContain(Feed(f, 0, "30 from Corpii Herald - Hits"), c => c.Rule is "fight.leave" or "fight.losing");
+        Assert.DoesNotContain(Feed(f, 0, "30 from Corpii Herald - Hits"), c => c.Rule is "fight.hull_soon" or "fight.tank_thinning");
         Assert.Equal(FightState.Verdict.Unknown, f.Current);
         Assert.Null(f.TimeToHull(T0));
         Assert.Contains("Tank unknown", f.Spoken(T0));
@@ -100,7 +100,7 @@ public sealed class FightStateTests
         Assert.Equal(470, hp.ShieldLow);
         Assert.Equal(1000, hp.ArmorHigh);
         Assert.Equal("Assumed full at start", hp.Source);
-        Assert.DoesNotContain(Feed(f, 3, "30 from Corpii Herald - Hits"), c => c.Rule == "fight.tackled_fading");
+        Assert.DoesNotContain(Feed(f, 3, "30 from Corpii Herald - Hits"), c => c.Rule == "fight.tank_fading_tackled");
         Assert.Equal(440, f.Estimate(T0.AddSeconds(3)).ShieldLow);
     }
 
@@ -161,7 +161,7 @@ public sealed class FightStateTests
     }
 
     [Fact]
-    public void HeavyIncoming_WithoutTackle_CallsWarpOut()
+    public void HeavyIncoming_WithoutTackle_ReportsTimeToHull()
     {
         var f = New();
         f.Repairer(T0, false);
@@ -169,7 +169,10 @@ public sealed class FightStateTests
         // 300/s against 1,500 HP of shield+armor: about 5 s of tank, exit takes ~10 s
         for (var s = 0; s <= 4; s++)
             calls.AddRange(Feed(f, s, "300 from Centum Loyalist - Wrecks"));
-        Assert.Contains(calls, c => c.Speech == "Warp out now.");
+        var urgent = Assert.Single(calls, c => c.Rule == "fight.hull_soon");
+        Assert.Matches(@"^Hull \d+ seconds\.$", urgent.Speech);
+        Assert.StartsWith("Estimated time to hull: ", urgent.Text);
+        Assert.StartsWith("Hull ", f.Spoken(T0.AddSeconds(4)));
         Assert.Equal(FightState.Verdict.Leave, f.Current);
         Assert.NotNull(f.LastWhy);
     }
@@ -182,11 +185,11 @@ public sealed class FightStateTests
             Assert.DoesNotContain(Feed(f, s, "20 from Pithi Arrogator - Hits"), c => c.Priority >= 1 && !c.Text.StartsWith("Contact"));
         Assert.Equal(FightState.Verdict.Holding, f.Current);
         Assert.Null(f.TimeToHull(T0.AddSeconds(6)));
-        Assert.StartsWith("Holding.", f.Spoken(T0.AddSeconds(6)));
+        Assert.StartsWith("Tank holding.", f.Spoken(T0.AddSeconds(6)));
     }
 
     [Fact]
-    public void Tackled_WithTheTankRunningOut_SaysWhatToDo_Once()
+    public void Tackled_WithTheTankRunningOut_ReportsFadingOnce()
     {
         var f = New();
         f.Repairer(T0, false);
@@ -195,22 +198,22 @@ public sealed class FightStateTests
         for (var s = 1; s <= 6; s++)
             calls.AddRange(Feed(f, s, "250 from Corpii Herald - Wrecks"));
         var call = Assert.Single(calls, c => c.Speech.StartsWith("Tank fading"));
-        Assert.Contains("Focus Corpii Herald", call.Speech);
-        Assert.DoesNotContain("seconds", call.Speech);
+        Assert.Equal("Tank fading.", call.Speech);
+        Assert.Equal("Tank fading after a tackle attempt from Corpii Herald.", call.Text);
     }
 
     [Fact]
-    public void ExpiredTackle_AnnouncesWarpOnce_WhenTankIsStillRunningOut()
+    public void ExpiredTackle_ReportsHullOnce_WhenTankIsStillRunningOut()
     {
         var f = New();
         Feed(f, 0, "Warp scramble attempt from Corpii Herald to you!");
         for (var s = 1; s < 20; s++)
-            Assert.DoesNotContain(Feed(f, s, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.leave");
+            Assert.DoesNotContain(Feed(f, s, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.hull_soon");
 
         Assert.Equal(FightState.Verdict.Tackled, f.Current);
-        Assert.Single(f.Tick(T0.AddSeconds(20)), c => c.Rule == "fight.leave");
+        Assert.Single(f.Tick(T0.AddSeconds(20)), c => c.Rule == "fight.hull_soon");
         Assert.Equal(FightState.Verdict.Leave, f.Current);
-        Assert.DoesNotContain(Feed(f, 21, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.leave");
+        Assert.DoesNotContain(Feed(f, 21, "300 from Corpii Herald - Hits"), c => c.Rule == "fight.hull_soon");
     }
 
     [Fact]

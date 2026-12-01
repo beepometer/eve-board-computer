@@ -39,7 +39,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         // Fight (flight assistant): the pilot as a sensor, and quick questions
         ["why"] = "why", ["why is that"] = "why",
         ["threats"] = "threats", ["any camps"] = "threats", ["any gangs"] = "threats", ["who is around"] = "threats",
-        ["stay or go"] = "stay", ["can I stay"] = "stay", ["should I leave"] = "stay",
+        ["tank status"] = "tank", ["stay or go"] = "tank", ["can I stay"] = "tank", ["should I leave"] = "tank",
         ["who's on me"] = "who", ["who is on me"] = "who", ["who is shooting me"] = "who",
         ["rep on"] = "rep:on", ["repairer on"] = "rep:on", ["rep off"] = "rep:off", ["repairer off"] = "rep:off",
         ["armor full"] = "armor:100", ["shield full"] = "shield:100", ["shields full"] = "shield:100",
@@ -183,18 +183,8 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
                 return _computer.ThreatSpoken();
             case "why":
                 return fight.Why ?? "Nothing to explain yet.";
-            case "stay":
-            {
-                if (!fight.Active) return "No fight.";
-                return fight.Verdict switch
-                {
-                    FightState.Verdict.Tackled => "Tackle attempt logged.",
-                    FightState.Verdict.Leave => "Go. Warp out now.",
-                    FightState.Verdict.Thinning => "Plan your exit.",
-                    FightState.Verdict.Unknown => "Tank unknown.",
-                    _ => "Tank holding."
-                };
-            }
+            case "tank":
+                return fight.Spoken;
             case "who":
             {
                 var on = fight.Attackers;

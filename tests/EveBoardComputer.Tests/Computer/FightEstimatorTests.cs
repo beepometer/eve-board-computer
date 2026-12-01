@@ -226,7 +226,7 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
-    public void CheckRange_SaysTheEstimatedDistance_WhenConfident()
+    public void RangeCall_ReportsTheEstimatedDistance_WhenConfident()
     {
         var f = New(new FightState.ShipProfile("Confessor", 5000, 1000, 900, 0, 0, 5, Turret: Lasers));
         Feed(f, 0, "10 from Thermal Hole - Hits");
@@ -234,7 +234,7 @@ public sealed class FightEstimatorTests
         List<FightState.Call> calls = [];
         for (var i = 0; i < shots.Count; i++)
             calls.AddRange(Feed(f, 1 + i, shots[i] is { } q ? $"20 to Thermal Hole - Small Focused Pulse Laser II - {q}" : "Your Small Focused Pulse Laser II misses Thermal Hole completely"));
-        var call = Assert.Single(calls, c => c.Speech.StartsWith("Hits are grazing. Check range."));
+        var call = Assert.Single(calls, c => c.Rule == "fight.range");
         Assert.Contains("kilometres, estimated", call.Speech);
         Assert.Contains("km", call.Text);
         var snap = JsonSerializer.SerializeToElement(f.Snapshot(T0.AddSeconds(21)));
@@ -328,14 +328,15 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
-    public void Crystal_IsCalledOnceInTheFight()
+    public void CrystalAnalysis_DoesNotCallForASwitch()
     {
         var f = New(new FightState.ShipProfile("Confessor", 5000, 1000, 900, 0, 0, 5, DamageMix: [0.82, 0.18, 0, 0]));
         List<FightState.Call> calls = [];
         calls.AddRange(Feed(f, 0, "10 from Thermal Hole - Hits"));
         for (var i = 1; i <= 12; i++)
             calls.AddRange(Feed(f, i, "30 to Thermal Hole - Small Focused Pulse Laser II - Hits"));
-        Assert.Single(calls, c => c.Speech.StartsWith("Thermal hole."));
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.crystal");
+        Assert.NotNull(f.CrystalChoice(T0.AddSeconds(12)));
     }
 
     // ---- ammunition (projectiles, hybrids, missiles) ----
@@ -410,7 +411,7 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
-    public void Ammo_IsCalledOnceInTheFight()
+    public void AmmoAnalysis_DoesNotCallForASwitch()
     {
         var f = New(new FightState.ShipProfile("Rifter", 5000, 1000, 900, 0, 0, 5, DamageMix: [0, 0, 0.17, 0.83], Weapon: "200mm AutoCannon II", Charge: "Fusion S"));
         var hole = Holed("EM Hole", 1, 0.5, 0.5, 0.5);
@@ -419,9 +420,7 @@ public sealed class FightEstimatorTests
         calls.AddRange(Feed(f, 0, "10 from EM Hole - Hits"));
         for (var i = 1; i <= 12; i++)
             calls.AddRange(Feed(f, i, "30 to EM Hole - 200mm AutoCannon II - Hits"));
-        var call = Assert.Single(calls, c => c.Rule == "fight.ammo");
-        Assert.Equal("EM hole. EMP.", call.Speech);
-        Assert.DoesNotContain(calls, c => c.Rule == "fight.crystal");
+        Assert.DoesNotContain(calls, c => c.Rule is "fight.ammo" or "fight.crystal");
         var snap = JsonSerializer.SerializeToElement(f.Snapshot(T0.AddSeconds(12)));
         Assert.Equal("EMP", snap.GetProperty("ammo").GetProperty("suggested").GetString());
     }

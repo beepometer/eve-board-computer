@@ -44,10 +44,9 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Assert.Equal(PredictionOutcome.Right, Of("intel.report"));
         // The feed cannot verify a clear.
         Assert.Equal(PredictionOutcome.Unresolved, Of("intel.clear"));
-        // The Sabre fight: "Warp out now" and "Tank fading", but the Rifter held and nobody died
-        Assert.Equal(PredictionOutcome.Wrong, Of("fight.leave"));
-        Assert.Equal(PredictionOutcome.Wrong, Of("fight.tackled_fading"));
-        Assert.Contains("the tank held", outcomes.First(o => o.Prediction.RuleId == "fight.leave").Evidence);
+        // Tank estimates have no verifiable HP outcome in the logs.
+        Assert.DoesNotContain(outcomes, o => o.Prediction.RuleId.StartsWith("fight."));
+        Assert.DoesNotContain(replay.Trust.Ledger.Pending(), p => p.RuleId.StartsWith("fight."));
         // The ambiguous "sabre left tama, now kedama" remains raw intel.
         Assert.Single(outcomes, o => o.Prediction.RuleId == "intel.report");
         // The Atron gang is still being watched through the delivery grace.
@@ -70,16 +69,14 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         // 1,166 into 450 shield and 400 armor: the hull at about 37% (no repairer fitted)
         Assert.Equal("hull about 37%", d.ClosestCall);
         Assert.Equal(("combat ended", false), (d.Ending, d.Left));
-        // The calls, and what became of them once the ledger settled them
-        Assert.Equal(["fight.player", "fight.leave", "fight.tackle", "fight.tackled_fading"], d.Calls.Select(c => c.Rule));
-        Assert.Equal("wrong", d.Calls.Single(c => c.Rule == "fight.leave").Outcome);
-        Assert.Contains("the tank held", d.Calls.Single(c => c.Rule == "fight.leave").Why);
+        Assert.Equal(["fight.player", "fight.hull_soon", "fight.tackle", "fight.tank_fading_tackled"], d.Calls.Select(c => c.Rule));
+        Assert.Equal("estimate", d.Calls.Single(c => c.Rule == "fight.hull_soon").Outcome);
         Assert.Equal("fact", d.Calls.Single(c => c.Rule == "fight.tackle").Outcome);
-        Assert.StartsWith("Tank fading after a tackle attempt: next time prioritize the tackler (Hostile Pilot)", d.Change[0]);
+        Assert.Equal("Tank fading after a tackle attempt from Hostile Pilot.", d.Change[0]);
 
         // Stored in the data folder, spoken briefly
         Assert.True(File.Exists(replay.Trust.Debriefs.FilePath));
-        Assert.Contains("\"outcome\":\"wrong\"", File.ReadAllText(replay.Trust.Debriefs.FilePath!));
+        Assert.Contains("\"outcome\":\"estimate\"", File.ReadAllText(replay.Trust.Debriefs.FilePath!));
         var alert = replay.Alerts.All.Single(a => a.RuleId == "debrief.fight");
         Assert.Equal("Debrief. 9 seconds. Logged damage. Took 1,200, dealt 280.", alert.Speech);
         Assert.DoesNotContain(replay.Speech.All, s => s.Text == alert.Speech);
@@ -111,20 +108,20 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         output.WriteLine(string.Join(" ", a.Verdict) + " " + a.Counterfactual);
         Assert.Equal(("131009999", "Rifter", "Nourvukaiken", "1 attacker (Sabre)"), (a.Id, a.Ship, a.System, a.Attackers));
         Assert.Equal("Lost 10 s into the fight to 1 attacker (Sabre).", a.Verdict[0]);
-        Assert.Equal("“Warp out now.” came 9 s before the loss.", a.Verdict[1]);
-        // Scrammed before the call: leaving was never possible, killing the Sabre was the way out
-        Assert.StartsWith("Estimate: At “Warp out now.” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
+        Assert.Equal("“Hull 11 seconds.” came 9 s before the loss.", a.Verdict[1]);
+        // The tackle attempt was still recent when the warning went out.
+        Assert.StartsWith("Estimate: At “Hull 11 seconds.” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
         Assert.Null(a.PointOfNoReturn);
         Assert.Contains(a.Timeline, e => e.Text == "Tackle attempt · Hostile Pilot");
-        Assert.Contains(a.Timeline, e => e.Text == "Call: Warp out now.");
+        Assert.Contains(a.Timeline, e => e.Text == "Call: Hull 11 seconds.");
         Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight
         Assert.Equal("Rifter destroyed", a.Timeline[^1].Text);
         Assert.True(File.Exists(replay.Trust.Autopsies.FilePath));
 
-        // The debrief knows, and "Warp out now" turns out right
+        // The loss updates the fight outcome independently of the hull estimate.
         var d = Assert.Single(replay.Trust.Debriefs.All());
         Assert.Equal((true, "131009999"), (d.Lost, d.AutopsyId));
-        Assert.Equal(PredictionOutcome.Right, replay.Trust.Ledger.Outcomes().Single(o => o.Prediction.RuleId == "fight.leave").Outcome);
+        Assert.Equal("estimate", d.Calls.Single(c => c.Rule == "fight.hull_soon").Outcome);
         Assert.Contains(replay.Alerts.All, x => x.RuleId == "autopsy.loss" && x.Url == "https://zkillboard.com/kill/131009999/");
         Assert.Equal("Your ESI killmails", replay.Trust.LossSource);
     }
@@ -145,7 +142,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Advance(last);
         replay.GameLog.HandleCombat("[ 2026.11.28 20:58:10 ] (combat) Warp scramble attempt from Hostile Pilot[RDLN](Sabre) to you!");
         replay.GameLog.HandleCombat("[ 2026.11.28 20:58:10 ] (combat) 100 from Hostile Pilot[RDLN](Sabre) - Hits");
-        replay.Get<AlertBus>().Raise(2, "combat", "Tank fading.", facts: new AlertFacts("fight.tackled_fading"));
+        replay.Get<AlertBus>().Raise(2, "combat", "Tank fading.", facts: new AlertFacts("fight.tank_fading_tackled"));
         await replay.Trust.StepAsync(stop);
         Advance(last.AddSeconds(25));
         await replay.Trust.StepAsync(stop);
@@ -158,7 +155,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         Advance(last.AddSeconds(46));
         await replay.Trust.StepAsync(stop);
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
-        Assert.Contains(debrief.Change, c => c.Contains("tackler (Hostile Pilot)"));
+        Assert.Contains("Tank fading after a tackle attempt from Hostile Pilot.", debrief.Change);
         Advance(last.AddMinutes(2));
         await replay.Trust.StepAsync(stop);
         var autopsy = Assert.Single(replay.Trust.Autopsies.All());
@@ -172,7 +169,8 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         using var replay = Evening();
         await replay.RunAsync(until: At(21, 10, 0));
         var original = Assert.Single(replay.Trust.Debriefs.All());
-        Assert.Contains(original.Calls, c => c.Outcome == "pending");
+        var legacy = new DebriefCall(original.Start, "fight.leave", "Hull approaching (estimate).", "pending", null, "missing");
+        replay.Trust.Debriefs.Put(original with { Calls = [.. original.Calls, legacy] });
 
         var restarted = new TrustFeature(replay.Get<AlertBus>(), replay.GameLog, replay.Killfeed, replay.Pilot,
             replay.Get<SettingsStore>(), replay.Get<ComputerOptions>(), replay.PilotKillmails, NullLogger<TrustFeature>.Instance, replay.Time);
@@ -191,7 +189,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         using var replay = Evening();
         await replay.RunAsync(until: At(21, 10, 0));
         var debrief = Assert.Single(replay.Trust.Debriefs.All());
-        var orphan = new DebriefCall(debrief.Start, "fight.leave", "Warp out now.", "pending", null, "missing");
+        var orphan = new DebriefCall(debrief.Start, "fight.leave", "Hull approaching (estimate).", "pending", null, "missing");
         replay.Trust.Debriefs.Put(debrief with { Calls = [orphan] });
         var path = replay.Trust.Debriefs.FilePath!;
         var before = File.ReadAllBytes(path);
@@ -209,7 +207,7 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         await replay.RunAsync(until: At(21, 10, 0));
         var json = System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("all"));
         Assert.Contains("\"duration\":\"9 s\"", json);
-        Assert.Contains("\"outcome\":\"pending\"", json);
+        Assert.Contains("\"outcome\":\"estimate\"", json);
         Assert.Contains("\"summary\":", json);
     }
 }

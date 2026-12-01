@@ -23,7 +23,6 @@ public sealed partial class FightState
     private readonly Dictionary<string, List<double>> _shieldHits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<(DateTime Time, double Amount)>> _laterHits = new(StringComparer.Ordinal);
     private bool _shieldPinned;
-    private readonly HashSet<string> _crystalSaid = [];
 
     /// <summary>When the hit sizes said the shield broke (this fight), or null.</summary>
     public DateTime? ShieldGoneAt { get; private set; }
@@ -31,7 +30,7 @@ public sealed partial class FightState
     private void ResetEstimators()
     {
         _playerFire.Clear();
-        _fire.Clear(); _shotLog.Clear(); _shieldHits.Clear(); _laterHits.Clear(); _crystalSaid.Clear();
+        _fire.Clear(); _shotLog.Clear(); _shieldHits.Clear(); _laterHits.Clear();
         _shieldPinned = false;
         ShieldGoneAt = null;
     }
@@ -159,21 +158,10 @@ public sealed partial class FightState
         return AmmoAdvisor.Advise(charge, ship.Weapon, targets);
     }
 
-    /// <summary>The crystal or ammunition call, once per family per fight, after a few of your own shots.</summary>
-    private Call? CrystalCall(DateTime now)
-    {
-        if (_shotLog.Count < 6) return null;
-        if (CrystalChoice(now) is { } advice)
-            return _crystalSaid.Add(advice.Family) ? new Call(1, advice.Text, advice.Speech, advice.Why) { Rule = "fight.crystal" } : null;
-        if (AmmoChoice(now) is { } ammo && _crystalSaid.Add(ammo.Family))
-            return new Call(1, ammo.Text, ammo.Speech, ammo.Why) { Rule = "fight.ammo" };
-        return null;
-    }
-
     /// <summary>The grazing call's range part: only a confident estimate is spoken.</summary>
-    private (string Text, string Speech) RangeWords(DateTime now)
+    private static (string Text, string Speech) RangeWords(RangeInverter.RangeEstimate? estimate)
     {
-        if (RangeEstimate(now) is not { Confident: true, Km: { } km } r) return ("", "");
+        if (estimate is not { Confident: true, Km: { } km } r) return ("", "");
         var where = r.Regime == "falloff" ? "in your falloff" : r.Regime == "tracking" ? "close, a tracking problem" : "inside optimal";
         return ($" Estimated range about {km:0} km{(r.LowKm is { } lo && r.HighKm is { } hi ? $" ({lo:0}–{hi:0})" : "")}, {where}.",
             $" About {km:0} kilometres, estimated.");

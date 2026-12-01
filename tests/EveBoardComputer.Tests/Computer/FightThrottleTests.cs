@@ -3,7 +3,7 @@ using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Tests.Computer;
 
-/// <summary>The fight path's cost: advice throttled, capacitor advanced incrementally, one shared snapshot (issue #23).</summary>
+/// <summary>The fight path's cost: hit quality and capacitor calls throttled, capacitor advanced incrementally, one shared snapshot (issue #23).</summary>
 public sealed class FightThrottleTests
 {
     private static readonly DateTime T0 = new(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
@@ -25,17 +25,17 @@ public sealed class FightThrottleTests
         => f.Feed($"[ {T0.AddSeconds(second):yyyy.MM.dd HH:mm:ss} ] (combat) {text}", T0.AddSeconds(second + nowOffset));
 
     [Fact]
-    public void Advice_RunsAtMostFourTimesASecond_HoweverManyLinesArrive()
+    public void EstimateCalls_RunAtMostFourTimesASecond_HoweverManyLinesArrive()
     {
         var f = New();
         for (var i = 0; i < 40; i++)
             Feed(f, 0, "20 from Corpii Herald - Hits");
-        Assert.Equal(1, f.AdviceRuns);
-        Assert.True(FightState.AdviceInterval >= TimeSpan.FromMilliseconds(250) && FightState.AdviceInterval <= TimeSpan.FromMilliseconds(500));
+        Assert.Equal(1, f.EstimateCallRuns);
+        Assert.True(FightState.EstimateCallInterval >= TimeSpan.FromMilliseconds(250) && FightState.EstimateCallInterval <= TimeSpan.FromMilliseconds(500));
         // The lines held back are owed one run, no more
-        f.Tick(T0 + FightState.AdviceInterval);
-        f.Tick(T0 + FightState.AdviceInterval * 2);
-        Assert.Equal(2, f.AdviceRuns);
+        f.Tick(T0 + FightState.EstimateCallInterval);
+        f.Tick(T0 + FightState.EstimateCallInterval * 2);
+        Assert.Equal(2, f.EstimateCallRuns);
     }
 
     [Fact]
@@ -43,16 +43,16 @@ public sealed class FightThrottleTests
     {
         var f = New();
         Feed(f, 0, "60 from Corpum Arch Engraver - Hits");
-        Feed(f, 0, "15 from Corpii Herald - Hits");
-        Feed(f, 1, "Warp scramble attempt from Corpii Herald to you!");
-        Feed(f, 5, "40 from Corpii Herald - Hits");
-        // In the same read as the line above: the advice is throttled, the kill order call is owed
-        var calls = Feed(f, 5, "120 to Corpum Arch Engraver - Small Focused Pulse Laser II - Hits");
-        Assert.DoesNotContain(calls, c => c.Speech.StartsWith("Primary"));
-        Assert.Empty(f.Tick(T0.AddSeconds(5) + FightState.AdviceInterval / 2)); // not yet due
-        var later = f.Tick(T0.AddSeconds(5) + FightState.AdviceInterval);
-        Assert.Contains(later, c => c.Speech.StartsWith("Primary Corpii Herald"));
-        Assert.Empty(f.Tick(T0.AddSeconds(6))); // said once
+        for (var s = 1; s <= 14; s++)
+            Feed(f, s, s <= 8 ? "120 to Corpum Arch Engraver - Small Focused Pulse Laser II - Hits"
+                : "Your Small Focused Pulse Laser II misses Corpum Arch Engraver completely");
+        Feed(f, 15, "60 from Corpum Arch Engraver - Hits");
+        var calls = Feed(f, 15, "Your Small Focused Pulse Laser II misses Corpum Arch Engraver completely");
+        Assert.DoesNotContain(calls, c => c.Rule == "fight.tracking");
+        Assert.Empty(f.Tick(T0.AddSeconds(15) + FightState.EstimateCallInterval / 2));
+        var later = f.Tick(T0.AddSeconds(15) + FightState.EstimateCallInterval);
+        Assert.Equal("Missing a lot.", Assert.Single(later, c => c.Rule == "fight.tracking").Speech);
+        Assert.Empty(f.Tick(T0.AddSeconds(16)));
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class FightThrottleTests
         Feed(f, 0, "20 from Corpii Herald - Hits");
         Feed(f, 0, "20 from Corpii Herald - Hits");
         Assert.Empty(f.Tick(T0.AddMinutes(5))); // the fight ended: nothing owed is said late
-        Assert.Equal(1, f.AdviceRuns);
+        Assert.Equal(1, f.EstimateCallRuns);
     }
 
     /// <summary>The capacitor replay as it was: from fight start, every time.</summary>

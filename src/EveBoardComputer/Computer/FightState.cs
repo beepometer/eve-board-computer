@@ -90,7 +90,7 @@ public sealed partial class FightState
 
     public sealed record Call(int Priority, string Text, string Speech, string Why)
     {
-        /// <summary>Which rule made the call ("fight.tackle", "fight.kill_order", "fight.range"…), for the event journal.</summary>
+        /// <summary>Which rule made the call ("fight.tackle", "fight.hull_soon", "fight.range"…), for the event journal.</summary>
         public string Rule { get; init; } = "fight.call";
         internal CombatCue? Cue { get; init; }
     }
@@ -125,7 +125,7 @@ public sealed partial class FightState
     private Verdict _verdict = Verdict.Idle, _pending = Verdict.Idle;
     private bool _tackledLosingSaid;
 
-    // Phase C: kills, waves, kill order, hit quality, capacitor
+    // Kills, waves, hit quality and capacitor
     private readonly Dictionary<string, long> _streak = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _kills = new(StringComparer.Ordinal);
     private readonly HashSet<string> _seenNames = new(StringComparer.Ordinal);
@@ -135,8 +135,6 @@ public sealed partial class FightState
     private int _waves;
     private double _neutedGj;
     private bool _saidGrazing, _saidMissing;
-    private string? _lastPrimary;
-    private DateTime _lastPrimaryAt;
     private readonly HashSet<int> _capSaid = [];
     private DateTime _pendingSince;
 
@@ -298,34 +296,34 @@ public sealed partial class FightState
         if (Wave(at) is { } wave) calls.Add(wave);
         var decision = Decide(at);
         if (decision is not null) calls.Add(decision);
-        // Kill order, hit quality and capacitor at most 4 times a second (a busy fight writes dozens of
+        // Hit quality and capacitor at most 4 times a second (a busy fight writes dozens of
         // lines in one read); what is held back runs on the next line or Tick, at most one interval later
-        if (AdviceDue(_lastAdviceAt, at)) calls.AddRange(RunAdvice(at));
-        else _adviceOwed = true;
+        if (EstimateCallsDue(_lastEstimateCallAt, at)) calls.AddRange(RunEstimateCalls(at));
+        else _estimateCallsOwed = true;
         return calls;
     }
 
-    /// <summary>Advice (kill order, hit quality, capacitor) runs at most once per this interval.</summary>
-    public static readonly TimeSpan AdviceInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>Hit quality and capacitor estimates runs at most once per this interval.</summary>
+    public static readonly TimeSpan EstimateCallInterval = TimeSpan.FromMilliseconds(250);
 
-    internal static bool AdviceDue(DateTime? last, DateTime now) => last is not { } l || now - l >= AdviceInterval || now < l;
+    internal static bool EstimateCallsDue(DateTime? last, DateTime now) => last is not { } l || now - l >= EstimateCallInterval || now < l;
 
-    private DateTime? _lastAdviceAt;
-    private bool _adviceOwed;
+    private DateTime? _lastEstimateCallAt;
+    private bool _estimateCallsOwed;
 
-    /// <summary>How often the advice ran (tests: the throttle).</summary>
-    internal int AdviceRuns { get; private set; }
+    /// <summary>How often the estimates ran (tests: the throttle).</summary>
+    internal int EstimateCallRuns { get; private set; }
 
-    private List<Call> RunAdvice(DateTime now)
+    private List<Call> RunEstimateCalls(DateTime now)
     {
-        _lastAdviceAt = now;
-        _adviceOwed = false;
-        AdviceRuns++;
-        return Advice(now);
+        _lastEstimateCallAt = now;
+        _estimateCallsOwed = false;
+        EstimateCallRuns++;
+        return EstimateCalls(now);
     }
 
     /// <summary>
-    /// Recheck tackle expiry and a newly available HP baseline on each log poll, and run throttled advice when due.
+    /// Recheck tackle expiry and a newly available HP baseline on each log poll, and run throttled estimates when due.
     /// </summary>
     [MethodImpl(MethodImplOptions.Synchronized)]
     public List<Call> Tick(DateTime now)
@@ -333,7 +331,7 @@ public sealed partial class FightState
         if (!Active(now)) return [];
         var decision = _verdict == Verdict.Tackled || (_verdict == Verdict.Unknown && _anchorTime is not null)
             ? Decide(now) : null;
-        var calls = _adviceOwed && AdviceDue(_lastAdviceAt, now) ? RunAdvice(now) : [];
+        var calls = _estimateCallsOwed && EstimateCallsDue(_lastEstimateCallAt, now) ? RunEstimateCalls(now) : [];
         if (decision is not null) calls.Insert(0, decision);
         if (Wave(now) is { } wave) calls.Insert(0, wave);
         return calls;
@@ -393,8 +391,8 @@ public sealed partial class FightState
         _tackledLosingSaid = false;
         _streak.Clear(); _kills.Clear(); _seenNames.Clear(); _waveNames.Clear();
         _waveSince = null; _waves = 0; _neutedGj = 0; _saidGrazing = _saidMissing = false;
-        _lastPrimary = null; _capSaid.Clear();
-        _lastAdviceAt = null; _adviceOwed = false;
+        _capSaid.Clear();
+        _lastEstimateCallAt = null; _estimateCallsOwed = false;
         ResetEstimators();
         _anchorTime = null;
         if (Ship is { } s) AssumeFullAtStart(s, time);
@@ -463,7 +461,7 @@ public sealed partial class FightState
         TrimEstimators(time);
     }
 
-    // ---- phase C: what is on you, and what to do about it ----
+    // ---- contacts ----
 
     /// <summary>
     /// Whether a log name is the plan's trigger: the same name, or the wiki's faction-less short name of a
@@ -592,7 +590,7 @@ public sealed partial class FightState
         }
         for (; _capSecond < elapsed; _capSecond++, CapSteps++)
             _capValue = Math.Clamp(_capValue + Regen(_capValue / s.CapCapacity) - s.CapUsagePerSecond, 0, s.CapCapacity);
-        // The same second and the same neuts: the same answer (the advice and the web snapshot both ask)
+        // The same second and the same neuts: the same answer (the call and the web snapshot both ask)
         if (_capLast is { } last && last.Second == elapsed && last.Neuted == _neutedGj) return last.Result;
         var cap = Math.Max(0, _capValue - _neutedGj);
         // Run forward to see when it hits zero (at most 10 minutes)
@@ -608,20 +606,10 @@ public sealed partial class FightState
         return result;
     }
 
-    /// <summary>Advice that is not the stay/leave call: kill order, hit quality, capacitor. Each said once, or on change.</summary>
-    private List<Call> Advice(DateTime now)
+    /// <summary>Calls about hit quality and capacitor. Each is said once at its threshold.</summary>
+    private List<Call> EstimateCalls(DateTime now)
     {
         var calls = new List<Call>();
-        // Kill order: only when the best target is clearly not what you are shooting
-        var order = KillOrder(now);
-        if (order.Count >= 2 && CurrentTarget is { } target && order[0].Name != target && now - _lastPrimaryAt > TimeSpan.FromSeconds(30)
-            && order[0].Name != _lastPrimary && (order.FirstOrDefault(o => o.Name == target).Score is var cur && cur < 0.6 * order[0].Score))
-        {
-            _lastPrimary = order[0].Name;
-            _lastPrimaryAt = now;
-            calls.Add(new Call(1, $"Primary: {order[0].Name} ({order[0].Reason}).", $"Primary {Short(order[0].Name)}. {order[0].Reason}.",
-                "Kill order: the target doing the most damage to you per second it takes to kill comes first; scramblers, webs and neuts before that.") { Rule = "fight.kill_order" });
-        }
         // Hit quality: mostly weak hits mean a low hit chance (range, usually); many misses with ordinary hits, tracking
         if (HitQuality() is { } q && ShotMix() is { Shots: >= GrazingMinShots } mix)
         {
@@ -633,10 +621,10 @@ public sealed partial class FightState
             if (!_saidGrazing && !tracking && (grazing || falloff))
             {
                 _saidGrazing = true;
-                var (rangeText, rangeSpeech) = RangeWords(now);
-                var lead = grazing ? $"{mix.WeakOfHits:P0} of your hits are grazing: they are probably in falloff." : "Your hits and misses look like falloff.";
-                calls.Add(new Call(1, $"{lead}{rangeText} Longer-range ammo, or Sharpshooter mode.",
-                    "Hits are grazing. Check range." + rangeSpeech,
+                var (rangeText, rangeSpeech) = RangeWords(est);
+                var lead = grazing ? $"{mix.WeakOfHits:P0} of recent hits grazed or glanced." : "Hit pattern suggests falloff.";
+                calls.Add(new Call(1, lead + rangeText,
+                    (grazing ? "Hits are grazing." : "Likely in falloff.") + rangeSpeech,
                     $"Of your last {mix.Hits} hits {mix.Weak} were weak (grazes, glances). Under the hit roll a hit's quality only depends on your hit chance: "
                     + "about a quarter of hits are weak when every shot could hit, most of them once the chance is under a half, which is about one falloff out "
                     + "(or a target too fast for your tracking)."
@@ -647,19 +635,16 @@ public sealed partial class FightState
             if (!_saidMissing && (tracking || (q.Miss >= 0.3 && mix.Hits >= GrazingMinHits && !grazing && !falloff)))
             {
                 _saidMissing = true;
-                calls.Add(new Call(1, $"{q.Miss:P0} of your shots miss: tracking. Slow down, change orbit, or let them come to you.",
-                    "Missing a lot. Tracking.", "Many outright misses mean your turrets cannot follow the target's angular speed."
-                    + (tracking && est is { } r ? " " + r.Why : "")) { Rule = "fight.tracking" });
+                calls.Add(new Call(1, $"{q.Miss:P0} of recent shots missed." + (tracking ? " Hit pattern suggests a tracking limit." : ""),
+                    "Missing a lot.", tracking && est is { } r ? r.Why : "Recent misses recorded in the combat log.") { Rule = "fight.tracking" });
             }
         }
-        // Crystal: once per family, when the targets' resists make it matter
-        if (CrystalCall(now) is { } crystal) calls.Add(crystal);
         // Capacitor: once at 45 and at 20 seconds left
         if (Cap(now) is { SecondsLeft: { } secs } cap)
             foreach (var mark in new[] { 45, 20 })
                 if (secs <= mark && _capSaid.Add(mark))
-                    calls.Add(new Call(mark == 20 ? 2 : 1, $"Capacitor about {cap.Pct:0}%: empty in about {secs:0} seconds at this rate{(_neutedGj > 0 ? $" ({_neutedGj:0} GJ neutralized so far)" : "")}. Pulse the repairer.",
-                        $"Cap {secs:0} seconds. Pulse the rep.", "Capacitor replayed from your fit with everything running, minus the neuts in the log.") { Rule = "fight.capacitor" });
+                    calls.Add(new Call(mark == 20 ? 2 : 1, $"Capacitor about {cap.Pct:0}%: empty in about {secs:0} seconds at this rate{(_neutedGj > 0 ? $" ({_neutedGj:0} GJ neutralized so far)" : "")}.",
+                        $"Cap {secs:0} seconds.", "Capacitor replayed from your fit with everything running, minus the neuts in the log.") { Rule = "fight.capacitor" });
         return calls;
     }
 
@@ -801,7 +786,8 @@ public sealed partial class FightState
 
     private Call? Decide(DateTime now)
     {
-        var want = Classify(now, out var why);
+        var ttl = TimeToHull(now);
+        var want = Classify(now, ttl, out var why);
         LastWhy = why; // "why" always explains the latest numbers
         if (want != _pending) { _pending = want; _pendingSince = now; }
         // A change must hold for 3 seconds (no flapping); tackle, leave and unknown act at once.
@@ -810,34 +796,33 @@ public sealed partial class FightState
         if (urgent || now - _pendingSince >= TimeSpan.FromSeconds(3))
             _verdict = want;
 
-        // Scrambled with the tank running out: the one thing left to say is what to do about it
-        if (want == Verdict.Tackled && !_tackledLosingSaid && TankFading(TimeToHull(now))
+        if (want == Verdict.Tackled && !_tackledLosingSaid && TankFading(ttl)
             && TacklesOn(now).FirstOrDefault(t => t.Kind is "scram" or "point") is { } tackler)
         {
             _tackledLosingSaid = true;
-            return new Call(2, $"Tank fading after a tackle attempt from {tackler.Source}. Focus {tackler.Source} or overheat.",
-                $"Tank fading. Focus {Short(tackler.Source)} or overheat.", why) { Rule = "fight.tackled_fading" };
+            return new Call(2, $"Tank fading after a tackle attempt from {tackler.Source}.",
+                "Tank fading.", why) { Rule = "fight.tank_fading_tackled" };
         }
         var warpAvailable = previous == Verdict.Tackled && _verdict == Verdict.Leave;
         if (!warpAvailable && Rank(_verdict) <= Rank(previous)) return null;
         return want switch
         {
-            Verdict.Thinning => new Call(2, "Losing the tank race: plan your exit.", "Losing. Plan exit.", why) { Rule = "fight.losing" },
-            Verdict.Leave => new Call(2, "Leave now: your tank will not hold long enough to warp later.", "Warp out now.", why) { Rule = "fight.leave" },
+            Verdict.Thinning => new Call(2, "Tank thinning.", "Tank thinning.", why) { Rule = "fight.tank_thinning" },
+            Verdict.Leave when ttl is { } seconds => new Call(2, $"Estimated time to hull: {Math.Ceiling(seconds):0} s.",
+                HullSpeech(seconds), why) { Rule = "fight.hull_soon" },
             _ => null // tackle has its own call
         };
     }
 
     private static int Rank(Verdict v) => v switch { Verdict.Holding => 1, Verdict.Thinning => 2, Verdict.Leave => 3, Verdict.Tackled => 4, _ => 0 };
 
-    private Verdict Classify(DateTime now, out string why)
+    private Verdict Classify(DateTime now, double? ttl, out string why)
     {
         var tackled = TacklesOn(now).Any(t => t.Kind == "scram" || t.Kind == "point");
-        var ttl = TimeToHull(now);
         var exit = ExitSeconds;
         var dps = IncomingDps(now);
         var tankKnown = Ship is not null && _anchorTime is not null;
-        why = !tankKnown ? "Tank unknown." : ttl is not null ? "Tank pressure rising." : "Tank holding.";
+        why = !tankKnown ? "Tank unknown." : ttl is not null ? "Tank thinning." : "Tank holding.";
         if (tackled)
         {
             why = "Tackle attempt logged. " + why;
@@ -860,14 +845,19 @@ public sealed partial class FightState
         if (!Active(now)) return "No fight.";
         var verdict = _verdict switch
         {
-            Verdict.Leave => "Leave now", Verdict.Thinning => "Losing", Verdict.Tackled => "Tackle attempt",
-            Verdict.Unknown => "Tank unknown", _ => "Holding"
+            Verdict.Leave when TimeToHull(now) is { } seconds => HullSpeech(seconds),
+            Verdict.Thinning => "Tank thinning.",
+            Verdict.Tackled => "Tackle attempt logged.",
+            Verdict.Unknown => "Tank unknown.",
+            _ => "Tank holding."
         };
         // Names on you, each counted as its confident cadence count (one when unsure)
         var counts = Attackers(now).Select(a => a.Player ? 1 : CountOrOne(a.Name, now)).ToList();
         var on = counts.Sum();
-        return $"{verdict}. {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
+        return $"{verdict} {(counts.Any(c => c > 1) ? "About " : "")}{on} on you.";
     }
+
+    private static string HullSpeech(double seconds) => $"Hull {Math.Ceiling(seconds):0} seconds.";
 
     /// <summary>Fight evidence and model estimates for tools and review.</summary>
     [MethodImpl(MethodImplOptions.Synchronized)] // read by the log loop, voice and the web page

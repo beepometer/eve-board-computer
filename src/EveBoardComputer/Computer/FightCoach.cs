@@ -4,9 +4,7 @@ using EveBoardComputer.Sde;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Turns a fight in the game log into advice: who hit you and with what damage types (NPC
-/// factions are recognised by their ship names), how well your shots landed (glancing and
-/// grazing hits mean range or tracking trouble), and what to check in the fitting simulator.
+/// Summarizes incoming damage by faction and the quality of logged hits.
 /// </summary>
 public static class FightCoach
 {
@@ -46,7 +44,7 @@ public static class FightCoach
         string? TankAgainst,
         double? WeakHitShare,
         double? MissShare,
-        List<string> Advice);
+        List<string> Findings);
 
     public static Review Analyze(GamelogAnalyzer.Summary s, SdeLite? sde = null)
     {
@@ -64,18 +62,14 @@ public static class FightCoach
         var shots = s.DamageDealt.Hits + s.DamageDealt.Misses;
         double? misses = shots >= 10 ? Math.Round(100.0 * s.DamageDealt.Misses / shots, 1) : null;
 
-        var advice = new List<string>();
+        var findings = new List<string>();
         if (top.Faction is not null && top.Item3 >= 40)
-            advice.Add($"Most incoming damage was from {top.Faction} ({top.Item3:0}%): they deal {Deals[top.Faction]}. Check your tank with eve_fit_stats fit='current' enemy='{top.Faction}'.");
+            findings.Add($"{top.Item3:0}% of incoming damage came from {top.Faction} ({Deals[top.Faction]} damage profile).");
         if (weak is >= 35)
-            advice.Add($"{weak:0}% of your hits only glanced or grazed: you are outside optimal range, or their transversal is too high. Lasers: Scorch for range, Multifrequency up close; tactical Sharpshooter mode adds range; orbit wider or slower.");
+            findings.Add($"{weak:0}% of hits glanced or grazed.");
         if (misses is >= 25)
-            advice.Add($"{misses:0}% of your shots missed: a tracking problem (tracking computer or enhancer, or kill small fast targets with drones).");
-        if (s.DamageTaken.Total > 0 && s.DamageDealt.Total > 0 && s.DamageTaken.Total > s.DamageDealt.Total)
-            advice.Add("You took more damage than you dealt: the site may be too hard for this fit, or your range control let them close in.");
-        if (advice.Count == 0 && s.DamageDealt.Total > 0)
-            advice.Add("Clean fight: good application and no tank pressure worth changing the fit for.");
-        return new Review(incoming, top.Faction, weak, misses, advice);
+            findings.Add($"{misses:0}% of shots missed.");
+        return new Review(incoming, top.Faction, weak, misses, findings);
     }
 
     /// <summary>One short spoken line for a session report, or null.</summary>
