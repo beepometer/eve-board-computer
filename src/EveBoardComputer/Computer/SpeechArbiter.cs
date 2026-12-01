@@ -16,7 +16,10 @@ public sealed class SpeechArbiter
     public sealed record Item(string Text, int Priority, string Kind, DateTime At)
     {
         internal DateTime? Expires { get; init; }
+        internal Func<bool>? IsCurrent { get; init; }
     }
+
+    internal sealed record Line(string Text, int Priority, Func<bool>? IsCurrent = null);
 
     public static readonly TimeSpan UrgentLife = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan NotableLife = TimeSpan.FromMinutes(2);
@@ -33,7 +36,7 @@ public sealed class SpeechArbiter
     /// </summary>
     public static bool Stale(Item item, DateTime now)
     {
-        if (item.Expires is { } expires) return now >= expires;
+        if (item.Expires is { } expires) return now >= expires || item.IsCurrent?.Invoke() == false;
         var life = item.Kind == "say" ? SayLife : item.Priority >= 2 ? UrgentLife : NotableLife;
         return now - item.At > life;
     }
@@ -55,6 +58,9 @@ public sealed class SpeechArbiter
 
     /// <summary>Lines to speak now, in order (empty when nothing is due).</summary>
     public List<(string Text, int Priority)> Take(DateTime now, bool inCombat)
+        => TakeForPlayback(now, inCombat).Select(line => (line.Text, line.Priority)).ToList();
+
+    internal List<Line> TakeForPlayback(DateTime now, bool inCombat)
     {
         lock (_lock)
         {
@@ -103,23 +109,26 @@ public sealed class SpeechArbiter
     /// Urgent lines one by one (up to three); a pile of lesser alerts becomes one short
     /// summary sentence. Test phrases are always spoken individually.
     /// </summary>
-    internal static List<(string Text, int Priority)> Compose(List<Item> batch)
+    internal static List<Line> Compose(List<Item> batch)
     {
-        var lines = new List<(string, int)>();
-        lines.AddRange(batch.Where(b => b.Kind == "say").Select(b => (b.Text, b.Priority)));
+        var lines = new List<Line>();
+        lines.AddRange(batch.Where(b => b.Kind == "say").Select(ToLine));
         var alerts = batch.Where(b => b.Kind != "say").ToList();
         var urgent = alerts.Where(b => b.Priority >= 2).ToList();
-        lines.AddRange(urgent.Take(3).Select(u => (u.Text, u.Priority)));
+        lines.AddRange(urgent.Take(3).Select(ToLine));
         var rest = alerts.Where(b => b.Priority < 2).Concat(urgent.Skip(3)).ToList();
         if (rest.Count <= 2)
-            lines.AddRange(rest.Select(r => (r.Text, r.Priority)));
+            lines.AddRange(rest.Select(ToLine));
         else
         {
             var parts = rest.GroupBy(r => r.Kind).Select(g => g.Count() == 1 ? g.First().Text.TrimEnd('.')
                 : $"{g.Count()} {Plural(g.Key)}").ToList();
-            lines.Add((string.Join(". ", parts) + ".", rest.Max(r => r.Priority)));
+            lines.Add(new(string.Join(". ", parts) + ".", rest.Max(r => r.Priority),
+                rest.Any(item => item.IsCurrent is not null) ? () => rest.All(item => item.IsCurrent?.Invoke() != false) : null));
         }
         return lines;
+
+        static Line ToLine(Item item) => new(item.Text, item.Priority, item.IsCurrent);
     }
 
     private static string Plural(string kind) => kind switch

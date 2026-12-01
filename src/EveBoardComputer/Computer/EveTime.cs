@@ -8,6 +8,21 @@ internal static class EveTime
 
     internal static string Clock(DateTime at) => Utc(at).ToString("HH:mm", CultureInfo.InvariantCulture);
     internal static string Stamp(DateTime at) => Utc(at).ToString("MMM d, HH:mm", CultureInfo.CurrentCulture);
+    internal static string PreciseStamp(DateTime at) => Utc(at).ToString("MMM d, HH:mm:ss 'UTC'", CultureInfo.CurrentCulture);
+
+    internal static string ElapsedSeconds(DateTime start, DateTime at)
+        => (Utc(at) - Utc(start)).TotalSeconds.ToString("+0;-0;+0", CultureInfo.InvariantCulture) + "s";
+
+    internal static string RelativeDeadline(DateTime at, DateTime now)
+    {
+        var span = Utc(at) - Utc(now);
+        if (span == TimeSpan.Zero) return "Now";
+        var age = span.Duration();
+        var value = age.TotalDays >= 1 ? $"{(int)age.TotalDays}d {age.Hours}h"
+            : age.TotalHours >= 1 ? $"{(int)age.TotalHours}h {age.Minutes}m"
+            : age.TotalMinutes >= 1 ? $"{(int)age.TotalMinutes}m" : "<1m";
+        return span > TimeSpan.Zero ? $"in {value}" : $"{value} ago";
+    }
 
     internal static string Age(DateTime at, DateTime now)
     {

@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
         var graph = new Panel
         {
             Size = new Size(PageWidth - 34, 116), Margin = new Padding(0, 0, 0, 3),
-            AccessibleName = "Logged damage in and out by second, UTC", AccessibleRole = AccessibleRole.Chart
+            AccessibleName = "Logged damage by seconds since first contact", AccessibleRole = AccessibleRole.Chart
         };
         graph.Paint += (_, args) => PaintEvidence(graph, args.Graphics, evidence);
         card.Controls.Add(graph);
@@ -106,11 +106,9 @@ internal sealed partial class MainWindow
             Draw(symbol, (int)(X(marker.At) - 6 * scale), y, color);
         }
         var timeY = bottom + (int)(30 * scale);
-        var startTime = EveTime.Clock(evidence.Start);
-        var endTime = EveTime.Clock(evidence.End);
-        Draw(startTime, left, timeY, Theme.Dim);
-        if (startTime != endTime)
-            Draw(endTime, left + width, timeY, Theme.Dim, right: true);
+        Draw(EveTime.ElapsedSeconds(evidence.Start, evidence.Start), left, timeY, Theme.Dim);
+        if (evidence.End > evidence.Start)
+            Draw(EveTime.ElapsedSeconds(evidence.Start, evidence.End), left + width, timeY, Theme.Dim, right: true);
 
         void Bar(Brush brush, float x, long amount)
         {

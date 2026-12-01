@@ -21,7 +21,8 @@ internal static partial class WebUiEndpoints
     internal sealed record PhoneWatchRule(int MaxJumps, string Actor);
     internal sealed record PhoneStatus(bool Active, bool Enabled, DateTime At, long? CharacterId, string? Character,
         string? System, string Position, Cue? Cue, Route? Route, PhoneWatchRule? Watch, IReadOnlyList<Cue>? OtherCues = null,
-        RouteFeature.RouteControl? RouteControl = null, IReadOnlyList<RouteFeature.RouteControl>? OtherRouteControls = null);
+        RouteFeature.RouteControl? RouteControl = null, IReadOnlyList<RouteFeature.RouteControl>? OtherRouteControls = null,
+        DateTime? MutedUntil = null);
 
     internal static PhoneStatus StatusForPage(BoardComputer computer) =>
         computer.ForCharacter(null, fix => StatusForPage(computer, fix));
@@ -40,7 +41,8 @@ internal static partial class WebUiEndpoints
         };
 
         var tripWatches = active && fix.Who is not null ? computer.Feature<AssistantWatches>() : null;
-        var match = computer.AlertsMutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
+        var mutedUntil = computer.AlertsMutedUntil;
+        var match = mutedUntil is null ? tripWatches?.CurrentAlert(fix.Who!.CharacterId, phone: true) : null;
         var watch = match ?? tripWatches?.Views(fix.Who!.CharacterId).FirstOrDefault(rule => rule.Phone && rule.State == "armed");
         var routes = computer.Feature<RouteFeature>();
         var watched = routes?.PhoneRoute(fix, match?.LastMatch);
@@ -57,7 +59,7 @@ internal static partial class WebUiEndpoints
         return new(active, config.Enabled, now, fix.Who?.CharacterId, fix.Who?.Name,
             fix.SystemName ?? session?.System, position, cue, route,
             watch is null ? null : new(watch.MaxJumps, watch.Actor), cues.Length > 1 ? cues[1..] : null,
-            active ? watched?.Control : null, controls.Length > 0 ? controls : null);
+            active ? watched?.Control : null, controls.Length > 0 ? controls : null, mutedUntil);
     }
 
     internal static Cue[] PilotCues(BoardComputer computer, PilotFix followed, Route? route,

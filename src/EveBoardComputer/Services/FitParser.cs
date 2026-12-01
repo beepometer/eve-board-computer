@@ -16,6 +16,7 @@ public static class FitParser
         internal Dictionary<long, long> Cargo { get; } = [];
         internal DateTimeOffset? AssetSnapshotAt { get; init; }
         internal DateTimeOffset? ChargeSnapshotAt { get; init; }
+        internal long? ShipItemId { get; init; }
 
         internal bool HasChargeDataAfter(DateTime boundary, DateTime now)
             => ChargeSnapshotAt is { } at && at > boundary && at <= now && Unknown.Count == 0;
@@ -151,7 +152,7 @@ public static class FitParser
         var inside = assets.Where(a => a.LocationId == ship.ShipItemId).ToList();
         var slots = inside.Where(a => Eft.IsModuleFlag(a.LocationFlag)).ToLookup(a => a.LocationFlag, StringComparer.Ordinal);
         var slotRowsByOwner = assets.Where(a => Eft.IsModuleFlag(a.LocationFlag)).ToLookup(a => (a.LocationId, a.LocationFlag));
-        var fit = new ParsedFit(ship.ShipTypeId, ship.ShipName, [], [], []);
+        var fit = new ParsedFit(ship.ShipTypeId, ship.ShipName, [], [], []) { ShipItemId = ship.ShipItemId };
 
         foreach (var slot in slots)
         {

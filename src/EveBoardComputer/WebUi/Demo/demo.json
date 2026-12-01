@@ -303,7 +303,6 @@
       "Source": "Killmails",
       "Jumps": 2,
       "EvidenceAt": "@-75",
-      "FiredAt": "@-60",
       "System": 30002544,
       "Other": 30002537
     }

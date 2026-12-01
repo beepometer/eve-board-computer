@@ -130,7 +130,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .cue.combat.critical { background: var(--red); color: #1c0906; }
 .combat .cue-foot { color: inherit; }
 .combat .source { overflow-wrap: anywhere; }
-.hull-seconds { margin-left: auto; font-size: clamp(17px, 6vw, 24px); font-weight: 800; white-space: nowrap; }
+.hull-seconds { margin-left: auto; font-size: clamp(17px, 6vw, 24px); font-weight: 800; white-space: nowrap; text-align: right; }
+.hull-seconds small { display: block; font-size: 11px; letter-spacing: .12em; }
+#alert-mute { color: var(--amber); margin: 0 0 10px; }
 .combat-marks { margin-left: auto; display: flex; flex: none; gap: 8px; }
 .cue .combat-marks svg { width: 18px; height: 18px; }
 

@@ -17,7 +17,7 @@ public sealed class ThreatField
     public sealed record Attacker(long? CharacterId, long? CorporationId, long? AllianceId, long? ShipGroupId, string? Ship, bool Smartbomb);
 
     public sealed record Kill(DateTime Time, long SystemId, long? GateId, long VictimGroupId, string Victim, bool Pod, List<Attacker> Attackers,
-        DateTime? Received = null, bool Nearby = true)
+        DateTime? Received = null)
     {
         public long KillmailId { get; init; }
     }
@@ -148,7 +148,7 @@ public sealed class ThreatField
     public List<Gang> Gangs(DateTime now)
     {
         List<Kill> kills;
-        lock (_kills) kills = _kills.Where(k => k.Nearby && now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
+        lock (_kills) kills = _kills.Where(k => now - k.Time < TimeSpan.FromMinutes(45)).OrderBy(k => k.Time).ToList();
         var organizations = new Dictionary<string, List<List<Sighting>>>();
         foreach (var k in kills)
         {

@@ -190,8 +190,10 @@ internal sealed partial class MainWindow
     {
         var card = Column(card: true);
         details.Controls.Add(card);
+        var firstContact = fight.Evidence?.Start ?? fight.Start;
         var source = fight.KillmailOnly ? "Killmail only" : "Combat log";
-        var evidenceSource = Caption(fight.Attackers is { } attackers ? $"{source} · {attackers}" : source, 380, Theme.Text);
+        var stamp = EveTime.PreciseStamp(firstContact ?? fight.At);
+        var evidenceSource = Caption(string.Join(" · ", new[] { source, stamp, fight.Attackers }.OfType<string>()), 380, Theme.Text);
         evidenceSource.Margin = new Padding(0, 10, 15, 0);
         var killmail = long.TryParse(fight.KillmailId, out var mail) && mail > 0
             ? Action("zKillboard", () => Open($"https://zkillboard.com/kill/{mail}/")) : null;
@@ -210,7 +212,7 @@ internal sealed partial class MainWindow
                 evidence.Controls.Add(Caption(moment.Text, 470, Theme.Text));
                 if (moment.Outcome is not null and not "fact")
                     evidence.Controls.Add(Caption(string.Join(" · ", new[] { moment.Outcome, moment.Evidence }.OfType<string>()), 470));
-                timeline.Controls.Add(Row(Caption(EveTime.Clock(moment.At), 82)
+                timeline.Controls.Add(Row(Caption(FightMoment(firstContact, moment.At), 82)
                     .Also(l => l.MinimumSize = new Size(82, 0)), evidence));
             }
             details.Controls.Add(timeline);
@@ -222,7 +224,7 @@ internal sealed partial class MainWindow
             estimates.Controls.Add(Section("Estimates"));
             if (fight.Estimate is { } e)
             {
-                estimates.Controls.Add(Caption(EveTime.Clock(e.At)));
+                estimates.Controls.Add(Caption(FightMoment(firstContact, e.At)));
                 var metrics = new[] { e.Tank, e.IncomingDps is { } incoming ? $"{incoming:N0} incoming DPS" : null,
                     e.OutgoingDps is { } outgoing ? $"{outgoing:N0} outgoing DPS" : null,
                     e.TimeToHull is { } hull ? $"{hull:N0} s to hull" : null }.OfType<string>();
@@ -237,6 +239,9 @@ internal sealed partial class MainWindow
         }
         return refreshDebrief;
     }
+
+    private static string FightMoment(DateTime? start, DateTime at) => start is { } first
+        ? EveTime.ElapsedSeconds(first, at) : EveTime.Clock(at);
 
     private Action AddDebriefSlot(FlowLayoutPanel details, FightReview fight, AssistantBoard? board,
         Func<FightShareFields> fields)
