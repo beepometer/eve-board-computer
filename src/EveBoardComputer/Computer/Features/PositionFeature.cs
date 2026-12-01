@@ -292,7 +292,7 @@ public sealed class PositionFeature : IBoardFeature
         var partial = false;
         try
         {
-            var result = await _zkill.RecentKillsAsync(systemId, 3600, stop);
+            var result = await _zkill.RecentSystemKillsAsync(sde, systemId, 3600, stop);
             var recent = result.Kills.Where(k => k.Zkb?.Npc != true).ToList();
             partial = result.IsPartial;
             pvp = recent.Count;

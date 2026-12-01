@@ -1,3 +1,4 @@
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -6,8 +7,8 @@ namespace EveBoardComputer.Computer;
 /// <summary>
 /// Keeps the hour-of-week hazard prior current for the systems that matter to this pilot: counts
 /// the systems they enter, and looks up (zKillboard, at most weekly per system, a few a minute at
-/// most, <see cref="HazardPriorService.DailyBudget"/> a day) the ones they frequent and the ones on
-/// the route they set. Never more: no crawling of regions or neighbours. Off with the killfeed.
+/// most, <see cref="HazardPriorService.DailyBudget"/> a day) frequented systems and a sample from
+/// the constellations ahead. Off with the killfeed.
 /// </summary>
 public sealed class HazardPriorFeature : IBoardFeature
 {
@@ -17,7 +18,9 @@ public sealed class HazardPriorFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly object _lock = new();
-    private List<long> _wanted = [];
+    private SdeLite? _wantedMap;
+    private HashSet<long> _wantedAreas = [];
+    private long[] _wanted = [];
     private long _lastSystem;
     private DateTime _flushed;
     private TimeSpan _backoff;
@@ -35,11 +38,17 @@ public sealed class HazardPriorFeature : IBoardFeature
 
     public string Name => "hazard";
 
-    /// <summary>Systems the pilot is about to fly through (the route ahead), looked up next.</summary>
-    public void Want(IEnumerable<long> systems)
+    internal void Want(SdeLite map, IEnumerable<long> systems)
     {
-        var list = systems.Distinct().Take(12).ToList();
-        lock (_lock) _wanted = list;
+        var ahead = systems.Distinct().Take(12).ToArray();
+        var areas = HazardPriorService.Constellations(map, ahead);
+        lock (_lock)
+        {
+            if (ReferenceEquals(_wantedMap, map) && _wantedAreas.SetEquals(areas)) return;
+            _wantedMap = map;
+            _wantedAreas = areas;
+            _wanted = HazardPriorService.SampleSystems(map, areas, ahead.Length);
+        }
     }
 
     public async Task RunAsync(CancellationToken stop)
@@ -62,7 +71,7 @@ public sealed class HazardPriorFeature : IBoardFeature
             store.NoteVisit(fix.SystemId, Now);
         }
         List<long> wanted;
-        lock (_lock) wanted = _wanted.ToList();
+        lock (_lock) wanted = ReferenceEquals(_wantedMap, sde) ? _wanted.ToList() : [];
         if (fix.SystemId != 0 && HazardPriorService.Frequented(sde, fix.SystemId, store.Visits(fix.SystemId)))
             wanted.Insert(0, fix.SystemId);
         try

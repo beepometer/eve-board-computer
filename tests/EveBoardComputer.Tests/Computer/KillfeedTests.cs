@@ -152,10 +152,17 @@ public sealed class KillfeedTests
     public async Task MissedWindowBackfillsRouteDetourAndNearbySystemsIndependently()
     {
         const long route = ReplayEngine.Jita, detour = ReplayEngine.Okkamon, nearby = ReplayEngine.Tama;
+        const long routeArea = 20000020, detourArea = 20000022, nearbyArea = 20000180, decoyArea = 20000021;
+        const long decoy = ReplayEngine.Kedama, neighbour = ReplayEngine.Nourvukaiken, unrequested = ReplayEngine.Sujarento;
         using var replay = new ReplayEngine(Start, new ComputerConfig());
-        replay.Pilot.MoveTo(nearby, 1);
+        var map = ReplayEngine.Sde();
+        map.Systems[decoy] = map.Systems[decoy] with { ConstellationId = decoyArea };
+        map.Systems[detour] = map.Systems[detour] with { ConstellationId = detourArea };
+        map.Index();
+        replay.Pilot.SetSde(map);
+        replay.Pilot.MoveTo(nearby, 0);
         var feed = replay.Killfeed;
-        feed.BackfillRouteSystems = () => [route, detour];
+        feed.BackfillRouteSystems = () => [route, detour, neighbour];
         await feed.StepAsync(default);
         await feed.StepEveKillAsync(default);
         replay.Feed.BackingOff = replay.EveKill.BackingOff = true;
@@ -182,17 +189,14 @@ public sealed class KillfeedTests
         var caughtUp = recovered.AddMinutes(5);
         replay.Time.SetUtcNow(caughtUp);
         await feed.StepEveKillAsync(default);
-        replay.History.Kills = system => system == detour ? null : system == nearby
+        replay.History.Kills = area => area == detourArea ? null : area == nearbyArea
             ? [Kill(100, Start.AddSeconds(90)), Kill(101, Start.AddMinutes(2))] : [];
-        await feed.StepBackfillAsync(default);
-        Assert.True(feed.Covers([route], Start, caughtUp));
-        Assert.False(feed.Covers([detour, nearby], Start, caughtUp));
-        await feed.StepBackfillAsync(default);
-        await feed.StepBackfillAsync(default);
-        Assert.True(feed.Covers([route, nearby], Start, caughtUp));
+        for (var i = 0; i < 4; i++) await feed.StepBackfillAsync(default);
+        Assert.True(feed.Covers([route, nearby, neighbour, decoy, unrequested], Start, caughtUp));
         Assert.False(feed.Covers([detour], Start, caughtUp));
         Assert.All(replay.History.Requests, request => Assert.Equal((Start, recovered), (request.From, request.Through)));
-        Assert.Equal([route, detour, nearby], replay.History.Requests.Select(request => request.System));
+        Assert.Equal([routeArea, decoyArea, detourArea, nearbyArea],
+            replay.History.Requests.Select(request => request.Constellation).Order());
         Assert.Equal([100L, 101L], feed.Threats.Recent(Start).Select(kill => kill.KillmailId));
 
         await feed.FlushCheckpointAsync();
@@ -203,7 +207,7 @@ public sealed class KillfeedTests
         Assert.Equal(3, replay.EveKill.LastCursor);
         await restarted.StepBackfillAsync(default);
         Assert.True(restarted.Covers([route, detour, nearby], Start, caughtUp));
-        Assert.Equal((detour, Start, recovered), replay.History.Requests.Last());
+        Assert.Equal((detourArea, Start, recovered), replay.History.Requests.Last());
     }
 
     [Theory]
@@ -290,7 +294,7 @@ public sealed class KillfeedTests
         replay.Time.Advance(TimeSpan.FromMinutes(5));
         replay.History.Kills = _ => [Kill(42, Start)];
         await feed.StepBackfillAsync(default);
-        Assert.Equal((ReplayEngine.Tama, Start, gapEnd), replay.History.Requests[0]);
+        Assert.Equal((20000180L, Start, gapEnd), replay.History.Requests[0]);
         Assert.True(feed.Covers([ReplayEngine.Tama], Start, gapEnd, requireLiveSource: false));
     }
 

@@ -161,10 +161,10 @@ test("the combat route shows STOP and REPORTED, with gate-kill evidence on the s
     ...flight, CharacterId: 1, Character: "Demo Pilot", Cue: { Tone: "scram", Title: "Scrambled" },
     RouteControl: { PilotId: 1, Pilot: "Demo Pilot", Destination: "Kedama", StopRouteId: id },
     Route: { Destination: "Kedama", JumpsLeft: 3, Gates: [
-      { System: "Nisuwa", State: "camp", DisplayState: "camp",
+      { System: "Nisuwa", State: "camp",
         Evidence: { Kind: "intel_report", Source: "Demo Intel", Side: "arrival", At: at } },
-      { System: "Nourvukaiken", State: "clear", DisplayState: "clear" },
-      { System: "Kedama", State: "kill", DisplayState: "kill",
+      { System: "Nourvukaiken", State: "clear", Checked: true },
+      { System: "Kedama", State: "kill",
         Evidence: { Kind: "gate_kill", System: "Kedama", Gate: "the Tama gate", Side: "departure", At: at } }
     ]}
   });
@@ -177,4 +177,19 @@ test("the combat route shows STOP and REPORTED, with gate-kill evidence on the s
   assert.equal(button.attributes["aria-expanded"], "true");
   assert.equal(popover.hidden, false);
   assert.match(popover.textContent, /Kedama · the Tama gate.*Before jump/);
+});
+
+test("checked silence labels the row NO KILLS and keeps its green strip cell", async () => {
+  const ui = board(flight, event);
+  await settled();
+  ui.click("Close");
+  ui.status({ ...flight, Route: { Destination: "Kedama", JumpsLeft: 3, Gates: [
+    { System: "Nisuwa", State: "no_kills", Checked: true },
+    { System: "Nourvukaiken", State: "clear", Checked: true },
+    { System: "Kedama", State: "unreported" }
+  ] } });
+  const strip = ui.find("#route", node => node.attributes.role === "group");
+  assert.deepEqual(strip.children.map(cell => cell.attributes.class.trim()), ["clear here", "clear", "unreported"]);
+  assert.match(ui.element("#route").textContent, /NisuwaNO KILLS.*NourvukaikenCLEAR/);
+  assert.doesNotMatch(ui.element("#flight").textContent, /Clear/i);
 });

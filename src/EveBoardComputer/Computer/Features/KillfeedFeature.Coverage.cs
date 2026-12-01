@@ -1,3 +1,4 @@
+using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
@@ -6,17 +7,21 @@ namespace EveBoardComputer.Computer;
 public sealed partial class KillfeedFeature
 {
     internal static readonly TimeSpan Freshness = TimeSpan.FromSeconds(45);
+    private const int HistoryBatchSize = 8;
     private readonly object _coverageGate = new();
     private sealed record Window(DateTime From, DateTime Through);
+    private sealed record HistoryRequest(long Constellation, HashSet<long> Systems, Window Gap);
     private DateTime? _coverageStarted;
     private List<Window> _liveWindows = [];
     private List<Window> _sequenceWindows = [];
     private Dictionary<long, List<Window>> _systemWindows = [];
     private readonly Dictionary<long, DateTime> _historyRetry = [];
+    private readonly Queue<HistoryRequest> _historyBatch = new();
+    private SdeLite? _historyMap;
     private TimeSpan _historyBackoff;
     private string _historyState = "Ready";
 
-    // Watched route first, then nearby systems. This callback takes the route lock, so call it outside the coverage lock.
+    // This callback takes the route lock, so call it outside the coverage lock.
     internal Func<IEnumerable<long>>? BackfillRouteSystems { get; set; }
 
     internal sealed record SourceHealth(string State, DateTime? Through);
@@ -120,35 +125,39 @@ public sealed partial class KillfeedFeature
 
     internal async Task<TimeSpan> StepBackfillAsync(CancellationToken stop)
     {
-        if (_history is null || !Listening) return TimeSpan.FromSeconds(10);
-        RestoreCheckpoint();
-        var nearby = _pilot.Now.Near.OrderBy(pair => pair.Value).Select(pair => pair.Key);
-        var systems = (BackfillRouteSystems?.Invoke() ?? []).Concat(nearby).Distinct().ToArray();
-        var now = Now;
-        long system = 0;
-        Window? missing = null;
-        lock (_coverageGate)
+        var fix = _pilot.Now;
+        if (_history is null || !Listening || fix.Sde is not { } map)
         {
-
-            foreach (var id in _historyRetry.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
-                _historyRetry.Remove(id);
-            _historyState = "Ready";
-            foreach (var id in systems)
-            {
-                var gap = MissingWindow(id, now);
-                if (gap is null) continue;
-                _historyState = "Pending";
-                if (_historyRetry.ContainsKey(id) || now - gap.Through < ZkillClient.HistoryDelay) continue;
-                (system, missing) = (id, gap);
-                break;
-            }
-            if (missing is not null) _historyState = "Checking";
+            _historyBatch.Clear();
+            return TimeSpan.FromSeconds(10);
         }
-        if (missing is null) return TimeSpan.FromSeconds(10);
+        if (!ReferenceEquals(_historyMap, map))
+        {
+            _historyMap = map;
+            _historyBatch.Clear();
+        }
+        RestoreCheckpoint();
+        var now = Now;
+        if (_historyBatch.Count == 0)
+        {
+            lock (_coverageGate)
+            {
+                if (MissingWindow(0, now) is null)
+                {
+                    _historyState = "Ready";
+                    return TimeSpan.FromSeconds(10);
+                }
+            }
+            var route = (BackfillRouteSystems?.Invoke() ?? []).Distinct().ToArray();
+            QueueHistoryBatch(map, route, fix.Near.Keys, now);
+        }
+        if (!_historyBatch.TryDequeue(out var request)) return TimeSpan.FromSeconds(10);
+        lock (_coverageGate) _historyState = "Checking";
 
         try
         {
-            var kills = await _history.FetchAsync(system, missing.From, missing.Through, stop);
+            var (constellation, systems, gap) = request;
+            var kills = await _history.FetchAsync(constellation, systems, gap.From, gap.Through, stop);
             if (kills is not null)
                 foreach (var kill in kills)
                     ProcessKill(kill, notify: false);
@@ -156,12 +165,15 @@ public sealed partial class KillfeedFeature
             {
                 _historyBackoff = TimeSpan.Zero;
                 if (kills is null)
-                    _historyRetry[system] = Now.AddMinutes(1);
+                    _historyRetry[constellation] = Now.AddMinutes(1);
                 else
                 {
-                    if (!_systemWindows.TryGetValue(system, out var windows))
-                        _systemWindows[system] = windows = [];
-                    AddWindow(windows, missing);
+                    foreach (var system in systems)
+                    {
+                        if (!_systemWindows.TryGetValue(system, out var windows))
+                            _systemWindows[system] = windows = [];
+                        AddWindow(windows, gap);
+                    }
                     _checkpointRevision++;
                 }
             }
@@ -176,6 +188,49 @@ public sealed partial class KillfeedFeature
                 _logger.LogWarning("Killfeed: zKillboard backfill: {Error}; retry in {Seconds:0}s", ex.Message, _historyBackoff.TotalSeconds);
                 return _historyBackoff;
             }
+        }
+    }
+
+    private void QueueHistoryBatch(SdeLite map, long[] route, IEnumerable<long> nearby, DateTime now)
+    {
+        lock (_coverageGate)
+        {
+            foreach (var id in _historyRetry.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+                _historyRetry.Remove(id);
+            _historyState = "Ready";
+            var gaps = new Dictionary<long, Window>();
+            var systemRequests = 0;
+            foreach (var system in route.Concat(nearby).Distinct())
+            {
+                if (map.Systems.GetValueOrDefault(system)?.ConstellationId is not (> 0 and var area)
+                    || MissingWindow(system, now) is not { } gap) continue;
+                _historyState = "Pending";
+                if (_historyRetry.ContainsKey(area)) continue;
+                gaps[area] = gaps.TryGetValue(area, out var existing) ? Join(existing, gap) : gap;
+                systemRequests++;
+            }
+
+            // Spend at most one saved lookup on a random neighbouring constellation.
+            if (gaps.Count > 0 && gaps.Count < Math.Min(systemRequests, HistoryBatchSize))
+            {
+                var neighbours = route.SelectMany(id => Galaxy.Distances(map, id, 2, highSecOnly: false).Keys)
+                    .Select(id => map.Systems.GetValueOrDefault(id)?.ConstellationId ?? 0)
+                    .Where(area => area > 0 && !gaps.ContainsKey(area) && !_historyRetry.ContainsKey(area))
+                    .Distinct().ToArray();
+                Random.Shared.Shuffle(neighbours);
+                foreach (var area in neighbours)
+                {
+                    var missing = map.SystemsByConstellation[area].Select(id => MissingWindow(id, now)).OfType<Window>().ToArray();
+                    if (missing.Length == 0) continue;
+                    gaps.Add(area, missing.Aggregate(Join));
+                    break;
+                }
+            }
+
+            var batch = gaps.ToArray();
+            Random.Shared.Shuffle(batch);
+            foreach (var (area, gap) in batch.Take(HistoryBatchSize))
+                _historyBatch.Enqueue(new(area, map.SystemsByConstellation[area].ToHashSet(), gap));
         }
     }
 }

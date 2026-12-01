@@ -359,6 +359,17 @@ public sealed class HazardPriorService
 
     public HazardPriorStore Store => _store;
 
+    internal static HashSet<long> Constellations(SdeLite map, IEnumerable<long> systems)
+        => systems.Select(id => map.Systems.GetValueOrDefault(id)?.ConstellationId ?? 0)
+            .Where(id => id > 0).ToHashSet();
+
+    internal static long[] SampleSystems(SdeLite map, IEnumerable<long> constellations, int count)
+    {
+        var nearby = constellations.SelectMany(area => map.SystemsByConstellation[area]).ToArray();
+        Random.Shared.Shuffle(nearby);
+        return nearby.Take(count).ToArray();
+    }
+
     /// <summary>Lookups left in the current 24 hours.</summary>
     public int Budget
     {

@@ -63,9 +63,9 @@ public static class DuelService
         int? ageDays = info is null ? null : (int)(DateTime.UtcNow - info.Birthday).TotalDays;
         var theirSkill = DuelModel.SkillFromAge(ageDays);
 
-        // Their fits: their own losses of this hull first, then anyone's
+        // Filter the opponent's recent losses by hull locally.
         var personal = pilotId is { } pid
-            ? await zkill.LossesAsync($"characterID/{pid}/shipTypeID/{hull}", ct)
+            ? await zkill.LossesAsync($"characterID/{pid}", ct)
             : [];
         var losses = await SampleLossesAsync(personal, () => zkill.LossesAsync($"shipTypeID/{hull}", ct),
             (id, hash) => gameplay.GetKillmailAsync(id, hash, ct), hull, count);
@@ -125,6 +125,7 @@ public static class DuelService
             foreach (var kill in losses)
             {
                 if (sample.Count >= count) break;
+                if (kill.Victim?.ShipTypeId is > 0 and var hull && hull != shipTypeId) continue;
                 if (included.Contains(kill.KillmailId) || kill.Zkb?.Hash is not { Length: > 0 } hash
                     || !attempted.Add((kill.KillmailId, hash))) continue;
                 Killmail? mail;

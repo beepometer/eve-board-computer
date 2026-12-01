@@ -21,7 +21,7 @@ Use GitHub's **Security → Report a vulnerability** for private reports.
 ## Outgoing connections
 
 - **CCP Games** over HTTPS for SSO, ESI, static data and its updates, the Monthly Economic Report, and EVE news.
-- **zKillboard** for the killfeed, killmails and pilot statistics. **EVE-KILL** for pilot profiles.
+- **zKillboard** for the killfeed, killmails and pilot statistics. Route checks request shuffled constellations and sample systems in those areas for activity profiles. Opponent loss requests send the character ID and filter hulls locally. **EVE-KILL** for pilot profiles.
 - **EVE-Scout** for Thera and Turnur connections. **GitHub** for Pathfinder statics and WormholeSystems data.
 - **Fuzzwork**, **Mokaam** and **EVE Tycoon** for market data. **EVE University wiki** for reference data.
 - Browser links open external pages such as CCP SSO, GitHub releases or zKillboard when selected.

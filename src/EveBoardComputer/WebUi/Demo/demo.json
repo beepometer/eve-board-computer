@@ -15,8 +15,8 @@
       "Passed": 0,
       "Gates": [
         {"System": "Dumkirinur", "State": "clear", "Checked": true},
-        {"System": "Obrolber", "State": "clear", "Checked": true},
-        {"System": "Austraka", "State": "clear", "Checked": true},
+        {"System": "Obrolber", "State": "no_kills", "Checked": true},
+        {"System": "Austraka", "State": "no_kills", "Checked": true},
         {"System": "Aeddin", "State": "unreported"},
         {"System": "Teonusude", "State": "unreported"},
         {"System": "Magiko", "State": "unreported"},
@@ -52,14 +52,14 @@
         "Passed": 0,
         "Gates": [
           {"System": "Dumkirinur", "State": "clear", "Checked": true},
-          {"System": "Obrolber", "State": "clear", "Checked": true},
-          {"System": "Austraka", "State": "clear", "Checked": true},
-          {"System": "Aeddin", "State": "unreported", "Checked": true},
-          {"System": "Teonusude", "State": "unreported", "Checked": true},
-          {"System": "Magiko", "State": "unreported", "Checked": true},
-          {"System": "Vullat", "State": "unreported", "Checked": true},
-          {"System": "Eystur", "State": "unreported", "Checked": true},
-          {"System": "Hek", "State": "unreported", "Checked": true}
+          {"System": "Obrolber", "State": "no_kills", "Checked": true},
+          {"System": "Austraka", "State": "no_kills", "Checked": true},
+          {"System": "Aeddin", "State": "no_kills", "Checked": true},
+          {"System": "Teonusude", "State": "no_kills", "Checked": true},
+          {"System": "Magiko", "State": "no_kills", "Checked": true},
+          {"System": "Vullat", "State": "no_kills", "Checked": true},
+          {"System": "Eystur", "State": "no_kills", "Checked": true},
+          {"System": "Hek", "State": "no_kills", "Checked": true}
         ]
       }
     },

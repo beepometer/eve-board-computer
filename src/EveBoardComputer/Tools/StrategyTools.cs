@@ -210,14 +210,15 @@ public static class StrategyTools
             var window = Math.Clamp(hours, 1, 24);
 
             var hourly = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
-            var coverage = await CheckRouteKillsAsync(zkill, route,
+            var coverage = await CheckRouteKillsAsync(zkill, sde, route,
                 id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly?.GetValueOrDefault(id)), window, ct);
             // Weekly hour-of-week profiles share the REST cooldown.
             var throttled = coverage.Values.Any(result => result.Coverage == "throttled");
             if (!throttled)
             {
-                var checkedIds = coverage.Where(kv => kv.Value.Coverage is "complete" or "partial").Select(kv => kv.Key);
-                try { await hazard.EnsureAsync(checkedIds, 6, ct); }
+                var checkedIds = coverage.Where(kv => kv.Value.Coverage is "complete" or "partial").Select(kv => kv.Key).ToArray();
+                var areas = HazardPriorService.Constellations(sde, checkedIds);
+                try { await hazard.EnsureAsync(HazardPriorService.SampleSystems(sde, areas, Math.Min(6, checkedIds.Length)), 6, ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ZkillBusyException or OperationCanceledException) { }
             }
             var now = DateTime.UtcNow;
@@ -290,22 +291,28 @@ public static class StrategyTools
         public double? IskLost => Page is null ? null : Math.Round(PlayerKills.Sum(k => k.Zkb?.TotalValue ?? 0));
     }
 
-    internal static async Task<Dictionary<long, RouteKills>> CheckRouteKillsAsync(ZkillClient zkill, IEnumerable<long> route,
+    internal static async Task<Dictionary<long, RouteKills>> CheckRouteKillsAsync(ZkillClient zkill, SdeLite map, IEnumerable<long> route,
         Func<long, bool> eligible, int window, CancellationToken ct)
     {
         var results = new Dictionary<long, RouteKills>();
-        var selected = 0;
-        var throttled = false;
+        var selected = new List<long>();
         foreach (var id in route.Distinct())
         {
             if (!eligible(id)) results[id] = new("skipped");
-            else if (selected++ >= 20) results[id] = new("capped");
-            else if (throttled) results[id] = new("throttled");
+            else if (selected.Count >= 20) results[id] = new("capped");
+            else selected.Add(id);
+        }
+        var batch = selected.ToArray();
+        Random.Shared.Shuffle(batch);
+        var throttled = false;
+        foreach (var id in batch.GroupBy(id => map.Systems.GetValueOrDefault(id)?.ConstellationId).SelectMany(area => area))
+        {
+            if (throttled) results[id] = new("throttled");
             else
             {
                 try
                 {
-                    var page = await zkill.RecentKillsAsync(id, window * 3600, ct);
+                    var page = await zkill.RecentSystemKillsAsync(map, id, window * 3600, ct);
                     results[id] = new(page.IsPartial ? "partial" : "complete", page);
                 }
                 catch (ZkillBusyException)
