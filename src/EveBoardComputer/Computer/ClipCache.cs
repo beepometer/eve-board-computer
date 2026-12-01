@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace EveBoardComputer.Computer;
 
 /// <summary>
-/// Pre-rendered speech for the fixed urgent phrases ("Hull 8 seconds.", "Scram attempt.", "Cap 12 seconds."),
+/// Pre-rendered speech for the fixed urgent phrases ("Hull 8 seconds.", "Scrambled.", "Cap 12 seconds."),
 /// one folder per Windows voice, so the lines that matter most start playing
 /// without waiting for a synthesizer. Clips are sentence-sized: a line is split into sentences,
 /// known ones come from the cache, the rest (names, ships) are synthesized and spliced in.
@@ -19,16 +19,9 @@ public sealed partial class ClipCache
     /// <summary>Bump when the rendering changes (trim or SSML) so old clips are not reused.</summary>
     internal const int Format = 1;
 
-    /// <summary>Fixed sentences of urgent (and frequent combat) lines, most important first.</summary>
-    internal static readonly string[] Fixed =
-    [
-        "Scram attempt.", "Warp disruption attempt.", "Player.", "Tank fading.", "Tank thinning.",
-        "Neut on you.", "Contact.", "New wave.", "Hits are grazing.", "Likely in falloff.", "Missing a lot.",
-    ];
-
-    /// <summary>Every fixed phrase and the common hull and capacitor countdowns.</summary>
-    public static readonly IReadOnlyList<string> Phrases = Fixed
-        .Concat(Enumerable.Range(0, 46).Select(n => $"Hull {n} seconds."))
+    /// <summary>Fixed combat phrases and countdowns, in render order.</summary>
+    public static readonly IReadOnlyList<string> Phrases = new[] { "Scrambled.", "Pointed.", "Under fire." }
+        .Concat(Enumerable.Range(0, 31).Select(n => $"Hull {n} seconds."))
         .Concat(Enumerable.Range(0, 46).Select(n => $"Cap {n} seconds."))
         .ToArray();
 

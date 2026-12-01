@@ -2,6 +2,15 @@ namespace EveBoardComputer.Computer;
 
 public sealed record FightEstimate(DateTime At, string? Tank, double? IncomingDps, double? OutgoingDps, double? TimeToHull)
 {
+    public double? RangeKm { get; init; }
+    public string? Application { get; init; }
+    public int? GrazedPercent { get; init; }
+    public int? MissedPercent { get; init; }
+    public string? NpcCounts { get; init; }
+    public string? NpcDamage { get; init; }
+    public double? CapEmptySeconds { get; init; }
+    public double? NeutralizedGj { get; init; }
+
     internal static FightEstimate? From(IReadOnlyList<FightSample> samples)
     {
         var first = samples.FirstOrDefault();
@@ -10,12 +19,29 @@ public sealed record FightEstimate(DateTime At, string? Tank, double? IncomingDp
         var mature = samples.Where(s => (s.At - first.At).TotalSeconds >= FightState.DamageWindowSeconds).ToList();
         var sample = mature.Where(s => s.Tank is not null).MinBy(s => s.TankPct)
             ?? mature.Where(s => s.IncomingDps > 0 || s.OutgoingDps is > 0).MaxBy(s => s.IncomingDps)
-            ?? samples.Where(s => s.Tank is not null).MinBy(s => s.TankPct);
+            ?? samples.Where(s => s.Tank is not null).MinBy(s => s.TankPct)
+            ?? samples.LastOrDefault(s => s.Shots is { Shots: >= 8 } || s.NeutralizedGj > 0
+                || s.EnemyCounts?.Any(c => c.Confident) == true || s.NpcDamage is not null);
         if (sample is null) return null;
         var hasWindow = (sample.At - first.At).TotalSeconds >= FightState.DamageWindowSeconds;
+        var range = samples.LastOrDefault(s => s.Range is { Confident: true })?.Range;
+        var shots = samples.LastOrDefault(s => s.Shots is { Shots: >= 8 })?.Shots;
+        var npcs = samples.LastOrDefault(s => s.EnemyCounts?.Any(c => c.Confident) == true)?.EnemyCounts;
+        var cap = samples.Where(s => s.Capacitor is { Usage: > 0, SecondsLeft: not null }).MinBy(s => s.Capacitor!.SecondsLeft)?.Capacitor;
+        var neuted = samples.Max(s => s.NeutralizedGj);
         return new(sample.At, sample.Tank, hasWindow && sample.IncomingDps > 0 ? Math.Round(sample.IncomingDps) : null,
             hasWindow && sample.OutgoingDps is > 0 ? Math.Round(sample.OutgoingDps.Value) : null,
-            hasWindow && sample.TimeToHull is { } seconds ? Math.Round(seconds) : null);
+            hasWindow && sample.TimeToHull is { } seconds ? Math.Round(seconds) : null)
+        {
+            RangeKm = range?.Km,
+            Application = range?.Regime,
+            GrazedPercent = shots is { Hits: > 0 } ? (int)Math.Round(shots.WeakOfHits * 100) : null,
+            MissedPercent = shots is not null ? (int)Math.Round(100.0 * shots.Misses / shots.Shots) : null,
+            NpcCounts = npcs is null ? null : string.Join(", ", npcs.Where(c => c.Confident).Take(3).Select(c => c.Label)),
+            NpcDamage = samples.LastOrDefault(s => s.NpcDamage is not null)?.NpcDamage,
+            CapEmptySeconds = cap?.SecondsLeft,
+            NeutralizedGj = neuted is > 0 ? neuted : null
+        };
     }
 }
 
@@ -48,9 +74,10 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
         if (loss is not null && evidence is not null && !evidence.Markers.Any(m => m.Kind == FightMarker.Loss))
             evidence = evidence.Through(loss.At, FightMarker.Loss);
         if (evidence is not null)
-            timeline.AddRange(evidence.Markers.Where(m => m.Until is not null)
+            timeline.AddRange(evidence.Markers.Where(m => m.Until is not null || m.Kind == FightMarker.ShieldDepleted)
                 .Select(m => new AutopsyEvent(m.At, m.Until is { } until && until > m.At
-                    ? $"{m.Label} · until {EveTime.ElapsedSeconds(evidence.Start, until)}" : m.Label)));
+                    ? $"{m.Label} · until {EveTime.ElapsedSeconds(evidence.Start, until)}" : m.Label)
+                    { Estimated = m.Kind == FightMarker.ShieldDepleted }));
         return new(fight?.Id ?? LossPrefix + loss!.Id, fight?.Encounter?.CharacterId ?? loss?.PilotId, fight?.Pilot ?? loss?.Pilot,
             fight?.Ship ?? loss?.Ship, fight?.System ?? loss?.System, fight?.Start ?? loss?.RecordedAt,
             loss?.At ?? fight!.LeftAt ?? fight.End, loss is not null || fight?.Lost == true ? "Ship lost" : fight!.Ending,
@@ -69,7 +96,7 @@ public sealed record FightReview(string Id, long? PilotId, string? Pilot, string
         var timeline = new List<AutopsyEvent>();
         if (samples.FirstOrDefault() is { } first) timeline.Add(new(first.At, "Combat logged"));
         if (samples.FirstOrDefault(s => s.Player is not null) is { } contact
-            && !calls.Any(c => c.Rule == "fight.player"))
+            && !calls.Any(c => c.Rule is "fight.player" or "fight.under_fire"))
             timeline.Add(new(contact.At, $"Player contact · {contact.Player}"));
         var lastTackler = (string?)null;
         foreach (var sample in samples)

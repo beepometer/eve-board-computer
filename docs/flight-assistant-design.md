@@ -20,6 +20,8 @@ One engine follows the selected flight pilot and collects deadlines and order ex
 
 ## After the fight
 
+- Live combat calls use player pressure (**Scrambled**, **Pointed**, **Under fire**) and two estimates (**Hull N s**, **Cap N s**). Hull uses recent incoming damage and calls below 30 seconds. Cap calls within 45 seconds to empty. Each countdown is announced once per fight.
+- The capacitor estimate starts full. Own shots indicate cycling weapons, incoming hits indicate fitted repairers are running, and propulsion is assumed active in combat. Logged neuts and nosferatu change the balance. Compatible booster charges in the fitted modules and cargo extend it. An insufficient-charge log entry triggers **Cap 0 s** if the countdown has yet to fire.
 - Open **Review** from desktop **Home** or the encounter in phone **Inbox**. The evidence graph plots logged damage in and out over time with markers for contact, tackle attempts, exit and feed or log gaps. The pilot's combat log can record an escape even when there is no killmail.
 - Put fit-based estimates in a labeled area of Review, with the inputs and coverage that support them. Leave exact live HP unknown. Loose timing, incomplete logs and unknown fits can prevent an estimate.
 - **Copy summary** prepares plain text with UTC times for a fight or a Local, d-scan or probe scan. The pilot can redact their name, ship or location before sharing. Summaries omit raw chat. **Copy prompt** hands the evidence to the pilot's chosen assistant.

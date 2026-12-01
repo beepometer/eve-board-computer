@@ -7,8 +7,7 @@ namespace EveBoardComputer.WebUi;
 internal static partial class WebUiEndpoints
 {
     internal sealed record Cue(string Tone, string Title, string? Place = null, string? Source = null,
-        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, int? HullSeconds = null,
-        bool Webbed = false, bool Neuted = false, string? Pilot = null, long? PilotId = null, DateTime? At = null);
+        int? ExtraJumps = null, string? Detail = null, int? Crossing = null, string? Pilot = null, long? PilotId = null, DateTime? At = null);
     internal sealed record PhoneEvent(string Title, string Text, string? Pilot, string? Place, string? Source, DateTime At);
     internal sealed record GateEvidence(string Kind, string? Source, string Gate, string System, DateTime? At,
         string Side, int? Kills = null, int? SpanMinutes = null);
@@ -66,8 +65,9 @@ internal static partial class WebUiEndpoints
         RouteFeature.RerouteState? reroute, RouteFeature? routes, IReadOnlyList<PilotFix> others, WatchRuleView? match = null)
     {
         var cues = new List<Cue>();
-        if (FlightCue(computer.CombatPressure(followed), reroute, route) is { } primary)
-            cues.Add(primary);
+        AddCombatCues(followed, showPilot: false);
+        if (cues.Count == 0 && RouteCue(reroute, route) is { } travel)
+            cues.Add(travel);
 
         if (computer.LiveAlert is { RuleId: GameLogFeature.UndockChargeWarning, Delivery: { } undock }
             && undock.PilotId == followed.Who?.CharacterId)
@@ -78,10 +78,9 @@ internal static partial class WebUiEndpoints
         foreach (var fix in others)
         {
             if (fix.Who is not { } pilot) continue;
-            if (FlightCue(computer.CombatPressure(fix), null, null) is { } combat)
-                cues.Add(combat with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
+            AddCombatCues(fix, showPilot: true);
             if (routes?.RerouteView(fix) is { Change: not null } state
-                && FlightCue(null, state with { Warning = null }, null) is { } change)
+                && RouteCue(state with { Warning = null }, null) is { } change)
                 cues.Add(change with { Pilot = pilot.Name, PilotId = pilot.CharacterId });
             AddWatchCue(watches?.CurrentAlert(pilot.CharacterId, phone: true), followed: false);
         }
@@ -89,8 +88,15 @@ internal static partial class WebUiEndpoints
         // Keep the followed pilot first among equally urgent cues.
         return cues.OrderByDescending(cue => cue.Tone switch
         {
-            "scram" => 4, "point" => 3, "fire" => 2, "reroute" => 1, _ => 0
+            "scram" => 6, "point" => 5, "fire" => 4, "hull" => 3, "cap" => 2, "reroute" => 1, _ => 0
         }).ToArray();
+
+        void AddCombatCues(PilotFix fix, bool showPilot)
+        {
+            foreach (var call in computer.CombatCues(fix))
+                cues.Add(new(call.Kind, call.Title, Source: call.Source,
+                    Pilot: showPilot ? fix.Who?.Name : null, PilotId: showPilot ? fix.Who?.CharacterId : null));
+        }
 
         void AddWatchCue(WatchRuleView? watch, bool followed)
         {
@@ -100,14 +106,8 @@ internal static partial class WebUiEndpoints
         }
     }
 
-    internal static Cue? FlightCue(FightState.PlayerPressure? pressure, RouteFeature.RerouteState? reroute, Route? route)
+    internal static Cue? RouteCue(RouteFeature.RerouteState? reroute, Route? route)
     {
-        if (pressure is not null)
-        {
-            var source = pressure.Hull is { } hull ? $"{pressure.Attacker} · {hull}" : pressure.Attacker;
-            return new(pressure.Kind, FightState.CueTitle(pressure.Kind), Source: source, HullSeconds: pressure.HullSeconds,
-                Webbed: pressure.Webbed, Neuted: pressure.Neuted);
-        }
         if (reroute?.Change is { Title: "Reroute failed" } failure)
         {
             var failureCrossing = GateAt(route, failure.Crossing) is { State: "camp" } gate && gate.System == failure.CampSystem

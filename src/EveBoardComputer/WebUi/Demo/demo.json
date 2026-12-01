@@ -272,18 +272,20 @@
   },
   "phone-combat-cues": {
     "pointed": {
-      "Tone": "point", "Title": "Pointed", "Source": "Hostile Pilot · Demo Ship"
+      "Cue": {"Tone": "point", "Title": "Pointed", "Source": "Hostile Pilot · Demo Ship"}
     },
-    "scrambled-fading": {
-      "Tone": "scram", "Title": "Scrambled", "Source": "Hostile Pilot · Demo Ship",
-      "HullSeconds": 28, "Webbed": true
+    "scrambled-hull": {
+      "Cue": {"Tone": "scram", "Title": "Scrambled", "Source": "Hostile Pilot · Demo Ship"},
+      "OtherCues": [{"Tone": "hull", "Title": "Hull 28 s"}, {"Tone": "cap", "Title": "Cap 36 s"}]
     },
     "under-fire": {
-      "Tone": "fire", "Title": "Under fire", "Source": "Hostile Pilot · Demo Ship"
+      "Cue": {"Tone": "fire", "Title": "Under fire", "Source": "Hostile Pilot · Demo Ship"}
     },
-    "under-fire-critical": {
-      "Tone": "fire", "Title": "Under fire", "Source": "Hostile Pilot · Demo Ship",
-      "HullSeconds": 8, "Webbed": true, "Neuted": true
+    "hull": {
+      "Cue": {"Tone": "hull", "Title": "Hull 8 s"}
+    },
+    "cap": {
+      "Cue": {"Tone": "cap", "Title": "Cap 36 s"}
     }
   },
   "phone-event": {
@@ -387,7 +389,11 @@
     "Ship": "Confessor", "System": "Amamake", "Start": "@-1080", "At": "@-1037",
     "Outcome": "Jumped out", "DamageTaken": 1840, "DamageDealt": 1260,
     "Change": "The jump came 30 s after the scram attempt.",
-    "Estimate": { "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16 },
+    "Estimate": {
+      "At": "@-1045", "Tank": "armor about 48% (band 34–62%)", "IncomingDps": 143, "OutgoingDps": 87, "TimeToHull": 16,
+      "RangeKm": 9.2, "Application": "falloff", "GrazedPercent": 54, "MissedPercent": 32,
+      "CapEmptySeconds": 26, "NeutralizedGj": 72
+    },
     "Duels": [{ "At": "@-1063", "Rule": "fight.duel", "Said": "Svipul · 3 loss fits · 3 with tackle · 1 with neuts", "Outcome": "fact" }],
     "Evidence": {
       "Start": "@-1080", "End": "@-1037",
@@ -403,9 +409,10 @@
       ]
     },
     "Timeline": [
-      { "At": "@-1075", "Text": "Player contact · Svipul" },
-      { "At": "@-1067", "Text": "Warp scramble attempt · Hostile Pilot" },
-      { "At": "@-1045", "Text": "Estimated time to hull: 16 s.", "Outcome": "estimate" },
+      { "At": "@-1075", "Text": "Under fire · Hostile Pilot · Svipul" },
+      { "At": "@-1067", "Text": "Scrambled · Hostile Pilot · Svipul" },
+      { "At": "@-1055", "Text": "Cap 26 s", "Outcome": "estimate" },
+      { "At": "@-1045", "Text": "Hull 16 s", "Outcome": "estimate" },
       { "At": "@-1037", "Text": "Jumped out" }
     ]
   },

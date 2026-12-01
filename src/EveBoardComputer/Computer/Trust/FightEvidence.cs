@@ -5,12 +5,12 @@ public sealed record FightDamage(DateTime At, long In, long Out);
 public sealed record FightMarker(DateTime At, string Kind, DateTime? Until = null)
 {
     internal const string Contact = "contact", Tackle = "tackle", Exit = "exit", Loss = "loss",
-        LogGap = "log-gap";
+        LogGap = "log-gap", ShieldDepleted = "shield-depleted";
 
     internal string Label => Kind switch
     {
         Contact => "Contact", Tackle => "Tackle attempt", Exit => "Exit", Loss => "Ship destroyed",
-        LogGap => "Log gap", _ => Kind
+        LogGap => "Log gap", ShieldDepleted => "Shield depleted (estimate)", _ => Kind
     };
 }
 
@@ -34,7 +34,7 @@ public sealed record FightEvidence(DateTime Start, DateTime End, IReadOnlyList<F
 internal sealed class FightRecording
 {
     private const int MaxSeconds = 3600;
-    private sealed record Frame(long In = 0, long Out = 0, bool Contact = false, bool Tackle = false);
+    private sealed record Frame(long In = 0, long Out = 0, bool Contact = false, bool Tackle = false, bool ShieldDepleted = false);
 
     private readonly SortedDictionary<DateTime, Frame> _frames = [];
     private DateTime? _discardedThrough;
@@ -60,7 +60,12 @@ internal sealed class FightRecording
     internal void Mark(DateTime at, string kind)
     {
         var frame = _frames.GetValueOrDefault(at) ?? new Frame();
-        Put(at, kind == FightMarker.Contact ? frame with { Contact = true } : frame with { Tackle = true });
+        Put(at, kind switch
+        {
+            FightMarker.Contact => frame with { Contact = true },
+            FightMarker.ShieldDepleted => frame with { ShieldDepleted = true },
+            _ => frame with { Tackle = true }
+        });
     }
 
     private void Put(DateTime at, Frame frame)
@@ -82,6 +87,7 @@ internal sealed class FightRecording
             if (frame.In > 0 || frame.Out > 0) damage.Add(new(at, frame.In, frame.Out));
             if (frame.Contact) marks.Add(new(at, FightMarker.Contact));
             if (frame.Tackle) marks.Add(new(at, FightMarker.Tackle));
+            if (frame.ShieldDepleted) marks.Add(new(at, FightMarker.ShieldDepleted));
         }
         if (_discardedThrough is null && !marks.Any(m => m.Kind == FightMarker.Contact)) marks.Add(new(start, FightMarker.Contact));
         marks.AddRange(LogGaps.Between(start, end, FightMarker.LogGap));

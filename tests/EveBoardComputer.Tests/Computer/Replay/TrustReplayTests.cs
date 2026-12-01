@@ -69,17 +69,16 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         // 1,166 into 450 shield and 400 armor: the hull at about 37% (no repairer fitted)
         Assert.Equal("hull about 37%", d.ClosestCall);
         Assert.Equal(("combat ended", false), (d.Ending, d.Left));
-        Assert.Equal(["fight.player", "fight.hull_soon", "fight.tackle", "fight.tank_fading_tackled"], d.Calls.Select(c => c.Rule));
+        Assert.Equal(["fight.under_fire", "fight.hull_soon", "fight.tackle"], d.Calls.Select(c => c.Rule));
         Assert.Equal("estimate", d.Calls.Single(c => c.Rule == "fight.hull_soon").Outcome);
         Assert.Equal("fact", d.Calls.Single(c => c.Rule == "fight.tackle").Outcome);
-        Assert.Equal("Tank fading after a tackle attempt from Hostile Pilot.", d.Change[0]);
 
-        // Stored in the data folder, spoken briefly
+        // The completed review is stored in the data folder.
         Assert.True(File.Exists(replay.Trust.Debriefs.FilePath));
         Assert.Contains("\"outcome\":\"estimate\"", File.ReadAllText(replay.Trust.Debriefs.FilePath!));
         var alert = replay.Alerts.All.Single(a => a.RuleId == "debrief.fight");
-        Assert.Equal("Debrief. 9 seconds. Logged damage. Took 1,200, dealt 280.", alert.Speech);
-        Assert.DoesNotContain(replay.Speech.All, s => s.Text == alert.Speech);
+        Assert.Null(alert.Speech);
+        Assert.False(alert.Spoken);
         Assert.DoesNotContain(replay.Alerts.All, a => a.RuleId == "instructor.why");
         Assert.DoesNotContain(EventRule.Kinds, k => k.Kind == "instructor");
         Assert.DoesNotContain("\"instructor\"", System.Text.Json.JsonSerializer.Serialize(replay.Trust.Snapshot("trust")));
@@ -108,12 +107,12 @@ public sealed class TrustReplayTests(ITestOutputHelper output)
         output.WriteLine(string.Join(" ", a.Verdict) + " " + a.Counterfactual);
         Assert.Equal(("131009999", "Rifter", "Nourvukaiken", "1 attacker (Sabre)"), (a.Id, a.Ship, a.System, a.Attackers));
         Assert.Equal("Lost 10 s into the fight to 1 attacker (Sabre).", a.Verdict[0]);
-        Assert.Equal("“Hull 11 seconds.” came 9 s before the loss.", a.Verdict[1]);
+        Assert.Equal("“Hull 11 s” came 9 s before the loss.", a.Verdict[1]);
         // The tackle attempt was still recent when the warning went out.
-        Assert.StartsWith("Estimate: At “Hull 11 seconds.” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
+        Assert.StartsWith("Estimate: At “Hull 11 s” a tackle attempt from Hostile Pilot was still recent.", a.Counterfactual);
         Assert.Null(a.PointOfNoReturn);
         Assert.Contains(a.Timeline, e => e.Text == "Tackle attempt · Hostile Pilot");
-        Assert.Contains(a.Timeline, e => e.Text == "Call: Hull 11 seconds.");
+        Assert.Contains(a.Timeline, e => e.Text == "Call: Hull 11 s");
         Assert.Contains(a.Timeline, e => e.Text.StartsWith("Intel: "));  // the journal before the fight
         Assert.Equal("Rifter destroyed", a.Timeline[^1].Text);
         Assert.True(File.Exists(replay.Trust.Autopsies.FilePath));

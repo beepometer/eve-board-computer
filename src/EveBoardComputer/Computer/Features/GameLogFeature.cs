@@ -179,7 +179,6 @@ public sealed partial class GameLogFeature : IBoardFeature
                 lock (_sessions) _sessions[characterId] = session = new PilotSession();
             }
             if (live is not null) live.Log = file.File.Name;
-            session.StaticData = fix.Sde ?? _pilot.Now.Sde;
             var initialSystem = session.System is null
                 ? file.Lines.Select(PilotSession.JumpOrigin).FirstOrDefault(name => name is not null) : null;
             var listener = file.File.Listener ?? fix.Who?.Name;
@@ -294,9 +293,7 @@ public sealed partial class GameLogFeature : IBoardFeature
                 _history.AddSession(characterId, report);
                 if (followed)
                 {
-                    var combatSummary = e.Review is { } rv ? FightCoach.Spoken(rv) : null;
-                    _alerts.Raise(1, "session", SessionText(report) + (e.Review is { Findings.Count: > 0 } r2 ? " " + string.Join(" ", r2.Findings) : ""),
-                        PilotSession.Speak(report, usual) + (combatSummary is null ? "" : " " + combatSummary),
+                    _alerts.Raise(1, "session", SessionText(report), PilotSession.Speak(report, usual),
                         facts: new AlertFacts("session.report", Subject: report.StartSystem, Payload: new
                         {
                             start = report.Start, end = report.End, bounty_isk = Math.Round(report.BountyIsk), isk_per_hour = report.IskPerHour is { } iph ? Math.Round(iph) : (double?)null,

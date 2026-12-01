@@ -77,7 +77,7 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
-    public void ThreeHeralds_ShowAsAboutThree_AndKillOrderRanksEachOne()
+    public void ThreeHeralds_ShowAsAboutThreeInTheEvidence()
     {
         var f = New();
         // Three Heralds (15 a hit, period 2.5 s) and one Engraver (100 every 5 s): together the Heralds out-damage it,
@@ -91,15 +91,11 @@ public sealed class FightEstimatorTests
         Assert.Equal("~3 Corpii Herald", herald.Label);
         Assert.Equal(1, f.EnemyCountOf("Corpum Arch Engraver", now)!.Count);
 
-        var order = f.KillOrder(now);
-        Assert.Equal("Corpum Arch Engraver", order[0].Name);
-        Assert.Contains("~3", order.Single(o => o.Name == "Corpii Herald").Reason);
-
         var snap = JsonSerializer.SerializeToElement(f.Snapshot(now));
         var row = snap.GetProperty("attackers").EnumerateArray().Single(a => a.GetProperty("Name").GetString() == "Corpii Herald");
         Assert.Equal("~3 Corpii Herald", row.GetProperty("Label").GetString());
         Assert.Equal(3, row.GetProperty("Count").GetInt32());
-        Assert.EndsWith("About 4 on you.", f.Spoken(now));
+        Assert.Contains(f.Read(now, review: true).EnemyCounts!, c => c.Count == 3 && c.Name == "Corpii Herald");
     }
 
     [Fact]
@@ -143,9 +139,8 @@ public sealed class FightEstimatorTests
         // The estimate assumes a full 5,000 shield; the pilot came in with it nearly gone
         for (var i = 0; i < 6; i++) calls.AddRange(Feed(f, i * 2.5, "45 from Corpii Herald - Hits"));
         for (var i = 6; i < 10; i++) calls.AddRange(Feed(f, i * 2.5, "80 from Corpii Herald - Hits"));
-        var call = Assert.Single(calls, c => c.Rule == "fight.shield_gone");
-        Assert.Equal(0, call.Priority);   // a display line, not a spoken alarm
-        Assert.Equal("Shield likely depleted.", call.Text);
+        Assert.Equal("fight.hull_soon", Assert.Single(calls).Rule);
+        Assert.Contains(f.Recording.At(T0, T0.AddSeconds(23)).Markers, m => m.Kind == FightMarker.ShieldDepleted);
         var e = f.Estimate(T0.AddSeconds(22.5));
         Assert.Equal(0, e.ShieldMid);
         Assert.InRange(e.ArmorLow, 1000 - 4 * 80 - 1, 1000 - 4 * 80 + 1); // the four armor-sized hits
@@ -161,11 +156,11 @@ public sealed class FightEstimatorTests
         // Turret hits vary from hit to hit, but stay the same size on the same layer
         int[] sizes = [40, 52, 45, 38, 61, 47, 44, 50, 39, 55, 46, 43];
         for (var i = 0; i < sizes.Length; i++) calls.AddRange(Feed(f, i * 2.5, $"{sizes[i]} from Corpii Herald - Hits"));
-        Assert.DoesNotContain(calls, c => c.Rule == "fight.shield_gone");
+        Assert.Empty(calls);
         Assert.Null(f.ShieldGoneAt);
         var g = New(); // no resists in the profile: never
         for (var i = 0; i < 12; i++) calls.AddRange(Feed(g, i * 2.5, $"{(i < 6 ? 45 : 80)} from Corpii Herald - Hits"));
-        Assert.DoesNotContain(calls, c => c.Rule == "fight.shield_gone");
+        Assert.Empty(calls);
     }
 
     // ---- range from hit quality ----
@@ -226,7 +221,7 @@ public sealed class FightEstimatorTests
     }
 
     [Fact]
-    public void RangeCall_ReportsTheEstimatedDistance_WhenConfident()
+    public void RangeIsEstimatedWithoutMakingACall()
     {
         var f = New(new FightState.ShipProfile("Confessor", 5000, 1000, 900, 0, 0, 5, Turret: Lasers));
         Feed(f, 0, "10 from Thermal Hole - Hits");
@@ -234,9 +229,7 @@ public sealed class FightEstimatorTests
         List<FightState.Call> calls = [];
         for (var i = 0; i < shots.Count; i++)
             calls.AddRange(Feed(f, 1 + i, shots[i] is { } q ? $"20 to Thermal Hole - Small Focused Pulse Laser II - {q}" : "Your Small Focused Pulse Laser II misses Thermal Hole completely"));
-        var call = Assert.Single(calls, c => c.Rule == "fight.range");
-        Assert.Contains("kilometres, estimated", call.Speech);
-        Assert.Contains("km", call.Text);
+        Assert.Empty(calls);
         var snap = JsonSerializer.SerializeToElement(f.Snapshot(T0.AddSeconds(21)));
         Assert.Equal("falloff", snap.GetProperty("range_estimate").GetProperty("regime").GetString());
     }
@@ -312,153 +305,6 @@ public sealed class FightEstimatorTests
     }
 
     // ---- crystals ----
-
-    [Fact]
-    public void Crystal_FollowsTheResistHole_OnlyWhenItMatters()
-    {
-        var advice = CrystalAdvisor.Advise([0.82, 0.18, 0, 0], [(Sentinel, 2)]);
-        Assert.NotNull(advice);
-        Assert.Equal("balanced", advice.Family);
-        Assert.True(advice.Gain > 0.2, $"{advice.Gain}");  // resonance 0.49 → 0.625: about 28% faster
-        Assert.Equal("Thermal hole. Multifrequency or Conflagration.", advice.Speech);
-        Assert.Contains("estimate", advice.Why);
-        Assert.Null(CrystalAdvisor.Advise([0.55, 0.45, 0, 0], [(Sentinel, 1)]));   // already thermal-heavy enough
-        Assert.Null(CrystalAdvisor.Advise([0.82, 0.18, 0, 0], [(Herald, 3)]));     // flat resists: no difference
-        Assert.Null(CrystalAdvisor.Advise([0.5, 0, 0.5, 0], [(Sentinel, 1)]));     // not lasers
-    }
-
-    [Fact]
-    public void CrystalAnalysis_DoesNotCallForASwitch()
-    {
-        var f = New(new FightState.ShipProfile("Confessor", 5000, 1000, 900, 0, 0, 5, DamageMix: [0.82, 0.18, 0, 0]));
-        List<FightState.Call> calls = [];
-        calls.AddRange(Feed(f, 0, "10 from Thermal Hole - Hits"));
-        for (var i = 1; i <= 12; i++)
-            calls.AddRange(Feed(f, i, "30 to Thermal Hole - Small Focused Pulse Laser II - Hits"));
-        Assert.DoesNotContain(calls, c => c.Rule == "fight.crystal");
-        Assert.NotNull(f.CrystalChoice(T0.AddSeconds(12)));
-    }
-
-    // ---- ammunition (projectiles, hybrids, missiles) ----
-
-    private static NpcInfo Holed(string name, double em, double th, double ki, double ex)
-        => new(10, name, "Cruiser", [10, 0, 0, 0], 20_000, 5_000, 300, 120, [1000, 1000, 1000],
-            [[em, th, ki, ex], [em, th, ki, ex], [em, th, ki, ex]], false, false, false, false, 0, TurretCycle: 4);
-
-    [Theory]
-    [InlineData("Republic Fleet EMP S", "EMP")]
-    [InlineData("Depleted Uranium L", "Depleted Uranium")]
-    [InlineData("Arch Angel Carbonized Lead S", "Carbonized Lead")]
-    [InlineData("Caldari Navy Antimatter Charge M", "Antimatter")]
-    [InlineData("Uranium Charge S", "Uranium")]
-    [InlineData("Lead Charge L", "Lead")]
-    [InlineData("Hail M", "Hail")]
-    [InlineData("Scourge Fury Heavy Missile", "Scourge Fury Heavy Missile")]
-    [InlineData("Inferno Javelin Rocket", "Inferno Javelin Rocket")]
-    public void Ammo_IsRecognisedByName(string loaded, string expected)
-        => Assert.Equal(expected, AmmoAdvisor.Identify(loaded)!.Name);
-
-    [Fact]
-    public void Ammo_Unknown_OrLaserCrystals_GiveNothing()
-    {
-        Assert.Null(AmmoAdvisor.Identify("Scorch S"));
-        Assert.Null(AmmoAdvisor.Identify("Mystic S"));
-        Assert.Null(AmmoAdvisor.Advise("Scorch S", "Small Focused Pulse Laser II", [(Holed("EM Hole", 1, 0.5, 0.5, 0.5), 1)]));
-        Assert.Equal("thermal", new[] { "EM", "thermal", "kinetic", "explosive" }[AmmoAdvisor.Identify("Inferno Javelin Rocket")!.Main]);
-    }
-
-    [Fact]
-    public void Projectiles_FollowTheResistHole_InTheSameRangeClass()
-    {
-        var emHole = Holed("EM Hole", 1, 0.5, 0.5, 0.5);
-        var a = AmmoAdvisor.Advise("Republic Fleet Fusion S", "200mm AutoCannon II", [(emHole, 2)])!;
-        Assert.Equal(("EMP", "projectile:EM"), (a.Suggested, a.Family));
-        Assert.InRange(a.Gain, 0.7, 0.8);       // resonance 0.5 → 0.875
-        Assert.Equal("EM hole. EMP.", a.Speech);
-        Assert.Contains("same range", a.Text);
-        Assert.Contains("same range and raw damage", a.Why);
-        // Long range: Nuclear (long, explosive) over Fusion (short, a hair better per point)
-        var b = AmmoAdvisor.Advise("Proton M", "220mm Vulcan AutoCannon II", [(Holed("Explosive Hole", 0.5, 0.5, 0.5, 1), 1)])!;
-        Assert.Equal("Nuclear", b.Suggested);
-        // Flat resists, or already the right damage: nothing
-        Assert.Null(AmmoAdvisor.Advise("EMP S", "200mm AutoCannon II", [(Herald, 3)]));
-        Assert.Null(AmmoAdvisor.Advise("EMP S", "200mm AutoCannon II", [(emHole, 1)]));
-        // Tech II charges only for Tech II guns of their kind, and only against each other
-        Assert.Null(AmmoAdvisor.Advise("Hail S", "200mm AutoCannon II", [(emHole, 1)]));
-        Assert.DoesNotContain(AmmoAdvisor.Charges.Where(c => c.Needs is not null), c => c.Name == AmmoAdvisor.Advise("Fusion S", "200mm AutoCannon I", [(Holed("Kinetic Hole", 0.5, 0.5, 1, 0.5), 1)])?.Suggested);
-    }
-
-    [Fact]
-    public void Hybrids_RarelyClearTheBar_AndSayWhatTheyIgnore()
-    {
-        // All hybrid charges are thermal and kinetic: an ordinary kinetic hole changes little
-        Assert.Null(AmmoAdvisor.Advise("Antimatter Charge S", "Light Neutron Blaster II", [(Holed("Kinetic Hole", 0.6, 0.6, 1, 0.6), 2)]));
-        Assert.Null(AmmoAdvisor.Advise("Antimatter Charge S", "Light Neutron Blaster II", [(Holed("Thermal Hole", 0.6, 1, 0.6, 0.6), 2)]));
-        // A target that takes almost nothing but kinetic: Tungsten, at a longer range, named as such
-        var a = AmmoAdvisor.Advise("Antimatter Charge S", "Light Neutron Blaster II", [(Holed("Kinetic Only", 0.05, 0.05, 1, 0.05), 1)])!;
-        Assert.Equal("Tungsten", a.Suggested);
-        Assert.Contains("longer range", a.Text);
-        Assert.Contains("ignores the charges' different range", a.Why);
-    }
-
-    [Fact]
-    public void Missiles_SwapTheirDamageType_KeepingTheRest()
-    {
-        var a = AmmoAdvisor.Advise("Caldari Navy Scourge Heavy Missile", "Heavy Missile Launcher II", [(Holed("EM Hole", 1, 0.5, 0.5, 0.5), 1)])!;
-        Assert.Equal(("Caldari Navy Mjolnir Heavy Missile", "missile:EM"), (a.Suggested, a.Family));
-        Assert.InRange(a.Gain, 0.99, 1.01); // resonance 0.5 → 1
-        Assert.Null(AmmoAdvisor.Advise("Mjolnir Light Missile", "Light Missile Launcher II", [(Holed("EM Hole", 1, 0.5, 0.5, 0.5), 1)]));
-    }
-
-    [Fact]
-    public void AmmoAnalysis_DoesNotCallForASwitch()
-    {
-        var f = New(new FightState.ShipProfile("Rifter", 5000, 1000, 900, 0, 0, 5, DamageMix: [0, 0, 0.17, 0.83], Weapon: "200mm AutoCannon II", Charge: "Fusion S"));
-        var hole = Holed("EM Hole", 1, 0.5, 0.5, 0.5);
-        f.Npcs = n => n == hole.Name ? hole : null;
-        List<FightState.Call> calls = [];
-        calls.AddRange(Feed(f, 0, "10 from EM Hole - Hits"));
-        for (var i = 1; i <= 12; i++)
-            calls.AddRange(Feed(f, i, "30 to EM Hole - 200mm AutoCannon II - Hits"));
-        Assert.DoesNotContain(calls, c => c.Rule is "fight.ammo" or "fight.crystal");
-        var snap = JsonSerializer.SerializeToElement(f.Snapshot(T0.AddSeconds(12)));
-        Assert.Equal("EMP", snap.GetProperty("ammo").GetProperty("suggested").GetString());
-    }
-
-    [SdeFact]
-    public void AmmoTable_MatchesTheStaticData()
-    {
-        using var zip = System.IO.Compression.ZipFile.OpenRead(TestData.SdeZip);
-        IEnumerable<JsonElement> Rows(string name)
-        {
-            using var reader = new StreamReader(zip.GetEntry(name)!.Open());
-            while (reader.ReadLine() is { } line)
-                if (line.Length > 0) yield return JsonDocument.Parse(line).RootElement.Clone();
-        }
-        var wanted = AmmoAdvisor.Charges.ToDictionary(c => c.Kind == "hybrid" && c.Needs is null ? $"{c.Name} Charge S" : $"{c.Name} S");
-        var ids = Rows("types.jsonl").Where(t => t.TryGetProperty("name", out var n) && n.TryGetProperty("en", out var en) && wanted.ContainsKey(en.GetString() ?? ""))
-            .ToDictionary(t => t.GetProperty("_key").GetInt64(), t => t.GetProperty("name").GetProperty("en").GetString()!);
-        Assert.Equal(wanted.Count, ids.Count);
-        foreach (var r in Rows("typeDogma.jsonl").Where(r => ids.ContainsKey(r.GetProperty("_key").GetInt64())))
-        {
-            var a = r.GetProperty("dogmaAttributes").EnumerateArray().ToDictionary(x => x.GetProperty("attributeID").GetInt32(), x => x.GetProperty("value").GetDouble());
-            var c = wanted[ids[r.GetProperty("_key").GetInt64()]];
-            Assert.Equal(c.Damage, new[] { 114, 118, 117, 116 }.Select(k => a.GetValueOrDefault(k)).ToArray());
-            Assert.Equal(c.Range, a.GetValueOrDefault(120), 3);
-        }
-    }
-
-    [Theory]
-    [InlineData("Starbase Stasis Tower", "Sansha Stasis Tower", true)]
-    [InlineData("Stasis Tower", "Blood Stasis Tower", true)]
-    [InlineData("Heavy Missile Launcher Battery", "Angel Heavy Missile Battery", true)]
-    [InlineData("Corpior Visionary", "corpior visionary", true)]
-    [InlineData("Tower", "Sansha Stasis Tower", false)]
-    [InlineData("Corpii Herald", "Elder Corpii Herald", false)]
-    public void Triggers_MatchTheWikisShortStructureNames(string trigger, string name, bool expected)
-        => Assert.Equal(expected, FightState.TriggerIs(trigger, name));
-
-    // ---- with CCP's static data ----
 
     private static readonly Lazy<NpcCatalog?> Catalog = new(() => File.Exists(TestData.SdeZip) ? NpcCatalog.Build(TestData.SdeZip) : null);
 

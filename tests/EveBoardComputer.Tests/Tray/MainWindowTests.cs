@@ -213,7 +213,7 @@ public sealed class MainWindowTests
             Assert.DoesNotContain(Labels(), l => l.Text == "EVE Board Computer" || l.Text == "Ship lost");
             encounters.Rows[0].Selected = true;
             Assert.Contains(Labels(), l => l.Text == "Logged damage");
-            var firstMoment = Assert.Single(Labels(), l => l.Text == "Player contact · Svipul");
+            var firstMoment = Assert.Single(Labels(), l => l.Text == "Under fire · Hostile Pilot · Svipul");
             var bottom = firstMoment.Bottom;
             for (var parent = firstMoment.Parent; parent is not null && parent != view; parent = parent.Parent)
                 bottom += parent.Top;

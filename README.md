@@ -69,9 +69,9 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 
 ![Shortest and Safer routes from Amamake to Dammalin, with evidence for a likely camp on the Gulmorogod side of the Amamake gate](docs/images/gate-evidence.png)
 
-## Tackle on your phone
+## Combat on your phone
 
-- See incoming player fire and warp tackle from your combat log alongside upcoming gates.
+- See **Scrambled**, **Pointed**, or **Under fire** from your combat log alongside upcoming gates. **Hull** appears when the estimate drops under 30 seconds. **Cap** appears when modules inferred active from the fit and combat log are projected to run the capacitor dry within 45 seconds.
 - Check route progress, camp evidence and reroute decisions.
 - Choose **LAN** or **Tailscale** under **Settings → Phone**, then select **Pair phone**. Scan the QR code or open the address and enter the four-digit PIN.
 
@@ -80,7 +80,7 @@ The three sampled fits have 26–30k EHP against the Confessor’s damage mix. O
 ## Fights
 
 - Graph damage dealt and taken from your combat log, including fights you escape.
-- Follow contact, tackle attempts and your exit in the fight timeline.
+- Follow contact, tackle attempts and your exit in the fight timeline. See tank, hit quality, range, capacitor and NPC estimates after the fight.
 
 ![Logged damage and a fight timeline showing contact with a Svipul, a scram attempt, and a jump out](docs/images/fight-review.png)
 

@@ -11,9 +11,9 @@ public sealed class SpeechArbiterTests
     {
         var a = new SpeechArbiter();
 
-        Assert.True(a.Add(new("Warp scramble.", 2, "combat", T0), playingPriority: 1));
-        Assert.False(a.Add(new("Web.", 2, "combat", T0), playingPriority: 2));
-        Assert.False(a.Add(new("Web.", 2, "combat", T0), playingPriority: -1)); // nothing playing
+        Assert.True(a.Add(new("Scrambled.", 2, "combat", T0), playingPriority: 1));
+        Assert.False(a.Add(new("Pointed.", 2, "combat", T0), playingPriority: 2));
+        Assert.False(a.Add(new("Pointed.", 2, "combat", T0), playingPriority: -1)); // nothing playing
     }
 
     [Fact]
@@ -30,11 +30,11 @@ public sealed class SpeechArbiterTests
     public void Notable_WaitsForQuiet_AfterUrgent()
     {
         var a = new SpeechArbiter();
-        a.Add(new("Tackled.", 2, "combat", T0), -1);
+        a.Add(new("Under fire.", 2, "combat", T0), -1);
         a.Add(new("Skill done.", 1, "skills", T0), -1);
 
         var first = a.Take(T0.AddSeconds(1), inCombat: false);
-        Assert.Equal(["Tackled."], first.Select(l => l.Text));
+        Assert.Equal(["Under fire."], first.Select(l => l.Text));
         Assert.Empty(a.Take(T0.AddSeconds(3), inCombat: false)); // still within the quiet window
         Assert.Equal(["Skill done."], a.Take(T0.AddSeconds(8), inCombat: false).Select(l => l.Text));
     }
@@ -82,15 +82,27 @@ public sealed class SpeechArbiterTests
     public void Urgent_IsDueAfterAShortBurstWindow_NotableWaitsLonger()
     {
         var a = new SpeechArbiter();
-        a.Add(new("Scram attempt.", 2, "combat", T0), -1);
+        a.Add(new("Scrambled.", 2, "combat", T0), -1);
         Assert.InRange(a.WaitHint(T0).TotalMilliseconds, 50, 100);
-        Assert.Equal(["Scram attempt."], a.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
+        Assert.Equal(["Scrambled."], a.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
 
         var b = new SpeechArbiter();
         b.Add(new("Skill done.", 1, "skills", T0), -1);
         Assert.InRange(b.WaitHint(T0.AddMilliseconds(100)).TotalMilliseconds, 290, 320);
         Assert.Empty(b.Take(T0.AddMilliseconds(80), inCombat: false));
         Assert.Equal(TimeSpan.FromSeconds(1), new SpeechArbiter().WaitHint(T0)); // nothing queued
+    }
+
+    [Fact]
+    public void ACombatBurstKeepsEveryCallIntact()
+    {
+        var arbiter = new SpeechArbiter();
+        string[] calls = ["Pointed.", "Hull 8 seconds.", "Cap 12 seconds.",
+            "Demo Alt. Scrambled.", "Demo Alt. Hull 9 seconds.", "Demo Alt. Cap 14 seconds."];
+        foreach (var call in calls)
+            arbiter.Add(new(call, 2, "combat", T0), -1);
+
+        Assert.Equal(calls, arbiter.Take(T0.AddMilliseconds(80), inCombat: true).Select(l => l.Text));
     }
 
     [Fact]

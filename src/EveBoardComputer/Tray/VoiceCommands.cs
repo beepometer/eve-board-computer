@@ -36,12 +36,7 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         ["danger"] = "danger", ["is it safe"] = "danger", ["threat level"] = "danger",
         ["what should I do"] = "work", ["opportunities"] = "work", ["best work"] = "work",
         ["time"] = "time", ["eve time"] = "time",
-        // Fight (flight assistant): the pilot as a sensor, and quick questions
-        ["why"] = "why", ["why is that"] = "why",
         ["threats"] = "threats", ["any camps"] = "threats", ["any gangs"] = "threats", ["who is around"] = "threats",
-        ["tank status"] = "tank", ["stay or go"] = "tank", ["can I stay"] = "tank", ["should I leave"] = "tank",
-        ["who's on me"] = "who", ["who is on me"] = "who", ["who is shooting me"] = "who",
-        ["rep on"] = "rep:on", ["repairer on"] = "rep:on", ["rep off"] = "rep:off", ["repairer off"] = "rep:off",
         ["armor full"] = "armor:100", ["shield full"] = "shield:100", ["shields full"] = "shield:100",
         ["armor empty"] = "armor:0", ["shield empty"] = "shield:0", ["shields down"] = "shield:0",
     };
@@ -163,7 +158,6 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
     {
         var now = DateTime.UtcNow;
         var session = _computer.Session;
-        var fight = _computer.FightNow(); // one consistent copy for the whole answer
         if (command.Split(':') is [var layer and ("armor" or "shield"), var pct])
         {
             var f = double.Parse(pct, System.Globalization.CultureInfo.InvariantCulture) / 100;
@@ -173,36 +167,15 @@ internal sealed class VoiceCommands : NativeWindow, IDisposable
         }
         switch (command)
         {
-            case "rep:on":
-                _computer.FightRepairer(true);
-                return "Copy. Repairer on.";
-            case "rep:off":
-                _computer.FightRepairer(false);
-                return "Copy. Repairer off.";
             case "threats":
                 return _computer.ThreatSpoken();
-            case "why":
-                return fight.Why ?? "Nothing to explain yet.";
-            case "tank":
-                return fight.Spoken;
-            case "who":
-            {
-                var on = fight.Attackers;
-                if (on.Count == 0) return "Nobody is shooting you.";
-                var tackle = fight.Tackles.Where(t => t.Kind is "scram" or "point").Select(t => t.Kind).Distinct().ToList();
-                var top = on[0];
-                return $"{(fight.OnYou > on.Count ? "About " : "")}{fight.OnYou}. Most damage from {top.Ship ?? fight.Label(top)}." + (tackle.Count > 0 ? $" Tackle attempts: {string.Join(", ", tackle)}." : "");
-            }
-            case "status" when fight.Active:
-                return fight.Spoken;
             case "status":
             {
                 var s = _computer.Summary;
                 var where = session?.State == PilotSession.Where.Docked ? $"docked{(session.Station is { } st ? $" at {st}" : "")}"
                     : s.System ?? session?.System ?? "location unknown";
-                var combat = session?.InCombat(now) == true ? " In combat." : "";
                 var run = session?.Current(now) is { BountyIsk: > 0 } r ? $" {PilotSession.Millions(r.BountyIsk)} in bounties this session." : "";
-                return $"{s.Character ?? "No pilot"}, {where}.{combat}{run}";
+                return $"{s.Character ?? "No pilot"}, {where}.{run}";
             }
             case "repeat":
                 return _computer.Recent(20).LastOrDefault(a => a.Priority >= 1 && a.Kind != "say")?.Text ?? "Nothing to repeat.";

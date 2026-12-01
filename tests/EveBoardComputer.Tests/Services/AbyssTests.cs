@@ -49,14 +49,26 @@ public sealed class AbyssTests
         return (sde, ClientEffects.Patch(DogmaData.Build(TestData.SdeZip, sde, default)));
     });
 
-    [SdeFact]
-    public void ConfessorKillmailAssetRowsRetainEveryLoadedStack()
+    internal static (FitEngine Engine, FitParser.ParsedFit Fit) ConfessorLossFit()
     {
         var (sde, dogma) = Data.Value;
+        var ship = new CharShip { ShipItemId = 100, ShipTypeId = 34317, ShipName = "Confessor" };
+        var fit = FitParser.FromAssets(ship, ConfessorLossAssets(ship), sde);
+        if (fit.Unknown.Count != 0) throw new InvalidOperationException("Unresolved loss fit.");
+        var engine = new FitEngine(dogma, sde, fit.ShipTypeId);
+        foreach (var m in fit.Modules)
+            engine.AddModule(m.TypeId, m.Flag, m.State, m.ChargeTypeId);
+        foreach (var skill in sde.Skills.Keys.Where(s => sde.Types.GetValueOrDefault(s)?.Published == true))
+            engine.AddSkill(skill, 5);
+        engine.Wire();
+        return (engine, fit);
+    }
+
+    private static List<CharAsset> ConfessorLossAssets(CharShip ship)
+    {
         var items = JsonSerializer.Deserialize<List<KillmailItem>>(File.ReadAllText(Path.Combine(
             AppContext.BaseDirectory, "Services", "Fixtures", "confessor-loss-items.json")))!;
-        var ship = new CharShip { ShipItemId = 100, ShipTypeId = 34317, ShipName = "Confessor" };
-        var rows = items.Select((item, i) => new CharAsset
+        return items.Select((item, i) => new CharAsset
         {
             ItemId = 101 + i, LocationId = ship.ShipItemId, TypeId = item.ItemTypeId,
             LocationFlag = item.Flag switch
@@ -70,6 +82,14 @@ public sealed class AbyssTests
             },
             Quantity = (item.QuantityDropped ?? 0) + (item.QuantityDestroyed ?? 0)
         }).ToList();
+    }
+
+    [SdeFact]
+    public void ConfessorKillmailAssetRowsRetainEveryLoadedStack()
+    {
+        var (sde, dogma) = Data.Value;
+        var ship = new CharShip { ShipItemId = 100, ShipTypeId = 34317, ShipName = "Confessor" };
+        var rows = ConfessorLossAssets(ship);
         // Charges and modules are separate rows. Row ordering must not change the result.
         rows.Reverse();
         var fit = FitParser.FromAssets(ship, rows, sde);

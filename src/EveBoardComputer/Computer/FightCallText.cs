@@ -8,6 +8,14 @@ internal static class FightCallText
 
     internal static bool Retired(string? rule) => rule is "fight.kill_order" or "fight.crystal" or "fight.ammo";
 
+    internal static bool Live(string? rule)
+        => rule is "fight.under_fire" or "fight.tackle" or "fight.hull_soon" or "fight.capacitor";
+
+    internal static string ReviewText(Alert alert)
+        => alert.Delivery is { } cue && Live(alert.RuleId)
+            ? cue.Source is { } source ? $"{cue.Title} · {source}" : cue.Title
+            : ForDisplay(alert.RuleId, alert.Speech ?? alert.Text);
+
     internal static string ForDisplay(string? rule, string text) => rule switch
     {
         "fight.leave" => KeepPilot(text, "Hull approaching (estimate)."),

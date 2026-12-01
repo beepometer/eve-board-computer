@@ -223,9 +223,6 @@ public static class EngineChannel
             case "fight_anchor":
                 await view.FightAnchorAsync(Get<double?>("shield"), Get<double?>("armor"), Get<double?>("hull"), Get<string>("source") ?? "MCP", ct);
                 return true;
-            case "fight_repairer":
-                await view.FightRepairerAsync(Get<bool>("on"), ct);
-                return true;
             case "trust":
                 return ToNode(await view.TrustAsync(Get<string>("part") ?? "all", Get<int?>("count") ?? 10, ct));
             case "flight_mission":
@@ -289,7 +286,7 @@ public static class EngineChannel
             ["scope"] = ToNode(scope)
         };
         var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
-        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "fight_repairer" or "flight_mission" or "yield"
+        var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "flight_mission" or "yield"
             || method == "route_watch" && p?["request"] is not null;
         JsonObject response;
         bool ok;
@@ -464,7 +461,6 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 
     public Task FightAnchorAsync(double? shield, double? armor, double? hull, string source, CancellationToken ct)
         => CallAsync("fight_anchor", new JsonObject { ["shield"] = shield, ["armor"] = armor, ["hull"] = hull, ["source"] = source }, ct);
-    public Task FightRepairerAsync(bool running, CancellationToken ct) => CallAsync("fight_repairer", new JsonObject { ["on"] = running }, ct);
     public async Task<object> TrustAsync(string part, int count, CancellationToken ct)
         => (await CallAsync("trust", new JsonObject { ["part"] = part, ["count"] = count }, ct))?.Deserialize<JsonElement>() ?? (object)new { };
     public Task FightMissionAsync(string title, List<FightState.MissionWave>? waves, CancellationToken ct, long? characterId = null)

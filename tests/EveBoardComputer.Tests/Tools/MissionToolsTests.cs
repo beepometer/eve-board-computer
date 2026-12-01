@@ -96,7 +96,7 @@ public sealed class MissionToolsTests
     public void WikiCounts_Unknown_AreNull(string cell) => Assert.Null(MissionPlan.ParseCount(cell));
 
     [Fact]
-    public void RangedCounts_AreKeptAsTheirMiddle_ForTheFightToo()
+    public void RangedCounts_AreKeptAsTheirMiddle()
     {
         // About one row in eight of the wiki's tables gives a range; those rows used to be dropped
         var plan = MissionPlan.Parse("Test (Angel Cartel)", """
@@ -113,14 +113,7 @@ public sealed class MissionToolsTests
         Assert.Equal(((int?)2, (int?)3, (double?)2.5, "2–3"), (rows[0].Count, rows[0].Max, rows[0].Expected, rows[0].CountText));
         var wave = Assert.Single(EveBoardComputer.Services.MissionService.Waves(plan));
         Assert.Equal("2–3 Gistii Hunter/Ambusher, 1 Gistum Breaker, ? Gistii Rogue", wave.Summary);
-        Assert.DoesNotContain("Gistii Rogue", wave.Counts!.Keys);
-        // Each name the row can be gets the row's expected count
-        Assert.Equal(2.5, wave.Counts!["Gistii Ambusher"]);
-        Assert.Equal(2.5, wave.Counts["gistii hunter"]);
-        Assert.Equal(1, wave.Counts["Gistum Breaker"]);
-        // and the engine channel carries them
-        var json = System.Text.Json.JsonSerializer.Serialize(wave, EngineChannel.Wire);
-        Assert.Equal(2.5, System.Text.Json.JsonSerializer.Deserialize<FightState.MissionWave>(json, EngineChannel.Wire)!.Counts!["Gistii Hunter"]);
+
     }
 
     [Theory]

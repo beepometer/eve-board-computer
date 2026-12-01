@@ -162,7 +162,7 @@ public sealed partial class TrustFeature
         d = _debriefs.Find(d.Id) ?? d;
         track.Reaction = evidence.HasLogGap ? null : ReactionLearning.FromDebrief(d, track.Samples);
         track.Lost |= d.Lost;
-        _bus.Raise(1, "debrief", DebriefBuilder.Text(d), DebriefBuilder.Spoken(d),
+        _bus.Raise(1, "debrief", DebriefBuilder.Text(d),
             facts: new AlertFacts("debrief.fight", null, track.SystemId == 0 ? null : track.SystemId, track.Ship, new
             {
                 id = d.Id, summary = string.Join(" · ", new[] { d.Ship, d.System, d.Lost ? "Ship lost" : d.Ending }.OfType<string>()),

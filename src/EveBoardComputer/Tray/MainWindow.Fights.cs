@@ -224,11 +224,22 @@ internal sealed partial class MainWindow
             estimates.Controls.Add(Section("Estimates"));
             if (fight.Estimate is { } e)
             {
-                estimates.Controls.Add(Caption(FightMoment(firstContact, e.At)));
                 var metrics = new[] { e.Tank, e.IncomingDps is { } incoming ? $"{incoming:N0} incoming DPS" : null,
                     e.OutgoingDps is { } outgoing ? $"{outgoing:N0} outgoing DPS" : null,
                     e.TimeToHull is { } hull ? $"{hull:N0} s to hull" : null }.OfType<string>();
-                estimates.Controls.Add(Caption(string.Join(" · ", metrics), color: Theme.Text));
+                if (metrics.Any()) AddMetrics(metrics.Prepend(FightMoment(firstContact, e.At)));
+                AddMetrics(new[] { e.GrazedPercent is { } grazed ? $"{grazed}% weak hits" : null,
+                    e.MissedPercent is { } missed ? $"{missed}% missed" : null,
+                    e.Application == "tracking" ? "Tracking limited" : e.RangeKm is { } km ? $"~{km:0.#} km ({e.Application})" : null }.OfType<string>());
+                AddMetrics(new[] { e.CapEmptySeconds is { } cap ? $"{cap:0} s to empty" : null,
+                    e.NeutralizedGj is { } neuted ? $"{neuted:N0} GJ neutralized" : null }.OfType<string>());
+                AddMetrics(new[] { e.NpcCounts, e.NpcDamage }.OfType<string>());
+
+                void AddMetrics(IEnumerable<string> values)
+                {
+                    var text = string.Join(" · ", values);
+                    if (text.Length > 0) estimates.Controls.Add(Caption(text, 470, Theme.Text));
+                }
             }
             if (fight.Counterfactual is { } estimate)
                 estimates.Controls.Add(Caption(estimate.StartsWith("Estimate: ", StringComparison.Ordinal) ? estimate[10..] : estimate, color: Theme.Text));

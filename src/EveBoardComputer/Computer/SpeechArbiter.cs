@@ -106,14 +106,15 @@ public sealed class SpeechArbiter
     }
 
     /// <summary>
-    /// Urgent lines one by one (up to three); a pile of lesser alerts becomes one short
-    /// summary sentence. Test phrases are always spoken individually.
+    /// Combat calls, test phrases and the first three other urgent lines are spoken individually.
+    /// A pile of remaining alerts becomes one short summary sentence.
     /// </summary>
     internal static List<Line> Compose(List<Item> batch)
     {
         var lines = new List<Line>();
         lines.AddRange(batch.Where(b => b.Kind == "say").Select(ToLine));
-        var alerts = batch.Where(b => b.Kind != "say").ToList();
+        lines.AddRange(batch.Where(b => b.Kind == "combat" && b.Priority >= 2).Select(ToLine));
+        var alerts = batch.Where(b => b.Kind != "say" && (b.Kind != "combat" || b.Priority < 2)).ToList();
         var urgent = alerts.Where(b => b.Priority >= 2).ToList();
         lines.AddRange(urgent.Take(3).Select(ToLine));
         var rest = alerts.Where(b => b.Priority < 2).Concat(urgent.Skip(3)).ToList();

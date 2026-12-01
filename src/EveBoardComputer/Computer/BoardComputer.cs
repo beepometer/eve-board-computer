@@ -151,7 +151,7 @@ public sealed class BoardComputer : BackgroundService
         if (alert.RuleId == GameLogFeature.UndockChargeWarning)
             return _pilot.Now.Who?.CharacterId == delivery.PilotId
                 && session is { State: PilotSession.Where.InSpace } && session.UndockedAt == delivery.Observed;
-        return Config.CombatAlerts && !fix.ConfirmedDocked(Now) && session?.State != PilotSession.Where.Docked
+        return Config.CombatAlerts && Config.Events.GetValueOrDefault("combat")?.Enabled != false && !fix.ConfirmedDocked(Now) && session?.State != PilotSession.Where.Docked
             && (session?.System is { } logged && delivery.Place is { } place ? logged == place
                 : delivery.FromSystem is null or 0 || delivery.FromSystem == fix.SystemId);
     }
@@ -188,7 +188,7 @@ public sealed class BoardComputer : BackgroundService
             new(now.AddMinutes(-15), 2, "kill", "Kill in your system in Amamake: Vexor (31.4M ISK) by 6 pilots in Loki, on a stargate.", "https://zkillboard.com/"),
             new(now.AddMinutes(-9), 1, "market", "Demo Pilot · Large Skill Injector · Undercut", RuleId: "market.undercut"),
             new(now.AddMinutes(-6), 1, "market", "2 matching contracts for Confessor, Imperial Navy Heat Sink.", RuleId: "contract.first"),
-            new(now.AddMinutes(-3), 2, "combat", "Scram attempt from Hostile Pilot (Demo Ship).", RuleId: "fight.tackle",
+            new(now.AddMinutes(-3), 2, "combat", "Scrambled", RuleId: "fight.tackle",
                 Id: Guid.Parse("16700000-0000-0000-0000-000000000001"), Delivery: new("demo-tackle", 3, "Scrambled", 1,
                     "Demo Pilot", "Amamake", now.AddMinutes(-3), now.AddMinutes(-3).AddSeconds(20), now.AddHours(24),
                     AwayAlerts.Tackle, Source: "Hostile Pilot · Demo Ship")),
@@ -231,7 +231,7 @@ public sealed class BoardComputer : BackgroundService
     }
 
     public List<Alert> Recent(int count, DateTime? since = null) => _bus.Recent(Math.Max(count, AlertJournal.Keep), since)
-        .Where(a => !FightCallText.Retired(a.RuleId))
+        .Where(a => a.Kind != "combat" || FightCallText.Live(a.RuleId))
         .TakeLast(count)
         .Select(a => a with
         {
@@ -300,9 +300,9 @@ public sealed class BoardComputer : BackgroundService
     internal T ForPilot<T>(long? pilotId, Func<PilotFix, T> action) => _pilot.ForPilot(pilotId, action);
     internal FightState FightFor(long pilotId) => _gamelog.FightFor(pilotId);
     internal PilotSession.Snapshot? SessionFor(long? pilotId) => _gamelog.SessionFor(pilotId);
-    internal FightState.PlayerPressure? CombatPressure(PilotFix fix)
+    internal FightState.CombatCue[] CombatCues(PilotFix fix)
         => Config is { Enabled: true, CombatAlerts: true } && Config.Events.GetValueOrDefault("combat")?.Enabled != false
-            && AlertsMutedUntil is null ? _gamelog.PlayerPressure(fix, Now) : null;
+            && AlertsMutedUntil is null ? _gamelog.CombatCues(fix, Now) : [];
     internal bool KnowsPilot(long characterId) => FollowedPilot.Who?.CharacterId == characterId
         || _me.Characters.Any(p => p.CharacterId == characterId);
     internal DateTime UtcNow => Now;
@@ -335,13 +335,11 @@ public sealed class BoardComputer : BackgroundService
     /// <summary>The fight now, as one consistent immutable copy.</summary>
     public FightState.View FightNow() => _gamelog.Fight.Read(Now);
 
-    /// <summary>Pilot input ("armor sixty", "rep on") or a measured reading pins the HP estimate.</summary>
+    /// <summary>Pilot input ("armor sixty") or a measured reading pins the HP estimate.</summary>
     public void FightAnchor(double? shield, double? armor, double? hull, string source) => _gamelog.FightAnchor(shield, armor, hull, source);
 
-    /// <summary>Fly this mission: its waves and triggers feed the fight calls.</summary>
+    /// <summary>Fly this mission: show its next trigger.</summary>
     public void FightMission(string title, List<FightState.MissionWave>? waves) => _gamelog.FightMission(title, waves);
-
-    public void FightRepairer(bool running) => _gamelog.FightRepairer(running);
 
     public object FightSnapshot() => _gamelog.FightSnapshot();
 

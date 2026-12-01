@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using EveBoardComputer.Logs;
-using EveBoardComputer.Sde;
 
 namespace EveBoardComputer.Computer;
 
@@ -18,7 +17,7 @@ public sealed partial class PilotSession
 
     public sealed record Travel(string? From, string To, DateTime At);
 
-    public sealed record Event(string Kind, string Text, Report? Session = null, FightCoach.Review? Review = null, Travel? Move = null)
+    public sealed record Event(string Kind, string Text, Report? Session = null, Travel? Move = null)
     {
         internal DateTime? DockedAt { get; init; }
     }
@@ -45,8 +44,6 @@ public sealed partial class PilotSession
         public Report? Current(DateTime now) => Running is { } r ? r with { End = now } : null;
     }
 
-    internal SdeLite? StaticData { get; set; }
-
     private volatile Snapshot _latest = Snapshot.Empty;
 
     /// <summary>The latest state, safe to read from any thread.</summary>
@@ -72,7 +69,6 @@ public sealed partial class PilotSession
     private int _bountyTicks, _jumps, _lines;
     private long _taken, _dealt, _ore;
     private readonly Dictionary<string, long> _takenBy = [];
-    private readonly List<LogLine> _combat = []; // for the fight review at the end
 
     public bool InCombat(DateTime now) => now - LastCombat < CombatWindow;
 
@@ -166,7 +162,6 @@ public sealed partial class PilotSession
             case "combat":
                 if (CombatLogEffect.Parse(text) is { } effect && !effect.IsIncoming(listener)) break;
                 LastCombat = time;
-                if (_combat.Count < 20_000) _combat.Add(new LogLine(time, "combat", null, text));
                 if (State == Where.Unknown) State = Where.InSpace;
                 if (_start is null) Begin(time);
                 var hit = Hit().Match(text);
@@ -223,7 +218,6 @@ public sealed partial class PilotSession
         _bountyTicks = _jumps = _lines = 0;
         _taken = _dealt = _ore = 0;
         _takenBy.Clear();
-        _combat.Clear();
     }
 
     private List<Event> End(DateTime time)
@@ -234,8 +228,7 @@ public sealed partial class PilotSession
         _start = null;
         // Only worth a report when something happened besides travelling
         var eventful = report.BountyIsk > 0 || report.DamageTaken > 0 || report.DamageDealt > 0 || report.OreUnits > 0;
-        var review = _combat.Count > 0 ? FightCoach.Analyze(GamelogAnalyzer.Analyze(_combat), StaticData) : null;
-        return eventful ? [new Event("session", "Session ended.", report, review)] : [];
+        return eventful ? [new Event("session", "Session ended.", report)] : [];
     }
 
     private Report Build(DateTime start, DateTime end) => new(start, end, _startSystem, _bounty, _bountyTicks, _taken, _dealt,
