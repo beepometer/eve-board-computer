@@ -67,7 +67,7 @@ internal sealed partial record AbyssReportEvent(DateTime At, AbyssEventKind Kind
 }
 
 internal sealed record AbyssReportSample(DateTimeOffset At, double? ShieldPct = null, double? ArmorPct = null,
-    double? HullPct = null, double? CapPct = null, double? SpeedMps = null, AbyssReportTarget[]? Targets = null);
+    double? HullPct = null, double? CapPct = null, double? SpeedMps = null, AbyssReportTarget[]? Targets = null, string? Source = null);
 internal sealed record AbyssReportTarget(string Name, long? TypeId = null, double? DistanceM = null);
 
 internal sealed record AbyssDamageReport(string Actor, long Damage, int Hits, int Misses, double? Dps,
