@@ -138,7 +138,7 @@ public sealed partial class VoiceOutput : IDisposable
         });
     }
 
-    private static string KokoroKey(KokoroVoice voice) => ClipCache.Key("kokoro-v1.0-int8", voice.Speaker, "ship");
+    internal static string KokoroKey(KokoroVoice voice) => ClipCache.Key("kokoro-v1.0-int8", voice.Speaker, "ship-eq");
 
     private bool Prerender(string key, Func<string, CancellationToken, short[]?> synthesize,
         Func<bool> selected, CancellationToken ct)

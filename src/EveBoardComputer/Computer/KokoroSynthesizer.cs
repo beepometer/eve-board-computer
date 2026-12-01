@@ -138,6 +138,7 @@ internal sealed class KokoroSynthesizer(ComputerOptions options, IHttpClientFact
             }
             finally { Monitor.Exit(_engine); }
             if (Canceled() || audio is not { } generated) return null;
+            ShipVoiceEffect.CompensateSherpaSpectrum(generated.Samples);
             var pcm = ShipVoiceEffect.Render(generated.Samples, generated.Rate, voice.HighPass, voice.DeEss);
             if (Array.TrueForAll(pcm, static sample => sample == 0))
                 throw new InvalidDataException("Kokoro returned silent audio.");

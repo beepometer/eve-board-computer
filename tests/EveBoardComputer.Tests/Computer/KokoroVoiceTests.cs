@@ -74,7 +74,7 @@ public sealed class KokoroVoiceTests : IDisposable
         kokoro.IsReady = true;
         kokoro.Prepared.SetResult(true);
         var cache = new ClipCache(_folder.FullName);
-        var key = ClipCache.Key("kokoro-v1.0-int8", KokoroVoice.Nicole.Speaker, "ship");
+        var key = VoiceOutput.KokoroKey(KokoroVoice.Nicole);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!cache.Has(key, ClipCache.Phrases[^1]))
             await Task.Delay(10, deadline.Token);
@@ -190,7 +190,7 @@ public sealed class KokoroVoiceTests : IDisposable
         using var output = new VoiceOutput(NullLogger.Instance, _folder.FullName, kokoro, time);
         output.Prepare("George");
         var cache = new ClipCache(_folder.FullName);
-        var key = ClipCache.Key("kokoro-v1.0-int8", KokoroVoice.George.Speaker, "ship");
+        var key = VoiceOutput.KokoroKey(KokoroVoice.George);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!cache.Has(key, ClipCache.Phrases[^1]))
             await Task.Delay(10, deadline.Token);

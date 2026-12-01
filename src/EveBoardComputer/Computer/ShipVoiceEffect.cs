@@ -8,7 +8,23 @@ internal static class ShipVoiceEffect
     internal const int InputRate = 24000;
     internal const double OutputPeak = 0.89;
     private const double Epsilon = 1e-9;
+    // 22,050 / 24,000 reduces to 147 / 160.
+    private const int OutputPhases = ClipCache.Rate / 150;
+    private const int InputStep = InputRate / 150;
+    private const int ResampleRadius = 32;
+    private const int ResampleTaps = 2 * ResampleRadius;
+    private static readonly double[] ResampleKernel = CreateResampleKernel();
     private static readonly double[] ImpulseResponse = CreateImpulseResponse();
+
+    internal static void CompensateSherpaSpectrum(float[] audio)
+    {
+        // Sherpa's int8 export has less upper-mid and treble energy than the
+        // reference Kokoro export. Correct the dry signal before the ship effect.
+        var shelf = Biquad.HighShelf(1500, 3, InputRate);
+        var presence = Biquad.PeakingEq(2500, 0.7, 3.5, InputRate);
+        for (var i = 0; i < audio.Length; i++)
+            audio[i] = (float)presence.Filter(shelf.Filter(audio[i]));
+    }
 
     /// <summary>Process the owned synthesis buffer at its native rate, then convert to mono PCM.</summary>
     internal static short[] Render(float[] audio, int rate, int highPass, bool deEss)
@@ -50,23 +66,69 @@ internal static class ShipVoiceEffect
             audio[i] += 0.22f * audio[i - delay];
         ReverbAndSaturate(audio);
 
-        peak = 0;
-        var step = rate / (double)ClipCache.Rate;
-        for (var i = 0; i < pcm.Length; i++)
-            peak = Math.Max(peak, Math.Abs(Interpolate(audio, i * step)));
-        if (peak == 0) return pcm;
-
-        var gain = OutputPeak * short.MaxValue / peak;
-        for (var i = 0; i < pcm.Length; i++)
-            pcm[i] = (short)Math.Round(gain * Interpolate(audio, i * step));
+        ResampleToPcm(audio, pcm);
         return pcm;
     }
 
-    private static double Interpolate(float[] audio, double position)
+    private static void ResampleToPcm(float[] audio, short[] pcm)
     {
-        var index = Math.Min((int)position, audio.Length - 1);
-        if (index == audio.Length - 1) return audio[index];
-        return audio[index] + (position - index) * (audio[index + 1] - audio[index]);
+        var resampled = ArrayPool<double>.Shared.Rent(pcm.Length);
+        try
+        {
+            var peak = 0.0;
+            var index = 0;
+            var phase = 0;
+            for (var i = 0; i < pcm.Length; i++)
+            {
+                var first = index - ResampleRadius + 1;
+                var start = Math.Max(first, 0);
+                var end = Math.Min(first + ResampleTaps, audio.Length);
+                var weights = phase * ResampleTaps + start - first;
+                var sample = 0.0;
+                for (var j = start; j < end; j++)
+                    sample += audio[j] * ResampleKernel[weights++];
+
+                resampled[i] = sample;
+                peak = Math.Max(peak, Math.Abs(sample));
+                phase += InputStep;
+                index += phase / OutputPhases;
+                phase %= OutputPhases;
+            }
+            if (peak == 0) return;
+
+            var gain = OutputPeak * short.MaxValue / peak;
+            for (var i = 0; i < pcm.Length; i++)
+                pcm[i] = (short)Math.Round(gain * resampled[i]);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(resampled);
+        }
+    }
+
+    private static double[] CreateResampleKernel()
+    {
+        // A Blackman-windowed sinc keeps the speech bands flat while rolling off
+        // before the 11,025 Hz output Nyquist frequency.
+        const double cutoff = 10400.0 / InputRate;
+        var kernel = new double[OutputPhases * ResampleTaps];
+        for (var phase = 0; phase < OutputPhases; phase++)
+        {
+            var weights = kernel.AsSpan(phase * ResampleTaps, ResampleTaps);
+            var sum = 0.0;
+            for (var tap = 0; tap < weights.Length; tap++)
+            {
+                var offset = tap - ResampleRadius + 1 - phase / (double)OutputPhases;
+                var angle = Math.PI * offset / ResampleRadius;
+                var window = 0.42 + 0.5 * Math.Cos(angle) + 0.08 * Math.Cos(2 * angle);
+                var sinc = offset == 0 ? 2 * cutoff : Math.Sin(Math.Tau * cutoff * offset) / (Math.PI * offset);
+                weights[tap] = window * sinc;
+                sum += weights[tap];
+            }
+            for (var tap = 0; tap < weights.Length; tap++)
+                weights[tap] /= sum;
+        }
+        return kernel;
     }
 
     private static void ReverbAndSaturate(float[] audio)
@@ -193,6 +255,32 @@ internal static class ShipVoiceEffect
             var w = Math.Tau * frequency / rate;
             var gain = 1 / (1 + Math.Tan(w / (2 * q)));
             return new(1 - gain, 0, gain - 1, -2 * gain * Math.Cos(w), 2 * gain - 1);
+        }
+
+        internal static Biquad HighShelf(double frequency, double decibels, int rate)
+        {
+            var gain = Math.Pow(10, decibels / 40);
+            var w = Math.Tau * frequency / rate;
+            var sum = gain + 1;
+            var difference = gain - 1;
+            var cosine = Math.Cos(w);
+            var slope = Math.Sin(w) * Math.Sqrt(2 * gain);
+            var a0 = sum - difference * cosine + slope;
+            return new(gain * (sum + difference * cosine + slope) / a0,
+                -2 * gain * (difference + sum * cosine) / a0,
+                gain * (sum + difference * cosine - slope) / a0,
+                2 * (difference - sum * cosine) / a0, (sum - difference * cosine - slope) / a0);
+        }
+
+        internal static Biquad PeakingEq(double frequency, double q, double decibels, int rate)
+        {
+            var gain = Math.Pow(10, decibels / 40);
+            var w = Math.Tau * frequency / rate;
+            var width = Math.Sin(w) / (2 * q);
+            var middle = -2 * Math.Cos(w);
+            var a0 = 1 + width / gain;
+            return new((1 + width * gain) / a0, middle / a0, (1 - width * gain) / a0,
+                middle / a0, (1 - width / gain) / a0);
         }
 
         internal double Filter(double x)
