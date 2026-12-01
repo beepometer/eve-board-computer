@@ -1,14 +1,98 @@
+using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Services;
+using EveBoardComputer.Services.Abyss;
 using EveBoardComputer.Tests.Services;
+using EveBoardComputer.Tools;
 using Xunit.Abstractions;
 
 namespace EveBoardComputer.Tests.Computer.Replay;
 
 public sealed class AbyssLossTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task ArbitratorReplayRecordsThreeObservedRoomsAndPublishesTheCollapseBeforeTheLossAlert()
+    {
+        const long pilot = 90000001, pocket = 32000168, hull = 628, kill = 140284014;
+        static DateTime At(int hour, int minute, int second) => new(2026, 12, 1, hour, minute, second, DateTimeKind.Utc);
+        var start = At(15, 58, 55).AddMilliseconds(670);
+        var lostAt = At(16, 18, 53);
+        using var replay = new ReplayEngine(start, new ComputerConfig { SystemReports = false });
+        var sde = ReplayEngine.Sde();
+        sde.Systems[pocket] = new("AD168", -.99, 12000005, 22000021);
+        sde.Types[hull] = new("Arbitrator", 26, true, null);
+        sde.Types[48234] = new("Ephialtes Lancer", 1982, false, null);
+        sde.Types[48248] = new("Lucid Watchman", 1982, false, null);
+        sde.Types[56138] = new("Devoted Hunter", 1982, false, null);
+        sde.Types[47465] = new("Unstable Abyssal Depths", 1971, false, null);
+        sde.TypeLists[57] = new("Cruisers", [], [26]);
+        replay.Pilot.SetSde(sde);
+        var who = new StoredCharacter(pilot, "", "fixture", [], start);
+        replay.Get<SsoOptions>().ClientId = "fixture";
+        replay.Get<TokenStore>().Upsert(who);
+        replay.Pilot.SetWho(who);
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(pocket, 5);
+        replay.GameLogFile("abyss-arbitrator-three-rooms.txt", $"20261201_152631_{pilot}.txt");
+        await replay.RunAsync(lostAt.AddSeconds(2));
+
+        var reader = new AbyssHistory(replay.Get<ComputerOptions>());
+        var history = replay.Get<AbyssHistory>();
+        history.SaveFit(pilot, start, new("fixture", hull, 3754864, "cruiser", null, [], [], new() { [32006] = 21 },
+            new DateTimeOffset(2026, 12, 1, 15, 27, 3, TimeSpan.Zero)));
+        using (var pending = JsonDocument.Parse(await ReadLastRun()))
+        {
+            var run = pending.RootElement.GetProperty("run");
+            Assert.Equal("end_unobserved", run.GetProperty("Outcome").GetString());
+            Assert.Equal(3, run.GetProperty("Rooms").GetArrayLength());
+        }
+
+        AbyssRunReview? atNotification = null;
+        replay.Killfeed.KillSeen += _ => atNotification = reader.LastRun(pilot);
+        replay.Pilot.SetWho(new StoredCharacter(pilot + 1, "", "other-fixture", [], start));
+        replay.Killfeed.ProcessKill(new LiveKill
+        {
+            KillmailId = kill,
+            Esi = new()
+            {
+                KillmailTime = lostAt, SolarSystemId = pocket, Victim = new() { CharacterId = pilot, ShipTypeId = hull, Items = [] },
+                Attackers = [new() { ShipTypeId = 47465, FinalBlow = true }]
+            }
+        }, notify: false);
+        Assert.Equal("timer_expired", atNotification?.LossCause);
+
+        var saved = Assert.Single(reader.Runs(pilot));
+        Assert.Equal(("lost", "timer_expired", "killmail_unstable_abyssal_depths", kill),
+            (saved.Outcome, saved.LossCause, saved.LossCauseEvidence, saved.LossKillmailId));
+        Assert.False(saved.EntryMarked);
+        Assert.Null(saved.Tier);
+        Assert.Null(saved.Weather);
+        Assert.Null(saved.FilamentSource);
+        Assert.Equal(new long[] { 3525, 7188, 8631 }, saved.Rooms.Select(r => r.DamageTaken));
+        Assert.Equal(new[] { start, At(16, 6, 4), At(16, 15, 19) },
+            saved.Rooms.Select(r => r.Start));
+        Assert.Equal(new DateTime?[] { At(16, 3, 13), At(16, 14, 26), lostAt },
+            saved.Rooms.Select(r => r.End));
+        Assert.Equal(new[] { "pocket_position", "combat_gap", "combat_gap" }, saved.Rooms.Select(r => r.StartSource));
+        Assert.Collection(saved.Rooms,
+            r => Assert.Equal(new[] { "Ephialtes Lancer", "Karybdis Tyrannos" }, r.MinimumCounts.Keys.Order()),
+            r => Assert.Equal(new[] { "Ephialtes Lancer", "Lucid Watchman" }, r.MinimumCounts.Keys.Order()),
+            r => Assert.Equal("Devoted Hunter", Assert.Single(r.MinimumCounts).Key));
+
+        using var result = JsonDocument.Parse(await ReadLastRun());
+        var review = result.RootElement.GetProperty("run");
+        Assert.Equal("timer_expired", review.GetProperty("LossCause").GetString());
+        Assert.False(review.GetProperty("EntryMarked").GetBoolean());
+        Assert.InRange(review.GetProperty("ObservedElapsedS").GetDouble(), 1197, 1198);
+        Assert.False(review.TryGetProperty("ElapsedS", out _));
+        Assert.Equal(8631, review.GetProperty("Rooms")[2].GetProperty("DamageTaken").GetInt32());
+
+        Task<string> ReadLastRun() => AbyssTools.LastRun(reader, replay.Get<CharacterDataService>());
+    }
+
     [SdeFact]
     public async Task CombatReplayCallsCapBeforeTheFirstChargeFailure()
     {
