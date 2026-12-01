@@ -48,7 +48,7 @@ public sealed class AlertBus
     /// record is well under what it says). Returns the line to speak; the journal keeps what was said.
     /// </summary>
     public Func<string, double?, string, string>? Wording { get; set; }
-    internal Func<Alert, bool>? CanDispatchNextGate { get; set; }
+    internal Func<Alert, bool>? CanDispatchRouteAlert { get; set; }
 
     /// <summary>Raised for every alert that passed its rules and cooldown, once it is in the journal.</summary>
     public event Action<Alert>? Raised;
@@ -159,7 +159,8 @@ public sealed class AlertBus
             Deliver("speech", kind, () => _speech.Enqueue(new SpeechArbiter.Item(alert.Speech ?? text, 2, kind, alert.Delivery!.Observed)
             {
                 Expires = alert.Delivery.Expires,
-                IsCurrent = alert.Delivery.NextSystem is not null && CanDispatchNextGate is { } check ? () => check(alert) : null
+                IsCurrent = (alert.Delivery.NextSystem is not null || alert.RuleId == RouteFeature.AutopilotStopped)
+                    && CanDispatchRouteAlert is { } check ? () => check(alert) : null
             }));
         Publish(Raised, alert);
         if (interrupt) Publish(Interrupt, alert);

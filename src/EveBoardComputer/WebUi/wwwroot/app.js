@@ -258,7 +258,7 @@ function cueSlab(cue, current, stop) {
     no_kills: [join(current?.System, "In space")],
     reroute: [h("span", { class: "receipt" }, join(Place, Detail) || "Avoided camp"), stop ? stopButton(stop) : null],
     "watch-warning": watchEvidence(cue),
-    "waypoint-warning": [h("strong", {}, Detail),
+    "waypoint-warning": [Detail ? h("strong", {}, Detail) : null,
       Place ? h("span", { class: "location", title: Place }, crossingName(Place)) : null],
     warning: [h("strong", {}, Detail), Place ? h("span", { class: "location" }, Place) : null]
   }[Tone] ?? [current?.System];
@@ -302,6 +302,7 @@ function routePanel(route, cue, cueCrossing, pilot, receipts, followedId) {
         route.JumpsLeft == null ? h("span", { class: "unit" }, route.Issue && route.Issue !== cue.Title ? route.Issue : routeState[route.State])
           : h("div", { class: "count" }, route.JumpsLeft, h("span", { class: "unit" }, "JUMPS"))),
       receipts.map(action => routeReceipt(action, followedId))),
+    route.Stops?.length ? h("div", { class: "unit" }, "Autopilot stops · " + route.Stops.join(", ")) : null,
     route.Gates.length ? routeStrip(route.Gates, passed) : null,
     ...rows.map(({ gate, jump }) => gateRow(gate, jump))
   ];

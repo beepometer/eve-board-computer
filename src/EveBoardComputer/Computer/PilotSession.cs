@@ -20,6 +20,8 @@ public sealed partial class PilotSession
     public sealed record Event(string Kind, string Text, Report? Session = null, Travel? Move = null)
     {
         internal DateTime? DockedAt { get; init; }
+        internal DateTime? AutopilotAt { get; init; }
+        internal bool WaypointReached { get; init; }
     }
 
     /// <summary>One finished (or running) session.</summary>
@@ -147,14 +149,21 @@ public sealed partial class PilotSession
             events.AddRange(End(time));
             events.Add(new("docked", $"Docked at {Station}.") { DockedAt = time });
         }
-        else if (text.StartsWith("Autopilot engaged", StringComparison.OrdinalIgnoreCase))
+        else if (text.StartsWith("Autopilot engaged", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Autopilot warping to ", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Autopilot jumping to ", StringComparison.OrdinalIgnoreCase))
+        {
             Autopilot = true;
+            events.Add(new("autopilot_on", text) { AutopilotAt = time });
+        }
         else if (text.StartsWith("Autopilot disabled", StringComparison.OrdinalIgnoreCase))
         {
-            var arrived = Autopilot && text.Contains("Waypoint reached", StringComparison.OrdinalIgnoreCase);
+            var waypoint = text.Contains("Waypoint reached", StringComparison.OrdinalIgnoreCase);
+            var arrived = Autopilot && waypoint;
             Autopilot = false;
-            if (arrived)
-                events.Add(new Event("arrived", $"Autopilot: destination reached{(System is null ? "" : $", {System}")}."));
+            events.Add(new Event(arrived ? "arrived" : "autopilot_off",
+                arrived ? $"Autopilot: destination reached{(System is null ? "" : $", {System}")}." : text)
+                { AutopilotAt = time, WaypointReached = waypoint });
         }
 
         switch (category.ToLowerInvariant())

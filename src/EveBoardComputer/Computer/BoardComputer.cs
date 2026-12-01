@@ -83,7 +83,7 @@ public sealed class BoardComputer : BackgroundService
         Receipts = receipts;
         if (receipts is not null) Settings.Written += RecordSettings;
         _pilot.Resize(() => Settings.Current.Radius);
-        _bus.CanDispatchNextGate = CanInterrupt;
+        _bus.CanDispatchRouteAlert = CanInterrupt;
         _bus.OfferPush += alert =>
         {
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
@@ -134,7 +134,9 @@ public sealed class BoardComputer : BackgroundService
         remove => _bus.Interrupt -= value;
     }
 
-    internal Alert? LiveAlert => _bus.LiveAlerts().Where(CanInterrupt)
+    internal IEnumerable<Alert> LiveAlerts => _bus.LiveAlerts().Where(CanInterrupt);
+
+    internal Alert? LiveAlert => LiveAlerts
         .MaxBy(alert => (alert.Delivery!.NextSystem is null, alert.Delivery.Stage, alert.Time));
 
     internal bool CanInterrupt(Alert alert)
@@ -142,6 +144,8 @@ public sealed class BoardComputer : BackgroundService
         if (!Config.Enabled || !_voice.CanInterrupt(alert) || alert.Delivery is not { } delivery) return false;
         var fix = _pilot.FixFor(delivery.PilotId);
         if (delivery.PilotId != fix.Who?.CharacterId) return false;
+        if (alert.RuleId == RouteFeature.AutopilotStopped)
+            return Feature<RouteFeature>()?.IsStopCurrent(delivery) == true;
         if (delivery.NextSystem is { } next)
             return Config.Killfeed && fix.HasCurrentPosition(Now)
                 && delivery.FromSystem == fix.SystemId && Feature<RouteFeature>()?.WatchFor(fix).Current is { Following: true, JumpsLeft: > 0 } route
