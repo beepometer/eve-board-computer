@@ -17,11 +17,15 @@ const contentTypes = {
 test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout: 120_000 }, async () => {
   const demo = JSON.parse(await readFile(join(web, 'Demo/demo.json'), 'utf8'));
   const reroute = { ...demo.phone, ...demo['phone-states'].reroute };
+  const expectedStop = { pilotId: reroute.RouteControl.PilotId, routeId: reroute.RouteControl.StopRouteId };
+  assert.equal(expectedStop.pilotId, reroute.CharacterId);
+  assert.match(expectedStop.routeId, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
+  assert.notEqual(expectedStop.routeId, '00000000-0000-0000-0000-000000000000');
   const qrSecret = 'a'.repeat(43);
   const pairedWith = [];
-  const stopped = [];
   const streams = new Set();
-  const status = () => stopped.length === 0 ? reroute : { ...reroute, ...demo['phone-states'].stopped };
+  let routeStopped = false;
+  const status = () => routeStopped ? { ...reroute, ...demo['phone-states'].stopped } : reroute;
   const writeStatus = res => res.write(`event: status\ndata: ${JSON.stringify(status())}\n\n`);
   const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost');
@@ -50,7 +54,9 @@ test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout
           return;
         }
         if (req.method === 'POST' && pathname === '/api/route/stop') {
-          stopped.push(await body());
+          const { pilotId, routeId } = await body();
+          if (pilotId !== expectedStop.pilotId || routeId !== expectedStop.routeId) return json(409, {});
+          routeStopped = true;
           streams.forEach(writeStatus);
           return json(200, status());
         }
@@ -82,14 +88,20 @@ test('phone startup, PIN and QR pairing, route cue, and reroute stop', { timeout
     await page.getByRole('heading', { name: 'Pair device' }).waitFor();
     await page.getByRole('textbox', { name: 'PIN' }).fill('0427');
     await Promise.all([subscribed(), page.getByRole('button', { name: 'Pair', exact: true }).click()]);
-    await page.getByRole('heading', { name: 'Rerouted' }).waitFor();
-    await page.getByRole('button', { name: 'Stop auto rerouting' }).click();
-    await page.getByRole('button', { name: 'Stop auto rerouting' }).waitFor({ state: 'hidden' });
-    assert.deepEqual(stopped, [{ pilotId: reroute.CharacterId, routeId: reroute.StopRouteId }]);
+    const cue = page.locator('#flight .cue.reroute');
+    await cue.getByRole('heading', { name: 'Rerouted', exact: true }).waitFor();
+    const [response] = await Promise.all([
+      page.waitForResponse(res => res.url().endsWith('/api/route/stop') && res.request().method() === 'POST'),
+      cue.getByRole('button', { name: /^Stop auto rerouting/ }).click(),
+    ]);
+    assert.deepEqual(response.request().postDataJSON(), expectedStop);
+    assert.equal(response.status(), 200);
+    await page.getByText('Auto reroute off', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /^Stop auto rerouting/ }).waitFor({ state: 'hidden' });
 
     await page.context().clearCookies();
     await page.goto('about:blank');
-    stopped.length = 0;
+    routeStopped = false;
     await Promise.all([subscribed(), page.goto(`${url}#pair=${qrSecret}`, { waitUntil: 'domcontentloaded' })]);
     await page.getByRole('heading', { name: 'Rerouted' }).waitFor();
     assert.equal(new URL(page.url()).hash, '');
