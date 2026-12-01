@@ -75,10 +75,13 @@ public interface ILogSources
     ILogSource Open(LogKind kind);
 }
 
-/// <summary>alerts.log: one line per alert for people (and bug reports).</summary>
+/// <summary>Local, human-readable alert history.</summary>
 public sealed class AlertTextLog(ComputerOptions options) : IAlertSink
 {
     public const string FileName = "alerts.log";
+
+    internal const int RotateAt = 2_000_000;
+    private readonly object _gate = new();
 
     public string Path => System.IO.Path.Combine(options.Folder, FileName);
 
@@ -87,7 +90,14 @@ public sealed class AlertTextLog(ComputerOptions options) : IAlertSink
         Directory.CreateDirectory(options.Folder);
         // Control characters (from chat, names, modules) must not forge extra log lines
         var line = Regex.Replace($"{alert.Kind}: {alert.Text}{(alert.Url is null ? "" : " " + alert.Url)}", @"\p{Cc}", " ");
-        File.AppendAllText(Path, $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{AlertBus.PriorityName(alert.Priority)}] {line}{Environment.NewLine}");
+        var entry = $"{alert.Time:yyyy-MM-dd HH:mm:ss}Z [{AlertBus.PriorityName(alert.Priority)}] {line}{Environment.NewLine}";
+        lock (_gate)
+        {
+            var file = new FileInfo(Path);
+            if (file.Exists && file.Length + Encoding.UTF8.GetByteCount(entry) > RotateAt)
+                File.Move(Path, Path + ".1", overwrite: true);
+            File.AppendAllText(Path, entry);
+        }
     }
 }
 

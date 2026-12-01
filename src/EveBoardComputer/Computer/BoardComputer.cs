@@ -34,12 +34,13 @@ public sealed class BoardComputer : BackgroundService
     private readonly ModuleHostFeature _modules;
     private readonly IReadOnlyList<IBoardFeature> _features;
     private readonly IHostApplicationLifetime? _lifetime;
+    private readonly EngineScope _scope;
     private readonly TaskCompletionSource _activated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes when this instance holds the engine mutex (the engine channel opens then).</summary>
     internal Task WhenActive => _activated.Task;
 
-    private const string MutexName = @"Local\EveBoardComputer";
+
     private bool Active => Settings.Ownership.Active;
     private CancellationToken _ownerStop;
     private volatile string? _setupStatus;
@@ -52,7 +53,7 @@ public sealed class BoardComputer : BackgroundService
 
     public BoardComputer(SettingsStore settings, AlertBus bus, SpeechService voice, PilotTracker pilot, IEnumerable<IBoardFeature> features,
         PositionFeature position, KillfeedFeature killfeed, GameLogFeature gamelog, BriefingFeature briefing, ModuleHostFeature modules,
-        CharacterDataService me, ScanMemory scans, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null, WriteReceipts? receipts = null)
+        CharacterDataService me, ScanMemory scans, ComputerOptions options, Setup.DataSetup setup, ILogger<BoardComputer> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? time = null, WriteReceipts? receipts = null, DataPathOptions? paths = null)
     {
         _time = time ?? TimeProvider.System;
         _started = Now;
@@ -69,6 +70,7 @@ public sealed class BoardComputer : BackgroundService
         _me = me;
         Scans = scans;
         _options = options;
+        _scope = EngineScope.For(paths ?? DataPaths.Current, options);
         _setup = setup;
         _setup.Updated += kind =>
         {
@@ -86,7 +88,7 @@ public sealed class BoardComputer : BackgroundService
             if (Config.PushUrl is null || (Config.PushEvents & alert.Delivery!.Away) == 0) return;
             Settings.Ownership.TryStart(ct =>
                 alert.Delivery.Live && !CanInterrupt(alert) ? Task.CompletedTask
-                    : _voice.PushAlertAsync(alert, WebUiServer.EventOrigin(Config.WebUiPort), ct), _logger);
+                    : _voice.PushAlertAsync(alert, WebUiServer.EventOrigin(Config), ct), _logger);
         };
     }
 
@@ -355,10 +357,10 @@ public sealed class BoardComputer : BackgroundService
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stop, _lifetime?.ApplicationStopping ?? default);
         try
         {
-            var acquired = await Settings.Ownership.RunAsync(MutexName,
+            var acquired = await Settings.Ownership.RunAsync(EngineOwnership.MutexName,
                 _options.ExitIfPassive ? TimeSpan.FromSeconds(5) : Timeout.InfiniteTimeSpan,
                 Settings.LoadForOwner, RunOwnedAsync, stopping.Token,
-                _options.Host == "tray" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct) : null);
+                _options.Host == "tray" ? ct => EngineChannelServer.AskHeadlessEngineToYieldAsync(EngineChannel.PipeName, ct, _scope) : null);
             if (!acquired && !stopping.IsCancellationRequested)
             {
                 _logger.LogInformation("Board computer: another engine host is active; exiting");

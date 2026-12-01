@@ -2,7 +2,6 @@ using System.Text.Json;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Dogma;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace EveBoardComputer.Services;
@@ -33,13 +32,13 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
         }
     }
 
-    internal async Task<MissionTools.Plan> PreviewAsync(string title, int level, string? faction, CancellationToken ct)
+    internal async Task<MissionPlan.Plan> PreviewAsync(string title, int level, string? faction, CancellationToken ct)
     {
         using var http = ThirdPartyHttp.Create(httpFactory);
         using var doc = JsonDocument.Parse(await http.GetStringAsync($"{WikiApi}?action=parse&page={Uri.EscapeDataString(title)}&prop=wikitext&redirects=1&format=json&formatversion=2", ct));
         if (!doc.RootElement.TryGetProperty("parse", out var page))
             throw new ArgumentException("Mission page unavailable.");
-        var plan = MissionTools.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
+        var plan = MissionPlan.Parse(page.GetProperty("title").GetString()!, page.GetProperty("wikitext").GetString() ?? "");
         if (plan.Waves.Count == 0) throw new ArgumentException("No NPC tables.");
         if (level > 0 && (plan.Level is { } actual ? actual != level
             : !plan.Title.Contains($"(Level {level})", StringComparison.OrdinalIgnoreCase)))
@@ -65,22 +64,22 @@ public sealed class MissionService(IHttpClientFactory httpFactory, DogmaService 
             throw new ArgumentException(candidates.Count == 0 ? "Mission not found."
                 : $"Choose a mission variant: {string.Join(", ", candidates.Take(8))}.");
         var plan = await PreviewAsync(title, level, faction, ct);
-        return await MissionTools.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
+        return await MissionPlan.AnalyzeAsync(plan, dogma, sde, me, who, ct, services.GetService<NpcCatalogStore>());
     }
 
-    public static List<FightState.MissionWave> Waves(MissionTools.Plan plan)
+    public static List<FightState.MissionWave> Waves(MissionPlan.Plan plan)
         => plan.Waves.Select(w =>
         {
             var triggers = w.Rows.Where(r => r.Trigger is not null).Take(2).ToList();
             var trigger = triggers.Count == 1 ? triggers[0] : null;
             return new FightState.MissionWave(w.Title,
-                trigger is null ? null : string.Join("|", MissionTools.Variants(trigger.Name)),
+                trigger is null ? null : string.Join("|", MissionPlan.Variants(trigger.Name)),
                 string.Join(", ", w.Rows.Select(r => $"{r.CountText} {r.Name}")))
             {
                 Pocket = w.Pocket,
                 TriggerEffect = trigger?.Trigger,
                 Counts = w.Rows.Where(r => r.Expected.HasValue && r.CountQualifier is null)
-                    .SelectMany(r => MissionTools.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
+                    .SelectMany(r => MissionPlan.Variants(r.Name).Select(v => (Name: v, Count: r.Expected!.Value)))
                     .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Sum(x => x.Count), StringComparer.OrdinalIgnoreCase)
             };
         }).ToList();

@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Services;
 
 /// <summary>One type's hub prices from Fuzzwork. Percentile prices average the best 5% by volume.</summary>
 public sealed record FuzzworkQuote(double BuyPrice, double BuyVolume, double SellPrice, double SellVolume)
@@ -16,33 +16,31 @@ public sealed record FuzzworkQuote(double BuyPrice, double BuyVolume, double Sel
 /// chunks of <see cref="ChunkSize"/> types, answers kept <see cref="CacheFor"/> per station and type
 /// so the contract scanner, the haul planner and the contract watcher do not ask twice.
 /// </summary>
-public static class FuzzworkClient
+public sealed class FuzzworkClient(IHttpClientFactory httpFactory, TimeProvider? time = null)
 {
     public const int ChunkSize = 200;
     public static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(5);
     private const int MaxCached = 100_000;
 
-    private static readonly ConcurrentDictionary<(long Station, long Type), (DateTime At, FuzzworkQuote Quote)> Cache = new();
-
-    /// <summary>For tests: what "now" is.</summary>
-    internal static Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
-
-    internal static void ClearCache() => Cache.Clear();
+    private readonly ConcurrentDictionary<(long Station, long Type), (DateTimeOffset At, FuzzworkQuote Quote)> _cache = new();
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     /// <summary>Quotes at one station for the given types (types Fuzzwork does not list are left out).</summary>
-    public static async Task<Dictionary<long, FuzzworkQuote>> AggregatesAsync(HttpClient http, long station, IEnumerable<long> types, CancellationToken ct)
+    public async Task<Dictionary<long, FuzzworkQuote>> AggregatesAsync(long station, IEnumerable<long> types, CancellationToken ct)
     {
-        var now = Clock();
+        var now = _time.GetUtcNow();
         var result = new Dictionary<long, FuzzworkQuote>();
         var missing = new List<long>();
         foreach (var t in types.Distinct())
         {
-            if (Cache.TryGetValue((station, t), out var hit) && now - hit.At < CacheFor)
+            if (_cache.TryGetValue((station, t), out var hit) && now - hit.At < CacheFor)
                 result[t] = hit.Quote;
             else
                 missing.Add(t);
         }
 
+        if (missing.Count == 0) return result;
+        using var http = ThirdPartyHttp.Create(httpFactory);
         foreach (var chunk in missing.Chunk(ChunkSize))
         {
             var url = $"https://market.fuzzwork.co.uk/aggregates/?station={station}&types={string.Join(',', chunk)}";
@@ -65,13 +63,13 @@ public static class FuzzworkClient
             foreach (var (id, quote) in Parse(body))
             {
                 result[id] = quote;
-                Cache[(station, id)] = (now, quote);
+                _cache[(station, id)] = (now, quote);
             }
         }
 
-        if (Cache.Count > MaxCached)
-            foreach (var old in Cache.Where(kv => now - kv.Value.At >= CacheFor).Select(kv => kv.Key).ToList())
-                Cache.TryRemove(old, out _);
+        if (_cache.Count > MaxCached)
+            foreach (var old in _cache.Where(kv => now - kv.Value.At >= CacheFor).Select(kv => kv.Key).ToList())
+                _cache.TryRemove(old, out _);
         return result;
     }
 

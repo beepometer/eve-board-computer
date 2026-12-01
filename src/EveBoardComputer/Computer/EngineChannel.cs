@@ -1,24 +1,28 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Security.AccessControl;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32.SafeHandles;
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>
 /// The engine channel: how the MCP process reaches the board computer running in the tray
 /// (or --computer). A named pipe per Windows user (<c>\\.\pipe\EveBoardComputer-&lt;SID&gt;</c>), created
-/// with <see cref="PipeOptions.CurrentUserOnly"/> on both ends: only this user's processes can open it,
-/// and the client only talks to a pipe this user owns. One request per connection, one line of JSON
+/// with an ACL limited to this user's local processes. The client checks pipe ownership and
+/// the server checks the configured data folders before dispatch. One request per connection, one line of JSON
 /// each way: <c>{"m":"status","p":{…}}</c> → <c>{"ok":true,"r":…}</c> or <c>{"ok":false,"kind":"argument","error":"…"}</c>.
 /// </summary>
 public static class EngineChannel
 {
-    public const int Protocol = 4;
+    public const int Protocol = 5;
 
     /// <summary>Requests, responses and results on the wire (nulls left out, names as in the C# types).</summary>
     internal static readonly JsonSerializerOptions Wire = new(Services.CompactJson.Options);
@@ -29,7 +33,8 @@ public static class EngineChannel
     {
         get
         {
-            var sid = OperatingSystem.IsWindows() ? WindowsIdentity.GetCurrent().User?.Value : null;
+            using var identity = OperatingSystem.IsWindows() ? WindowsIdentity.GetCurrent() : null;
+            var sid = identity?.User?.Value;
             return $"EveBoardComputer-{sid ?? Environment.UserName}";
         }
     }
@@ -43,18 +48,65 @@ public static class EngineChannel
     /// </summary>
     private static PipeSecurity UserOnlySecurity()
     {
-        var user = WindowsIdentity.GetCurrent().User!;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
         var security = new PipeSecurity();
         security.SetOwner(user);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
         return security;
     }
 
+    // Reject remote pipe connections at the transport. A local Windows process can be running
+    // under a network logon token (for example, under Windows OpenSSH).
+    internal static NamedPipeServerStream CreateLocalServer(string pipeName)
+    {
+        const uint duplex = 0x00000003;
+        const uint overlapped = 0x40000000;
+        const uint rejectRemoteClients = 0x00000008;
+        const uint unlimitedInstances = 255;
+        var descriptor = GCHandle.Alloc(UserOnlySecurity().GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
+        SafePipeHandle handle;
+        int lastError;
+        try
+        {
+            var attributes = new SecurityAttributes
+            {
+                Length = Marshal.SizeOf<SecurityAttributes>(),
+                Descriptor = descriptor.AddrOfPinnedObject()
+            };
+            handle = CreateNamedPipe($@"\\.\pipe\{pipeName}", duplex | overlapped, rejectRemoteClients,
+                unlimitedInstances, 0, 0, 0, ref attributes);
+            lastError = Marshal.GetLastPInvokeError();
+        }
+        finally { descriptor.Free(); }
+        if (handle.IsInvalid)
+        {
+            var error = new Win32Exception(lastError);
+            handle.Dispose();
+            throw new IOException("Could not create the local engine pipe.", error);
+        }
+        try { return new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, handle); }
+        catch { handle.Dispose(); throw; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public IntPtr Descriptor;
+        public int InheritHandle;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateNamedPipeW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances,
+        uint outBufferSize, uint inBufferSize, uint defaultTimeout, ref SecurityAttributes securityAttributes);
+
     /// <summary>Answer requests on <paramref name="pipeName"/> until cancelled.</summary>
     /// <param name="extra">Host-level methods (hello, yield); return null when the method is not one of them.</param>
-    public static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra,
-        ILogger? logger, CancellationToken stop, Action<string>? handled = null)
+    internal static async Task ServeAsync(string pipeName, IBoardComputerView view, Func<string, JsonNode?>? extra,
+        ILogger? logger, CancellationToken stop, Action<string>? handled = null, EngineScope? scope = null)
     {
         const int maxHandlers = 8;
         var handlers = new List<Task>(maxHandlers);
@@ -66,8 +118,7 @@ public static class EngineChannel
                     await Task.WhenAny(handlers).WaitAsync(stop);
                 handlers.RemoveAll(task => task.IsCompletedSuccessfully);
                 stop.ThrowIfCancellationRequested();
-                var server = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, UserOnlySecurity());
+                var server = CreateLocalServer(pipeName);
                 try { await server.WaitForConnectionAsync(stop); }
                 catch
                 {
@@ -75,7 +126,7 @@ public static class EngineChannel
                     throw;
                 }
                 // A synchronous command can block its own handler while other connections are served.
-                handlers.Add(Task.Run(() => RunHandlerAsync(server, view, extra, logger, stop, handled)));
+                handlers.Add(Task.Run(() => RunHandlerAsync(server, view, extra, logger, stop, handled, scope)));
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -83,14 +134,14 @@ public static class EngineChannel
     }
 
     private static async Task RunHandlerAsync(Stream server, IBoardComputerView view, Func<string, JsonNode?>? extra,
-        ILogger? logger, CancellationToken stop, Action<string>? handled)
+        ILogger? logger, CancellationToken stop, Action<string>? handled, EngineScope? scope)
     {
         try
         {
             await using (server)
             {
                 stop.ThrowIfCancellationRequested();
-                await HandleAsync(server, view, extra, logger, stop, handled);
+                await HandleAsync(server, view, extra, logger, stop, handled, scope);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -98,7 +149,7 @@ public static class EngineChannel
     }
 
     private static async Task HandleAsync(Stream pipe, IBoardComputerView view, Func<string, JsonNode?>? extra,
-        ILogger? logger, CancellationToken stop, Action<string>? handled)
+        ILogger? logger, CancellationToken stop, Action<string>? handled, EngineScope? scope)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
         cts.CancelAfter(TimeSpan.FromSeconds(60));
@@ -110,6 +161,8 @@ public static class EngineChannel
             var request = JsonNode.Parse(line ?? "") as JsonObject ?? throw new ArgumentException("request must be a JSON object");
             if (request["v"]?.GetValue<int>() != Protocol)
                 throw new InvalidOperationException("Engine channel version mismatch. Restart EVE Board Computer.");
+            if (scope is not null && !scope.Matches(request["scope"]?.Deserialize<EngineScope>(Wire)))
+                throw new InvalidOperationException("The board computer is using different data folders.");
             var method = request["m"]?.GetValue<string>() ?? throw new ArgumentException("no method");
             var p = request["p"] as JsonObject ?? [];
             cts.Token.ThrowIfCancellationRequested();
@@ -211,7 +264,7 @@ public static class EngineChannel
     // ---- client ----
 
     /// <summary>One request to the engine host, with connection failures distinguished from lost replies.</summary>
-    internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct)
+    internal static async Task<JsonNode?> CallAsync(string pipeName, string method, JsonObject? p, TimeSpan connectTimeout, TimeSpan callTimeout, CancellationToken ct, EngineScope? scope = null)
     {
         await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         // The pipe wait enforces the deadline even when a thread-pool timer is delayed.
@@ -226,7 +279,11 @@ public static class EngineChannel
                 throw new UnauthorizedAccessException("The engine channel is not owned by this Windows user.");
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
         call.CancelAfter(callTimeout);
-        var request = new JsonObject { ["v"] = Protocol, ["m"] = method, ["p"] = p?.DeepClone() ?? new JsonObject() };
+        var request = new JsonObject
+        {
+            ["v"] = Protocol, ["m"] = method, ["p"] = p?.DeepClone() ?? new JsonObject(),
+            ["scope"] = ToNode(scope)
+        };
         var bytes = Encoding.UTF8.GetBytes(request.ToJsonString(Wire) + "\n");
         var mutates = method is "board_save" or "configure" or "say" or "fight_anchor" or "fight_repairer" or "flight_mission" or "yield"
             || method == "route_watch" && p?["request"] is not null;
@@ -261,6 +318,18 @@ public static class EngineChannel
     }
 }
 
+internal sealed record EngineScope(string DataRoot, string SettingsFolder)
+{
+    internal static EngineScope For(DataPathOptions paths, ComputerOptions options)
+        => new(Normalize(paths.Root), Normalize(options.Folder));
+
+    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    internal bool Matches(EngineScope? other)
+        => other is not null && StringComparer.OrdinalIgnoreCase.Equals(DataRoot, other.DataRoot)
+           && StringComparer.OrdinalIgnoreCase.Equals(SettingsFolder, other.SettingsFolder);
+}
+
 internal sealed class EngineConnectionException(Exception cause) : IOException("Could not connect to the engine.", cause) { }
 
 /// <summary>The engine may have applied a command whose reply was lost.</summary>
@@ -278,6 +347,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
     private readonly Func<bool>? _startEngine;
     private readonly ILogger? _logger;
     private readonly TimeSpan _startWait;
+    internal EngineScope? Scope { get; init; }
     private readonly object _spawnLock = new();
     private DateTime _spawnedAt = DateTime.MinValue;
 
@@ -317,7 +387,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         try
         {
             // 2 s: a busy engine host may take a moment to accept, and a wrong "not running" would start a second host
-            return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(2), timeout, ct);
+            return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(2), timeout, ct, Scope);
         }
         catch (EngineConnectionException)
         {
@@ -330,7 +400,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
         {
             try
             {
-                return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(1), timeout, ct);
+                return await EngineChannel.CallAsync(_pipe, method, p, TimeSpan.FromSeconds(1), timeout, ct, Scope);
             }
             catch (EngineConnectionException) when (DateTime.UtcNow < until)
             {
@@ -426,7 +496,7 @@ public sealed class RemoteBoardComputer : IBoardComputerView
 /// (a passive instance never answers), and lets the tray take over from an on-demand --computer.
 /// </summary>
 public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerView view, ComputerOptions options,
-    IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger) : BackgroundService
+    IHostApplicationLifetime lifetime, ILogger<EngineChannelServer> logger, DataPathOptions paths) : BackgroundService
 {
     private int _yielding;
 
@@ -439,7 +509,7 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
         {
             try
             {
-                await EngineChannel.ServeAsync(EngineChannel.PipeName, view, Extra, logger, stop, AfterRequest);
+                await EngineChannel.ServeAsync(EngineChannel.PipeName, view, Extra, logger, stop, AfterRequest, EngineScope.For(paths, options));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -471,11 +541,11 @@ public sealed class EngineChannelServer(BoardComputer computer, IBoardComputerVi
     }
 
     /// <summary>One bounded attempt to ask a headless engine to hand over.</summary>
-    internal static async Task AskHeadlessEngineToYieldAsync(string pipeName, CancellationToken stop)
+    internal static async Task AskHeadlessEngineToYieldAsync(string pipeName, CancellationToken stop, EngineScope? scope = null)
     {
         try
         {
-            await EngineChannel.CallAsync(pipeName, "yield", null, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2), stop);
+            await EngineChannel.CallAsync(pipeName, "yield", null, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2), stop, scope);
         }
         catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {

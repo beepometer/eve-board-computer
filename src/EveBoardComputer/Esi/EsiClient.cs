@@ -64,6 +64,14 @@ public sealed partial class EsiClient : IDisposable
     private readonly record struct CacheKey(string Url, Caller Caller);
 
     public EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time = null)
+        : this(httpClient, options, logger, time,
+            new MemoryCache(new MemoryCacheOptions { SizeLimit = options.MaxCacheSizeBytes }),
+            new MemoryCache(new MemoryCacheOptions { SizeLimit = options.MaxBulkCacheSizeBytes }))
+    {
+    }
+
+    internal EsiClient(HttpClient httpClient, EsiClientOptions options, ILogger<EsiClient> logger, TimeProvider? time,
+        MemoryCache cache, MemoryCache bulkCache)
     {
         _httpClient = httpClient;
         _options = options;
@@ -74,8 +82,8 @@ public sealed partial class EsiClient : IDisposable
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(_options.UserAgent);
         _httpClient.DefaultRequestHeaders.Add("X-Compatibility-Date", _options.CompatibilityDate);
 
-        _cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = _options.MaxCacheSizeBytes });
-        _bulkCache = new MemoryCache(new MemoryCacheOptions { SizeLimit = _options.MaxBulkCacheSizeBytes });
+        _cache = cache;
+        _bulkCache = bulkCache;
     }
 
     /// <summary>Routes whose responses go to the bulk cache instead of the shared one.</summary>
@@ -115,7 +123,7 @@ public sealed partial class EsiClient : IDisposable
 
         if (cached?.FreshUntil is { } expires && Now < expires)
         {
-            _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Url}", expires, url);
+            _logger.LogDebug("ESI cache hit (fresh until {Expires}) for {Route}", expires, route.Template);
             return cached.Read<T>();
         }
 
@@ -134,14 +142,14 @@ public sealed partial class EsiClient : IDisposable
                 request.Headers.IfNoneMatch.ParseAdd(cached.ETag);
             }
 
-            using var response = await SendAsync(request, url, ct);
+            using var response = await SendAsync(request, route.Template, ct);
 
             TrackErrorLimits(response);
             var retryAt = LearnRateLimit(response, route, caller);
 
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
-                _logger.LogDebug("ESI cache hit (304) for {Url}", url);
+                _logger.LogDebug("ESI cache hit (304) for {Route}", route.Template);
                 var pages304 = ReadPages(response) ?? cached.Pages;
                 return Cache(cache, cacheKey, response, cached with { Pages = pages304 }).Read<T>();
             }
@@ -157,7 +165,7 @@ public sealed partial class EsiClient : IDisposable
                 return new EsiPage<T>(default, 0);
             }
 
-            await EnsureSuccessAsync(response, url, ct);
+            await EnsureSuccessAsync(response, route.Template, ct);
 
             var body = await response.Content.ReadAsByteArrayAsync(ct);
             var pages = ReadPages(response);
@@ -181,7 +189,7 @@ public sealed partial class EsiClient : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
             await SetJsonContentAsync(request, content, ct);
 
-            using var response = await SendAsync(request, url, ct);
+            using var response = await SendAsync(request, route.Template, ct);
 
             TrackErrorLimits(response);
             if (LearnRateLimit(response, route, default) is { } deadline)
@@ -195,7 +203,7 @@ public sealed partial class EsiClient : IDisposable
                 return default;
             }
 
-            await EnsureSuccessAsync(response, url, ct);
+            await EnsureSuccessAsync(response, route.Template, ct);
 
             return await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct);
         }
@@ -218,14 +226,14 @@ public sealed partial class EsiClient : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
             await SetJsonContentAsync(request, content, ct);
 
-            using var response = await SendAsync(request, url, ct);
+            using var response = await SendAsync(request, route.Template, ct);
             TrackErrorLimits(response);
             if (LearnRateLimit(response, route, caller) is { } deadline)
             {
                 CheckRetry(deadline, attempt);
                 continue;
             }
-            await EnsureSuccessAsync(response, url, ct);
+            await EnsureSuccessAsync(response, route.Template, ct);
             return await response.Content.ReadAsStringAsync(ct);
         }
     }
@@ -240,7 +248,7 @@ public sealed partial class EsiClient : IDisposable
         await request.Content.LoadIntoBufferAsync(ct);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string url, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string route, CancellationToken ct)
     {
         try
         {
@@ -248,12 +256,12 @@ public sealed partial class EsiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "HTTP request failed for {Url}", url);
-            throw new EsiApiException(0, $"network error while calling ESI: {ex.Message}");
+            _logger.LogError("HTTP request failed for {Route}: {Error}", route, ex.HttpRequestError);
+            throw new EsiApiException(0, $"Network error while calling ESI ({ex.HttpRequestError}).");
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            _logger.LogError("HTTP request timed out after {Timeout}s for {Url}", _httpClient.Timeout.TotalSeconds, url);
+            _logger.LogError("HTTP request timed out after {Timeout}s for {Route}", _httpClient.Timeout.TotalSeconds, route);
             throw new EsiApiException(0, $"ESI request timed out after {_httpClient.Timeout.TotalSeconds:0}s.");
         }
     }
@@ -267,36 +275,29 @@ public sealed partial class EsiClient : IDisposable
     private static EsiApiException RateLimited(DateTimeOffset deadline)
         => new(429, $"ESI rate limit exceeded. Retry after {deadline:O}.", deadline);
 
-    private async Task EnsureSuccessAsync(HttpResponseMessage response, string url, CancellationToken ct)
+    private async Task EnsureSuccessAsync(HttpResponseMessage response, string route, CancellationToken ct)
     {
-        if (response.IsSuccessStatusCode)
-        {
-            return;
-        }
-
+        if (response.IsSuccessStatusCode) return;
         var status = (int)response.StatusCode;
-        if (status >= 500)
+        _logger.LogError("ESI error {StatusCode} for {Route}", status, route);
+        var notTradable = status == 400 && route == "/markets/{}/history" && await MarketTypeNotTradable(response, ct);
+        throw new EsiApiException(status, status >= 500
+            ? $"ESI server error {status}."
+            : $"ESI rejected the request ({status} {response.StatusCode}).")
         {
-            _logger.LogError("ESI server error {StatusCode} for {Url}", status, url);
-            throw new EsiApiException(status, $"ESI server error {status} — the EVE API is having issues, retry later.");
-        }
-
-        var detail = await ReadErrorDetailAsync(response, ct);
-        _logger.LogError("ESI client error {StatusCode} for {Url}: {Detail}", status, url, detail);
-        throw new EsiApiException(status, $"ESI rejected the request ({status} {response.StatusCode}): {detail}");
+            MarketTypeNotTradable = notTradable
+        };
     }
 
-    private static async Task<string> ReadErrorDetailAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<bool> MarketTypeNotTradable(HttpResponseMessage response, CancellationToken ct)
     {
         try
         {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            return body.Length > 200 ? body[..200] : body;
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+            return body.ValueKind == JsonValueKind.Object && body.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String && error.ValueEquals("Type not tradable on market!");
         }
-        catch
-        {
-            return "(no error detail)";
-        }
+        catch (JsonException) { return false; }
     }
 
     // Each hit deserializes a fresh object: callers may sort or edit what they get back,

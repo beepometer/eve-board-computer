@@ -33,6 +33,10 @@ EVE Board Computer is MIT-licensed (see [LICENSE](LICENSE)). It builds on, downl
 
 - **Pyfa** (GPL-3.0) and **refine** (AGPL-3.0, DarkFenX) — used only by the scripts in `optional/crosscheck/` to cross-check the fitting engine's numbers. Neither is included in or linked into EVE Board Computer; `optional/crosscheck/refine/refcheck` is a separate AGPL-3.0 test program.
 
+## Bundled historical fit data
+
+- **Historical item names and subsystem mappings** (`fit-aliases.json`, `fit-subsystems-2017.json`) — derived from CCP hf's historical EVE Online static data under [CCP's Developer License Agreement](https://developers.eveonline.com/license-agreement). The sources include [EVE Ref's CCP archive](https://docs.everef.net/datasets/), [Fuzzwork's historical conversions](https://www.fuzzwork.co.uk/dump/old/), and [Pyfa's historical data exports](https://sourceforge.net/projects/pyfa/files/db/). Exact inputs are listed in the [fit data source manifest](https://github.com/beepometer/eve-board-computer/blob/main/tools/fit-alias-sources.json).
+
 ## Bundled room data
 
 - **Abyssal encounters** (`src/EveBoardComputer/Services/Abyss/rooms.json`) — adapted from [EVE University Wiki contributors, revision 232812](https://wiki.eveuniversity.org/index.php?title=Possible_rooms_in_Abyssal_Deadspace&oldid=232812), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Attribution, supplemental revisions and changes ship in `ABYSS-ROOMS-LICENSE.txt`. Weather-roll ranges come from [Abyssal filaments, revision 180510](https://wiki.eveuniversity.org/index.php?title=Abyssal_filaments&oldid=180510).

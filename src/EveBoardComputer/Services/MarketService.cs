@@ -106,7 +106,7 @@ public sealed class MarketService
         {
             return await _client.GetAsync<List<MarketHistory>>($"/markets/{RegionFor(typeId, regionId)}/history/?type_id={typeId}", ct);
         }
-        catch (EsiApiException ex) when (ex.StatusCode == 400 && ex.Message.Contains("Type not tradable on market!", StringComparison.Ordinal))
+        catch (EsiApiException ex) when (ex.MarketTypeNotTradable)
         {
             return [];
         }

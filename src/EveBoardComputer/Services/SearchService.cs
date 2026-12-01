@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Models;
+using EveBoardComputer.Sde;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Services;
@@ -17,6 +18,55 @@ public sealed class SearchService(EsiClient client, ILogger<SearchService>? logg
     // At most 20 follow-up calls isolate one invalid ID in a full 1,000-ID batch.
     // Bound the total work if many IDs are invalid or the route is returning 404s.
     private const int MaxSplitRequests = 24;
+
+    /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
+    internal async Task<Dictionary<string, (long Id, string Category)>> ResolveExactAsync(
+        SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
+    {
+        var list = names.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var result = new Dictionary<string, (long, string)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in list)
+            if (long.TryParse(n, out var id))
+                result[n] = (id, "id");
+        var lookup = list.Where(n => !result.ContainsKey(n)).ToList();
+        if (lookup.Count > 0)
+        {
+            var r = await ResolveNamesToIdsAsync(lookup, ct);
+            void Take(List<Models.IdNamePair>? pairs, string cat)
+            {
+                foreach (var p in pairs ?? [])
+                    result.TryAdd(p.Name, (p.Id, cat));
+            }
+            // A name can exist in several categories (there is a character called "Jita"):
+            // windows/destinations want places and items first, mail/contacts/fleet want people first
+            if (placesFirst)
+            {
+                Take(r?.Systems, "solar_system");
+                Take(r?.Stations, "station");
+                Take(r?.InventoryTypes, "inventory_type");
+                Take(r?.Regions, "region");
+                Take(r?.Constellations, "constellation");
+                Take(r?.Factions, "faction");
+            }
+            Take(r?.Characters, "character");
+            Take(r?.Corporations, "corporation");
+            Take(r?.Alliances, "alliance");
+            Take(r?.Systems, "solar_system");
+            Take(r?.Stations, "station");
+            Take(r?.InventoryTypes, "inventory_type");
+            Take(r?.Regions, "region");
+            Take(r?.Constellations, "constellation");
+            Take(r?.Factions, "faction");
+            Take(r?.Agents, "agent");
+        }
+        if (sde is not null)
+            foreach (var n in list.Where(n => !result.ContainsKey(n)))
+            {
+                if (sde.SystemByName.TryGetValue(n, out var sid)) result[n] = (sid, "solar_system");
+                else if (sde.TryResolveType(n, fuzzy: true) is { } t) result[n] = (t.Id, "inventory_type");
+            }
+        return result;
+    }
 
     /// <summary>
     /// Resolve a set of names to IDs. Only exact matches are returned.

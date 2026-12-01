@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
+using static EveBoardComputer.Services.HaulPlanning;
 
 namespace EveBoardComputer.Tools;
 
@@ -19,7 +20,7 @@ public static class WorldTools
 
     [McpServerTool(Name = "eve_fw_status"), Description("Faction warfare overview: systems held per faction in each warzone, how many are contested, faction kill/VP stats, and contested systems near the character (jumps, victory points progress, occupier).")]
     public static Task<string> FwStatus(
-        SdeService sdeService, CharacterDataService me, SearchService search, IHttpClientFactory httpFactory, Esi.EsiClient esi,
+        SdeService sdeService, CharacterDataService me, SearchService search, FuzzworkClient fuzzwork, Esi.EsiClient esi,
         [Description("Jumps around the character to list contested systems (default 10)")] int maxJumps = 10,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
@@ -127,7 +128,7 @@ public static class WorldTools
 
     [McpServerTool(Name = "eve_haul_planner"), Description("Ranks Fuzzwork prices for hauling between two trade hubs and checks a bounded sample of ESI order books. Finds loads to buy at the origin and sell instantly at the destination after sales tax (from Accounting), within cargo and budget. If none qualify, reports why and the best verified near-miss when available. Pass quoteId to refresh the exact item, quantity and stations of a previous quote. Check route risk separately with eve_route_danger.")]
     public static Task<string> HaulPlanner(
-        SdeService sdeService, MarketService market, CharacterDataService me, IHttpClientFactory httpFactory, HaulQuoteIds quoteIds,
+        SdeService sdeService, MarketService market, CharacterDataService me, FuzzworkClient fuzzwork, HaulQuoteIds quoteIds,
         [Description("Origin hub: jita, amarr, dodixie, rens, hek")] string from = "jita",
         [Description("Destination hub")] string to = "amarr",
         [Description("Cargo capacity in m³ (default 5000)")] double cargo = 5000,
@@ -157,7 +158,7 @@ public static class WorldTools
             var tax = (double)TradingFeeService.SalesTaxRate(accounting);
 
             var limit = Math.Clamp(top, 1, 50);
-            var shortlist = await ShortlistHaulsAsync(sde, market, httpFactory, a, b, cargo, budget, tax,
+            var shortlist = await ShortlistHaulsAsync(sde, market, fuzzwork, a, b, cargo, budget, tax,
                 minMargin, minProfit, 50, ct);
             var matches = new List<VerifiedHaul>();
             var rejections = new Dictionary<string, int>();
@@ -268,162 +269,4 @@ public static class WorldTools
 
             void Reject(string reason) => rejections[reason] = rejections.GetValueOrDefault(reason) + 1;
         });
-
-    private sealed record VerifiedHaul(long TypeId, double Volume, HaulFill Fill,
-        DateTimeOffset OriginAt, DateTimeOffset DestinationAt)
-    {
-        public DateTimeOffset EvidenceAt => OriginAt < DestinationAt ? OriginAt : DestinationAt;
-    }
-
-    internal static async Task<object> RefreshHaulQuoteAsync(MarketService market, HaulQuoteIds quoteIds, string quoteId, CancellationToken ct)
-    {
-        var route = HaulBoardRoute.Parse(quoteId);
-        var (origin, destination) = await MarketQuotes.PairAsync(market, TradeHubs.Resolve(route.From),
-            TradeHubs.Resolve(route.To), route.TypeId, ct);
-        var now = DateTimeOffset.UtcNow;
-        var buy = origin.Fresh(now) ? origin.BuyNow(route.Units) : default;
-        var sell = destination.Fresh(now) ? destination.InstantSell(route.Units) : default;
-        var executable = buy.Quantity == route.Units && sell.Quantity == route.Units;
-        return new
-        {
-            previous_quote_id = quoteId,
-            quote_id = executable ? quoteIds.Issue(route, origin.ObservedAt!.Value, destination.ObservedAt!.Value) : null,
-            evidence_at = executable ? (origin.ObservedAt < destination.ObservedAt ? origin.ObservedAt : destination.ObservedAt) : null,
-            haul_route = route,
-            origin_at = origin.ObservedAt,
-            destination_at = destination.ObservedAt,
-            origin_coverage = origin.Fresh(now) ? QuoteStatus(origin.SellStatus(route.Units, buy)) : "unavailable",
-            destination_coverage = destination.Fresh(now) ? QuoteStatus(destination.BuyStatus(route.Units, sell)) : "unavailable",
-            cost = buy.Quantity == route.Units ? Format.IskAmount(buy.Total) : (double?)null,
-            gross_proceeds = sell.Quantity == route.Units ? Format.IskAmount(sell.Total) : (double?)null
-        };
-
-        static string QuoteStatus(string status) => status == "available" ? "executable" : status;
-    }
-
-    internal static double? CargoVolume(SdeLite sde, long typeId)
-    {
-        if (!sde.Types.TryGetValue(typeId, out var type)) return null;
-        var volume = type.PackagedVolume ?? (sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6 ? null : type.Volume);
-        return volume is > 0 && double.IsFinite(volume.Value) ? volume : null;
-    }
-
-    internal static long UnitCapacity(double cargo, double volume)
-        => (long)Math.Min(long.MaxValue / 2, Math.Floor(cargo / volume));
-
-    internal static async Task<(List<long> Ids, int Scanned, int Priced, int Affordable)> ShortlistHaulsAsync(
-        SdeLite sde, MarketService market, IHttpClientFactory httpFactory, TradeHub origin, TradeHub destination,
-        double cargo, double budget, double tax, double minMargin, double minProfit, int limit, CancellationToken ct)
-    {
-        var reference = await market.ReferencePricesAsync(PriceBasis.Estimate, ct);
-        var candidates = reference.Where(p => p.Value >= 50_000).Select(p => p.Key)
-            .Where(t => !MarketService.TradesGlobally(t) && sde.Types.TryGetValue(t, out var type)
-            && type.Published && CargoVolume(sde, t) is { } volume && volume <= cargo).ToList();
-        using var http = ThirdPartyHttp.Create(httpFactory);
-        var asks = await FuzzworkClient.AggregatesAsync(http, origin.StationId, candidates, ct);
-        var bids = await FuzzworkClient.AggregatesAsync(http, destination.StationId, candidates, ct);
-
-        var priced = 0;
-        var ranked = new List<(long Id, bool EstimateMeetsThresholds, double EstimatedProfit,
-            bool BestPricesMeetThresholds, double UnitProfit)>();
-        foreach (var id in candidates)
-        {
-            if (!asks.TryGetValue(id, out var a) || !bids.TryGetValue(id, out var b)) continue;
-            var bestAsk = Positive(a.LowestAsk) ? a.LowestAsk : a.SellPrice;
-            var bestBid = Positive(b.HighestBid) ? b.HighestBid : b.BuyPrice;
-            if (!Positive(bestAsk) || !Positive(bestBid) || !Positive(a.SellVolume) || !Positive(b.BuyVolume)) continue;
-            priced++;
-
-            var capacity = UnitCapacity(cargo, CargoVolume(sde, id)!.Value);
-            var maxUnits = Math.Floor(Math.Min(Math.Min(a.SellVolume, b.BuyVolume), Math.Min(capacity, budget / bestAsk)));
-            if (maxUnits < 1) continue;
-
-            var ask = Positive(a.SellPrice) ? a.SellPrice : bestAsk;
-            var bid = Positive(b.BuyPrice) ? b.BuyPrice : bestBid;
-            // Fuzzwork's percentile prices cover 5% of the volume, with at least one unit to probe thin books.
-            var depth = Math.Max(1, Math.Min(a.SellVolume, b.BuyVolume) / 20);
-            var units = Math.Floor(Math.Min(depth, Math.Min(capacity, budget / ask)));
-            var profit = bid * (1 - tax) - ask;
-            var estimate = units >= 1 ? units * profit : double.NegativeInfinity;
-            var unitProfit = bestBid * (1 - tax) - bestAsk;
-            ranked.Add((id, estimate >= minProfit && profit / ask * 100 >= minMargin, estimate,
-                maxUnits * unitProfit >= minProfit && unitProfit / bestAsk * 100 >= minMargin, unitProfit));
-        }
-
-        var byDepth = ranked.OrderByDescending(row => row.EstimateMeetsThresholds)
-            .ThenByDescending(row => row.EstimatedProfit).ThenBy(row => row.Id);
-        var bySpread = ranked.OrderByDescending(row => row.BestPricesMeetThresholds)
-            .ThenByDescending(row => row.UnitProfit).ThenBy(row => row.Id);
-        // Reserve probes for strong individual orders that the percentile average can hide.
-        var ids = byDepth.Zip(bySpread, (depth, spread) => (depth.Id, spread.Id))
-            .SelectMany(pair => new[] { pair.Item1, pair.Item2 }).Distinct().Take(limit).ToList();
-        return (ids, candidates.Count, priced, ranked.Count);
-
-        static bool Positive(double value) => value > 0 && double.IsFinite(value);
-    }
-
-    internal sealed record HaulFill(long Units, double Cost, double Proceeds, double Profit, double Margin,
-        long BuyDepth, long SellDepth);
-
-    private sealed record HaulEvaluation(HaulFill? Deal, HaulFill? BestFill, string? NoFillReason = null);
-
-    private static string ThresholdMiss(HaulFill fill, double minMargin, double minProfit)
-        => fill.Margin < minMargin ? fill.Profit < minProfit ? "below_margin_and_profit" : "below_margin" : "below_profit";
-
-    internal static HaulFill? VerifyHaul(MarketQuotes.Quote origin, MarketQuotes.Quote destination,
-        long capacity, double budget, double tax, double minMargin, double minProfit)
-        => EvaluateHaul(origin, destination, capacity, budget, tax, minMargin, minProfit).Deal;
-
-    private static HaulEvaluation EvaluateHaul(MarketQuotes.Quote origin, MarketQuotes.Quote destination,
-        long capacity, double budget, double tax, double minMargin, double minProfit)
-    {
-        if (origin.Coverage != "complete" || destination.Coverage != "complete") return new(null, null, "books_unavailable");
-        if (capacity <= 0) return new(null, null, "over_cargo");
-        if (origin.Asks.Count == 0 || destination.Bids.Count == 0) return new(null, null, "insufficient_depth");
-        var max = origin.BuyNow(capacity, budget).Quantity;
-        if (max == 0)
-            return new(null, null, origin.BuyNow(capacity).Quantity > 0 ? "over_budget" : "insufficient_depth");
-
-        var quantities = new HashSet<long> { max };
-        // Try depth tiers as smaller alternatives when a full hold would erode the margin.
-        foreach (var orders in new[] { origin.Asks, destination.Bids })
-        {
-            long depth = 0;
-            foreach (var order in orders)
-            {
-                var minimum = Math.Min(Math.Max(1, order.MinVolume), order.VolumeRemain);
-                if (minimum <= max - depth)
-                {
-                    quantities.Add(depth + minimum - 1);
-                    quantities.Add(depth + minimum);
-                }
-                depth += Math.Min(order.VolumeRemain, max - depth);
-                quantities.Add(depth);
-                if (depth == max) break;
-            }
-        }
-
-        HaulFill? bestDeal = null;
-        HaulFill? bestFill = null;
-        var sellDepth = destination.InstantSell(max).Quantity;
-        foreach (var quantity in quantities.Where(q => q > 0))
-        {
-            var buy = origin.BuyNow(quantity, budget);
-            var sell = destination.InstantSell(buy.Quantity);
-            if (sell.Quantity == 0) continue;
-            if (sell.Quantity != buy.Quantity)
-            {
-                buy = origin.BuyNow(sell.Quantity, budget);
-                if (buy.Quantity != sell.Quantity) continue;
-            }
-            var profit = sell.Total * (1 - tax) - buy.Total;
-            var margin = profit / buy.Total * 100;
-            var fill = new HaulFill(buy.Quantity, buy.Total, sell.Total, profit, margin, max, Math.Max(buy.Quantity, sellDepth));
-            if (bestFill is null || profit > bestFill.Profit)
-                bestFill = fill;
-            if (margin >= minMargin && profit >= minProfit && (bestDeal is null || profit > bestDeal.Profit))
-                bestDeal = fill;
-        }
-        return new(bestDeal, bestFill, bestFill is null ? "insufficient_depth" : null);
-    }
 }

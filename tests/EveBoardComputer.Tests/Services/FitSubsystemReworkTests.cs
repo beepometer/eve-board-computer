@@ -36,7 +36,7 @@ public sealed class FitSubsystemReworkTests
         Assert.Equal($"{hull} Core - {core}", sde.Types[fittedCore.TypeId].Name);
         Assert.Contains(fit.Resolutions, r => r.Note == $"2017 subsystem rework: Core = {hull} Core - {core}");
 
-        var appraisal = MarketAdvisorTools.ParseItems(eft, sde);
+        var appraisal = ItemList.ParseItems(eft, sde);
         Assert.Empty(appraisal.Unknown);
         Assert.Equal(6, appraisal.Lines.Count); // hull, four fitted subsystems and the refund
         Assert.Contains(appraisal.Lines, l => l.Name == $"{hull} Core - {refund}");

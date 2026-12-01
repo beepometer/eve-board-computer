@@ -16,6 +16,8 @@ internal sealed partial class MainWindow : Form
     private readonly IServiceProvider _services;
     private readonly BoardComputer _computer;
     private readonly EveSsoService _sso;
+    private readonly CharacterRoster _roster;
+    private bool _refreshingRoster;
     private readonly DataSetup _setup;
     private readonly EveLogService _logs;
     private readonly WebUiServer _web;
@@ -45,6 +47,7 @@ internal sealed partial class MainWindow : Form
         _services = services;
         _computer = services.GetRequiredService<BoardComputer>();
         _sso = services.GetRequiredService<EveSsoService>();
+        _roster = services.GetRequiredService<CharacterRoster>();
         _setup = services.GetRequiredService<DataSetup>();
         _logs = services.GetRequiredService<EveLogService>();
         _web = services.GetRequiredService<WebUiServer>();
@@ -56,7 +59,11 @@ internal sealed partial class MainWindow : Form
         Controls.Add(_content);
         Controls.Add(_nav);
         Theme.Apply(this);
-        _refresh.Tick += (_, _) => RefreshView();
+        _refresh.Tick += (_, _) =>
+        {
+            _ = RefreshRosterAsync();
+            RefreshView();
+        };
         _computer.ConfigChanged += OnConfigChanged;
     }
 
@@ -65,6 +72,7 @@ internal sealed partial class MainWindow : Form
         base.OnLoad(e);
         InitializeView();
         _refresh.Start();
+        _ = RefreshRosterAsync();
     }
 
     internal void InitializeView()
@@ -77,6 +85,22 @@ internal sealed partial class MainWindow : Form
     }
 
     internal void RefreshView() => _refreshPage?.Invoke();
+
+    private async Task RefreshRosterAsync()
+    {
+        if (_computer.IsDemo || _refreshingRoster) return;
+        _refreshingRoster = true;
+        var prior = _roster.Current;
+        try
+        {
+            await _roster.RefreshAsync();
+            if (IsDisposed || ReferenceEquals(prior, _roster.Current)) return;
+            if (_page is "Ship" or "Route" || _page == "Settings" && _setting == "Characters")
+                ShowPage(_page);
+            else RefreshView();
+        }
+        finally { _refreshingRoster = false; }
+    }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -177,6 +201,8 @@ internal sealed partial class MainWindow : Form
 
     private void ShowPage(string page, Services.RouteService.Preview? routeProgress)
     {
+        if (page != "Route" || _routeMission || _checkRouteOnOpen) CancelRouteCheck();
+        _paintRoutePreview = null;
         _page = page;
         _refreshPage = null;
         _updating = true;
@@ -262,7 +288,7 @@ internal sealed partial class MainWindow : Form
             ? [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow), new(2, "Demo Scout", "", [], DateTimeOffset.UtcNow),
                 new(3, "Demo Hauler", "", [], DateTimeOffset.UtcNow)]
             : [new(1, "Demo Pilot", "", [], DateTimeOffset.UtcNow)]
-        : _sso.Characters;
+        : _roster.Current?.Characters ?? [];
 
     private StoredCharacter? Followed(IReadOnlyList<StoredCharacter> characters)
         => characters.FirstOrDefault(c => string.Equals(c.Name, _computer.Config.Character, StringComparison.OrdinalIgnoreCase))
@@ -375,13 +401,13 @@ internal sealed partial class MainWindow : Form
     private async Task LoginAsync()
     {
         if (!await SignInAsync()) return;
-        if (_page is "Ship" or "Route") ShowPage(_page);
+        if (_page is "Ship" or "Route" or "Trading") ShowPage(_page);
         else if (_page == "Settings" && _setting is "Characters" or AssistantSection) ShowSetting(_setting);
     }
 
     private Task<bool> GrantAsync(StoredCharacter pilot, params string[] scopes)
     {
-        var current = _sso.Characters.FirstOrDefault(c => c.CharacterId == pilot.CharacterId);
+        var current = Characters().FirstOrDefault(c => c.CharacterId == pilot.CharacterId);
         if (current is null)
         {
             Feedback("Pilot signed out", Theme.Warn);
@@ -398,8 +424,9 @@ internal sealed partial class MainWindow : Form
         _signInPending = true;
         try
         {
-            var (url, completion, opened) = pilot is null ? _sso.BeginLogin()
-                : _sso.BeginLogin(pilot.CharacterId, scopes!);
+            var (url, completion, opened) = await Task.Run(() => pilot is null ? _sso.BeginLogin()
+                : _sso.BeginLogin(pilot.CharacterId, scopes!));
+            if (IsDisposed) return false;
             if (opened || (CanOpen(url) && Launch(url))) Feedback("CCP sign-in pending");
             else
             {
@@ -413,6 +440,8 @@ internal sealed partial class MainWindow : Form
                 Feedback(result.Message, Theme.Bad);
                 return false;
             }
+            await _roster.RefreshAsync(force: true);
+            if (IsDisposed) return false;
             _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
             Feedback(null);
             return true;
@@ -452,6 +481,8 @@ internal sealed partial class MainWindow : Form
         {
             _refresh.Dispose();
             _computer.ConfigChanged -= OnConfigChanged;
+            CancelRouteCheck();
+            _paintRoutePreview = null;
             _lifetime.Cancel();
             _lifetime.Dispose();
             if (!_computer.IsDemo) WebUiAccess.CancelPin(_pin);

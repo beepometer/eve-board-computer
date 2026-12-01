@@ -1,4 +1,3 @@
-using System.Text.Json;
 using EveBoardComputer.Sde;
 using Microsoft.Extensions.Logging;
 
@@ -10,7 +9,6 @@ namespace EveBoardComputer.Setup;
 /// </summary>
 public sealed class DataSetup
 {
-    private const string SdeLatestInfo = "https://developers.eveonline.com/static-data/tranquility/latest.jsonl";
     private const string SdeZipUrl = "https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip";
     private const string StaticsUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/export/csv/system_static.csv";
     private const string StaticsLicenseUrl = "https://raw.githubusercontent.com/exodus4d/pathfinder/master/LICENSE";
@@ -91,14 +89,6 @@ public sealed class DataSetup
         }
     }
 
-    /// <summary>Latest SDE build CCP publishes.</summary>
-    public async Task<int> LatestSdeBuildAsync(CancellationToken ct)
-    {
-        var text = await Client().GetStringAsync(SdeLatestInfo, ct);
-        using var doc = JsonDocument.Parse(text.Split('\n')[0]);
-        return doc.RootElement.GetProperty("buildNumber").GetInt32();
-    }
-
     /// <summary>Download the SDE zip (~100 MB) and rebuild the caches.</summary>
     public Task DownloadSdeAsync(CancellationToken ct) => LockedAsync(DownloadSdeCoreAsync, ct);
 
@@ -111,7 +101,7 @@ public sealed class DataSetup
         await DownloadStaticsCoreAsync(c);
     }, ct);
 
-    /// <summary>One download at a time (first-run setup, tray, the eve_sde_update MCP tool).</summary>
+    /// <summary>One download at a time (first-run setup and tray).</summary>
     private async Task LockedAsync(Func<CancellationToken, Task> work, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);

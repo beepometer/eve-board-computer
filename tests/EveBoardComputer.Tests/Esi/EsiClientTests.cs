@@ -233,7 +233,8 @@ public class EsiClientTests
         var ex = await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<List<long>>("/test/"));
 
         Assert.Equal(400, ex.StatusCode);
-        Assert.Contains("invalid parameter", ex.Message);
+        Assert.Contains("400", ex.Message);
+        Assert.DoesNotContain("invalid parameter", ex.Message);
     }
 
     [Fact]

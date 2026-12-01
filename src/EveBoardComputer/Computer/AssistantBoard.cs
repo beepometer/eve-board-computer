@@ -77,7 +77,6 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
 
     public string Name => "assistant";
     internal long Revision => Interlocked.Read(ref _revision);
-    internal event Action? Changed;
 
     internal IReadOnlyList<BoardResultView> Results(long pilotId, string? kind = null, string? objectRef = null)
         => Results(pilotId, kind, draft => objectRef is null || draft.ObjectRef == objectRef);
@@ -261,9 +260,5 @@ internal sealed class AssistantBoard(ComputerOptions options, MarketService mark
     private List<BoardResult> Read() => _file.Locked(path => AssistantFile.Read<List<BoardResult>>(path) ?? []);
     private void Save(List<BoardResult> rows) => _file.Locked(path => { AssistantFile.Write(path, rows); return true; });
 
-    private void Publish()
-    {
-        Interlocked.Increment(ref _revision);
-        Changed?.Invoke();
-    }
+    private void Publish() => Interlocked.Increment(ref _revision);
 }

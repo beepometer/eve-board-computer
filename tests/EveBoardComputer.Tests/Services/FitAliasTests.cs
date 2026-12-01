@@ -58,7 +58,7 @@ public sealed class FitAliasTests
 
         var simulation = FitParser.Parse(eft, sde, dogma);
         var fitting = ActionTools.EftToFitting(eft, sde, dogma);
-        var appraisal = MarketAdvisorTools.ParseItems(eft, sde);
+        var appraisal = ItemList.ParseItems(eft, sde);
         Assert.Equal(17841L, simulation.ShipTypeId);
         Assert.Equal(17841L, fitting.ShipId);
         Assert.Equal("Federation Navy Comet", appraisal.ShipName);

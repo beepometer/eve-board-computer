@@ -23,6 +23,9 @@ internal sealed partial class MainWindow
     private RouteFeature.WatchedRoute? _demoRoute;
 
     private bool _routeMission;
+    private CancellationTokenSource? _routeCheck;
+    private RouteService.Preview? _routeProgress;
+    private Action<RouteService.Preview?>? _paintRoutePreview;
 
     private void ShowRoute()
     {
@@ -43,6 +46,54 @@ internal sealed partial class MainWindow
             : characterId == 1 ? _demoRoute : null;
         var fix = _computer.PilotFixFor(characterId);
         return fix.Who is null ? null : _computer.Feature<RouteFeature>()?.View(fix);
+    }
+
+    internal async Task RunRouteCheckAsync(Func<IProgress<RouteService.Preview>, CancellationToken, Task<RouteService.Preview>> check)
+    {
+        CancelRouteCheck();
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _routeCheck = lifetime;
+        _routeConfirmation = null;
+        _routeUseDetour = false;
+        RefreshView();
+        try
+        {
+            var progress = new Progress<RouteService.Preview>(preview =>
+            {
+                if (_routeCheck != lifetime) return;
+                _routeProgress = preview;
+                _paintRoutePreview?.Invoke(preview);
+            });
+            var preview = await Task.Run(() => check(progress, lifetime.Token), lifetime.Token);
+            if (_routeCheck != lifetime) return;
+            _routeProgress = null;
+            _routeResult = preview;
+            _paintRoutePreview?.Invoke(preview);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
+        {
+            if (_routeCheck != lifetime) return;
+            _routeProgress = _routeResult = null;
+            _paintRoutePreview?.Invoke(null);
+            Feedback(ex is ToolUserException or NotFoundException ? ex.Message : "Route check unavailable", Theme.Bad);
+        }
+        finally
+        {
+            if (_routeCheck == lifetime)
+            {
+                _routeCheck = null;
+                RefreshView();
+            }
+        }
+    }
+
+    private void CancelRouteCheck()
+    {
+        var check = _routeCheck;
+        _routeCheck = null;
+        _routeProgress = null;
+        check?.Cancel();
     }
 
     private Control AltRouteCard(Auth.StoredCharacter pilot)
@@ -124,7 +175,8 @@ internal sealed partial class MainWindow
         var origin = Input("Origin", _routeOrigin ?? from, 340);
         var destination = Input("Destination", _routeDestination, 340);
         var check = ActionButton("Check", width: 96, primary: true);
-        var checkingRoute = progressPreview is not null;
+        bool Checking() => progressPreview is not null || _routeCheck is not null;
+        RouteService.Preview? Preview() => progressPreview ?? (_routeCheck is null ? _routeResult : _routeProgress);
         foreach (var input in new[] { origin, destination })
         {
             input.PlaceholderText = "";
@@ -135,11 +187,11 @@ internal sealed partial class MainWindow
         {
             launch.Controls.Add(Row(Field("Origin"), origin));
             launch.Controls.Add(Row(Field("Destination"), destination, check));
-            if (pilot is null) launch.Controls.Add(Action("Follow pilot", LoginAsync));
+            if (pilot is null) launch.Controls.Add(Action("Connect EVE", LoginAsync));
         }
         else
         {
-            Control pilotControl = pilot is null ? Action("Follow pilot", LoginAsync) : Field(pilot.Name, 170);
+            Control pilotControl = pilot is null ? Action("Connect EVE", LoginAsync) : Field(pilot.Name, 170);
             launch.Controls.Add(Row(Action("‹ Haul", BackToHaul), pilotControl, check));
         }
         page.Controls.Add(launch);
@@ -147,7 +199,7 @@ internal sealed partial class MainWindow
         Control? haulCard = null;
         if (haul is not null)
         {
-            var preview = progressPreview ?? _routeResult;
+            var preview = Preview();
             if (preview?.CharacterId is { } owner && owner != pilot?.CharacterId) preview = null;
             page.Controls.Add(haulCard = BuildHaulCard(haul, preview));
         }
@@ -176,7 +228,7 @@ internal sealed partial class MainWindow
         var liveReports = new List<GateEvidenceRow>();
         RouteService.Option? selected = null;
         Control? results = null;
-        if ((progressPreview ?? _routeResult) is { } result && (result.CharacterId is null || result.CharacterId == pilot?.CharacterId))
+        if (Preview() is { } result && (result.CharacterId is null || result.CharacterId == pilot?.CharacterId))
             page.Controls.Add(results = PreviewCard(result));
         BindAction(check, CheckAsync);
         BindAction(stopWatch, StopAsync);
@@ -191,6 +243,7 @@ internal sealed partial class MainWindow
                 check.PerformClick();
             };
         _refreshPage += Update;
+        _paintRoutePreview = PaintPreview;
         if (checkOnOpen)
             page.HandleCreated += (_, _) => page.BeginInvoke(() =>
             {
@@ -232,16 +285,16 @@ internal sealed partial class MainWindow
             var current = CurrentFix();
             if (haul is null && _routeOrigin is null && origin.TextLength == 0 && current?.SystemName is { } known)
                 origin.Text = known;
-            origin.ReadOnly = destination.ReadOnly = checkingRoute || _routeSaving;
-            check.Text = checkingRoute ? "Checking…" : "Check";
-            check.Enabled = !checkingRoute && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
+            origin.ReadOnly = destination.ReadOnly = Checking() || _routeSaving;
+            check.Text = Checking() ? "Checking…" : "Check";
+            check.Enabled = !Checking() && !_routeSaving && (haul is not null || destination.Text.Trim().Length > 0
                 && (origin.Text.Trim().Length > 0 || current?.SystemId > 0));
-            foreach (var choice in routeChoices) choice.Enabled = !checkingRoute && !_routeSaving;
-            if (selected is { } option && (progressPreview ?? _routeResult) is not null)
+            foreach (var choice in routeChoices) choice.Enabled = !Checking() && !_routeSaving;
+            if (selected is { } option && Preview() is not null)
             {
                 var why = pilot is null || option.Path.Count < 2 ? null : Blocked(option);
-                if (arm is not null) arm.Enabled = why is null && !_routeSaving && !checkingRoute;
-                if (set is not null) set.Enabled = why is null && !_routeSaving && !checkingRoute;
+                if (arm is not null) arm.Enabled = why is null && !_routeSaving && !Checking();
+                if (set is not null) set.Enabled = why is null && !_routeSaving && !Checking();
                 routeHint.Text = why ?? "";
                 routeHint.Visible = why is not null;
             }
@@ -285,56 +338,15 @@ internal sealed partial class MainWindow
                 _routeOrigin = from;
                 _routeDestination = to;
             }
-            checkingRoute = true;
-            Update();
             if (results is not null) results.Visible = false;
             Feedback(null);
-            using var checkLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-            void CancelCheck(object? sender, EventArgs e) => checkLifetime.Cancel();
-            page.Disposed += CancelCheck;
-            try
+            await RunRouteCheckAsync(async (progress, ct) =>
             {
-                var progress = new Progress<RouteService.Preview>(preview =>
-                {
-                    if (!checkingRoute || page.IsDisposed) return;
-                    progressPreview = preview;
-                    PaintPreview(preview);
-                });
-                var preview = await Task.Run(async () =>
-                {
-                    var ct = checkLifetime.Token;
-                    var sde = cachedMap ?? await _services.GetRequiredService<SdeService>().GetAsync(ct);
-                    return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
-                        _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
-                        haul is null ? null : (haul.Origin, haul.Destination), progress, preference);
-                }, checkLifetime.Token);
-                if (!page.IsDisposed)
-                {
-                    progressPreview = null;
-                    _routeUseDetour = false;
-                    _routeConfirmation = null;
-                    _routeResult = preview;
-                    PaintPreview(preview);
-                }
-            }
-            catch (OperationCanceledException) when (checkLifetime.IsCancellationRequested) { }
-            catch (Exception ex) when (ToolRunner.Describe(ex) is not null)
-            {
-                if (!page.IsDisposed)
-                {
-                    _routeResult = _routeConfirmation = null;
-                    _routeUseDetour = false;
-                    if (results is not null) results.Visible = false;
-                    Feedback(ex is ToolUserException or NotFoundException ? ex.Message : "Route check unavailable", Theme.Bad);
-                }
-            }
-            finally
-            {
-                progressPreview = null;
-                page.Disposed -= CancelCheck;
-                checkingRoute = false;
-                if (!page.IsDisposed) Update();
-            }
+                var sde = cachedMap ?? await _services.GetRequiredService<SdeService>().GetAsync(ct);
+                return await RouteService.CheckAsync(fix, from, to, sde, _services.GetRequiredService<SearchService>(),
+                    _services.GetRequiredService<ZkillClient>(), _services.GetRequiredService<GameplayService>(), ct,
+                    haul is null ? null : (haul.Origin, haul.Destination), progress, preference);
+            });
         }
 
         Control BuildHaulCard(HaulTrip trip, RouteService.Preview? preview)
@@ -344,13 +356,14 @@ internal sealed partial class MainWindow
                 ? saved : ((RouteService.Preview Preview, RouteService.Option Baseline, RouteService.Option Selected)?)null;
             var option = (_routeUseDetour ? baseline?.Detour : null) ?? baseline;
             return HaulRouteCard(trip, baseline ?? watched?.Baseline, option ?? watched?.Selected,
-                () => preview is not null && (progressPreview == preview || _routeResult == preview)
+                () => preview is not null && Preview() == preview
                     || watched is { } route && _haulWatchedRoute == route
                     && armed is { State: "watching" } && armed.Destination == route.Preview.Target.Name, out updateHaul);
         }
 
-        void PaintPreview(RouteService.Preview preview)
+        void PaintPreview(RouteService.Preview? preview)
         {
+            if (preview?.CharacterId is { } owner && owner != pilot?.CharacterId) return;
             page.SuspendLayout();
             try
             {
@@ -361,10 +374,13 @@ internal sealed partial class MainWindow
                 arm = set = null;
                 // The hint belongs to the previous card and is recreated with each update.
                 routeHint = Caption("", color: Theme.Warn);
-                results = PreviewCard(preview);
-                results.Scale(new SizeF(S, S));
-                Theme.Apply(results);
-                page.Controls.Add(results);
+                results = preview is null ? null : PreviewCard(preview);
+                if (results is not null)
+                {
+                    results.Scale(new SizeF(S, S));
+                    Theme.Apply(results);
+                    page.Controls.Add(results);
+                }
                 if (haul is not null && haulCard is not null)
                 {
                     var index = page.Controls.GetChildIndex(haulCard);
@@ -479,14 +495,14 @@ internal sealed partial class MainWindow
                 var button = Action(label, pick, width, primary: active);
                 button.Name = $"route-{label.ToLowerInvariant()}";
                 button.AccessibleName = active ? $"{label}, selected" : label;
-                button.Enabled = !checkingRoute && !_routeSaving;
+                button.Enabled = !Checking() && !_routeSaving;
                 routeChoices.Add(button);
                 return button;
             }
 
             void SelectRoute(Galaxy.RoutePreference choice, bool detour = false)
             {
-                if (checkingRoute || _routeSaving) return;
+                if (Checking() || _routeSaving) return;
                 if (_computer.IsDemo) _demoRoutePreference = choice;
                 else if (pilot is null) _publicRoutePreference = choice;
                 else if (choice != preference && !Set(config =>
@@ -502,7 +518,7 @@ internal sealed partial class MainWindow
 
         async Task ArmAsync(RouteService.Preview preview, RouteService.Option option, bool write)
         {
-            if (checkingRoute || _routeSaving || _routeResult != preview || write && _routeConfirmation != preview
+            if (Checking() || _routeSaving || _routeResult != preview || write && _routeConfirmation != preview
                 || Blocked(option) is not null || pilot is null) return;
             if (_computer.IsDemo)
             {

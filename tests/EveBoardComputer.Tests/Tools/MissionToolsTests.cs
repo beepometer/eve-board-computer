@@ -44,10 +44,10 @@ public sealed class MissionToolsTests
     [Fact]
     public void WikiTables_BecomeWavesWithTriggersAndEwar()
     {
-        var plan = MissionTools.Parse("The Blockade (Blood Raiders) (Level 2)", Wikitext);
+        var plan = MissionPlan.Parse("The Blockade (Blood Raiders) (Level 2)", Wikitext);
         Assert.Equal(2, plan.Waves.Count);
         Assert.Equal(("Single Pocket", "Initial Group, Auto-aggro"), (plan.Waves[0].Pocket, plan.Waves[0].Title));
-        Assert.Equal(new MissionTools.Row("Frigate", 4, "Corpii Diviner", null, null, null), plan.Waves[0].Rows[0]);
+        Assert.Equal(new MissionPlan.Row("Frigate", 4, "Corpii Diviner", null, null, null), plan.Waves[0].Rows[0]);
         Assert.Equal("Spawns reinforcement 1", plan.Waves[0].Rows[1].Trigger);
         Assert.Equal("TD", plan.Waves[1].Rows[0].Ewar);
         Assert.Equal("Mission objective", plan.Waves[1].Rows[1].Note);
@@ -63,12 +63,12 @@ public sealed class MissionToolsTests
     [InlineData("2", "Known NPC", false)]
     public void MissionSafety_RequiresResolvedCountsAndStats(string count, string name, bool partial)
     {
-        var plan = MissionTools.Parse("Test", $"{{{{NPCTableHead|Wave}}}}\n{{{{NPCTableRow|Frigate|{count}|{name}}}}}");
+        var plan = MissionPlan.Parse("Test", $"{{{{NPCTableHead|Wave}}}}\n{{{{NPCTableRow|Frigate|{count}|{name}}}}}");
         var known = new NpcInfo(1, "Known NPC", "Frigate", [5, 0, 0, 0], 0, 0, 0, 0,
             [10, 10, 10], [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]], false, false, false, false, 0);
         var catalog = new NpcCatalog { ByName = { [known.Name] = known } };
 
-        var result = JsonSerializer.SerializeToElement(MissionTools.AssessWaves(plan, catalog, [1, 0, 0, 0],
+        var result = JsonSerializer.SerializeToElement(MissionPlan.AssessWaves(plan, catalog, [1, 0, 0, 0],
             100, 50, 100, [1, 0, 0, 0]), CompactJson.Options);
         var wave = result.GetProperty("waves")[0];
         Assert.Equal(partial, wave.GetProperty("partial").GetBoolean());
@@ -87,19 +87,19 @@ public sealed class MissionToolsTests
     [InlineData("1+", 1, null)]
     [InlineData("3?", 3, null)]
     public void WikiCounts_KeepRanges(string cell, int low, int? high)
-        => Assert.Equal<(int, int?)?>((low, high), MissionTools.ParseCount(cell));
+        => Assert.Equal<(int, int?)?>((low, high), MissionPlan.ParseCount(cell));
 
     [Theory]
     [InlineData("?")]
     [InlineData("")]
     [InlineData("few")]
-    public void WikiCounts_Unknown_AreNull(string cell) => Assert.Null(MissionTools.ParseCount(cell));
+    public void WikiCounts_Unknown_AreNull(string cell) => Assert.Null(MissionPlan.ParseCount(cell));
 
     [Fact]
     public void RangedCounts_AreKeptAsTheirMiddle_ForTheFightToo()
     {
         // About one row in eight of the wiki's tables gives a range; those rows used to be dropped
-        var plan = MissionTools.Parse("Test (Angel Cartel)", """
+        var plan = MissionPlan.Parse("Test (Angel Cartel)", """
             === Pocket ===
             {{NPCTableHead|Group 1}}
             {{NPCTableRow|Frigate|2-3|Gistii Hunter/Ambusher}}
@@ -129,7 +129,7 @@ public sealed class MissionToolsTests
     [InlineData("Angel Webifier/Viper", "Angel Webifier|Angel Viper")]
     [InlineData("Corpii Diviner", "Corpii Diviner")]
     public void OneOfSeveral_IsExpandedToTheRealNames(string row, string expected)
-        => Assert.Equal(expected, string.Join("|", MissionTools.Variants(row)));
+        => Assert.Equal(expected, string.Join("|", MissionPlan.Variants(row)));
 
     [Fact]
     public void MissionTrigger_AdvancesOnlyWhenConfirmed()

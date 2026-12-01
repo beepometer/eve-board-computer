@@ -80,6 +80,7 @@ public sealed class ComputerConfig
 
     /// <summary>Web control center for phones and other screens on the pilot's network (opt-in; devices pair with a PIN).</summary>
     public bool WebUi { get; set; }
+    public bool WebUiTailscale { get; set; }
     public int WebUiPort { get; set; } = 8790;
 
     /// <summary>Ships/items to watch public contracts for, comma-separated (e.g. "Confessor, Imperial Navy Heat Sink").</summary>

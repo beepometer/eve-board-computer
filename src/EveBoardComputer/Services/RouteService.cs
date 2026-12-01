@@ -5,7 +5,6 @@ using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Esi;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 
 namespace EveBoardComputer.Services;
 
@@ -52,7 +51,7 @@ internal static class RouteService
         if (sde is not null && sde.SystemByName.TryGetValue(text, out var system))
             return new Destination(system, system, sde.Systems[system].Name);
 
-        var hit = (await ActionTools.ResolveAsync(search, sde, [text], ct, placesFirst: true)).Values
+        var hit = (await search.ResolveExactAsync(sde, [text], ct, placesFirst: true)).Values
             .FirstOrDefault(v => v.Category is "solar_system" or "station" or "id");
         if (hit.Id <= 0)
         {

@@ -2,15 +2,14 @@ using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
-using EveBoardComputer.Tools;
 using static EveBoardComputer.Services.CharacterDataService;
 using static EveBoardComputer.Services.MarketQuotes;
-using static EveBoardComputer.Tools.MarketAdvisorTools;
+using static EveBoardComputer.Services.ItemList;
 
 namespace EveBoardComputer.Services;
 
 internal sealed class TradingOpportunities(SdeService staticData, MarketService market, CharacterDataService me,
-    TradingFeeService fees, InfrastructureService infrastructure, IHttpClientFactory http, HaulQuoteIds quoteIds)
+    TradingFeeService fees, InfrastructureService infrastructure, FuzzworkClient fuzzwork, HaulQuoteIds quoteIds)
 {
     internal sealed record Books(DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil, string? Problem = null)
     {
@@ -90,7 +89,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         var tax = await TaxAsync(pilot, ct);
         var discover = string.IsNullOrWhiteSpace(item);
         var ids = discover
-            ? (await WorldTools.ShortlistHaulsAsync(sde, market, http, origin, destination, cargo, budget, tax ?? 0, 0, freight, 24, ct)).Ids
+            ? (await HaulPlanning.ShortlistHaulsAsync(sde, market, fuzzwork, origin, destination, cargo, budget, tax ?? 0, 0, freight, 24, ct)).Ids
             : Items(item!, sde, 1).Select(i => i.TypeId).ToList();
         if (ids.Any(MarketService.TradesGlobally)) throw new ArgumentException("Global market · PLEX");
         var asks = await QuoteAsync(market, origin, ids, ct);
@@ -99,11 +98,11 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
         {
             var a = asks[id];
             var b = bids[id];
-            var volume = WorldTools.CargoVolume(sde, id);
+            var volume = HaulPlanning.CargoVolume(sde, id);
             var books = Books.From([a, b]);
-            WorldTools.HaulFill? fill = null;
+            HaulPlanning.HaulFill? fill = null;
             if (a.Fresh() && b.Fresh() && volume is { } size && tax is { } rate)
-                fill = WorldTools.VerifyHaul(a, b, WorldTools.UnitCapacity(cargo, size), budget, rate,
+                fill = HaulPlanning.VerifyHaul(a, b, HaulPlanning.UnitCapacity(cargo, size), budget, rate,
                     double.NegativeInfinity, double.NegativeInfinity);
             var route = fill is null ? null : new HaulBoardRoute(origin.Key, destination.Key, id, fill.Units);
             return new Haul(sde.TypeName(id), id, fill?.Units * volume, fill?.Units, fill?.Cost,
@@ -199,7 +198,7 @@ internal sealed class TradingOpportunities(SdeService staticData, MarketService 
     {
         var sde = await staticData.GetAsync(ct);
         var item = Items(input, sde, 1).Single();
-        var (leftover, outputs) = EconomyTools.Refine(sde, item.TypeId, item.Quantity, yield);
+        var (leftover, outputs) = Reprocessing.Refine(sde, item.TypeId, item.Quantity, yield);
         var tax = await TaxAsync(pilot, ct);
         var quantities = outputs.Append((TypeId: item.TypeId, Quantity: leftover)).Where(m => m.Quantity > 0)
             .GroupBy(m => m.TypeId).Select(g => (Id: g.Key, Quantity: g.Sum(m => m.Quantity))).ToList();

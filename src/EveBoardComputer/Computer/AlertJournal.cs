@@ -142,6 +142,6 @@ public sealed class AlertJournal
         var info = new FileInfo(path);
         if (info.Exists && info.Length > RotateAt)
             File.Move(path, System.IO.Path.Combine(_folder, "events.1.jsonl"), overwrite: true);
-        File.AppendAllText(path, ToLine(alert) + "\n");
+        JsonLineAppend.Write(path, ToLine(alert));
     }
 }

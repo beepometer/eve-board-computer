@@ -75,15 +75,17 @@ public sealed class PositionFeature : IBoardFeature
     /// <summary>The followed character: the configured one, else the only (or first) logged-in one.</summary>
     public StoredCharacter? PickCharacter() => PickCharacter(_sso.Characters, _settings.Current);
 
-    private static StoredCharacter? PickCharacter(IReadOnlyList<StoredCharacter> all, ComputerConfig config)
+    internal static StoredCharacter? PickCharacter(IReadOnlyList<StoredCharacter> all, ComputerConfig config)
         => config.Character is { } name
             ? all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
             : all.FirstOrDefault();
 
     internal StoredCharacter[] TradingPilots(bool requireOrdersScope = true)
+        => TradingPilots(_sso.Characters, _settings.Current, requireOrdersScope);
+
+    internal static StoredCharacter[] TradingPilots(IReadOnlyList<StoredCharacter> all, ComputerConfig config,
+        bool requireOrdersScope = true)
     {
-        var all = _sso.Characters;
-        var config = _settings.Current;
         var followed = PickCharacter(all, config);
         return all.Where(c => (!requireOrdersScope || c.Scopes.Contains(TradingOrderService.OrdersScope)) &&
             (c.CharacterId == followed?.CharacterId || config.TradingAlts.Contains(c.CharacterId))).ToArray();

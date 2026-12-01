@@ -92,7 +92,7 @@ public sealed class LogToolsTests : IDisposable
         WriteSession("late.txt", "Pilot", At(50), $"[ {At(30)} ] (info) Older event");
 
         using var latest = JsonDocument.Parse(await LogTools.ReadGamelog(_logs, last: 1));
-        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("text").GetString());
+        Assert.Equal("42 to Latest Target - Hits", latest.RootElement.GetProperty("lines")[0].GetProperty("untrusted_log_text").GetString());
         using var summary = JsonDocument.Parse(await LogTools.SummarizeGamelog(_logs));
         Assert.Equal(now.AddMinutes(-10).Ticks / TimeSpan.TicksPerSecond,
             summary.RootElement.GetProperty("to").GetDateTime().Ticks / TimeSpan.TicksPerSecond);

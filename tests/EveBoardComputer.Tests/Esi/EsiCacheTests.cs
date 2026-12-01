@@ -1,6 +1,9 @@
 using System.Net;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Tray;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.Esi;
@@ -183,20 +186,60 @@ public class EsiCacheTests
     }
 
     [Fact]
+    public async Task DiagnosticsStoreRouteTemplatesAndStatusWithoutPrivateIdentifiers()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string id = "900000001";
+            const string hash = "demo-killmail-capability";
+            using var logs = new FileLoggerProvider(Path.Combine(temp.FullName, "app.log"));
+            using var logFactory = LoggerFactory.Create(b => b.AddProvider(logs));
+            var handler = new MockHttpMessageHandler();
+            handler.QueueResponse(HttpStatusCode.Forbidden, new { error = $"echo {id} {hash}" });
+            handler.QueueResponse(HttpStatusCode.BadRequest, new { error = hash });
+            using var client = new EsiClient(new HttpClient(handler), new() { CheckRouteHealth = false },
+                logFactory.CreateLogger<EsiClient>());
+            var first = await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<object>($"/characters/{id}/killmails/recent/"));
+            var second = await Assert.ThrowsAsync<EsiApiException>(() => client.GetAsync<object>($"/killmails/123456/{hash}/"));
+            var saved = File.ReadAllText(Path.Combine(temp.FullName, "app.log"));
+            Assert.Contains("403 for /characters/{}/killmails/recent", saved);
+            Assert.Contains("400 for /killmails/{}/{}", saved);
+            Assert.DoesNotContain("123456", saved);
+            foreach (var message in new[] { saved, first.Message, second.Message })
+            {
+                Assert.DoesNotContain(id, message);
+                Assert.DoesNotContain(hash, message);
+            }
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ContractScan_CannotEvictSmallRoutes()
     {
-        // Bulk cache tiny: contract pages overflow it, and the shared cache must be untouched.
-        var (client, handler) = Create(mainBytes: 64 * 1024, bulkBytes: 8 * 1024);
+        using var handler = new MockHttpMessageHandler();
+        using var main = new MemoryCache(new MemoryCacheOptions { SizeLimit = 64 * 1024 });
+        using var bulk = new MemoryCache(new MemoryCacheOptions { SizeLimit = 8 * 1024, TrackStatistics = true });
+        using var client = new EsiClient(new HttpClient(handler), new() { CheckRouteHealth = false },
+            NullLogger<EsiClient>.Instance, null, main, bulk);
         handler.QueueJsonResponse(new[] { 1L }, etag: "small", expiresIn: TimeSpan.FromMinutes(5));
         await client.GetAsync<List<long>>("/status/");
 
         var page = Enumerable.Range(0, 200).Select(i => new Thing(i, $"contract {i}")).ToList();
-        for (var p = 1; p <= 20; p++)
-        {
-            handler.QueueJsonResponse(page, etag: $"p{p}", expiresIn: TimeSpan.FromMinutes(5), pages: 20);
-            await client.GetPageAsync<List<Thing>>($"/contracts/public/10000002?page={p}");
-        }
-        await Task.Delay(50); // MemoryCache compacts in the background
+        const string firstPage = "/contracts/public/10000002?page=1";
+        handler.QueueJsonResponse(page, etag: "first", expiresIn: TimeSpan.FromMinutes(5), pages: 2);
+        await client.GetPageAsync<List<Thing>>(firstPage);
+        Assert.Equal(1, bulk.Count);
+        Assert.Equal(1, main.Count);
+        var size = bulk.GetCurrentStatistics()!.CurrentEstimatedSize!.Value;
+        Assert.InRange(size, 4 * 1024 + 1, 8 * 1024);
+
+        handler.QueueJsonResponse(page, etag: "second", expiresIn: TimeSpan.FromMinutes(5), pages: 2);
+        await client.GetPageAsync<List<Thing>>("/contracts/public/10000002?page=2");
+        Assert.InRange(bulk.GetCurrentStatistics()!.CurrentEstimatedSize!.Value, 0, size);
+        bulk.Compact(1);
+        Assert.Equal(0, bulk.Count);
 
         var requests = handler.Requests.Count;
         var small = await client.GetAsync<List<long>>("/status/");

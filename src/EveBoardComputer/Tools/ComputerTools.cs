@@ -1,9 +1,11 @@
 using System.ComponentModel;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
 using EveBoardComputer.Services;
+using EveBoardComputer.Sde;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -26,7 +28,7 @@ public static class ComputerTools
             {
                 "status" => await computer.StatusAsync(ct),
                 "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
-                    .Select(a => new { a.Time, a.Priority, a.Kind, Rule = a.RuleId, a.Text, a.Url, a.SystemId, a.Subject, a.Confidence }).ToList(),
+                    .Select(a => AlertEvidence(a, includeJournalFacts: false)).ToList(),
                 "route" => await computer.RouteAsync(null, ct, characterId),
                 "fight" when !string.IsNullOrWhiteSpace(id) => await computer.TrustAsync("fight:" + id.Trim(), 1, ct),
                 "fight" => throw new ArgumentException("An encounter ID is required."),
@@ -39,6 +41,28 @@ public static class ComputerTools
                 _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel or trust.", nameof(action))
             };
         });
+
+    internal static object AlertEvidence(Alert alert, bool includeJournalFacts)
+    {
+        if (alert is { Kind: "intel", RuleId: "intel.report" or "intel.clear" or "intel.raw" or null })
+        {
+            var observed = alert.Payload is { ValueKind: JsonValueKind.Object } data
+                && data.TryGetProperty("observed", out var value) && value.ValueKind == JsonValueKind.String
+                && value.TryGetDateTime(out var timestamp) ? timestamp : alert.Time;
+            return new
+            {
+                alert.Time, alert.Priority, alert.Kind, rule = alert.RuleId, system_id = alert.SystemId,
+                subject = alert.SystemId is not null ? alert.Subject : null, source = "chat_log", observed
+            };
+        }
+        if (!includeJournalFacts)
+            return new { alert.Time, alert.Priority, alert.Kind, Rule = alert.RuleId, alert.Text, alert.Url, alert.SystemId, alert.Subject, alert.Confidence };
+        return new
+        {
+            alert.Time, alert.Priority, alert.Kind, alert.Text, alert.Url, rule = alert.RuleId, confidence = alert.Confidence,
+            system_id = alert.SystemId, subject = alert.Subject, payload = alert.Payload, spoken = alert.Spoken
+        };
+    }
 
     [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
     public static Task<string> ComputerWrite(

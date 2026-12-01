@@ -27,7 +27,7 @@ internal sealed partial class MainWindow
         var card = Column(card: true);
         var service = _services.GetRequiredService<AssistantActivity>();
         body.Controls.Add(card);
-        card.Controls.Add(Row(Cell("Client", 142), Cell("Status", 114), Cell("Last used · UTC", 145)));
+        card.Controls.Add(Row(Cell("Client", 142), Cell("Last used · UTC", 185)));
         var rows = Column();
         card.Controls.Add(rows);
         List<AssistantClient>? displayed = null;
@@ -67,11 +67,8 @@ internal sealed partial class MainWindow
             void AddClient(string name, Button? setup, bool generic = false)
             {
                 var client = clients.FirstOrDefault(c => c.Name == name);
-                var last = client?.LastUsed;
                 var row = Row(Cell(name, 142).Also(l => { l.ForeColor = Theme.Text; l.AutoEllipsis = true; }),
-                    Cell(generic ? "" : client is null ? "—" : "Configured", 114)
-                        .Also(l => { if (client is not null) l.ForeColor = Theme.Good; }),
-                    Cell(generic ? "" : last is { } at ? EveTime.Stamp(at.UtcDateTime) : client is null ? "—" : "Never", 145));
+                    Cell(generic ? "" : AssistantLastUsed(client), 185));
                 if (setup is not null)
                 {
                     setup.Height = 28;
@@ -133,6 +130,9 @@ internal sealed partial class MainWindow
             return button;
         }
     }
+
+    internal static string AssistantLastUsed(AssistantClient? client)
+        => client?.LastUsed is { } at ? EveTime.Stamp(at.UtcDateTime) : client is null ? "—" : "Awaiting first use";
 
     private Control AssistantPrompts()
     {
