@@ -839,6 +839,35 @@ public sealed class AbyssTests
             AbyssSimulation.PreferredRange(withoutWeb, npc, [rage], 5000));
     }
 
+    [Theory]
+    [InlineData("paint", 40)]
+    [InlineData("web", -50)]
+    public void PilotKillsCheapApplicationSupportWhileDamageFirstPicksTheLauncher(string effect, double amount)
+    {
+        double[][] resistances = [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+        var playerWeapon = new AbyssWeapon([50, 0, 0, 0], 2, new(false, 20_000, 5000, 1, 1, 0, 0, 0, 0));
+        var launcher = new AbyssWeapon([60, 0, 0, 0], 2, new(true, 0, 0, 0, 0, 25_000, 100, 100, .7), 4000);
+        var fit = new AbyssFit([2000, 100, 100], resistances, resistances, 0, 100, 0, 1, 1,
+            500, 500, 40, 40, false, 25_000, 10_000, [new("HiSlot0", 2, 0, Weapon: playerWeapon)], new Dictionary<long, long>(), [])
+        {
+            LockSlots = 2
+        };
+        var damage = new AbyssNpc(1, "Launcher", [0, 0, 800], resistances, 0, 100, 0, 0, 8000, 25_000, 10_000,
+            [launcher], [], []);
+        var support = damage with { Id = 2, Name = "Support", Hp = [0, 0, 40], Weapons = [],
+            Effects = [new(effect, amount, 25_000, Cycle: 5)] };
+        var members = new[] { new AbyssMember(damage.Id, 1), new AbyssMember(support.Id, 1) };
+        var room = new AbyssEncounter(new("fixture", 2, "fixture", 1, members), [(damage, members[0]), (support, members[1])]);
+        var policy = AbyssSimulation.Policies[0] with { EntryM = 8000, GateM = 0 };
+
+        var nominal = Assert.Single(AbyssSimulation.Run(fit, [room], policy).Rooms);
+        var damageFirst = Assert.Single(AbyssSimulation.Run(fit, [room], policy with { DamageFirst = true }).Rooms);
+
+        Assert.Equal(new[] { support.Id, damage.Id }, nominal.Kills.Select(k => k.TypeId));
+        Assert.Equal(new[] { damage.Id, support.Id }, damageFirst.Kills.Select(k => k.TypeId));
+        Assert.True(nominal.CombatDamage < damageFirst.CombatDamage);
+    }
+
     [Fact]
     public void LayerSpillAndApplicationFollowHandCalculations()
     {

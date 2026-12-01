@@ -231,11 +231,36 @@ angular velocity, and uses NPC dogma for approach speed, orbit speed, weapon
 range and EWAR range. An NPC with no orbit attribute holds 15 km, the radius of
 EDENCOM battleships that carry one, and reports `npc_orbit_dogma`. The initial NPC positions and short aggro delays are
 scenario assumptions. Roster data does not establish per-NPC activation or
-respawn schedules. The fit kites where its weapon range and speed allow,
-spirals into a close orbit against suitable slow-tracking weapons and
-prioritizes capacitor and propulsion threats. It can switch to compatible
-ammo from the supplied cargo, pulse the prop module and reserve heat for
-pressure. T3D mode bonuses come from dogma with a 10-second switch cooldown.
+respawn schedules.
+
+The pilot scores a kill by the incoming pressure it would remove divided by
+the time needed to kill the target. Direct damage uses projected application
+against the fit’s tank layer. For painters, webbers and scramblers, the pilot
+also recomputes the surviving NPCs’ damage with that effect source gone. A
+neutralizer gains priority when the fit’s stored capacitor and peak recharge
+would fail to cover module use during the engagement. Remote repairers gain
+priority in proportion to how much of the pilot’s applied damage they could
+undo on allies in range. Kill time uses remaining shield, armor and hull,
+their resistances, weapon and drone application, available charges, and the
+earliest projected damage after lock, approach, reload and flight delays.
+`DamageFirst` ranks targets by their own applied damage removed per second
+spent killing them. The pilot refreshes scores every two seconds or on a kill.
+A new locked target needs a 20% advantage over the current one to justify
+interrupting weapon cycles and spool.
+
+The pilot checks its firing course against the room’s hostile weapon and
+EWAR envelopes. It can hold separation from a longer-range launcher while
+faster paint or tackle ships close on their own. Its longest usable charge
+sets the outer gun envelope, with drone control available while closing.
+The course is constrained by reach and lock range to the damage target.
+The forecast uses five seconds, about one short EWAR cycle, so the ship
+starts turning before crossing an envelope. It allows a kilometre to turn
+at the edge of an envelope. For webs and neuts it uses optimal plus half a
+falloff, the existing preferred-range convention. For other EWAR it uses
+the application cutoff at three falloffs. The pilot can still spiral against suitable
+slow-tracking guns. It can switch to compatible ammo from the supplied
+cargo, pulse the prop module and reserve heat for pressure. T3D mode bonuses
+come from dogma with a 10-second switch cooldown.
 New module attributes apply on the next cycle. Remaining heat, consumables,
 HP and capacitor carry over. The model allows a bounded recovery pause before
 an intermediate gate. [Tactical Destroyers](https://wiki.eveuniversity.org/Tactical_Destroyers) · [Pocket geometry](https://wiki.eveuniversity.org/Abyssal_Deadspace)
