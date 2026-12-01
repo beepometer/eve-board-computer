@@ -623,7 +623,7 @@ public sealed class RerouteTests(ITestOutputHelper output)
         await test.CampAt(Start, CommittedGate);
         await test.Check();
         var warning = WebUiEndpoints.StatusForPage(board);
-        Assert.Equal("Not rerouted", warning.Cue?.Title);
+        Assert.Equal("Hold before jumping", warning.Cue?.Title);
         Assert.Equal(test.View()?.Change?.StopRouteId, warning.RouteControl?.StopRouteId);
 
         var now = board.UtcNow;
@@ -977,7 +977,7 @@ public sealed class RerouteTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task ACommittedFirstCrossingDoesNotHideTheNextDepartureCamp()
+    public async Task AnUnavoidableNextCrossingHoldsEvenWhenALaterCampHasADetour()
     {
         using var test = new Flight();
         await test.Cover();
@@ -987,9 +987,16 @@ public sealed class RerouteTests(ITestOutputHelper output)
         test.Accept(2);
         await test.Check();
 
-        Assert.Equal([Station, Bypass, Station], test.Writes());
-        Assert.Equal(2, test.View()?.Change?.Crossing);
-        Assert.Equal("Avoided 12 / 13 gate", test.View()?.Change?.Place);
+        await test.Check();
+        Assert.Equal([Station], test.Writes());
+        Assert.Null(test.View()?.Change);
+        var alert = Assert.Single(test.Engine.Alerts.All, alert => alert.RuleId == RouteFeature.HoldBeforeJump);
+        Assert.Equal($"Camp ahead in {Next}. Hold before jumping.", alert.Text);
+        Assert.Equal(AwayAlerts.Gate, alert.Delivery?.Away);
+        await test.Log("Autopilot disabled");
+        var stop = Assert.Single(test.Stops());
+        Assert.Contains(alert.Text, stop.Text);
+        Assert.DoesNotContain("Re-engage", stop.Text);
     }
 
     [Theory]
@@ -1597,6 +1604,216 @@ public sealed class RerouteTests(ITestOutputHelper output)
         return path;
     }
 
+    [Theory]
+    [InlineData("Autopilot engaged")]
+    [InlineData("Jumping from 11 to 12")]
+    [InlineData("Docked at Test Station")]
+    [InlineData("clear")]
+    public async Task StopRemindsOnTheConfiguredIntervalUntilTravelResumesOrTheWatchEnds(string cancel)
+    {
+        using var test = new Flight();
+        var board = test.Engine.Get<BoardComputer>();
+        board.UseDemoData();
+        test.Engine.Get<SettingsStore>().Update(config => { config.Voice = true; config.AutopilotReminderSeconds = 11; });
+        await test.Set(End, End);
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(5));
+        await test.Log("Autopilot disabled", "Autopilot disabled");
+        test.Route.Step();
+        var first = Assert.Single(test.Stops());
+        Assert.Equal("Autopilot stopped at 11, 3 jumps left. Re-engage.", first.Text);
+        Assert.True(first.Spoken);
+        Assert.Equal(AwayAlerts.Autopilot, first.Delivery?.Away);
+        Assert.Equal(first.Text, WebUiEndpoints.StatusForPage(board).Cue?.Title);
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(10));
+        test.Route.Step();
+        Assert.Single(test.Stops());
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(1));
+        test.Route.Step();
+        var latest = test.Stops()[1];
+        Assert.Equal(first.Delivery!.Incident, latest.Delivery!.Incident);
+        if (cancel == "clear") test.Route.Apply(new RouteRequest(0, Clear: true));
+        else await test.Log(cancel);
+        Assert.False(board.CanInterrupt(latest));
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
+        test.Route.Step();
+        Assert.Equal(2, test.Stops().Length);
+    }
+
+    [Fact]
+    public async Task InTheDestinationSystemTheStopLastsUntilDockingAtTheStation()
+    {
+        using var test = new Flight(position: End);
+        await test.Set(Station, End);
+        await test.Log("Autopilot disabled");
+        Assert.Contains("Waypoints updated.", Assert.Single(test.Stops()).Text);
+        Assert.DoesNotContain("Next gate", test.Stops()[0].Text);
+        await test.Log("Docked at Test Station");
+        test.Engine.Pilot.MoveTo(End, () => 5, docked: true, dockedLocation: Station);
+        test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
+        test.Route.Step();
+        Assert.Null(test.Route.Watch.Current);
+        Assert.Single(test.Stops());
+    }
+
+    [Fact]
+    public async Task AnUnacknowledgedStopHasABoundedNumberOfReminders()
+    {
+        using var test = new Flight();
+        await test.Set(End, End);
+        await test.Log("Autopilot disabled");
+        for (var i = 0; i < 9; i++)
+        {
+            test.RefreshPosition();
+            test.Route.Step();
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
+        }
+        Assert.Equal(4, test.Stops().Length);
+    }
+
+    [Fact]
+    public async Task RouteListsRemainingPinsAndOnlyHintsOnceAcrossRestarts()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            for (var trip = 0; trip < 2; trip++)
+            {
+                using var test = new Flight(folder: folder);
+                var board = test.Engine.Get<BoardComputer>();
+                board.UseDemoData();
+                test.Accept(2);
+                await test.Route.ApplyAsync(new RouteRequest(End, Systems: [Start, Next, Bypass, Rejoin, End],
+                    WaypointId: End), PilotId, default);
+                var pins = new[] { Bypass.ToString() };
+                var status = JsonSerializer.SerializeToElement(test.Route.Status()).GetProperty("route");
+                Assert.Equal(pins, status.GetProperty("autopilot_stops").EnumerateArray().Select(v => v.GetString()));
+                Assert.Equal(pins, WebUiEndpoints.StatusForPage(board).Route?.Stops);
+                Assert.Equal(pins, test.Route.View(test.Engine.Pilot.Now)?.Stops);
+                test.Engine.Time.Advance(TimeSpan.FromSeconds(5));
+                await test.Log("Autopilot engaged", "Jumping from 11 to 12", "Jumping from 12 to 15",
+                    "Autopilot disabled - Waypoint reached");
+                test.Route.Step();
+                var stop = Assert.Single(test.Stops());
+                Assert.Equal(trip == 0, stop.Text.Contains("Uncheck Disable Autopilot at each Waypoint"));
+                Assert.DoesNotContain(test.Engine.Alerts.All, a => a.RuleId == "nav.arrived");
+                Assert.Empty(test.Route.View(test.Engine.Pilot.Now)!.Stops);
+                test.Engine.Time.Advance(TimeSpan.FromSeconds(20));
+                test.Route.Step();
+                Assert.DoesNotContain("Uncheck", test.Stops()[1].Text);
+                await test.Log("Autopilot engaged", "Jumping from 15 to 16", "Jumping from 16 to 14",
+                    "Autopilot disabled - Waypoint reached");
+                test.Route.Step();
+                Assert.Equal(2, test.Stops().Length);
+                Assert.Null(test.Route.Watch.Current);
+            }
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData("approach")]
+    [InlineData("fork")]
+    [InlineData("clear")]
+    [InlineData("off")]
+    [InlineData("dock")]
+    public async Task PendingDetourWaitsForTheForkUnlessTheWriteIsFree(string action)
+    {
+        const long origin = 18;
+        var map = Map();
+        map.Systems[origin] = new("Origin", 0.5, 1, 1);
+        map.Gates[origin] = [Start];
+        map.Gates[Start].Add(origin);
+        using var test = new Flight(position: origin, map: map);
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Camp, ArrivalGate);
+        await test.Check();
+        Assert.Single(test.Writes());
+        switch (action)
+        {
+            case "clear":
+            case "approach":
+                if (action == "clear")
+                {
+                    for (var i = 0; i < 12; i++)
+                    {
+                        test.Engine.Time.Advance(TimeSpan.FromSeconds(30));
+                        await test.Engine.Killfeed.StepAsync(default);
+                    }
+                    test.RefreshPosition();
+                }
+                test.Engine.Pilot.MoveTo(Start, 5);
+                break;
+            case "fork":
+                test.Engine.Pilot.MoveTo(Next, 5);
+                break;
+            case "off":
+                await test.Log("Autopilot disabled");
+                break;
+            case "dock":
+                await test.Log("Docked at Test Station");
+                break;
+        }
+        test.Accept(2);
+        await test.Check();
+        if (action == "clear")
+        {
+            Assert.Single(test.Writes());
+            Assert.Null(test.View());
+        }
+        else
+        {
+            Assert.Equal([Station, Bypass, Station], test.Writes());
+            Assert.Equal([true, true, false], test.Clears());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopDuringTheWaypointBurstExplainsTheFinishedDetour(bool readAfterBurst)
+    {
+        using var test = new Flight();
+        await test.Cover();
+        await test.Set(Station, End);
+        await test.Log("Autopilot engaged");
+        await test.CampAt(Camp, ArrivalGate);
+        test.Accept(2);
+        var (entered, release) = test.HoldResponse(r => r.RequestUri!.Query.Contains("clear_other_waypoints=false"));
+        var check = test.Check();
+        var disabledAt = test.Engine.Time.GetUtcNow().UtcDateTime;
+        try
+        {
+            await entered.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!readAfterBurst) await test.Log("Autopilot disabled");
+            test.Engine.Time.Advance(TimeSpan.FromSeconds(3));
+            test.Route.Step();
+            Assert.Empty(test.Stops());
+        }
+        finally { release(); }
+        await check;
+        if (readAfterBurst) await test.LogAt(disabledAt, "Autopilot disabled");
+        test.Route.Step();
+        Assert.Equal("Rerouted around 13. Re-engage autopilot. Next gate 12.", Assert.Single(test.Stops()).Text);
+    }
+
+    [Fact]
+    public async Task IdenticalQueueSkipsTheWriteAndWaypointOnlyReportsClearingAWatch()
+    {
+        using var test = new Flight();
+        await test.Set(Station, End);
+        await test.Set(Station, End, responses: 0);
+        Assert.Single(test.Writes());
+        Assert.NotNull(test.Route.Watch.Current);
+        test.Accept(1);
+        var result = await test.Route.ApplyAsync(new RouteRequest(Bypass, WaypointId: Bypass, WaypointOnly: true,
+            AddWaypoint: true), PilotId, default);
+        Assert.Equal("Route watch cleared", JsonSerializer.SerializeToElement(ComputerTools.RouteAcknowledgement(result))
+            .GetProperty("note").GetString());
+        Assert.Null(test.Route.Watch.Current);
+    }
+
     private sealed class Flight : IDisposable
     {
         internal ReplayEngine Engine { get; }
@@ -1625,6 +1842,22 @@ public sealed class RerouteTests(ITestOutputHelper output)
             Engine.Pilot.SetSde(map ?? Map());
             if (position != 0) Engine.Pilot.MoveTo(position, 5);
             Route = Engine.Get<RouteFeature>();
+        }
+
+        internal Alert[] Stops() => Engine.Alerts.All.Where(a => a.RuleId == RouteFeature.AutopilotStopped).ToArray();
+
+        internal Task Log(params string[] lines) => LogAt(Engine.Time.GetUtcNow().UtcDateTime, lines);
+
+        internal async Task LogAt(DateTime at, params string[] lines)
+        {
+            var file = Path.Combine(Engine.GameLogs, $"20261129_190000_{PilotId}.txt");
+            if (!File.Exists(file))
+            {
+                await File.WriteAllTextAsync(file, "Listener: Test Pilot\r\n");
+                await Engine.GameLog.StepAsync(true, default);
+            }
+            await File.AppendAllLinesAsync(file, lines.Select(text => $"[ {at:yyyy.MM.dd HH:mm:ss} ] (notify) {text}"));
+            await Engine.GameLog.StepAsync(true, default);
         }
 
         internal async Task Dock()

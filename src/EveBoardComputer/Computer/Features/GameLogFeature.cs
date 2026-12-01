@@ -31,6 +31,7 @@ public sealed partial class GameLogFeature : IBoardFeature
     private readonly ILogger _logger;
     private readonly ScanMemory? _scans;
     private readonly AbyssHistory? _abyss;
+    private readonly RouteFeature? _routes;
 
     private readonly Dictionary<long, PilotSession> _sessions = [];
     private long _localLogPilot;
@@ -43,10 +44,11 @@ public sealed partial class GameLogFeature : IBoardFeature
     public GameLogFeature(ILogSources sources, SettingsStore settings, AlertBus alerts, IPilotContext pilot, PositionFeature position,
         BriefingFeature briefing, HistoryStore history, SpeechService speech, EveClientProbe client, SdeService sdeService,
         CharacterDataService me, ZkillClient zkill, ILogger<GameLogFeature> logger, Dogma.DogmaService? dogma = null, NpcCatalogStore? npcs = null, TimeProvider? time = null,
-        ScanMemory? scans = null, AbyssHistory? abyss = null)
+        ScanMemory? scans = null, AbyssHistory? abyss = null, RouteFeature? routes = null)
     {
         _scans = scans;
         _abyss = abyss;
+        _routes = routes;
         _time = time ?? TimeProvider.System;
         _sources = sources;
         _settings = settings;
@@ -106,6 +108,7 @@ public sealed partial class GameLogFeature : IBoardFeature
         else
             foreach (var live in FightPilots())
             {
+                if (live.LogAvailable && live.Id is { } id) _routes?.ResetAutopilot(id);
                 live.LogAvailable = false;
                 live.Fight.ObserveLogCoverage(Now, gap: true);
             }
@@ -172,6 +175,7 @@ public sealed partial class GameLogFeature : IBoardFeature
             if (live?.Log is { } previous && !previous.Equals(file.File.Name, StringComparison.OrdinalIgnoreCase))
             {
                 if (StringComparer.OrdinalIgnoreCase.Compare(previous, file.File.Name) > 0) continue;
+                _routes?.ResetAutopilot(characterId);
                 live.Fight.ObserveLogCoverage(now, gap: true);
                 SealFight(live, null);
                 live.InvalidateProfile(now);
@@ -201,7 +205,9 @@ public sealed partial class GameLogFeature : IBoardFeature
         }
         foreach (var live in FightPilots())
         {
-            live.LogAvailable = live.Log is { } name && read.Available?.Contains(name) != false;
+            var available = live.Log is { } name && read.Available?.Contains(name) != false;
+            if (live.LogAvailable && !available && live.Id is { } id) _routes?.ResetAutopilot(id);
+            live.LogAvailable = available;
             var gap = !_settings.Current.CombatAlerts || live.Log is not null && !live.LogAvailable;
             live.Fight.ObserveLogCoverage(now, gap);
             if (_settings.Current.CombatAlerts) TickFight(live);
@@ -264,6 +270,10 @@ public sealed partial class GameLogFeature : IBoardFeature
 
     private void HandleSessionEvent(long characterId, PilotSession.Event e, PilotFix fix, bool followed)
     {
+        if (fix.Who is not null && e.AutopilotAt is { } at
+            && _routes?.ObserveAutopilot(characterId, e.Kind == "autopilot_on", e.WaypointReached, at) == true) return;
+        if (e.Kind is "jumped" or "docked" or "undocked")
+            _routes?.ResetAutopilot(characterId, forgetState: e.Kind != "jumped");
         switch (e.Kind)
         {
             case "jumped" or "undocked" when (followed || fix.Who is not null) && e.Move is { } move && fix.Sde is { } sde:

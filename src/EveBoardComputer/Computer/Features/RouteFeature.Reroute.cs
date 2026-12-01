@@ -42,9 +42,9 @@ public sealed partial class RouteFeature
 
     private sealed record Signal(long System, long Other, int Rank, DateTime At, DateTime? Observed);
     private sealed record Evaluation(RouteWatch.State Route, SdeLite Map, List<Signal> Evidence,
-        int Crossing, long? LockedExit, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
+        int Crossing, long? LockedExit, bool AllowNextGate, RouteService.Diversion? Detour, HashSet<long> CandidateSystems);
     private sealed record DiversionWrite(Guid RouteId, PilotFix Position, RouteWatch.State Route, Signal Signal, RouteNotice Warning, Incident Incident,
-        RouteService.Diversion Detour, bool NeedsHourlyKills);
+        RouteService.Diversion Detour, int ForkDistance, bool AtPendingFork, bool NeedsHourlyKills);
     internal sealed record RouteNotice(long PilotId, string Pilot, string Title, string? Place = null,
         string? Detail = null, Guid? StopRouteId = null, DateTime? Expires = null, int? ExtraJumps = null,
         string? Reason = null, int? Crossing = null, string? CampSystem = null, string? CampSide = null);
@@ -134,6 +134,7 @@ public sealed partial class RouteFeature
         private RouteNotice? _routeChange;
         private DateTime _changeUntil;
         private Evaluation? _evaluation;
+        private (Guid Trip, long Camp, long Other, long Fork)? _pendingFork;
 #if DEBUG
         private (Guid TripId, Signal Evidence)? _debugCamp;
 #endif
@@ -142,6 +143,8 @@ public sealed partial class RouteFeature
         {
             _waypoints = null;
             _managedRouteId = _managedGrant = null;
+            _pendingFork = null;
+            _visitedPin = null;
             _autoStopped = _stopSaved = false;
             _routeWarning = _routeChange = _avoidedCamp = null;
             _warningRoute = null;
@@ -162,6 +165,8 @@ public sealed partial class RouteFeature
             var reached = previous.Destinations.Count - current.Destinations.Count;
             if (reached <= 0) return;
 
+            if (current.Here == previous.Destinations[reached - 1])
+                _visitedPin = (current.TripId, current.Here);
             _waypoints = reached > _waypoints.Count ? null : _waypoints.Skip(reached).ToList();
             _evaluation = null;
         }
@@ -174,7 +179,11 @@ public sealed partial class RouteFeature
                 return request.WaypointId is { } waypoint
                     ? await SetWaypointAsync(request, _pilotId!.Value, waypoint, ct) : Apply(request);
             }
-            finally { _waypointWrites.Release(); }
+            finally
+            {
+                lock (_routeGate) _writingSince = null;
+                _waypointWrites.Release();
+            }
         }
 
         private sealed record PinnedPlan(List<long> Path, List<RouteService.Destination> Waypoints);
@@ -236,7 +245,17 @@ public sealed partial class RouteFeature
             if (request.WaypointOnly)
             {
                 if (request.Systems is not null) throw new ArgumentException("Use a checked route or waypoint only.");
-                try { await characters.SetWaypointAsync(characterId, waypoint, request.AddWaypoint, request.First, ct, grant); }
+                bool skip;
+                lock (_routeGate)
+                {
+                    FollowMoves(Now, Fix);
+                    skip = !request.AddWaypoint && SameQueue(Fix, [waypoint]);
+                    if (!skip) _writingSince = Now;
+                }
+                try
+                {
+                    if (!skip) await characters.SetWaypointAsync(characterId, waypoint, request.AddWaypoint, request.First, ct, grant);
+                }
                 catch (Exception ex) when (WriteFailed(ex))
                 {
                     Record(WriteReceipts.Failed(ex));
@@ -244,9 +263,9 @@ public sealed partial class RouteFeature
                     throw;
                 }
                 Record(request.AddWaypoint ? "Added" : "Set");
-                ForgetWrittenRoute(characterId, request.AddWaypoint ? null : (waypoint, destination, request.Actor, request.AttributionSource));
+                var cleared = ForgetWrittenRoute(characterId, request.AddWaypoint ? null : (waypoint, destination, request.Actor, request.AttributionSource));
                 RecordWatch(request.Actor, request.AttributionSource, characterId, waypoint, destination, "Watch unavailable");
-                return new RouteService.WatchFailure(false, "unavailable", "Route unverified");
+                return new RouteService.WatchFailure(false, "unavailable", cleared ? "Route watch cleared" : "Route unverified");
             }
 
             PilotFix position;
@@ -254,6 +273,7 @@ public sealed partial class RouteFeature
             RouteWatch.State? original;
             Guid? oldRouteId;
             bool wasStopped;
+            bool sameQueue;
             lock (_routeGate)
             {
                 position = Fix;
@@ -265,16 +285,18 @@ public sealed partial class RouteFeature
                 original = Watch.Current;
                 oldRouteId = _managedRouteId;
                 wasStopped = _autoStopped;
+                sameQueue = SameQueue(position, pinned.Waypoints.Select(point => point.Id));
+                if (!sameQueue) _writingSince = Now;
             }
 
             using var timeout = new CancellationTokenSource(WriteBudget, _owner._time);
             using var batch = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-            var failure = await ReplaceWaypointsAsync(characterId, pinned.Waypoints, grant, Validate, batch.Token);
+            var failure = sameQueue ? null : await ReplaceWaypointsAsync(characterId, pinned.Waypoints, grant, Validate, batch.Token);
             var sameGrant = failure is null && HasGrant(characterId, grant);
             lock (_routeGate)
             {
                 if (failure is null && (!sameGrant || !StillCurrent()))
-                    failure = new(new WaypointContextChangedException(), MayHaveChanged: true);
+                    failure = new(new WaypointContextChangedException(), MayHaveChanged: !sameQueue);
                 if (failure is null)
                 {
                     var actor = request.AddWaypoint && request.First ? original?.SetBy : request.Actor;
@@ -285,6 +307,7 @@ public sealed partial class RouteFeature
                     SetPinnedWatch(pinned.Path, pinned.Waypoints, actor, source, tripId);
                     _managedRouteId ??= Guid.NewGuid();
                     _managedGrant = grant;
+                    if (_writingSince is { } started) WroteWaypoints(started, "Waypoints updated.");
                     FollowMoves(Now, Fix);
                     SaveRoute(characterId);
                     Record(request.AddWaypoint ? "Added" : "Set");
@@ -364,10 +387,11 @@ public sealed partial class RouteFeature
                 => Galaxy.Route(sde, from, to, secure, from == fix.SystemId ? fix.ZarzakhLock?.ExitSystem : null);
         }
 
-        private void ForgetWrittenRoute(long characterId, (long Id, string Name, string Actor, WriteSource Source)? written = null)
+        private bool ForgetWrittenRoute(long characterId, (long Id, string Name, string Actor, WriteSource Source)? written = null)
         {
             lock (_routeGate)
             {
+                var cleared = Watch.Current is not null;
                 Reset();
                 if (written is { } target)
                 {
@@ -376,8 +400,13 @@ public sealed partial class RouteFeature
                     _failure = "Route unavailable";
                 }
                 SaveRoute(characterId);
+                return cleared;
             }
         }
+
+        private bool SameQueue(PilotFix fix, IEnumerable<long> intended) => OwnsWaypoints(fix)
+            && Watch.Current is { Following: true } route && route.Here == fix.SystemId && !Watch.WaypointVisitPending()
+            && QueueMatches(route, _waypoints) && intended.SequenceEqual(_waypoints!.Select(point => point.Id));
 
         private static bool QueueMatches(RouteWatch.State route, List<RouteService.Destination>? queue)
             => queue is { Count: > 0 } && route.WaypointLocations is { } locations
@@ -468,14 +497,18 @@ public sealed partial class RouteFeature
                 ct.ThrowIfCancellationRequested();
                 await ApplyDiversionAsync(write, hourly, ct);
             }
-            finally { _waypointWrites.Release(); }
+            finally
+            {
+                lock (_routeGate) _writingSince = null;
+                _waypointWrites.Release();
+            }
         }
 
         private bool IsCurrent(DiversionWrite write, PilotFix fix)
             => _managedRouteId == write.RouteId && Watch.Current == write.Route && SamePosition(write.Position, fix)
                 && MapMatchesArchive(fix.Sde);
 
-        private string? Blocker(PilotFix fix, RouteWatch.State route, int crossing, DateTime now)
+        private string? Blocker(PilotFix fix, RouteWatch.State route, int crossing, DateTime now, bool atPendingFork = false)
         {
             if (!_owner._settings.Current.AutoReroute || !_owner._settings.Current.Enabled || !_owner._settings.Current.Killfeed) return AutoOff;
             if (_autoStopped) return Stopped;
@@ -483,7 +516,7 @@ public sealed partial class RouteFeature
             if (!fix.HasOnlineEvidence(now)) return PositionUnknown;
             if (!fix.Online) return PilotOffline;
             if (!fix.HasPositionEvidence(now)) return PositionUnknown;
-            if (crossing == 1 && !fix.ConfirmedDocked(now)) return NextGate;
+            if (crossing == 1 && !FreeToReroute(fix, now) && !atPendingFork) return NextGate;
             if (_owner._characters is null || fix.Who?.Scopes.Contains(CharacterDataService.WaypointScope) != true
                 || _managedRouteId is null || !OwnsWaypoints(fix) || !route.Pinned || !QueueMatches(route, _waypoints)
                 || Watch.WaypointVisitPending())
@@ -491,8 +524,13 @@ public sealed partial class RouteFeature
             return null;
         }
 
+        private bool FreeToReroute(PilotFix fix, DateTime now) => fix.ConfirmedDocked(now)
+            || _autopilotOffGrant is { } grant && grant == fix.Who?.GrantId;
+
         private DiversionWrite? AssessRoute(PilotFix fix, EsiPage<List<SystemKills>>? hourly = null, bool allowHourlyLookup = false)
         {
+            var pending = _pendingFork;
+            _pendingFork = null;
             _routeWarning = null;
             _warningRoute = null;
             var now = Now;
@@ -547,7 +585,9 @@ public sealed partial class RouteFeature
                     CampSide: signal.System == from ? "departure" : "arrival");
                 _warningRoute = route;
 
-                var reason = Blocker(fix, route, crossing, now);
+                var atFork = pending == (route.TripId, signal.System, signal.Other, route.Here);
+                if (atFork) _pendingFork = pending;
+                var reason = Blocker(fix, route, crossing, now, atFork);
                 if (reason is null)
                 {
                     if (incident.Attempted)
@@ -555,7 +595,9 @@ public sealed partial class RouteFeature
                     else if (incident.Failures >= MaxWriteFailures || now < incident.RetryAt)
                         reason = WaypointAccess;
                     else if (PlanDiversion(route, sde, path, [.. signals],
-                        chat, crossing, lockedExit) is not { } detour)
+                        chat, crossing, lockedExit, atFork || FreeToReroute(fix, now) || crossing == 1) is not { } detour)
+                        reason = NoSaferRoute;
+                    else if (SameQueue(fix, detour.Waypoints.Select(point => point.Id)))
                         reason = NoSaferRoute;
                     else if (!detour.WithinSecurityLimit)
                     {
@@ -569,26 +611,53 @@ public sealed partial class RouteFeature
                         var canUseFallback = !covered && (allowHourlyLookup || HasHourlyActivity(hourly, signal.System, now))
                             && CanCorroborate(signal, route, detour, chat, now);
                         if (covered || canUseFallback)
+                        {
+                            // Keep evaluating the camp and queue on each tick. Expired evidence cancels a pending fork.
+                            var fork = path.Zip(detour.Path).TakeWhile(pair => pair.First == pair.Second).Count() - 1;
+                            if (fork > 1 && !FreeToReroute(fix, now))
+                            {
+                                _pendingFork = (route.TripId, signal.System, signal.Other, path[fork]);
+                                return null;
+                            }
                             return new(_managedRouteId!.Value, fix, route, signal, warning, incident,
-                                detour, NeedsHourlyKills: !covered && allowHourlyLookup);
+                                detour, fork, atFork, NeedsHourlyKills: !covered && allowHourlyLookup);
+                        }
                         reason = NoSaferRoute;
                     }
                 }
 
-                // Keep the nearest unresolved crossing on the board, even while looking for a later detour.
+                // A hold at the next crossing takes precedence over any later diversion.
                 MarkNotRerouted(warning, incident, reason);
-                if (crossing > 1 && !incident.Attempted) break;
+                if (crossing == 1 || !incident.Attempted) break;
             }
             return null;
         }
 
+        private static string HoldText(RouteNotice warning, PilotFix fix)
+        {
+            var system = warning.CampSide == "departure" ? SystemName(fix, fix.SystemId) : warning.CampSystem;
+            return $"Camp ahead in {system}. Hold before jumping.";
+        }
+
         private void MarkNotRerouted(RouteNotice warning, Incident incident, string reason)
         {
-            var decision = warning with { Title = NotRerouted, Reason = reason };
+            var hold = warning.Crossing == 1;
+            var decision = warning with { Title = hold ? "Hold before jumping" : NotRerouted, Reason = reason };
             if (_routeWarning is null || _routeWarning.Crossing == warning.Crossing)
                 _routeWarning = decision;
-            if (incident.AnnouncedReason == reason) return;
-            incident.AnnouncedReason = reason;
+            var announcement = hold ? HoldBeforeJump : reason;
+            if (incident.AnnouncedReason == announcement) return;
+            incident.AnnouncedReason = announcement;
+            if (hold && Watch.Current is { JumpsLeft: > 0 } route && warning.Expires is { } expiry)
+            {
+                var text = HoldText(warning, Fix);
+                var until = Now.AddSeconds(30);
+                _owner._alerts.Raise(2, "route", text, facts: new(HoldBeforeJump, CharacterId: warning.PilotId),
+                    delivery: new($"hold:{route.TripId}:{route.Here}:{warning.CampSystem}", 1, decision.Title,
+                        warning.PilotId, warning.Pilot, warning.Place, Now, until < expiry ? until : expiry, expiry,
+                        AwayAlerts.Gate, FromSystem: route.Here, NextSystem: route.Systems[route.Index + 1], Source: text));
+                return;
+            }
             Announce(decision, RerouteWarning);
         }
 
@@ -650,16 +719,16 @@ public sealed partial class RouteFeature
         }
 
         private RouteService.Diversion? PlanDiversion(RouteWatch.State route, SdeLite sde, List<long> path,
-            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit)
+            List<Signal> signals, List<ChatIntelFeature.GateIntel> chat, int crossing, long? lockedExit, bool allowNextGate)
         {
             signals.AddRange(chat.Select(report => new Signal(report.System, report.Other, 3, report.At, report.Observed)));
             if (_evaluation is { } previous && previous.Route == route && previous.Map == sde
-                && previous.Crossing == crossing && previous.LockedExit == lockedExit
+                && previous.Crossing == crossing && previous.LockedExit == lockedExit && previous.AllowNextGate == allowNextGate
                 && previous.Evidence.SequenceEqual(signals)) return previous.Detour;
             var gates = signals.GroupBy(s => (s.System, s.Other)).ToDictionary(g => g.Key, g => g.Max(s => s.Rank));
             var candidateSystems = new HashSet<long>();
-            var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems, allowNextGate: crossing == 1);
-            _evaluation = new(route, sde, signals, crossing, lockedExit, detour, candidateSystems);
+            var detour = RouteService.Divert(sde, path, _waypoints!, gates, crossing, lockedExit, candidateSystems, allowNextGate: allowNextGate);
+            _evaluation = new(route, sde, signals, crossing, lockedExit, allowNextGate, detour, candidateSystems);
             return detour;
         }
 
@@ -669,7 +738,9 @@ public sealed partial class RouteFeature
             var grant = write.Position.Who!.GrantId;
             using var timeout = new CancellationTokenSource(WriteBudget, _owner._time);
             using var batch = CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
-            var failure = await ReplaceWaypointsAsync(pilotId, write.Detour.Waypoints, grant, Validate, batch.Token);
+            var started = Now;
+            lock (_routeGate) _writingSince = started;
+            var failure = await ReplaceWaypointsAsync(pilotId, write.Detour.Waypoints, grant, Validate, batch.Token, ValidateFirst);
             var sameGrant = failure is null && HasGrant(pilotId, grant);
             lock (_routeGate)
             {
@@ -679,6 +750,8 @@ public sealed partial class RouteFeature
                 {
                     SetPinnedWatch(write.Detour.Path, write.Detour.Waypoints, write.Route.SetBy,
                         write.Route.AttributionSource, write.Route.TripId);
+                    WroteWaypoints(started, $"Rerouted around {SystemName(write.Position, write.Signal.System)}.");
+                    _pendingFork = null;
                     write.Incident.Attempted = true;
                     _avoidedCamp = write.Warning with { Title = "Camp avoided", Detail = null };
                     _routeWarning = null;
@@ -720,7 +793,7 @@ public sealed partial class RouteFeature
             {
                 var now = Now;
                 if (!IsCurrent(write, fix) || write.Warning.Expires is not { } expires || expires <= now
-                    || Blocker(fix, write.Route, write.Warning.Crossing!.Value, now) is not null) return false;
+                    || Blocker(fix, write.Route, write.Warning.Crossing!.Value, now, write.AtPendingFork) is not null) return false;
                 if (HasCoverage(write.Signal, write.Route, write.Detour, now)
                     || HasHourlyActivity(hourly, write.Signal.System, now)
                     && CanCorroborate(write.Signal, write.Route, write.Detour, HostileGateIntel(pilotId, now), now)) return true;
@@ -732,6 +805,16 @@ public sealed partial class RouteFeature
             {
                 lock (_routeGate)
                     if (!CanFinish(Fix)) throw new WaypointContextChangedException();
+            }
+
+            void ValidateFirst()
+            {
+                lock (_routeGate)
+                {
+                    // Auth or rate limiting may have delayed the first POST past re-engagement.
+                    if (write.ForkDistance > 1 && !FreeToReroute(Fix, Now)) throw new WaypointContextChangedException();
+                    Validate();
+                }
             }
 
             void Publish(RouteNotice notice, string outcome)
@@ -825,7 +908,12 @@ public sealed partial class RouteFeature
             using var timeout = new CancellationTokenSource(RecoveryBudget, _owner._time);
             if (await ReplaceWaypointsAsync(pilotId, queue, grant, Validate, timeout.Token) is not null || !HasGrant(pilotId, grant))
                 return false;
-            lock (_routeGate) return StillCurrent();
+            lock (_routeGate)
+            {
+                if (!StillCurrent()) return false;
+                if (_writingSince is { } started) WroteWaypoints(started, "Waypoints restored.");
+                return true;
+            }
 
             bool StillCurrent()
             {
@@ -842,15 +930,16 @@ public sealed partial class RouteFeature
         }
 
         private async Task<WaypointFailure?> ReplaceWaypointsAsync(long pilotId, List<RouteService.Destination> queue, Guid grant,
-            Action validate, CancellationToken ct)
+            Action validate, CancellationToken ct, Action? validateFirst = null)
         {
             for (var i = 0; i < queue.Count; i++)
             {
                 try
                 {
-                    validate();
+                    var check = i == 0 ? validateFirst ?? validate : validate;
+                    check();
                     if (ct.IsCancellationRequested) return new(new OperationCanceledException(ct), i > 0);
-                    await _owner._characters!.SetWaypointAsync(pilotId, queue[i].Id, i != 0, first: false, ct, grant, validate);
+                    await _owner._characters!.SetWaypointAsync(pilotId, queue[i].Id, i != 0, first: false, ct, grant, check);
                 }
                 catch (Exception ex) when (WriteFailed(ex) || ex is WaypointContextChangedException)
                 {

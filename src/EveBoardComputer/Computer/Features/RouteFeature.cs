@@ -135,6 +135,7 @@ public sealed partial class RouteFeature : IBoardFeature
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
         List<GateReport> Reports, string? Issue, bool WatchOnly, long? DestinationId = null)
     {
+        internal string[] Stops { get; init; } = [];
         internal bool AutoRerouteStopped { get; init; }
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
@@ -341,6 +342,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     route = s is null ? null : new
                     {
                         destination,
+                        autopilot_stops = Stops(s),
                         waypoints = s.Destinations.Count <= 1 ? null : QueueMatches(s, _waypoints)
                             ? _waypoints!.SkipLast(1).Select(point => point.Name).ToList()
                             : s.Destinations.SkipLast(1).Select(Sys).ToList(),
@@ -419,6 +421,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : desktopHorizon) : [],
                     _failure, IsWatchOnly(route), DestinationId(route))
                 {
+                    Stops = Stops(route),
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
                         ? "You" : WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy),
@@ -427,6 +430,9 @@ public sealed partial class RouteFeature : IBoardFeature
                 };
             }
         }
+
+        private string[] Stops(RouteWatch.State route) => route.Pinned && QueueMatches(route, _waypoints)
+            ? _waypoints!.SkipLast(1).Select(point => point.Name).ToArray() : [];
 
         private bool[] CheckedCrossings(RouteWatch.State route, int horizon, DateTime now)
         {
@@ -488,6 +494,7 @@ public sealed partial class RouteFeature : IBoardFeature
         {
             var now = Now;
             FollowMoves(now, fix);
+            CheckAutopilotStop(fix, now);
             if (Watch.Current is not { } route || State(fix, route) != "watching" || fix.Sde is not { } sde) return;
             var threats = _owner._killfeed.Threats;
             var camps = threats.Camps(now);
@@ -547,7 +554,12 @@ public sealed partial class RouteFeature : IBoardFeature
                 }
                 var previous = Watch.Current;
                 var change = Watch.Moved(move, Plan);
-                if (change != RouteWatch.Change.None) AlignWaypoints(previous, Watch.Current);
+                if (change != RouteWatch.Change.None)
+                {
+                    _stop = null;
+                    if (previous?.Here != Watch.Current?.Here) _visitedPin = null;
+                    AlignWaypoints(previous, Watch.Current);
+                }
                 if (change == RouteWatch.Change.Unreachable) _failure = "No stargate route";
                 if (change == RouteWatch.Change.Left) _ended = "off_route";
                 if (change == RouteWatch.Change.Arrived)

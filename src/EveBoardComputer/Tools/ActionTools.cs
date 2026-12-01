@@ -66,7 +66,7 @@ public static class ActionTools
         [Description(CharacterParam)] string? character = null,
         [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
         [Description("Use checked_route from eve_route_danger, or pass checkedRouteRef.")] CheckedRoute? checkedRoute = null,
-        [Description("Write one waypoint with no path verification or watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
+        [Description("Write one unverified waypoint and clear any route watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
         Computer.IBoardComputerView? computer = null,
         CancellationToken ct = default, McpServer? server = null,
         [Description("Use checked_route_ref from eve_route_danger in place of checkedRoute.")] Guid? checkedRouteRef = null)

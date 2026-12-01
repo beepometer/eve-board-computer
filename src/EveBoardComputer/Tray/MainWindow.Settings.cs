@@ -465,7 +465,7 @@ internal sealed partial class MainWindow
 
         Control PushChoices(AwayAlerts selected, Func<AwayAlerts, bool, bool> change)
         {
-            return Row(Choice("Deadlines", AwayAlerts.Deadlines), Choice("Gate danger", AwayAlerts.Gate), Choice("Player tackle", AwayAlerts.Tackle));
+            return Row(Choice("Deadlines", AwayAlerts.Deadlines), Choice("Gate danger", AwayAlerts.Gate), Choice("Autopilot", AwayAlerts.Autopilot), Choice("Player tackle", AwayAlerts.Tackle));
 
             CheckBox Choice(string label, AwayAlerts flag) => Toggle(label, selected.HasFlag(flag), value => change(flag, value))
                 .Also(box => box.Margin = new Padding(0, 6, 14, 4));

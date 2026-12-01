@@ -137,7 +137,7 @@ internal sealed partial class MainWindow
             {
                 JumpLabel(watch.JumpsLeft), watch.WatchOnly ? "Watch only" : null,
                 WatchLabel(watch.State, watch.WatchOnly),
-                watch.AutoRerouteStopped ? "Auto reroute off" : null, watch.Issue
+                StopLabel(watch), watch.AutoRerouteStopped ? "Auto reroute off" : null, watch.Issue
             }.OfType<string>());
             state.ForeColor = watch.State is "watching" or "arrived" ? Theme.Good : Theme.Warn;
             RefreshNextGates(gates, RouteFeature.NextCrossings(watch));
@@ -146,6 +146,9 @@ internal sealed partial class MainWindow
         };
         return card;
     }
+
+    private static string? StopLabel(RouteFeature.WatchedRoute? watch) => watch is { Stops.Length: > 0 }
+        ? $"Autopilot stops · {string.Join(", ", watch.Stops)}" : null;
 
     private static string? WatchLabel(string state, bool watchOnly) => state switch
     {
@@ -364,7 +367,7 @@ internal sealed partial class MainWindow
                 JumpLabel(armed?.JumpsLeft),
                 armed?.WatchOnly == true ? "Watch only" : armed?.SetBy is null && armed is not null ? "Destination set" : null,
                 WatchLabel(state, armed?.WatchOnly == true), warning?.Item3 ?? armed?.Issue,
-                armed?.AutoRerouteStopped == true ? "Auto reroute off" : null
+                StopLabel(armed), armed?.AutoRerouteStopped == true ? "Auto reroute off" : null
             }.OfType<string>().Distinct());
             watchState.ForeColor = state is "watching" or "arrived" ? Theme.Good : Theme.Warn;
             attribution.Visible = warning is null && armed?.SetBy is not null;

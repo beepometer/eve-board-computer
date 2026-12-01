@@ -1,7 +1,7 @@
 namespace EveBoardComputer.Computer;
 
 [Flags]
-public enum AwayAlerts { None = 0, Gate = 1, Tackle = 2, Deadlines = 4 }
+public enum AwayAlerts { None = 0, Gate = 1, Tackle = 2, Deadlines = 4, Autopilot = 8 }
 
 /// <summary>Evidence and identity for an actionable event, supplied by the feature that observed it.</summary>
 public sealed record AlertDelivery(string Incident, int Stage, string Title, long PilotId, string Pilot,
