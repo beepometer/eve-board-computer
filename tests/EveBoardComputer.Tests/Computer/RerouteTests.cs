@@ -131,6 +131,10 @@ public sealed class RerouteTests(ITestOutputHelper output)
         // Both kills are published after their event times. The actual reroute uses mock waypoint responses.
         engine.Time.SetUtcNow(end);
         flight.RefreshPosition();
+        using var routeStatus = JsonDocument.Parse(await ComputerTools.Computer(
+            engine.Get<IBoardComputerView>(), action: "route"));
+        Assert.All(routeStatus.RootElement.GetProperty("route").GetProperty("ahead").EnumerateArray(),
+            gate => Assert.Equal("no_kills", gate.GetProperty("state").GetString()));
         engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-100)));
         engine.EveKill.Publish(CampKill(++id, end.AddSeconds(-60)));
         await feature.StepEveKillAsync(default);

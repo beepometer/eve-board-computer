@@ -43,14 +43,16 @@ public sealed class KillboardTransportTests
     [Fact]
     public async Task HistoryRejectsStaleCacheAndFiltersTheVerifiedWindow()
     {
+        const long constellation = 20000180, neighbour = 30002806;
+        var systems = new HashSet<long> { Tama, neighbour };
         var time = new FakeTimeProvider(Now);
         var calls = 0;
         using var client = new HttpClient(new Handler(uri =>
         {
-            Assert.Equal($"https://zkillboard.com/api/solarSystemID/{Tama}/pastSeconds/7200/page/1/", uri.AbsoluteUri);
+            Assert.Equal($"https://zkillboard.com/api/constellationID/{constellation}/pastSeconds/7200/page/1/", uri.AbsoluteUri);
             var response = Json(JsonSerializer.Serialize(new[]
             {
-                Mail(1, -5), Mail(2, -9), Mail(3, -14)
+                Mail(1, -5, Tama), Mail(2, -9, neighbour), Mail(3, -14, Tama)
             }));
             response.Headers.Date = time.GetUtcNow();
             response.Headers.CacheControl = new() { MaxAge = TimeSpan.FromHours(1) };
@@ -60,17 +62,18 @@ public sealed class KillboardTransportTests
         var zkill = new ZkillClient(client, time);
         var from = Now.AddMinutes(-12);
         var through = Now.AddMinutes(-6);
-        Assert.Null(await zkill.FetchAsync(Tama, from, through, default));
+        Assert.Null(await zkill.FetchAsync(constellation, systems, from, through, default));
         time.Advance(TimeSpan.FromSeconds(1));
-        var window = await zkill.FetchAsync(Tama, from, through, default);
+        var window = await zkill.FetchAsync(constellation, systems, from, through, default);
 
         var kill = Assert.Single(window!);
         Assert.Equal(2, kill.KillmailId);
         Assert.Equal(587, kill.Esi!.Victim!.ShipTypeId);
+        Assert.Equal(neighbour, kill.Esi.SolarSystemId);
 
-        static ZkillKill Mail(long id, int minutes) => new()
+        static ZkillKill Mail(long id, int minutes, long system) => new()
         {
-            KillmailId = id, SolarSystemId = Tama, KillmailTime = Now.AddMinutes(minutes),
+            KillmailId = id, SolarSystemId = system, KillmailTime = Now.AddMinutes(minutes),
             Victim = new() { ShipTypeId = 587 }
         };
     }

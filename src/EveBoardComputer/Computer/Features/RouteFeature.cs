@@ -128,8 +128,8 @@ public sealed partial class RouteFeature : IBoardFeature
         DistributeMoves();
         var routes = ActiveRoutes();
         foreach (var route in routes) route.Step();
-        if (_hazardFeature is not null)
-            _hazardFeature.Want(routes.SelectMany(route => route.Watch.Ahead(10)).OrderBy(leg => leg.Jumps).Select(leg => leg.System));
+        if (_hazardFeature is not null && _pilot.Now.Sde is { } map)
+            _hazardFeature.Want(map, routes.SelectMany(route => route.Watch.Ahead(10)).OrderBy(leg => leg.Jumps).Select(leg => leg.System));
     }
 
     internal sealed record WatchedRoute(string Destination, string State, int? JumpsLeft, List<string> Ahead,
@@ -139,6 +139,34 @@ public sealed partial class RouteFeature : IBoardFeature
         internal string? SetBy { get; init; }
         internal int Passed { get; init; }
         internal bool[] Checked { get; init; } = [];
+    }
+
+    internal sealed record GateCrossing(string System, string State, bool Checked = false, GateReport? Report = null);
+
+    internal static GateCrossing[] NextCrossings(WatchedRoute route, RouteNotice? warning = null)
+    {
+        // A departure report in the current system belongs to the first crossing.
+        var byCrossing = route.Reports.Where(report => report.Kind != "crossing")
+            .ToLookup(report => report.Jumps + (report.Side == "departure" ? 1 : 0));
+        return route.Ahead.Select((system, index) =>
+        {
+            var reports = byCrossing[index + 1];
+            var camp = reports.Where(report => report.Kind is "likely_camp" or "possible_camp" or "intel_report")
+                .OrderByDescending(report => warning?.Crossing == index + 1 && report.Side == warning.CampSide)
+                .ThenByDescending(report => report.Kind == "likely_camp")
+                .ThenByDescending(report => report.At).FirstOrDefault();
+            if (camp is not null)
+                return new GateCrossing(system, "camp", Report: camp);
+            if (warning?.Crossing == index + 1 && warning.CampSide is not null)
+                return new GateCrossing(system, "camp");
+            if (reports.Where(report => report.Kind == "gate_kill").MaxBy(report => report.At) is { } kill)
+                return new GateCrossing(system, "kill", Report: kill);
+            var clear = reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
+                && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" });
+            if (clear) return new GateCrossing(system, "clear", Checked: true);
+            var covered = index < route.Checked.Length && route.Checked[index];
+            return new GateCrossing(system, covered && !reports.Any() ? "no_kills" : "unreported", covered);
+        }).ToArray();
     }
 
     internal sealed record PhoneWatch(WatchedRoute? View, RerouteState? Reroute, int? WatchCrossing, RouteControl? Control);
@@ -288,11 +316,16 @@ public sealed partial class RouteFeature : IBoardFeature
             {
                 var now = Now;
                 var fix = Fix;
-                if (_restorePending && Watch.Current is null) FollowMoves(now, fix);
+                if ((_restorePending && Watch.Current is null) || !ReferenceEquals(_watchMap, fix.Sde))
+                    FollowMoves(now, fix);
                 string Sys(long id) => SystemName(fix, id);
                 var s = Watch.Current;
                 var state = State(fix, s);
                 var destination = s is null ? _destination : WatchedDestination(fix, s);
+                var reroute = RerouteViewLocked(fix);
+                var view = state == "watching" ? View(fix, desktopHorizon: 5) : null;
+                var warning = reroute?.Warning is { Crossing: not null, Reason: not null } pending ? pending : null;
+                var crossings = view is null ? [] : NextCrossings(view, warning);
                 return new
                 {
                     watching = state == "watching",
@@ -307,7 +340,7 @@ public sealed partial class RouteFeature : IBoardFeature
                     {
                         route_id = id, enabled = _owner._settings.Current.AutoReroute && !_autoStopped && OwnsWaypoints(fix), stopped = _autoStopped
                     } : null,
-                    reroute = RerouteViewLocked(fix),
+                    reroute,
                     route = s is null ? null : new
                     {
                         destination,
@@ -321,7 +354,12 @@ public sealed partial class RouteFeature : IBoardFeature
                         watch_only = IsWatchOnly(s),
                         preference = s.Secure ? "safer" : "shorter",
                         set_at = s.SetAt,
-                        ahead = Watch.Ahead(5).Select(l => new { jumps = l.Jumps, system = Sys(l.System), usually = _owner._hazard?.Get(l.System)?.Usually(now) }).ToList()
+                        ahead = Watch.Ahead(5).Select((l, index) => new
+                        {
+                            jumps = l.Jumps, system = Sys(l.System),
+                            state = index < crossings.Length ? crossings[index].State : "unreported",
+                            usually = _owner._hazard?.Get(l.System)?.Usually(now)
+                        }).ToList()
                     }
                 };
             }
@@ -360,7 +398,7 @@ public sealed partial class RouteFeature : IBoardFeature
             }
         }
 
-        internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null)
+        internal WatchedRoute? View(PilotFix fix, int? phoneHorizon = null, int desktopHorizon = 3)
         {
             lock (_routeGate)
             {
@@ -379,16 +417,16 @@ public sealed partial class RouteFeature : IBoardFeature
                 var horizon = fix.ConfirmedDocked(now) ? route.JumpsLeft : 3;
                 return new(WatchedDestination(fix, route), state,
                     watching ? route.JumpsLeft : null,
-                    watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : 3)
+                    watching ? RouteWatch.Ahead(route, phoneHorizon is not null ? route.JumpsLeft : desktopHorizon)
                         .Select(l => SystemName(fix, l.System)).ToList() : [],
-                    watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : 3) : [],
+                    watching ? Evidence(route, fix, sde!, now, phoneHorizon is { } preview ? Math.Max(horizon, preview) : desktopHorizon) : [],
                     _failure, IsWatchOnly(route), DestinationId(route))
                 {
                     AutoRerouteStopped = _managedRouteId is not null && _autoStopped,
                     SetBy = phoneHorizon is not null && route.AttributionSource == WriteSource.Manual
                         ? "You" : WriteReceipt.AssistantActor(route.AttributionSource, route.SetBy),
                     Passed = route.Index,
-                    Checked = phoneHorizon is not null && watching ? CheckedCrossings(route, horizon, now) : []
+                    Checked = watching ? CheckedCrossings(route, phoneHorizon is not null ? horizon : Math.Min(horizon, desktopHorizon), now) : []
                 };
             }
         }

@@ -44,7 +44,7 @@ public sealed class RouteDangerTests
         using var http = new HttpClient(handler);
         var zkill = new ZkillClient(http, time);
 
-        var results = await StrategyTools.CheckRouteKillsAsync(zkill, [1L, 2, 3], _ => true, 3, default);
+        var results = await StrategyTools.CheckRouteKillsAsync(zkill, Map(3), [1L, 2, 3], _ => true, 3, default);
 
         Assert.All(results.Values, r => Assert.Equal("throttled", r.Coverage));
         Assert.Equal(1, handler.Requests);
@@ -69,13 +69,11 @@ public sealed class RouteDangerTests
         var handler = new Handler(time, (path, n) => n == 1 ? Json("[]") : Throttled());
         using var http = new HttpClient(handler);
 
-        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), [1L, 2, 3], _ => true, 3, default);
+        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), Map(3), [1L, 2, 3], _ => true, 3, default);
 
         Assert.Equal(2, handler.Requests);
-        Assert.Equal("complete", results[1].Coverage);
-        Assert.Equal(0, results[1].KillCount);
-        Assert.Equal("throttled", results[2].Coverage);
-        Assert.Equal("throttled", results[3].Coverage);
+        Assert.Equal(0, Assert.Single(results.Values, row => row.Coverage == "complete").KillCount);
+        Assert.Equal(2, results.Values.Count(row => row.Coverage == "throttled"));
     }
 
     [Fact]
@@ -85,13 +83,14 @@ public sealed class RouteDangerTests
         var page = Enumerable.Range(1, 250).Select(i => new ZkillKill
         {
             KillmailId = i,
+            SolarSystemId = 1,
             KillmailTime = Now.AddMinutes(-i / 2.0),
             Zkb = new() { TotalValue = 2_000 }
         }).ToList();
         var handler = new Handler(time, (path, n) => Json(JsonSerializer.Serialize(n == 1 ? page.Take(200) : page.Skip(200))));
         using var http = new HttpClient(handler);
 
-        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), [1L], _ => true, 3, default);
+        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), Map(1), [1L], _ => true, 3, default);
 
         var result = results[1];
         Assert.Equal("partial", result.Coverage);
@@ -105,11 +104,11 @@ public sealed class RouteDangerTests
     public async Task ALongWindowOnlyReportsQuietWithCompleteCoverage()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(Now));
-        var handler = new Handler(time, (path, n) => path.Contains("/systemID/2/") ? new(HttpStatusCode.NotFound) : Json("[]"));
+        var handler = new Handler(time, (path, n) => path.Contains("/constellationID/2/") ? new(HttpStatusCode.NotFound) : Json("[]"));
         using var http = new HttpClient(handler);
 
         var route = Enumerable.Range(1, 22).Select(id => (long)id);
-        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), route, id => id != 1, 24, default);
+        var results = await StrategyTools.CheckRouteKillsAsync(new ZkillClient(http, time), Map(22), route, id => id != 1, 24, default);
         Assert.Equal("skipped", results[1].Coverage);
         Assert.Equal("failed", results[2].Coverage);
         Assert.Equal("complete", results[3].Coverage);
@@ -124,6 +123,11 @@ public sealed class RouteDangerTests
         Assert.Equal(0, results[3].KillCount);
         Assert.Equal("quiet", StrategyTools.RouteRisk(0, [], results[3].Coverage == "complete", zeroLastHour));
     }
+
+    private static SdeLite Map(int count) => new()
+    {
+        Systems = Enumerable.Range(1, count).ToDictionary(id => (long)id, id => new SdeSystem(id.ToString(), .5, 1, id))
+    };
 
     [Fact]
     public void OnlyFreshEvidenceOnThePlannedCrossingCanMakeARouteCamp()

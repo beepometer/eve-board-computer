@@ -113,7 +113,7 @@ const position = {
   no_pilot: { Title: "No pilot" }
 };
 const routeState = { off_route: "Off route", paused: "Paused", pending: "Awaiting position", unavailable: "Unavailable" };
-const gateState = { camp: "CAMP", kill: "KILL", clear: "CLEAR" };
+const gateState = { camp: "CAMP", kill: "KILL", clear: "CLEAR", no_kills: "NO KILLS" };
 
 const marks = {
   dock: [["path", { d: "M6 5v16c0 8 6 12 12 14 6-2 12-6 12-14V5M13 5v15c0 4 2 6 5 7 3-1 5-3 5-7V5" }]],
@@ -315,14 +315,14 @@ function routePanel(route, cue, cueCrossing, pilot, receipts, followedId) {
 
 function routeStrip(gates, passed) {
   const note = h("div", { class: "gate-popover", id: "gate-popover", role: "status", hidden: true });
-  const count = state => gates.filter(gate => gate.DisplayState === state).length;
+  const count = state => gates.filter(gate => gate.State === state).length;
   let selected;
   const strip = h("div", {
     class: passed + gates.length > 48 ? "strip compact" : "strip", role: "group",
-    "aria-label": `${passed} jumps completed, ${gates.length} remaining, ${count("clear")} checked, ${count("camp")} camp or hostile warnings, ${count("kill")} crossings with gate kills`
+    "aria-label": `${passed} jumps completed, ${gates.length} remaining, ${gates.filter(gate => gate.Checked).length} checked, ${count("camp")} camp or hostile warnings, ${count("kill")} crossings with gate kills`
   }, Array.from({ length: passed }, () => h("i", { class: "passed" })),
   gates.map((gate, index) => {
-    const cls = [gate.DisplayState, index === 0 ? "here" : ""].join(" ");
+    const cls = [gate.Checked ? "clear" : gate.State, index === 0 ? "here" : ""].join(" ");
     if (gate.State !== "kill") return h("i", { class: cls });
     const detail = gate.Evidence;
     const button = h("button", { class: cls, type: "button", "aria-label": `Jump ${index + 1}, gate kill`,
@@ -357,11 +357,11 @@ function timeAgo(at, suffix = true) {
 function gateRow(gate, jump) {
   const evidence = gate.Evidence;
   const reported = evidence?.Kind === "intel_report";
-  const status = reported ? "REPORTED" : gateState[gate.DisplayState];
+  const status = reported ? "REPORTED" : gateState[gate.State];
   const row = h("div", { class: "gate" },
     h("span", { class: "num" }, String(jump).padStart(2, "0")),
     h("span", { class: "name" }, gate.System),
-    status ? h("span", { class: "status " + gate.DisplayState }, status) : null);
+    status ? h("span", { class: "status " + gate.State }, status) : null);
   if (gate.State !== "camp" || !evidence) return row;
   const { Kills, SpanMinutes, At, Side, Source } = evidence;
   const metric = (value, unit) => h("b", {}, value ?? "–", h("small", {}, unit));

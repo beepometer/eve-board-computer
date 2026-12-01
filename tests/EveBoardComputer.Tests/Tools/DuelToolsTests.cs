@@ -12,7 +12,9 @@ public sealed class DuelToolsTests
     {
         ZkillKill Loss(long id) => new() { KillmailId = id, Zkb = new ZkillMeta { Hash = $"hash-{id}" } };
         var requested = new List<long>();
-        var sample = await DuelService.SampleLossesAsync([Loss(1)], () => Task.FromResult(new List<ZkillKill>
+        var wrongHull = Loss(5);
+        wrongHull.Victim = new LiveVictim { ShipTypeId = 608 };
+        var sample = await DuelService.SampleLossesAsync([wrongHull, Loss(1)], () => Task.FromResult(new List<ZkillKill>
             { Loss(1), Loss(2), Loss(3), Loss(3), Loss(4) }),
             (id, _) =>
             {
