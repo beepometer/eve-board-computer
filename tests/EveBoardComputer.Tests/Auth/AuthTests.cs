@@ -67,9 +67,9 @@ public sealed class AuthTests : IDisposable
     }
 
     [Fact]
-    public void TokenStore_RoundTripsEncrypted()
+    public void TokenStore_RoundTrips()
     {
-        var store = new TokenStore(new SsoOptions { TokenFile = Path.Combine(_dir, "tokens.bin") });
+        var store = new TokenStore(new SsoOptions { TokenFile = new DataPathOptions(_dir).Tokens });
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1", ["a"], DateTimeOffset.UtcNow));
         store.Upsert(new StoredCharacter(2, "Beta", "refresh-secret-2", ["b"], DateTimeOffset.UtcNow));
         store.Upsert(new StoredCharacter(1, "Alpha", "refresh-secret-1b", ["a"], DateTimeOffset.UtcNow));
@@ -78,10 +78,21 @@ public sealed class AuthTests : IDisposable
         Assert.Equal([1L, 2L], all.Select(c => c.CharacterId));
         Assert.Equal("refresh-secret-1b", all.Single(c => c.CharacterId == 1).RefreshToken);
 
+#if WINDOWS
         // Not readable as plain text on disk
         var raw = File.ReadAllBytes(store.FilePath);
         Assert.DoesNotContain("refresh-secret", Encoding.UTF8.GetString(raw));
         Assert.DoesNotContain("refresh-secret", Encoding.Unicode.GetString(raw));
+
+#else
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal("tokens.json", Path.GetFileName(store.FilePath));
+            Assert.Equal(DataPathOptions.PrivateFileMode, File.GetUnixFileMode(store.FilePath));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_dir));
+        }
+        Assert.Contains("refresh-secret-1b", File.ReadAllText(store.FilePath));
+#endif
 
         Assert.True(store.Remove(2));
         Assert.Single(store.Load());
@@ -245,9 +256,12 @@ public sealed class AuthTests : IDisposable
     private static void AssertPersistedGrant(SsoOptions options, Guid grantId, string refreshToken)
     {
         var store = new TokenStore(options);
-        var encrypted = File.ReadAllBytes(store.FilePath);
+        var persisted = File.ReadAllBytes(store.FilePath);
+#if WINDOWS
         var entropy = Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1");
-        using var document = JsonDocument.Parse(ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser));
+        persisted = ProtectedData.Unprotect(persisted, entropy, DataProtectionScope.CurrentUser);
+#endif
+        using var document = JsonDocument.Parse(persisted);
         var row = Assert.Single(document.RootElement.EnumerateArray());
         Assert.Equal(grantId, row.GetProperty("GrantId").GetGuid());
 
@@ -311,18 +325,31 @@ public sealed class AuthTests : IDisposable
         finally { await stop.CancelAsync(); }
     }
 
+#if WINDOWS
     [Theory]
+    [Trait("Platform", "Windows")]
     [InlineData(false, "Windows could not decrypt")]
     [InlineData(true, "login file is invalid")]
     public async Task FreshSignInPreservesUnreadableTokenFile(bool decryptable, string recovery)
     {
-        Directory.CreateDirectory(_dir);
-        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
-        var store = new TokenStore(options);
         var malformed = Encoding.UTF8.GetBytes("{not a token store}");
         var raw = decryptable
             ? ProtectedData.Protect(malformed, Encoding.UTF8.GetBytes("eve-mcp-server/tokens/v1"), DataProtectionScope.CurrentUser)
             : malformed;
+        await AssertSignInPreservesUnreadableTokenFile(raw, recovery);
+    }
+#else
+    [Fact]
+    public Task FreshSignInPreservesMalformedTokenFile()
+        => AssertSignInPreservesUnreadableTokenFile("{not a token store}"u8.ToArray(), "login file is invalid");
+#endif
+
+    private async Task AssertSignInPreservesUnreadableTokenFile(byte[] raw, string recovery)
+    {
+        DataPathOptions.CreatePrivateDirectory(_dir);
+        var tokenFile = Path.Combine(_dir, "custom-tokens");
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = tokenFile };
+        var store = new TokenStore(options);
         File.WriteAllBytes(store.FilePath, raw);
 
         using var http = new HttpClient(new TokenHandler((_, _) => Task.FromResult(TokenResponse("fresh"))));
@@ -334,7 +361,12 @@ public sealed class AuthTests : IDisposable
 
         var fresh = await sso.ExchangeCodeAsync("code", "verifier", CancellationToken.None);
 
-        var backup = Assert.Single(Directory.GetFiles(_dir, "tokens.bin.unreadable-*"));
+        var backup = Assert.Single(Directory.GetFiles(_dir, "custom-tokens.unreadable-*"));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(DataPathOptions.PrivateFileMode, File.GetUnixFileMode(backup));
+            Assert.Equal(DataPathOptions.PrivateFileMode, File.GetUnixFileMode(tokenFile));
+        }
         Assert.Equal(raw, File.ReadAllBytes(backup));
         var restarted = new TokenStore(options);
         Assert.Null(restarted.Read().Recovery);

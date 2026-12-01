@@ -17,7 +17,7 @@ namespace EveBoardComputer;
 /// <summary>
 /// The app's container, one piece per role, so each mode composes only what it needs:
 /// <list type="bullet">
-/// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <see cref="AddTray"/></item>
+/// <item>tray: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/> + <c>AddTray</c></item>
 /// <item>--computer: <see cref="AddEveCore"/> + <see cref="AddBoardComputerEngine"/> + <see cref="AddWebUi"/></item>
 /// <item>The MCP process: <see cref="AddEveCore"/> + <see cref="AddMcpSurface"/> + <see cref="AddRemoteBoardComputer"/>; it never hosts the engine</item>
 /// </list>
@@ -61,13 +61,19 @@ public static class Composition
         services.AddSingleton<ContractService>();
 
         // Local EVE client logs (read-only). Override the folder with EveLogs__Path.
-        services.AddSingleton(config.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions());
+        var logOptions = config.GetSection("EveLogs").Get<EveLogOptions>() ?? new EveLogOptions();
+        logOptions.Path = ResolveSharedPath(logOptions.Path, builder.Environment.ContentRootPath);
+        services.AddSingleton(logOptions);
         services.AddSingleton<EveLogService>();
 
         // EVE SSO (PKCE, no client secret). EveSso__ClientId enables the character tools.
-        services.AddSingleton(config.GetSection("EveSso").Get<SsoOptions>() ?? new SsoOptions());
+        var ssoOptions = config.GetSection("EveSso").Get<SsoOptions>() ?? new SsoOptions();
+        ssoOptions.TokenFile = ResolveSharedPath(ssoOptions.TokenFile, builder.Environment.ContentRootPath);
+        services.AddSingleton(ssoOptions);
         services.AddSingleton<TokenStore>();
+#if WINDOWS
         services.AddSingleton<Tray.CharacterRoster>();
+#endif
         services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
         services.AddSingleton(sp => new EveSsoService(
             sp.GetRequiredService<SsoOptions>(),
@@ -82,7 +88,9 @@ public static class Composition
         services.AddSingleton<FuzzworkClient>();
 
         // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
-        services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
+        var sdeOptions = config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions();
+        sdeOptions.Path = ResolveSharedPath(sdeOptions.Path, builder.Environment.ContentRootPath);
+        services.AddSingleton(sdeOptions);
         services.AddSingleton<SdeService>();
         services.AddSingleton<SdeTables>();
         services.AddSingleton<Dogma.DogmaService>();
@@ -108,9 +116,7 @@ public static class Composition
 
         // Board computer settings and history: read by the engine and by the MCP history tools alike
         var computerOptions = config.GetSection("Computer").Get<ComputerOptions>() ?? new ComputerOptions();
-        computerOptions.DataPath = string.IsNullOrWhiteSpace(computerOptions.DataPath)
-            ? paths.Root
-            : Path.GetFullPath(computerOptions.DataPath, builder.Environment.ContentRootPath);
+        computerOptions.DataPath = ResolveComputerFolder(computerOptions.DataPath, paths, builder.Environment.ContentRootPath);
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
         services.AddSingleton<AbyssHistory>();
@@ -135,6 +141,14 @@ public static class Composition
         services.Configure<HostOptions>(o => o.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
         return builder;
     }
+
+    internal static string ResolveComputerFolder(string? path, DataPathOptions paths, string contentRoot)
+        => string.IsNullOrWhiteSpace(path) ? paths.Root : Path.GetFullPath(path, contentRoot);
+
+    // On Mac the same files must resolve from both the MCP client and the detached engine.
+    private static string? ResolveSharedPath(string? path, string contentRoot)
+        => OperatingSystem.IsWindows() ? path
+            : string.IsNullOrWhiteSpace(path) ? null : Path.GetFullPath(path, contentRoot);
 
     /// <summary>
     /// A named HTTP client for one service class (named after <typeparamref name="T"/>): its own
@@ -225,13 +239,14 @@ public static class Composition
         return builder;
     }
 
+#if WINDOWS
     /// <summary>The tray: logs to app.log in the data folder as well (the window runs from <see cref="Tray.TrayApp.Run"/>).</summary>
     public static IHostApplicationBuilder AddTray(this IHostApplicationBuilder builder)
     {
-        builder.Logging.AddProvider(new Tray.FileLoggerProvider(Path.Combine(
-            builder.Configuration["DataPath"] is { Length: > 0 } dp ? dp : DataPaths.Root, "app.log")));
+        builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(DataPaths.Root, "app.log")));
         return builder;
     }
+#endif
 
     /// <summary>The MCP server over stdio with a fixed tool profile, prompts and resources.</summary>
     public static IHostApplicationBuilder AddMcpSurface(this IHostApplicationBuilder builder)

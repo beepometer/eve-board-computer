@@ -1,12 +1,17 @@
 using Microsoft.Extensions.Logging;
+#if WINDOWS
 using System.Security.AccessControl;
 using System.Security.Principal;
+#else
+using System.Diagnostics;
+#endif
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>Holds the cross-process mutex until all admitted engine work has finished.</summary>
 internal sealed class EngineOwnership
 {
+#if WINDOWS
     internal static string MutexName => $@"Global\{EngineChannel.PipeName}";
 
     internal static Mutex OpenMutex(string name)
@@ -19,6 +24,12 @@ internal sealed class EngineOwnership
         security.AddAccessRule(new MutexAccessRule(user, MutexRights.FullControl, AccessControlType.Allow));
         return MutexAcl.Create(false, name, out _, security);
     }
+
+#else
+    internal const string MutexName = "EveBoardComputer-Engine";
+
+    internal static Mutex OpenMutex(string name) => ProcessMutex.Open(name);
+#endif
 
     private readonly object _gate = new();
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -104,7 +115,7 @@ internal sealed class EngineOwnership
                             held = mutex.WaitOne(0);
                             if (!held) contended.TrySetResult();
                         }
-                        if (!held) held = WaitHandle.WaitAny([mutex, stop.WaitHandle], wait) == 0;
+                        if (!held) held = WaitForOwnership(mutex, wait, stop);
                     }
                     catch (AbandonedMutexException) { held = true; }
                     acquired.TrySetResult(held);
@@ -157,6 +168,24 @@ internal sealed class EngineOwnership
                 await exited.Task.ConfigureAwait(false);
             }
         }
+    }
+
+    private static bool WaitForOwnership(Mutex mutex, TimeSpan wait, CancellationToken stop)
+    {
+#if WINDOWS
+        return WaitHandle.WaitAny([mutex, stop.WaitHandle], wait) == 0;
+#else
+        // Unix named mutexes cannot be combined with the stop handle in WaitAny.
+        var started = Stopwatch.GetTimestamp();
+        var slice = TimeSpan.FromMilliseconds(100);
+        while (!stop.IsCancellationRequested)
+        {
+            var remaining = wait == Timeout.InfiniteTimeSpan ? slice : wait - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) return mutex.WaitOne(0);
+            if (mutex.WaitOne(remaining < slice ? remaining : slice)) return true;
+        }
+        return false;
+#endif
     }
 
     private static async Task RetryYieldAsync(Task contended, Func<CancellationToken, Task> requestYield, CancellationToken stop)

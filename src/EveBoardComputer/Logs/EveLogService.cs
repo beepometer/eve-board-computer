@@ -10,7 +10,9 @@ public sealed class EveLogOptions
     public string? Path { get; set; }
 
     public string ResolvedPath => string.IsNullOrWhiteSpace(Path)
-        ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "EVE", "logs")
+        ? System.IO.Path.Combine(OperatingSystem.IsMacOS()
+            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents")
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "EVE", "logs")
         : Path;
 }
 
@@ -118,7 +120,7 @@ public sealed partial class EveLogService
     public FileInfo Resolve(LogKind kind, string fileName)
     {
         var bare = System.IO.Path.GetFileName(fileName);
-        if (string.IsNullOrWhiteSpace(bare) || bare != fileName.Trim())
+        if (string.IsNullOrWhiteSpace(bare) || bare != fileName.Trim() || fileName.IndexOfAny(['/', '\\']) >= 0)
             throw new ArgumentException("Give a bare file name as listed by eve_logs_list.", nameof(fileName));
         var file = new FileInfo(System.IO.Path.Combine(_root, Folder(kind), bare));
         if (!file.Exists)

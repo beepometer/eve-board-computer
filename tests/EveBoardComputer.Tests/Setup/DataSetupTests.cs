@@ -93,7 +93,7 @@ public sealed class DataSetupTests : IDisposable
     }
 
     [Fact]
-    public async Task DogmaDataIsUsableWhenACacheReaderPreventsReplacement()
+    public async Task DogmaDataIsUsableWhenCacheReplacementFails()
     {
         var sde = NewSde();
         var archive = SdeZip(42, dogma: """{"_key":587,"dogmaAttributes":[{"attributeID":9,"value":350}]}""");
@@ -101,13 +101,21 @@ public sealed class DataSetupTests : IDisposable
         await setup.DownloadSdeAsync(default);
         var core = await sde.GetCurrentAsync(default);
         var cache = Path.Combine(_paths.Sde, "sde-dogma.json.gz");
+#if WINDOWS
         File.WriteAllText(cache, "invalid cache");
-
         using (File.Open(cache, FileMode.Open, FileAccess.Read, FileShare.Read))
+#else
+        Directory.CreateDirectory(cache);
+        File.WriteAllText(Path.Combine(cache, "marker"), "invalid cache");
+#endif
         {
             var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
             Assert.Equal(350d, (await dogma.GetAsync(core, default)).TypeAttributes[587][9]);
+#if WINDOWS
             Assert.Equal("invalid cache", File.ReadAllText(cache));
+#else
+            Assert.Equal("invalid cache", File.ReadAllText(Path.Combine(cache, "marker")));
+#endif
         }
         Assert.Empty(Directory.GetFiles(_paths.Sde, "sde-dogma*.tmp"));
     }

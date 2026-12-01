@@ -1,11 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- WinExe keeps the tray silent. The console launcher supplies pipes for MCP. -->
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
-    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows</TargetFramework>
     <RootNamespace>EveBoardComputer</RootNamespace>
     <AssemblyName>eve-board-computer</AssemblyName>
     <Product>EVE Board Computer</Product>
@@ -21,6 +19,17 @@
     <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0-windows'">
+    <!-- WinExe keeps the tray silent. The console launcher supplies pipes for MCP. -->
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net10.0-windows'">
+    <Compile Remove="Tray\**\*.cs;Computer\VoiceOutput.Windows.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
@@ -31,6 +40,9 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows'">
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
     <PackageReference Include="System.Speech" Version="11.0.0" />
@@ -52,6 +64,9 @@
   <ItemGroup>
     <!-- The optional-module API: the one assembly the app shares with modules -->
     <ProjectReference Include="..\EveBoardComputer.Modules.Abstractions\EveBoardComputer.Modules.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows'">
     <ProjectReference Include="..\EveBoardComputer.McpLauncher\EveBoardComputer.McpLauncher.csproj"
                       ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
                       GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile"
@@ -70,7 +85,7 @@
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <Target Name="IncludeMcpLauncher" AfterTargets="ResolveProjectReferences">
+  <Target Name="IncludeMcpLauncher" AfterTargets="ResolveProjectReferences" Condition="'$(TargetFramework)' == 'net10.0-windows'">
     <ItemGroup>
       <None Include="@(McpLauncher)" Link="eve-board-computer-mcp.exe" CopyToOutputDirectory="PreserveNewest"
             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

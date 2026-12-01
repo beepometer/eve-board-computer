@@ -56,7 +56,8 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     {
         lock (_audio)
         {
-            if (!_settings.Current.Voice) throw new ToolUserException("Enable speech in Notifications.");
+            if (!_settings.Current.Voice) throw new ToolUserException(OperatingSystem.IsMacOS()
+                ? "Set Voice to true in computer.json." : "Enable speech in Notifications.");
             if (IsMuted) throw new ToolUserException("Speech is muted.");
             if (_session is not { Stop.IsCancellationRequested: false } session)
                 throw new ToolUserException("Audio is unavailable. Open the active instance or wait for startup.");
@@ -211,8 +212,9 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
     /// Two cooperating loops: one takes alerts in and cuts off a lesser line when an urgent one
     /// arrives; the other speaks whatever the arbiter says is due (see <see cref="SpeechArbiter"/>).
     /// </summary>
-    public Task RunAsync(CancellationToken stop) => OperatingSystem.IsWindows()
-        ? RunAudioAsync(RunSessionAsync, stop) : Task.CompletedTask;
+    public Task RunAsync(CancellationToken stop)
+        => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? RunAudioAsync(RunSessionAsync, stop) : Task.CompletedTask;
 
     internal sealed class AudioSession(CancellationToken stop) : IDisposable
     {
@@ -222,7 +224,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         public SpeechArbiter Arbiter { get; } = new();
         public SemaphoreSlim Signal { get; } = new(0);
         public object Playback { get; } = new();
-        public volatile int PlayingPriority = -1;
+        public int PlayingPriority = -1;
 
         public void Dispose()
         {
@@ -315,14 +317,17 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
         while (await session.Queue.Reader.WaitToReadAsync(stop))
             while (!stop.IsCancellationRequested && session.Queue.Reader.TryRead(out var item))
             {
-                if (IsMuted) continue;
                 if (SpeechArbiter.Stale(item, Now))
                 {
                     _logger.LogDebug("Dropped a stale line ({Kind}, raised {At:HH:mm:ss}Z)", item.Kind, item.At);
                     continue;
                 }
-                if (session.Arbiter.Add(item, session.PlayingPriority))
-                    VoiceOutput.Stop();
+                lock (_audio)
+                {
+                    if (IsMuted) continue;
+                    lock (session.Playback)
+                        if (session.Arbiter.Add(item, session.PlayingPriority)) VoiceOutput.Stop();
+                }
                 session.Signal.Release();
             }
     }
@@ -360,7 +365,7 @@ public sealed class SpeechService : IBoardFeature, ISpeechOutput
                 }
                 finally
                 {
-                    session.PlayingPriority = -1;
+                    lock (session.Playback) session.PlayingPriority = -1;
                 }
             }
         }

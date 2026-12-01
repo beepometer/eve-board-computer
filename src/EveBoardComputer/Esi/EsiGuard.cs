@@ -47,10 +47,10 @@ public sealed partial class EsiClient
     {
         lock (_rateLock)
         {
-            if (_rateFile is not { } path) return action(_rateState).Result;
+            if (_rateFile is not { } path || _rateMutex is not { } mutexName) return action(_rateState).Result;
             try
             {
-                using var mutex = new Mutex(false, _rateMutex);
+                using var mutex = ProcessMutex.Open(mutexName);
                 try
                 {
                     if (!mutex.WaitOne(TimeSpan.FromSeconds(2))) throw new IOException("Rate limit state is busy.");

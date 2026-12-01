@@ -195,7 +195,7 @@ public sealed class HazardPriorStore
     {
         FilePath = Path.GetFullPath(Path.Combine(folder, FileName));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())))[..16];
-        _mutexName = $@"Local\EveBoardComputerHazard-{hash}";
+        _mutexName = ProcessMutex.LocalName($"EveBoardComputerHazard-{hash}");
     }
 
     public string FilePath { get; }
@@ -260,7 +260,7 @@ public sealed class HazardPriorStore
             if (!_dirty) return;
             try
             {
-                using var mutex = new Mutex(false, _mutexName);
+                using var mutex = ProcessMutex.Open(_mutexName);
                 try
                 {
                     if (!mutex.WaitOne(TimeSpan.FromSeconds(10))) return;

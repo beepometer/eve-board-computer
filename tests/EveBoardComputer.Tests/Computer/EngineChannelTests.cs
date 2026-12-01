@@ -20,8 +20,19 @@ public sealed class EngineChannelCollection { }
 
 /// <summary>The engine channel: the MCP process (client) against an engine host (server) over a real named pipe.</summary>
 [Collection("Engine channel")]
-public class EngineChannelTests
+public class EngineChannelTests : IDisposable
 {
+#if !WINDOWS
+    private DirectoryInfo? _socketFolder;
+#endif
+
+    public void Dispose()
+    {
+#if !WINDOWS
+        _socketFolder?.Delete(recursive: true);
+#endif
+    }
+
     /// <summary>An engine host stand-in: records calls, keeps real settings (a store without a file).</summary>
     internal sealed class FakeEngine : IBoardComputerView
     {
@@ -167,7 +178,17 @@ public class EngineChannelTests
         Assert.Null(engine.Routes[1]);
     }
 
-    private static string NewPipe() => $"EveBoardComputer-test-{Guid.NewGuid():N}";
+    private string NewPipe()
+    {
+#if WINDOWS
+        return $"EveBoardComputer-test-{Guid.NewGuid():N}";
+#else
+        _socketFolder ??= Directory.CreateTempSubdirectory("ebc-");
+        return Path.Combine(_socketFolder.FullName, $"{Guid.NewGuid():N}.sock");
+#endif
+    }
+
+    private static string NewMutex() => $"{EngineOwnership.MutexName}-test-{Guid.NewGuid():N}";
 
     [Fact]
     public async Task LostRouteReplyIsUncertainAndDoesNotRepeatTheWaypointOrTheEngineCommand()
@@ -286,7 +307,7 @@ public class EngineChannelTests
     public async Task TrayRetriesTakeoverWhenTheHeadlessPipeOpensLate()
     {
         var pipe = NewPipe();
-        var mutex = $@"Global\{pipe}";
+        var mutex = NewMutex();
         var timeout = TimeSpan.FromSeconds(30);
         var headlessReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -300,7 +321,7 @@ public class EngineChannelTests
             headlessReady.SetResult();
             await openPipe.Task.WaitAsync(ct);
             var server = EngineChannel.ServeAsync(pipe, new FakeEngine(),
-                method => method == "yield" ? new JsonObject { ["yielding"] = true } : null, null, ct,
+                (method, _) => ValueTask.FromResult<JsonNode?>(method == "yield" ? new JsonObject { ["yielding"] = true } : null), null, ct,
                 method =>
                 {
                     if (method != "yield") return;
@@ -347,7 +368,7 @@ public class EngineChannelTests
     public async Task TakeoverWaitsForAConfigureWriteAndTheOtherEngineWork()
     {
         var pipe = NewPipe();
-        var mutex = $@"Global\{pipe}";
+        var mutex = NewMutex();
         var directory = Directory.CreateTempSubdirectory("evebc-handoff-");
         try
         {
@@ -426,7 +447,7 @@ public class EngineChannelTests
             var path = Path.Combine(directory.FullName, "computer.json");
             using var headless = new SettingsStore(path, watch: false, engineOwned: true);
             using var tray = new SettingsStore(path, watch: false, engineOwned: true);
-            Assert.True(await headless.Ownership.RunAsync($@"Local\{NewPipe()}", Timeout.InfiniteTimeSpan, headless.LoadForOwner, _ =>
+            Assert.True(await headless.Ownership.RunAsync(NewMutex(), Timeout.InfiniteTimeSpan, headless.LoadForOwner, _ =>
             {
                 headless.Update(c => c.Radius = 10);
                 Assert.NotEqual(10, tray.Current.Radius);
@@ -459,7 +480,8 @@ public class EngineChannelTests
         var view = replay.Get<IBoardComputerView>();
         var pipe = NewPipe();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var server = EngineChannel.ServeAsync(pipe, view, m => m == "hello" ? new JsonObject() : null, null, stop.Token);
+        var server = EngineChannel.ServeAsync(pipe, view,
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject() : null), null, stop.Token);
         var client = new RemoteBoardComputer(pipe, startEngine: null);
         var draft = new BoardResultDraft("fight_debrief", pilot, fight.Id, "Align after first contact.", ["contact"], now, "fight:1");
         try
@@ -535,12 +557,13 @@ public class EngineChannelTests
         }
     }
 
-    private static async Task<(FakeEngine Engine, RemoteBoardComputer Client, CancellationTokenSource Stop, Task Server)> Start()
+    private async Task<(FakeEngine Engine, RemoteBoardComputer Client, CancellationTokenSource Stop, Task Server)> Start()
     {
         var pipe = NewPipe();
         var engine = new FakeEngine();
         var stop = new CancellationTokenSource();
-        var server = EngineChannel.ServeAsync(pipe, engine, m => m == "hello" ? new JsonObject { ["host"] = "tray" } : null, null, stop.Token);
+        var server = EngineChannel.ServeAsync(pipe, engine,
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "tray" } : null), null, stop.Token);
         // Wait until the server answers: on a busy machine the client could otherwise try before the pipe exists
         await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), default);
         return (engine, new RemoteBoardComputer(pipe, startEngine: null), stop, server);
@@ -680,7 +703,8 @@ public class EngineChannelTests
     {
         var pipe = NewPipe();
         using var stop = new CancellationTokenSource();
-        _ = EngineChannel.ServeAsync(pipe, new FakeEngine(), m => m == "hello" ? new JsonObject { ["host"] = "computer" } : null, null, stop.Token);
+        _ = EngineChannel.ServeAsync(pipe, new FakeEngine(),
+            (m, _) => ValueTask.FromResult<JsonNode?>(m == "hello" ? new JsonObject { ["host"] = "computer" } : null), null, stop.Token);
 
         var hello = await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), default);
 
@@ -720,7 +744,9 @@ public class EngineChannelTests
         }
     }
 
+#if WINDOWS
     [Fact]
+    [Trait("Platform", "Windows")]
     public async Task LocalPipeUsesTheCurrentUserAclAndAcceptsALocalConnection()
     {
         using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
@@ -741,12 +767,12 @@ public class EngineChannelTests
         Assert.True(server.IsConnected);
     }
 
+#endif
+
     [Fact]
-    public async Task SameUsersContenderTimesOutOnTheGlobalOwnershipMutex()
+    public async Task SameUsersContenderTimesOutOnTheOwnershipMutex()
     {
-        var name = EngineOwnership.MutexName;
-        Assert.Equal($@"Global\{EngineChannel.PipeName}", name);
-        name += $"-test-{Guid.NewGuid():N}";
+        var name = NewMutex();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var active = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var owner = new EngineOwnership().RunAsync(name, Timeout.InfiniteTimeSpan, () => { }, async ct =>
@@ -768,10 +794,14 @@ public class EngineChannelTests
         }
     }
 
+#if WINDOWS
     [Fact]
+    [Trait("Platform", "Windows")]
     public void PipeName_IsPerUser()
     {
         var name = EngineChannel.PipeName;
         Assert.StartsWith("EveBoardComputer-S-1-", name); // the Windows SID of the current user
+        Assert.Equal($@"Global\{name}", EngineOwnership.MutexName);
     }
+#endif
 }

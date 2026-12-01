@@ -45,6 +45,7 @@ public sealed class SettingsStore : IDisposable
     private volatile ComputerConfig _current;
     private FileSystemWatcher? _watcher;
     private Timer? _reloadDebounce;
+    private Timer? _reloadPoll;
     private string? _lastWritten;
     private string? _lastWrittenPrivate;
     private volatile bool _frozen;
@@ -441,7 +442,7 @@ public sealed class SettingsStore : IDisposable
     /// <summary>Write-then-rename so a reader never sees half a file.</summary>
     private static void WriteFile(string path, string text)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        DataPathOptions.CreatePrivateDirectory(Path.GetDirectoryName(path)!);
         var tmp = $"{path}.{Environment.ProcessId}.tmp";
         try
         {
@@ -471,7 +472,7 @@ public sealed class SettingsStore : IDisposable
         try
         {
             var dir = Path.GetDirectoryName(_path)!;
-            Directory.CreateDirectory(dir);
+            DataPathOptions.CreatePrivateDirectory(dir);
             _watcher = new FileSystemWatcher(dir)
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
@@ -490,12 +491,39 @@ public sealed class SettingsStore : IDisposable
             _watcher.Created += OnChange;
             _watcher.Deleted += OnChange;
             _watcher.Renamed += (s, e) => OnChange(s, e);
+            if (OperatingSystem.IsMacOS())
+                _watcher.Error += (_, _) => StartPolling();
             _watcher.EnableRaisingEvents = true;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or PlatformNotSupportedException)
         {
-            _logger?.LogWarning(ex, "Cannot watch the config file; hand edits apply after restart");
+            if (OperatingSystem.IsMacOS()) StartPolling();
+            else _logger?.LogWarning(ex, "Cannot watch the config file; hand edits apply after restart");
         }
+    }
+
+    // FSEvents can be unavailable to a sandboxed launch. Keep hand edits working there.
+    private void StartPolling()
+    {
+        lock (_write)
+        {
+            if (_disposed || _reloadPoll is not null) return;
+            var stamp = Stamp();
+            _reloadPoll = new Timer(_ =>
+            {
+                lock (_write)
+                {
+                    if (_disposed) return;
+                    var current = Stamp();
+                    if (current == stamp) return;
+                    stamp = current;
+                }
+                Reload();
+            }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        }
+
+        (string? Main, string? Private, string? Pending) Stamp()
+            => (Sde.FileStamp.Of(_path!), Sde.FileStamp.Of(_privatePath!), Sde.FileStamp.Of(_pendingPath!));
     }
 
     internal void Reload(Action? afterRead = null)
@@ -533,6 +561,7 @@ public sealed class SettingsStore : IDisposable
         {
             _disposed = true;
             _reloadDebounce?.Dispose();
+            _reloadPoll?.Dispose();
         }
         _watcher?.Dispose();
     }

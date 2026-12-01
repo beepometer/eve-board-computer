@@ -70,7 +70,7 @@ internal sealed class AssistantFile(string folder, string name)
     internal T Locked<T>(Func<string, T> action)
     {
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToUpperInvariant())));
-        using var mutex = new Mutex(false, $@"Local\EveBoardComputer.Assistant.{key}");
+        using var mutex = ProcessMutex.Open(ProcessMutex.LocalName($"EveBoardComputer.Assistant.{key}"));
         try
         {
             if (!mutex.WaitOne(TimeSpan.FromSeconds(2))) throw new TimeoutException("Assistant data is busy.");

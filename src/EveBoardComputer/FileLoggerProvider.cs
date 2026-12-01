@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace EveBoardComputer.Tray;
+namespace EveBoardComputer;
 
 /// <summary>Minimal append-only file logger for the tray app (it has no console). Rolls over at 2 MB.</summary>
 public sealed class FileLoggerProvider(string path) : ILoggerProvider

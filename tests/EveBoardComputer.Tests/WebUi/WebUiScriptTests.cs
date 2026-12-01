@@ -1,11 +1,15 @@
+#if WINDOWS
 using EveBoardComputer.Tray;
+#endif
 using EveBoardComputer.WebUi;
 
 namespace EveBoardComputer.Tests.WebUi;
 
 public sealed class WebUiScriptTests
 {
+#if WINDOWS
     [Fact]
+    [Trait("Platform", "Windows")]
     public void PairingDirectionsPointToTheDesktopPhoneSection()
     {
         const string section = "Phone";
@@ -15,6 +19,8 @@ public sealed class WebUiScriptTests
         using var reader = new StreamReader(stream);
         Assert.Contains($"Settings → {section} → Pair phone", reader.ReadToEnd(), StringComparison.Ordinal);
     }
+
+#endif
 
     [Fact]
     public void TheAppScript_IsShipped()

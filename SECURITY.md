@@ -4,13 +4,13 @@
 
 Use GitHub's **Security → Report a vulnerability** for private reports.
 
-## Data on this PC
+## Local data
 
 - **EVE login** uses CCP SSO with authorization code and PKCE. The local callback (`http://localhost:8642/callback` by default) checks the login's state and closes after completion or five minutes. The app uses no client secret.
-- **Refresh tokens** are encrypted by Windows DPAPI for the current Windows user and stored in `%LOCALAPPDATA%\EVE Board Computer\tokens.bin` by default. Access tokens stay in memory. Credentials stay out of logs and tool results.
-- **Logs** stay on this PC. The app reads them with shared read access, and log tools confine file access to the EVE log folders. The app log records ESI route templates and status codes. Detailed alerts remain in the local alert history.
-- **Phone** pairing uses a one-time QR link or a four-digit PIN with a per-address attempt limit. Sharing listens on the selected LAN or Tailscale addresses and on this PC. Sessions expire after 30 idle days or 180 days total. **Settings → Phone** can revoke one device or stop sharing and revoke all devices.
-- **Revoking EVE access** under **Settings → Characters → Remove** deletes the local token. To revoke the authorization at CCP, use the [EVE third-party applications page](https://community.eveonline.com/support/third-party-applications/).
+- **Refresh tokens** use Windows DPAPI and default to `%LOCALAPPDATA%\EVE Board Computer\tokens.bin`. On macOS, the default is `~/Library/Application Support/EVE Board Computer/tokens.json`, a `0600` file in a `0700` directory. The file and its recovery copies contain readable refresh tokens. Keep copies private. Access tokens stay in memory. Credentials stay out of logs and tool results.
+- **Logs** stay on this computer. The app reads them with shared read access, and log tools confine file access to the EVE log folders. The app log records ESI route templates and status codes. Detailed alerts remain in the local alert history.
+- **Phone** pairing uses a single-use four-digit PIN with a per-address attempt limit. The Windows tray can also issue a QR link. On macOS, `--pair-phone` requests the PIN over the current user's private engine socket. Sharing listens on loopback and private IPv4 LAN addresses on macOS. Windows supports LAN or Tailscale selection. Sessions expire after 30 idle days or 180 days total. On Windows, **Settings → Phone** can stop sharing and revoke devices. On macOS, set `"WebUi": false` in `computer.json` to stop sharing.
+- **Revoking EVE access** removes the local token through `eve_auth_logout` or **Settings → Characters → Remove** on Windows. To revoke the authorization at CCP, use the [EVE third-party applications page](https://community.eveonline.com/support/third-party-applications/).
 
 ## Connected assistants and push
 

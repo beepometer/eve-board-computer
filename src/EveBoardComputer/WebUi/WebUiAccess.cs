@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace EveBoardComputer.WebUi;
 
 /// <summary>
-/// The tray issues a 15-minute PIN for one device. Pairing gives the device a random session
+/// The engine issues a 15-minute PIN for one device. Pairing gives the device a random session
 /// secret kept in an HTTP-only cookie. Only session hashes are stored, so devices can be signed
 /// out one by one.
 /// </summary>

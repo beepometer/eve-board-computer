@@ -14,13 +14,14 @@ Use CCP's official ESI for in-game features such as setting and updating waypoin
 ## Development
 
 - Windows, .NET 10 SDK. `dotnet build EveBoardComputer.sln` and `dotnet test EveBoardComputer.sln`.
-- Integration tests use CCP's static data: set `EVEBC_SDE_ZIP` to the SDE zip (the app downloads it to `%LOCALAPPDATA%\EVE Board Computer\sde\sde.zip`). Without it those tests show as skipped (`[SdeFact]`, `[SdeTheory]`, `[WormholeFact]` in `tests/EveBoardComputer.Tests/TestData.cs`).
+- macOS, .NET 10 SDK. `~/.dotnet/dotnet build EveBoardComputer.sln` and `~/.dotnet/dotnet test EveBoardComputer.sln --no-build --filter 'Platform!=Windows'`.
+- For static-data integration tests, set `EVEBC_SDE_ZIP` to the SDE zip, `EVEBC_WORMHOLES_CSV` to `system_static.csv` and `EVEBC_WORMHOLES_DIR` to the wormhole tables folder. The app downloads these into its data root. Tests with missing fixtures are skipped. See `tests/EveBoardComputer.Tests/TestData.cs`.
 
 ## App modes
 
-- Double-click the executable to open the tray, or pass `--tray` to force tray mode.
-- Use `eve-board-computer-mcp.exe` for MCP over stdio. The build and publish output place it next to `eve-board-computer.exe`.
-- Use `--computer` to run the board computer without the tray. The tray or `--computer` hosts the engine and writes `computer.json`. The MCP process connects to that engine and starts it on demand if needed.
+- On Windows, double-click the executable or pass `--tray` to open the tray. Use the adjacent `eve-board-computer-mcp.exe` for MCP over stdio.
+- On macOS, use `dotnet /absolute/path/to/eve-board-computer.dll --mcp` for MCP and `--pair-phone` to pair with a running engine. With no mode flag, an interactive terminal starts the engine and redirected stdin selects MCP. [Mac quick start](README.md#mac-quick-start)
+- Use `--computer` to start the headless engine. The active engine writes `computer.json`. MCP connects to it or starts it on demand.
 
 ## Screenshots
 

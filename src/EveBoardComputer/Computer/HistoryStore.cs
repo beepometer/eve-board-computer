@@ -215,7 +215,7 @@ public sealed class HistoryStore
     {
         path = Path.GetFullPath(path);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
-        using var mutex = new Mutex(false, $"EveBoardComputerHistory-{key}");
+        using var mutex = ProcessMutex.Open($"EveBoardComputerHistory-{key}");
         try
         {
             if (!mutex.WaitOne(TimeSpan.FromSeconds(10)))
