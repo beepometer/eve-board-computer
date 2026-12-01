@@ -60,6 +60,8 @@ public sealed class TokenStore
 
     internal Snapshot Read() => Locked(ReadUnlocked);
 
+    internal T WithSnapshot<T>(Func<Snapshot, T> action) => Locked(() => action(ReadUnlocked()));
+
     private Snapshot ReadUnlocked()
     {
         byte[] encrypted;

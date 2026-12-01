@@ -33,10 +33,11 @@ public sealed class KillboardTransportTests
         Assert.Equal(44, page.Head);
         var entry = Assert.Single(page.Entries);
         Assert.Equal(44, entry.Sequence);
-        Assert.Equal(123, entry.Kill.KillmailId);
-        Assert.Equal(Tama, entry.Kill.Esi!.SolarSystemId);
-        Assert.Equal(new KillPosition(1, 2, 3), entry.Kill.Esi.Victim?.Position);
-        Assert.False(entry.Kill.Zkb!.Npc);
+        var kill = Assert.IsType<LiveKill>(entry.Kill);
+        Assert.Equal(123, kill.KillmailId);
+        Assert.Equal(Tama, kill.Esi!.SolarSystemId);
+        Assert.Equal(new KillPosition(1, 2, 3), kill.Esi.Victim?.Position);
+        Assert.False(kill.Zkb!.Npc);
     }
 
     [Fact]

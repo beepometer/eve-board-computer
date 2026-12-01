@@ -47,7 +47,12 @@ public sealed class FuzzworkClient(IHttpClientFactory httpFactory, TimeProvider?
             string body;
             try
             {
-                body = await http.GetStringAsync(url, ct);
+                using var response = await http.GetAsync(url, ct);
+                if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                    throw new UpstreamUnavailableException("Fuzzwork", "Fuzzwork rate limited market requests.",
+                        429, ThirdPartyHttp.RetryAfter(response, DateTimeOffset.UtcNow));
+                response.EnsureSuccessStatusCode();
+                body = await response.Content.ReadAsStringAsync(ct);
             }
             catch (HttpRequestException ex)
             {

@@ -1,5 +1,8 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Net;
+using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Caching.Memory;
 using System.Text.Json;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Services;
@@ -32,13 +35,15 @@ public static class PriceTrendTools
             var known = ids.Where(i => i.Id is not null).Select(i => i.Id!.Value).ToList();
             if (known.Count == 0) throw new ArgumentException("None of those names is a known item.");
 
-            using var http = ThirdPartyHttp.Create(httpFactory);
+            var reads = Caches.GetValue(httpFactory, factory => new MarketReads(factory));
             var stats = new Dictionary<long, JsonElement>();
             var historyRegions = new HashSet<long>();
             foreach (var group in known.GroupBy(id => MarketService.RegionFor(id, h.RegionId)))
             {
-                var url = $"https://mokaam.dk/API/market/items?regionid={group.Key}&typeid={string.Join(',', group)}";
-                var response = await ReadStatsAsync(http, url, ct);
+                var url = $"https://mokaam.dk/API/market/items?regionid={group.Key}&typeid={string.Join(',', group.Distinct().Order())}";
+                var read = await reads.GetAsync(url, ct);
+                if (read.Throttled) break;
+                var response = read.Data;
                 if (response.ValueKind != JsonValueKind.Object || response.TryGetProperty("error", out _)) continue;
                 historyRegions.Add(group.Key);
                 foreach (var id in group)
@@ -46,11 +51,14 @@ public static class PriceTrendTools
             }
 
             var results = new List<object>();
+            var liveThrottled = false;
             foreach (var id in known)
             {
                 var region = MarketService.RegionFor(id, h.RegionId);
                 var liveUrl = $"https://evetycoon.com/api/v1/market/stats/{region}/{id}" + (region == h.RegionId ? $"?locationId={h.StationId}" : "");
-                var live = await ReadStatsAsync(http, liveUrl, ct);
+                var read = liveThrottled ? default : await reads.GetAsync(liveUrl, ct);
+                liveThrottled |= read.Throttled;
+                var live = read.Data;
                 var bestSell = Price(live, "minSell");
                 var bestBuy = Price(live, "maxBuy");
                 var liveStatus = bestSell is not null || bestBuy is not null ? null
@@ -127,11 +135,70 @@ public static class PriceTrendTools
         return new Comparison(Math.Round(diff, 1), verdict);
     }
 
-    private static async Task<JsonElement> ReadStatsAsync(HttpClient http, string url, CancellationToken ct)
+    private static readonly ConditionalWeakTable<IHttpClientFactory, MarketReads> Caches = new();
+    private readonly record struct MarketRead(JsonElement Data, bool Throttled = false);
+
+    private sealed class MarketReads(IHttpClientFactory factory)
     {
-        try { return JsonSerializer.Deserialize<JsonElement>(await http.GetStringAsync(url, ct)); }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException
-            || ex is OperationCanceledException && !ct.IsCancellationRequested) { return default; }
+        private readonly HttpClient _http = ThirdPartyHttp.Create(factory);
+        private readonly object _gate = new();
+        private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 512 });
+        private readonly Dictionary<string, Task<MarketRead>> _pending = [];
+
+        internal Task<MarketRead> GetAsync(string url, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                if (_cache.TryGetValue<MarketRead>(url, out var cached)) return Task.FromResult(cached);
+                if (!_pending.TryGetValue(url, out var pending))
+                {
+                    var completion = new TaskCompletionSource<MarketRead>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _pending[url] = pending = completion.Task;
+                    _ = ReadAsync(url, completion);
+                }
+                return pending.WaitAsync(ct);
+            }
+        }
+
+        private async Task ReadAsync(string url, TaskCompletionSource<MarketRead> completion)
+        {
+            try
+            {
+                using var response = await _http.GetAsync(url);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    completion.SetResult(new(default, Throttled: true));
+                    return;
+                }
+                response.EnsureSuccessStatusCode();
+                var result = new MarketRead(JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync()));
+                var now = DateTimeOffset.UtcNow;
+                var date = response.Headers.Date ?? now;
+                var age = response.Headers.Age ?? TimeSpan.Zero;
+                if (now - date > age) age = now - date;
+                var policy = response.Headers.CacheControl;
+                var ttl = (policy?.MaxAge ?? response.Content.Headers.Expires - date) - age;
+                if (ttl is null && new Uri(url).Host == "mokaam.dk")
+                {
+                    var nextUpdate = new DateTimeOffset(now.UtcDateTime.Date.AddHours(12).AddMinutes(5), TimeSpan.Zero);
+                    ttl = (nextUpdate > now ? nextUpdate : nextUpdate.AddDays(1)) - now;
+                }
+                if (result.Data.ValueKind == JsonValueKind.Object && !result.Data.TryGetProperty("error", out _)
+                    && policy?.NoStore != true && policy?.NoCache != true && ttl is { } fresh && fresh > TimeSpan.Zero)
+                    _cache.Set(url, result, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = fresh });
+                completion.SetResult(result);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
+            {
+                completion.SetResult(default);
+            }
+            catch (Exception ex) { completion.SetException(ex); }
+            finally
+            {
+                lock (_gate) _pending.Remove(url);
+            }
+        }
     }
 
     private static double? Price(JsonElement e, string name) => Num(e, name) is > 0 and var price ? price : null;

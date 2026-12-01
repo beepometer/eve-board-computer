@@ -28,6 +28,10 @@ public static class ThirdPartyHttp
         PooledConnectionLifetime = TimeSpan.FromMinutes(15)
     };
 
+    internal static TimeSpan RetryAfter(HttpResponseMessage response, DateTimeOffset now)
+        => response.Headers.RetryAfter?.Delta
+            ?? (response.Headers.RetryAfter?.Date is { } at ? at - now : TimeSpan.FromMinutes(1));
+
     /// <summary>Least time between the starts of two requests to one host. Free services first.</summary>
     internal static TimeSpan GapFor(string host) => host switch
     {
@@ -39,16 +43,14 @@ public static class ThirdPartyHttp
     };
 }
 
-/// <summary>
-/// Spaces requests to the same host (<see cref="ThirdPartyHttp.GapFor"/>). State is static because
-/// IHttpClientFactory recycles handler instances; requests still run in parallel, only their starts are spaced.
-/// </summary>
+/// <summary>Spaces requests per host and observes shared cooldowns across handler lifetimes.</summary>
 public sealed class ThirdPartyPacing : DelegatingHandler
 {
     private sealed class HostGate
     {
         public readonly SemaphoreSlim Lock = new(1, 1);
-        public DateTime Next = DateTime.MinValue;
+        public DateTimeOffset Next;
+        public DateTimeOffset RetryAt;
     }
 
     private static readonly ConcurrentDictionary<string, HostGate> Hosts = new(StringComparer.OrdinalIgnoreCase);
@@ -59,22 +61,30 @@ public sealed class ThirdPartyPacing : DelegatingHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        if (request.RequestUri is { } uri)
+        if (request.RequestUri is not { } uri) return await base.SendAsync(request, ct);
+        var gate = Hosts.GetOrAdd(uri.Host, _ => new HostGate());
+        await gate.Lock.WaitAsync(ct);
+        try
         {
-            var gate = Hosts.GetOrAdd(uri.Host, _ => new HostGate());
-            await gate.Lock.WaitAsync(ct);
-            try
+            var now = DateTimeOffset.UtcNow;
+            if (gate.RetryAt > now)
             {
-                var wait = gate.Next - DateTime.UtcNow;
-                if (wait > TimeSpan.Zero)
-                    await Task.Delay(wait, ct);
-                gate.Next = DateTime.UtcNow + ThirdPartyHttp.GapFor(uri.Host);
+                var throttled = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { RequestMessage = request };
+                throttled.Headers.RetryAfter = new(gate.RetryAt);
+                return throttled;
             }
-            finally
+            var wait = gate.Next - now;
+            if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+            gate.Next = DateTimeOffset.UtcNow + ThirdPartyHttp.GapFor(uri.Host);
+            var response = await base.SendAsync(request, ct);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                gate.Lock.Release();
+                now = DateTimeOffset.UtcNow;
+                var delay = ThirdPartyHttp.RetryAfter(response, now);
+                gate.RetryAt = now + (delay > TimeSpan.Zero ? delay : ThirdPartyHttp.GapFor(uri.Host));
             }
+            return response;
         }
-        return await base.SendAsync(request, ct);
+        finally { gate.Lock.Release(); }
     }
 }

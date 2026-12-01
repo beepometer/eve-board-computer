@@ -98,6 +98,17 @@ public sealed class FuzzworkClientTests : IDisposable
     }
 
     [Fact]
+    public async Task FuzzworkThrottlePreservesRetryAfterAndStopsLaterChunks()
+    {
+        _handler.Queue429(TimeSpan.FromSeconds(45));
+        var ex = await Assert.ThrowsAsync<UpstreamUnavailableException>(() =>
+            _client.AggregatesAsync(Station, Enumerable.Range(1, 201).Select(id => (long)id), default));
+        Assert.Equal(429, ex.Status);
+        Assert.Equal(TimeSpan.FromSeconds(45), ex.RetryAfter);
+        Assert.Single(_handler.Requests);
+    }
+
+    [Fact]
     public async Task ContractPrices_UseTheThirdPartyClient_AndDropMissingSides()
     {
         _handler.QueueJsonResponse(Answer([34, 35], t => t == 34 ? ("4.5", "5.25") : ("0", "9")));

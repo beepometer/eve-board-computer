@@ -2,6 +2,9 @@ using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
 using EveBoardComputer.Dogma;
+using EveBoardComputer.Computer;
+using EveBoardComputer.Tests.Computer.Replay;
+using Microsoft.Extensions.DependencyInjection;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Setup;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -139,13 +142,145 @@ public sealed class DataSetupTests : IDisposable
         finally { await pipe.Writer.CompleteAsync(); }
     }
 
+    [Fact]
+    public async Task RunningEngineAdoptsNewMapsAndRebuildsWatchesAfterLocalAndExternalUpdates()
+    {
+        var sde = NewSde();
+        var archive = SdeZip(41, direct: true);
+        var setup = NewSetup(sde, (_, _) => Task.FromResult(Response(archive)));
+        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig(), configure: builder =>
+            builder.Services.AddSingleton(sde));
+        var position = replay.Get<PositionFeature>();
+        var route = replay.Get<RouteFeature>();
+        const long origin = 30000142, intermediate = 30000143, destination = 30000144;
+
+        await setup.DownloadSdeAsync(default);
+        await position.LoadSdeAsync(default);
+        replay.Pilot.MoveTo(origin, 5);
+        route.Apply(new RouteRequest(destination, WatchOnly: true));
+        Assert.Equal([origin, destination], route.Watch.Current!.Systems);
+        Assert.Equal(1, replay.Pilot.JumpsTo(destination));
+
+        archive = SdeZip(42, direct: false);
+        await setup.DownloadSdeAsync(default);
+        await position.LoadSdeAsync(default);
+        route.Step();
+        Assert.Equal(42, replay.Pilot.Now.Sde!.Build);
+        Assert.Equal(2, replay.Pilot.JumpsTo(destination));
+        Assert.Equal([origin, intermediate, destination], route.Watch.Current!.Systems);
+
+        var external = NewSetup(NewSde(), (_, _) => Task.FromResult(Response(SdeZip(43, direct: true))));
+        await external.DownloadSdeAsync(default);
+        await position.LoadSdeAsync(default);
+        route.Step();
+        Assert.Equal(43, replay.Pilot.Now.Sde!.Build);
+        Assert.Equal([origin, destination], route.Watch.Current!.Systems);
+        File.WriteAllText(sde.ZipPath, "invalid archive");
+        await position.LoadSdeAsync(default);
+        Assert.Equal(43, replay.Pilot.Now.Sde!.Build);
+    }
+
+    [Fact]
+    public async Task LocalFeaturesStartWhileWormholeSetupIsWaiting()
+    {
+        var wormholeRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var localWorker = new LocalFeature();
+        var sde = NewSde();
+        var setup = NewSetup(sde, async (request, ct) =>
+        {
+            if (request.RequestUri!.Host == "developers.eveonline.com") return Response(SdeZip(41));
+            wormholeRequested.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return Response([]);
+        });
+        await setup.DownloadSdeAsync(default);
+        using var replay = new ReplayEngine(DateTime.UtcNow, new ComputerConfig { DangerBaseline = false }, configure: builder =>
+        {
+            builder.Services.AddSingleton(sde);
+            builder.Services.AddSingleton(setup);
+            builder.Services.AddSingleton<IBoardFeature>(localWorker);
+        });
+        using var stop = new CancellationTokenSource();
+        var run = replay.Get<BoardComputer>().RunOwnedAsync(stop.Token);
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await wormholeRequested.Task.WaitAsync(timeout);
+            await localWorker.Started.Task.WaitAsync(timeout);
+            using var wait = new CancellationTokenSource(timeout);
+            while (replay.Pilot.Now.Sde?.Build != 41)
+                await Task.Delay(10, wait.Token);
+            Assert.Equal(41, replay.Pilot.Now.Sde!.Build);
+            Assert.False(setup.StaticsInstalled);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await run.WaitAsync(timeout); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+    private sealed class LocalFeature : IBoardFeature
+    {
+        internal readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string Name => "local-test";
+        public Task RunAsync(CancellationToken stop)
+        {
+            Started.TrySetResult();
+            return Task.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSizeLimitRejectsOversizedBodiesAndCleansStaging(bool declaredLength)
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync(new byte[64]);
+        await pipe.Writer.CompleteAsync();
+        var setup = NewSetup(NewSde(), (_, _) => Task.FromResult(declaredLength
+            ? Response(new byte[64])
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) }),
+            maxBytes: 32);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => setup.DownloadSdeAsync(default));
+        Assert.Contains("Download too large", error.Message);
+        Assert.Empty(Directory.GetFiles(_paths.Sde));
+        await pipe.Reader.CompleteAsync();
+    }
+
+    [Fact]
+    public async Task TotalDeadlineStopsATricklingDownloadBeforeTheIdleTimeout()
+    {
+        var setup = NewSetup(NewSde(), (_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new TrickleStream()) }),
+            deadline: TimeSpan.FromMilliseconds(150));
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => setup.DownloadSdeAsync(default));
+        Assert.Contains("Download took too long", error.Message);
+        Assert.Empty(Directory.GetFiles(_paths.Sde));
+    }
+
+    private sealed class TrickleStream : MemoryStream
+    {
+        public override bool CanSeek => false;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(10, cancellationToken);
+            buffer.Span[0] = 0;
+            return 1;
+        }
+    }
+
     private SdeService NewSde() => new(new SdeOptions { Path = _paths.Sde }, NullLogger<SdeService>.Instance);
 
     private DataSetup NewSetup(SdeService sde, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
-        TimeSpan? bodyTimeout = null)
+        TimeSpan? bodyTimeout = null, long? maxBytes = null, TimeSpan? deadline = null)
         => new(sde, new Factory(new Handler(send)), NullLogger<DataSetup>.Instance, paths: _paths)
         {
-            BodyInactivityTimeout = bodyTimeout ?? TimeSpan.FromSeconds(30)
+            BodyInactivityTimeout = bodyTimeout ?? TimeSpan.FromSeconds(30),
+            SdeDownloadLimit = maxBytes ?? 512L * 1024 * 1024,
+            SdeDownloadDeadline = deadline ?? TimeSpan.FromMinutes(15)
         };
 
     private static HttpResponseMessage Response(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
@@ -175,7 +310,7 @@ public sealed class DataSetupTests : IDisposable
         }
     }
 
-    private static byte[] SdeZip(int build, string? omit = null, string? dogma = null)
+    private static byte[] SdeZip(int build, string? omit = null, string? dogma = null, bool? direct = null)
     {
         var rows = new Dictionary<string, string>
         {
@@ -206,6 +341,19 @@ public sealed class DataSetupTests : IDisposable
             ["npcCharacters"] = "",
             ["epicArcs"] = ""
         };
+        if (direct is { } directGate)
+        {
+            rows["mapSolarSystems"] += "\n" + """
+                {"_key":30000143,"name":"Demo Intermediate"}
+                {"_key":30000144,"name":"Demo Destination"}
+                """;
+            rows["mapStargates"] = directGate
+                ? """{"_key":1,"solarSystemID":30000142,"destination":{"solarSystemID":30000144}}"""
+                : """
+                  {"_key":2,"solarSystemID":30000142,"destination":{"solarSystemID":30000143}}
+                  {"_key":3,"solarSystemID":30000143,"destination":{"solarSystemID":30000144}}
+                  """;
+        }
         using var data = new MemoryStream();
         using (var zip = new ZipArchive(data, ZipArchiveMode.Create, leaveOpen: true))
             foreach (var (table, row) in rows)
