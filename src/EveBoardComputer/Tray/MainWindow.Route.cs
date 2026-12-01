@@ -658,9 +658,8 @@ internal sealed partial class MainWindow
         {
             var gate = ahead[i];
             var row = Row(Caption($"{i + 1:00}", 24), Caption(gate.System, color: Theme.Text));
-            if (gate.State is "no_kills" or "clear")
-                row.Controls.Add(Caption(gate.State == "no_kills" ? "No kills" : "Clear",
-                    color: gate.State == "no_kills" ? Theme.Dim : Theme.Good));
+            if (gate.State == "no_kills")
+                row.Controls.Add(Caption("NO KILLS", color: Theme.Dim));
             row.Scale(new SizeF(S, S));
             Theme.Apply(row);
             container.Controls.Add(row);
@@ -691,7 +690,6 @@ internal sealed partial class MainWindow
         "likely_camp" => "Likely camp",
         "possible_camp" => "Possible camp",
         "intel_report" => "Hostiles reported",
-        "intel_clear" => "Clear report",
         "crossing" => "Crossed",
         _ => "Gate kill"
     };
@@ -731,7 +729,7 @@ internal sealed partial class MainWindow
             var tone = report.Kind switch
             {
                 "likely_camp" => Theme.Bad,
-                "crossing" or "intel_clear" => Theme.Dim,
+                "crossing" => Theme.Dim,
                 _ => Theme.Warn
             };
             var group = Column();

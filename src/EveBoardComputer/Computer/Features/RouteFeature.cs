@@ -161,11 +161,8 @@ public sealed partial class RouteFeature : IBoardFeature
                 return new GateCrossing(system, "camp");
             if (reports.Where(report => report.Kind == "gate_kill").MaxBy(report => report.At) is { } kill)
                 return new GateCrossing(system, "kill", Report: kill);
-            var clear = reports.Any(report => report is { Kind: "intel_clear", Side: "arrival" })
-                && reports.Any(report => report is { Kind: "intel_clear", Side: "departure" });
-            if (clear) return new GateCrossing(system, "clear", Checked: true);
             var covered = index < route.Checked.Length && route.Checked[index];
-            return new GateCrossing(system, covered && !reports.Any() ? "no_kills" : "unreported", covered);
+            return new GateCrossing(system, covered ? "no_kills" : "unreported", covered);
         }).ToArray();
     }
 
@@ -447,10 +444,10 @@ public sealed partial class RouteFeature : IBoardFeature
             var legs = RouteWatch.TravelLegs(route.Systems, route.Index, horizon).ToList();
             var reports = _owner._killfeed.GateReports(legs, sde, now);
             if (_owner._settings.Current.ChatIntel && _owner._chat is not null)
-                foreach (var chat in _owner._chat.Gates(fix.Who?.CharacterId, now))
+                foreach (var chat in _owner._chat.Gates(fix.Who?.CharacterId, now).Where(report => report.Hostile))
                     foreach (var leg in legs.Where(l => l.System == chat.System && (l.Prev == chat.Other || l.Next == chat.Other)))
                         reports.Add(new(SystemName(fix, chat.System), $"{SystemName(fix, chat.Other)} gate", leg.Jumps,
-                            leg.Prev == chat.Other ? "arrival" : "departure", chat.Hostile ? "intel_report" : "intel_clear",
+                            leg.Prev == chat.Other ? "arrival" : "departure", "intel_report",
                             chat.At, chat.Observed, chat.Channel, chat.Message));
 
             if (_lastCrossing is { At: { } at } crossing && crossing.To == fix.SystemId
