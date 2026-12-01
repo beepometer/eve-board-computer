@@ -267,6 +267,60 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
+    public async Task UserspaceTailscaleAddressPairsThroughLoopbackOnlyWhileEnabled()
+    {
+        using var services = CreateServices();
+        var board = services.GetRequiredService<BoardComputer>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        var tailnetIp = IPAddress.Parse("100.90.247.76");
+        var loopbackUrl = $"http://127.0.0.1:{port}";
+        var tailnetUrl = $"http://{tailnetIp}:{port}";
+        var probes = 0;
+        board.Settings.Freeze(new ComputerConfig { WebUi = true, WebUiPort = port });
+        using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
+        {
+            Discover = _ => [],
+            DiscoverUserspaceTailscale = () => { probes++; return tailnetIp; }
+        };
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(loopbackUrl) };
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Equal(0, probes);
+            Assert.Equal(HttpStatusCode.Forbidden, await RequestTailnetPage());
+
+            board.Configure(c => c.WebUiTailscale = true);
+            await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
+            Assert.Equal(1, probes);
+            Assert.Equal((tailnetUrl, "Tailscale"), Assert.Single(server.CurrentListener!.PhoneAddresses));
+            var pairing = await server.PairPhoneAsync(stop.Token);
+            Assert.True(pairing.HasPhoneAddress);
+            Assert.Equal([tailnetUrl, loopbackUrl], pairing.Urls);
+            Assert.Empty(pairing.FailedAddresses);
+            Assert.Equal(HttpStatusCode.OK, await RequestTailnetPage());
+
+            board.Configure(c => c.WebUiTailscale = false);
+            Assert.Equal(HttpStatusCode.Forbidden, await RequestTailnetPage());
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Equal(1, probes);
+            Assert.Empty(server.CurrentListener!.PhoneAddresses);
+        }
+        finally { await server.StopAppAsync(); }
+
+        async Task<HttpStatusCode> RequestTailnetPage()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/");
+            request.Headers.Host = $"{tailnetIp}:{port}";
+            using var response = await client.SendAsync(request, stop.Token);
+            return response.StatusCode;
+        }
+    }
+
+    [Fact]
     public async Task FailedPhoneAddressIsRetriedWithoutClosingLoopbackAndScopeControlsBinds()
     {
         using var services = CreateServices();
@@ -288,7 +342,8 @@ public sealed class WebUiServerTests : IDisposable
         using var server = new WebUiServer(board, NullLogger<WebUiServer>.Instance)
         {
             Clock = clock,
-            Discover = _ => [(lanUrl, "local network"), (tailnetUrl, "Tailscale")]
+            Discover = _ => [(lanUrl, "local network"), (tailnetUrl, "Tailscale")],
+            DiscoverUserspaceTailscale = () => throw new InvalidOperationException("The Tailscale interface supplies an address.")
         };
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
         try

@@ -25,6 +25,7 @@ public sealed class WebUiServer : BackgroundService
     private readonly Dictionary<Uri, (DateTimeOffset RetryAt, string Error)> _failed = [];
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
     internal Func<int, List<(string Url, string Kind)>> Discover { get; init; } = Addresses;
+    internal Func<IPAddress?> DiscoverUserspaceTailscale { get; init; } = TailscaleIp.Find;
 
     public WebUiServer(BoardComputer computer, ILogger<WebUiServer> logger)
     {
@@ -41,7 +42,7 @@ public sealed class WebUiServer : BackgroundService
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) => _addresses = null;
     }
 
-    /// <summary>Addresses the page is reachable at (local network first, then Tailscale); cached until the network changes.</summary>
+    /// <summary>Interface addresses (local network first, then Tailscale), cached until the network changes.</summary>
     public static List<(string Url, string Kind)> Addresses(int port)
     {
         if (_addresses is { } a && a.Port == port) return a.List;
@@ -50,17 +51,22 @@ public sealed class WebUiServer : BackgroundService
         return fresh;
     }
 
-    internal static string? EventOrigin(ComputerConfig config) => config.WebUi
-        ? Addresses(config.WebUiPort).FirstOrDefault(a => InScope(a.Kind, config.WebUiTailscale)).Url
-        : null;
+    internal static string? EventOrigin(ComputerConfig config)
+    {
+        if (!config.WebUi) return null;
+        var url = Addresses(config.WebUiPort).FirstOrDefault(a => InScope(a.Kind, config.WebUiTailscale)).Url;
+        if (url is null && config.WebUiTailscale && TailscaleIp.Find() is { } ip)
+            return $"http://{ip}:{config.WebUiPort}";
+        return url;
+    }
 
     internal static bool InScope(string kind, bool tailscale) => kind == (tailscale ? "Tailscale" : "local network");
 
     internal static string? AddressKind(IPAddress address, bool tailscaleInterface)
     {
-        var b = address.GetAddressBytes();
         if (tailscaleInterface)
-            return b[0] == 100 && b[1] is >= 64 and < 128 ? "Tailscale" : null;
+            return TailscaleIp.IsInRange(address) ? "Tailscale" : null;
+        var b = address.GetAddressBytes();
         return b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] is >= 16 and < 32
             ? "local network" : null;
     }
@@ -173,8 +179,12 @@ public sealed class WebUiServer : BackgroundService
             await StartAppAsync(address, stop);
         }
         var bound = candidates.Where(a => _apps.ContainsKey(a.Key)).Select(a => a.Value).ToArray();
+        var loopbackBound = _apps.ContainsKey(loopback);
+        // Userspace tailscaled forwards to loopback, so its IP is advertised without a separate bind.
+        if (tailscale && candidates.Count == 0 && loopbackBound && DiscoverUserspaceTailscale() is { } ip)
+            bound = [($"http://{ip}:{port}", "Tailscale")];
         var problem = _failed.Count == 0 ? null : string.Join(Environment.NewLine, _failed.Values.Select(f => f.Error));
-        _binding = new(port, tailscale, _apps.Count == 0 ? null : new Listener(port, bound), _apps.ContainsKey(loopback),
+        _binding = new(port, tailscale, _apps.Count == 0 ? null : new Listener(port, bound), loopbackBound,
             problem, _failed.Keys.Select(a => a.GetLeftPart(UriPartial.Authority)).ToArray());
     }
 
@@ -234,8 +244,9 @@ public sealed class WebUiServer : BackgroundService
     private void Map(WebApplication app, IPAddress address)
     {
         // Security headers and device session checks
-        var hosts = address.Equals(IPAddress.Loopback) ? new[] { "localhost", address.ToString() } : [address.ToString()];
-        app.UseWebUiGuard(() => hosts);
+        var loopback = address.Equals(IPAddress.Loopback);
+        var hosts = loopback ? new[] { "localhost", address.ToString() } : [address.ToString()];
+        app.UseWebUiGuard(() => hosts, () => loopback && _computer.Config.WebUiTailscale);
         app.MapPairingEndpoints(_logger);
         app.MapPhoneEndpoints(_computer);
         MapEvents(app);

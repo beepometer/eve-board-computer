@@ -25,10 +25,10 @@ internal static partial class WebUiEndpoints
     /// changes must come from its own page: JSON bodies (a cross-site form or no-cors fetch cannot
     /// send that without a CORS preflight, which is never granted) and no foreign Origin.
     /// </summary>
-    internal static string? Reject(HttpContext http, IEnumerable<string> hosts)
+    internal static string? Reject(HttpContext http, IEnumerable<string> hosts, bool allowTailnetHosts = false)
     {
         var host = http.Request.Host.Host;
-        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+        if (!hosts.Contains(host, StringComparer.OrdinalIgnoreCase) && !(allowTailnetHosts && IsTailnetHost(host)))
             return "unknown host";
         if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)) return null;
         var origin = http.Request.Headers.Origin.ToString();
@@ -42,8 +42,12 @@ internal static partial class WebUiEndpoints
         return null;
     }
 
+    private static bool IsTailnetHost(string host) => TailscaleIp.ParseLiteral(host) is not null
+        || (host.Length > ".ts.net".Length && host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)
+            && Uri.CheckHostName(host) == UriHostNameType.Dns);
+
     /// <summary>Security headers, the host/origin guard, and session checks for everything under /api except pairing.</summary>
-    internal static WebApplication UseWebUiGuard(this WebApplication app, Func<IEnumerable<string>> hosts)
+    internal static WebApplication UseWebUiGuard(this WebApplication app, Func<IEnumerable<string>> hosts, Func<bool>? allowTailnetHosts = null)
     {
         app.Use(async (http, next) =>
         {
@@ -51,7 +55,7 @@ internal static partial class WebUiEndpoints
             http.Response.Headers["X-Frame-Options"] = "DENY";
             http.Response.Headers["Referrer-Policy"] = "no-referrer";
             http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: https://images.evetech.net; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
-            if (Reject(http, hosts()) is { } why)
+            if (Reject(http, hosts(), allowTailnetHosts?.Invoke() == true) is { } why)
             {
                 http.Response.StatusCode = 403;
                 await http.Response.WriteAsync(why);
