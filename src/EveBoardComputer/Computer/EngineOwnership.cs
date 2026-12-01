@@ -1,10 +1,25 @@
 using Microsoft.Extensions.Logging;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace EveBoardComputer.Computer;
 
 /// <summary>Holds the cross-process mutex until all admitted engine work has finished.</summary>
 internal sealed class EngineOwnership
 {
+    internal static string MutexName => $@"Global\{EngineChannel.PipeName}";
+
+    internal static Mutex OpenMutex(string name)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
+        var security = new MutexSecurity();
+        security.SetOwner(user);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new MutexAccessRule(user, MutexRights.FullControl, AccessControlType.Allow));
+        return MutexAcl.Create(false, name, out _, security);
+    }
+
     private readonly object _gate = new();
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _accepting;
@@ -79,7 +94,7 @@ internal sealed class EngineOwnership
         {
             try
             {
-                using (var mutex = new Mutex(false, mutexName))
+                using (var mutex = OpenMutex(mutexName))
                 {
                     var held = false;
                     try

@@ -283,7 +283,7 @@ public class EngineChannelTests
     public async Task TrayRetriesTakeoverWhenTheHeadlessPipeOpensLate()
     {
         var pipe = NewPipe();
-        var mutex = $@"Local\{pipe}";
+        var mutex = $@"Global\{pipe}";
         var timeout = TimeSpan.FromSeconds(30);
         var headlessReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var openPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -344,7 +344,7 @@ public class EngineChannelTests
     public async Task TakeoverWaitsForAConfigureWriteAndTheOtherEngineWork()
     {
         var pipe = NewPipe();
-        var mutex = $@"Local\{pipe}";
+        var mutex = $@"Global\{pipe}";
         var directory = Directory.CreateTempSubdirectory("evebc-handoff-");
         try
         {
@@ -682,6 +682,87 @@ public class EngineChannelTests
         var hello = await EngineChannel.CallAsync(pipe, "hello", null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), default);
 
         Assert.Equal("computer", hello?["host"]?.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DifferentDataFoldersAreRejectedBeforeDispatchOrFallback(bool differentRoot)
+    {
+        var folder = Path.GetTempPath();
+        var expected = EngineScope.For(new DataPathOptions(Path.Combine(folder, "data")), new() { DataPath = Path.Combine(folder, "settings") });
+        var actual = EngineScope.For(new DataPathOptions(Path.Combine(folder, differentRoot ? "other" : "data")),
+            new() { DataPath = Path.Combine(folder, differentRoot ? "settings" : "other") });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var pipe = NewPipe();
+        var reached = 0;
+        var engine = new FakeEngine { Configure = _ => { reached++; return new(); } };
+        var server = EngineChannel.ServeAsync(pipe, engine, null, null, stop.Token, scope: expected);
+        var starts = 0;
+        var client = new RemoteBoardComputer(pipe, () => { starts++; return false; }) { Scope = actual };
+        var valid = new RemoteBoardComputer(pipe, null) { Scope = expected };
+        try
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ConfigureAsync(new(), stop.Token));
+            Assert.Contains("different data folders", error.Message);
+            Assert.Equal(0, reached);
+            Assert.Equal(0, starts);
+            await valid.ConfigureAsync(new(), stop.Token);
+            Assert.Equal(1, reached);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await server;
+        }
+    }
+
+    [Fact]
+    public async Task LocalPipeUsesTheCurrentUserAclAndAcceptsALocalConnection()
+    {
+        using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var name = NewPipe();
+        using var server = EngineChannel.CreateLocalServer(name);
+        var sid = typeof(System.Security.Principal.SecurityIdentifier);
+        var acl = System.IO.Pipes.PipesAclExtensions.GetAccessControl(server);
+        Assert.Equal(me.User, acl.GetOwner(sid));
+        var rule = Assert.Single(acl.GetAccessRules(true, false, sid).OfType<System.IO.Pipes.PipeAccessRule>());
+        Assert.Equal(me.User, rule.IdentityReference);
+        Assert.True(rule.PipeAccessRights.HasFlag(System.IO.Pipes.PipeAccessRights.ReadWrite));
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = server.WaitForConnectionAsync(stop.Token);
+        using var client = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut);
+        await client.ConnectAsync(stop.Token);
+        await pending;
+        Assert.True(server.IsConnected);
+    }
+
+    [Fact]
+    public async Task SameUsersContenderTimesOutOnTheGlobalOwnershipMutex()
+    {
+        var name = EngineOwnership.MutexName;
+        Assert.Equal($@"Global\{EngineChannel.PipeName}", name);
+        name += $"-test-{Guid.NewGuid():N}";
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var active = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new EngineOwnership().RunAsync(name, Timeout.InfiniteTimeSpan, () => { }, async ct =>
+        {
+            active.SetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }, stop.Token);
+        try
+        {
+            await active.Task.WaitAsync(stop.Token);
+            Assert.False(await new EngineOwnership().RunAsync(name, TimeSpan.FromMilliseconds(100),
+                () => Assert.Fail("Second owner initialized"), _ => Task.CompletedTask, stop.Token));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            Assert.True(await owner);
+        }
     }
 
     [Fact]

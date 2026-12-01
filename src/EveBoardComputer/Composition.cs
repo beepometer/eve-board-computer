@@ -29,12 +29,16 @@ public static class Composition
     {
         var services = builder.Services;
         var config = builder.Configuration;
+        var paths = config["DataPath"] is { } root
+            ? new DataPathOptions(root, builder.Environment.ContentRootPath) : DataPaths.Current;
+        services.TryAddSingleton(paths);
 
         // Overridable via appsettings.json or ESI__* environment variables
         var esiOptions = config.GetSection("ESI").Get<EsiClientOptions>() ?? new EsiClientOptions();
         services.AddSingleton(esiOptions);
         services
             .AddHttpClient(nameof(EsiClient), http => http.Timeout = TimeSpan.FromSeconds(esiOptions.TimeoutSeconds))
+            .RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
             {
                 // EsiClient is a singleton: rotate pooled connections so DNS changes are picked up
@@ -63,6 +67,7 @@ public static class Composition
         // EVE SSO (PKCE, no client secret). EveSso__ClientId enables the character tools.
         services.AddSingleton(config.GetSection("EveSso").Get<SsoOptions>() ?? new SsoOptions());
         services.AddSingleton<TokenStore>();
+        services.AddSingleton<Tray.CharacterRoster>();
         services.AddThirdPartyHttpClient<EveSsoService>(esiOptions.UserAgent, TimeSpan.FromSeconds(30));
         services.AddSingleton(sp => new EveSsoService(
             sp.GetRequiredService<SsoOptions>(),
@@ -74,6 +79,7 @@ public static class Composition
         services.AddSingleton<TradingLedger>();
         services.AddSingleton<TradingFeeService>();
         services.AddSingleton<TradingOpportunities>();
+        services.AddSingleton<FuzzworkClient>();
 
         // CCP static data export (skill requirements, Alpha caps, agents, stargates). Folder: Sde__Path.
         services.AddSingleton(config.GetSection("Sde").Get<SdeOptions>() ?? new SdeOptions());
@@ -103,7 +109,7 @@ public static class Composition
         // Board computer settings and history: read by the engine and by the MCP history tools alike
         var computerOptions = config.GetSection("Computer").Get<ComputerOptions>() ?? new ComputerOptions();
         computerOptions.DataPath = string.IsNullOrWhiteSpace(computerOptions.DataPath)
-            ? null
+            ? paths.Root
             : Path.GetFullPath(computerOptions.DataPath, builder.Environment.ContentRootPath);
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
@@ -255,10 +261,16 @@ public static class Composition
     {
         builder.Services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
             sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
-        builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
-            EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(
-                sp.GetService<DataPathOptions>() ?? DataPaths.Current, sp.GetRequiredService<ComputerOptions>()),
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<RemoteBoardComputer>()));
+        builder.Services.AddSingleton<IBoardComputerView>(sp =>
+        {
+            var paths = sp.GetRequiredService<DataPathOptions>();
+            var options = sp.GetRequiredService<ComputerOptions>();
+            return new RemoteBoardComputer(EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(paths, options),
+                sp.GetRequiredService<ILoggerFactory>().CreateLogger<RemoteBoardComputer>())
+            {
+                Scope = EngineScope.For(paths, options)
+            };
+        });
         return builder;
     }
 

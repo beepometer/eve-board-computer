@@ -1,3 +1,4 @@
+using EveBoardComputer.Services;
 using EveBoardComputer.Sde;
 using EveBoardComputer.Tools;
 
@@ -37,7 +38,7 @@ public class AdvisorTests
             Hobgoblin I x2
             """;
 
-        var (lines, unknown, ship) = MarketAdvisorTools.ParseItems(eft, Sde());
+        var (lines, unknown, ship) = ItemList.ParseItems(eft, Sde());
 
         Assert.Equal("Rifter", ship);
         Assert.Empty(unknown);
@@ -53,14 +54,14 @@ public class AdvisorTests
     [InlineData("Tritanium\t25,000", 25000)]
     public void ParseItems_ReadsQuantities(string text, long qty)
     {
-        var (lines, _, _) = MarketAdvisorTools.ParseItems(text, Sde());
+        var (lines, _, _) = ItemList.ParseItems(text, Sde());
         Assert.Equal(qty, Assert.Single(lines).Quantity);
     }
 
     [Fact]
     public void ParseItems_CommaListAndUnknowns()
     {
-        var (lines, unknown, _) = MarketAdvisorTools.ParseItems("Tritanium, Rifter, Not An Item", Sde());
+        var (lines, unknown, _) = ItemList.ParseItems("Tritanium, Rifter, Not An Item", Sde());
         Assert.Equal(2, lines.Count);
         Assert.Equal(["Not An Item"], unknown);
     }

@@ -52,6 +52,8 @@ public sealed class TokenStore
 
     public string FilePath => _path;
 
+    internal string MutexName => _mutexName;
+
     internal sealed record Snapshot(List<StoredCharacter> Characters, string? Recovery = null);
 
     public List<StoredCharacter> Load() => Read().Characters;

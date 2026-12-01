@@ -1,3 +1,4 @@
+using EveBoardComputer.Services;
 using System.ComponentModel;
 using System.Text.Json;
 using EveBoardComputer.Computer;
@@ -43,12 +44,7 @@ public static class LiveResources
     {
         try
         {
-            // The engine's event journal: the text plus the rule that fired and its facts
-            return JsonSerializer.Serialize((await computer.RecentAsync(30, ct)).Select(a => new
-            {
-                a.Time, a.Priority, a.Kind, a.Text, a.Url, rule = a.RuleId, confidence = a.Confidence, system_id = a.SystemId,
-                subject = a.Subject, payload = a.Payload, spoken = a.Spoken
-            }), JournalJson);
+            return JsonSerializer.Serialize((await computer.RecentAsync(30, ct)).Select(a => ComputerTools.AlertEvidence(a, includeJournalFacts: true)), JournalJson);
         }
         catch (InvalidOperationException ex)
         {

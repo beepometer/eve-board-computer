@@ -11,9 +11,9 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class MarketAdvisorToolsTests
 {
-    private sealed class Factory(HttpClient http) : IHttpClientFactory
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => http;
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     [Fact]
@@ -366,11 +366,10 @@ public sealed class MarketAdvisorToolsTests
         {
             [typeId] = new { buy = new { percentile = "1000", volume = "100" }, sell = new { percentile = "500", volume = "100" } }
         };
-        var fuzzwork = new MockHttpMessageHandler().QueueJsonResponse(aggregates).QueueJsonResponse(aggregates);
-        using var http = new HttpClient(fuzzwork);
+        using var fuzzwork = new MockHttpMessageHandler().QueueJsonResponse(aggregates).QueueJsonResponse(aggregates);
         var quoteIds = new HaulQuoteIds(new ComputerOptions { DataPath = data.Folder });
 
-        using var result = JsonDocument.Parse(await WorldTools.HaulPlanner(data.Service, market, me, new Factory(http), quoteIds));
+        using var result = JsonDocument.Parse(await WorldTools.HaulPlanner(data.Service, market, me, new FuzzworkClient(new Factory(fuzzwork)), quoteIds));
         Assert.Equal(1, result.RootElement.GetProperty("books_checked").GetInt32());
         Assert.Equal(1, result.RootElement.GetProperty("items_with_incomplete_books").GetInt32());
         Assert.Empty(result.RootElement.GetProperty("deals").EnumerateArray());
@@ -383,7 +382,7 @@ public sealed class MarketAdvisorToolsTests
         var destination = new MarketQuotes.Quote([], [new MarketOrder { Price = 150, VolumeRemain = 1 },
             new MarketOrder { Price = 60, VolumeRemain = 99 }], "complete");
 
-        var fill = Assert.IsType<WorldTools.HaulFill>(WorldTools.VerifyHaul(origin, destination, 100, 10_000, 0, 8, 1));
+        var fill = Assert.IsType<HaulPlanning.HaulFill>(HaulPlanning.VerifyHaul(origin, destination, 100, 10_000, 0, 8, 1));
         Assert.Equal(1, fill.Units);
         Assert.Equal(50, fill.Profit);
         Assert.Equal(100, fill.BuyDepth);
@@ -396,10 +395,10 @@ public sealed class MarketAdvisorToolsTests
         var origin = new MarketQuotes.Quote([new() { Price = 100, VolumeRemain = 10 }], [], "complete");
         var destination = new MarketQuotes.Quote([], [new() { Price = 150, VolumeRemain = 9 }], "complete");
 
-        Assert.Equal(9, WorldTools.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0)?.Units);
-        Assert.Null(WorldTools.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0, exactUnits: 10));
+        Assert.Equal(9, HaulPlanning.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0)?.Units);
+        Assert.Null(HaulPlanning.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0, exactUnits: 10));
         destination.Bids[0].VolumeRemain = 10;
-        Assert.Equal(10, WorldTools.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0, exactUnits: 10)?.Units);
+        Assert.Equal(10, HaulPlanning.VerifyHaul(origin, destination, 10, 1_000, 0, 0, 0, exactUnits: 10)?.Units);
     }
 
     [Theory]
@@ -441,7 +440,7 @@ public sealed class MarketAdvisorToolsTests
         };
         sde.Index();
 
-        var (items, unknown, _) = MarketAdvisorTools.ParseItems(input, sde);
+        var (items, unknown, _) = ItemList.ParseItems(input, sde);
         Assert.Empty(unknown);
         Assert.Collection(items, item => { Assert.Equal(first, item.Name); Assert.Equal(1, item.Quantity); },
             item => { Assert.Equal(second, item.Name); Assert.Equal(quantity, item.Quantity); });

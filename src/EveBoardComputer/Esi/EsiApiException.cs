@@ -10,6 +10,8 @@ public sealed class EsiApiException : Exception
     /// <summary>HTTP status code returned by ESI, or 0 for network-level failures.</summary>
     public int StatusCode { get; }
 
+    internal bool MarketTypeNotTradable { get; init; }
+
     /// <summary>Earliest retry time for a rate-limited request.</summary>
     public DateTimeOffset? RetryAfter { get; }
 

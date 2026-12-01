@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Services;
 
 /// <summary>
 /// The HTTP client for community and other third-party services (Fuzzwork, EVE University wiki,

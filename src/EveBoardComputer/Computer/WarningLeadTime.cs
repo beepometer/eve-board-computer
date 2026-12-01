@@ -112,7 +112,7 @@ internal sealed class WarningLeadTime(string folder, object? fileGate = null)
         try
         {
             Directory.CreateDirectory(folder);
-            lock (_fileGate) File.AppendAllText(Path, JsonSerializer.Serialize(row) + Environment.NewLine);
+            lock (_fileGate) JsonLineAppend.Write(Path, JsonSerializer.Serialize(row));
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

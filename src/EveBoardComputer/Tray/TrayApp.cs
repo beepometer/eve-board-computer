@@ -1,6 +1,5 @@
 using System.Drawing;
 using System.Windows.Forms;
-using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -159,6 +158,10 @@ public static class TrayApp
             Capture("trading-alt");
             window.ShowTradingDemo("empty");
             Capture("trading-empty");
+            window.ShowTradingDemo("signed-out");
+            Capture("trading-signed-out");
+            window.ShowSetting("Characters");
+            Capture("settings-characters-signed-out");
             window.ShowTradingDemo("performance");
             Capture("trading-performance");
             window.ShowTradingDemo("partial");
@@ -321,11 +324,11 @@ public static class TrayApp
             Capture("settings-phone-lan");
             window.ShowPairingDemo(paired: true);
             Capture("settings-phone-paired");
+            window.ShowPairingDemo(paired: true, unavailable: true);
+            Capture("settings-phone-unavailable");
             window.ShowPhoneAlertsSetupDemo();
             Capture("settings-alerts-setup");
             computer.Settings.Freeze(new ComputerConfig { Voice = true, PushUrl = "https://ntfy.sh/demo", PushEvents = AwayAlerts.Deadlines | AwayAlerts.Gate });
-            window.ShowPhoneAlertsSetupDemo(editing: false, preview: true);
-            Capture("settings-alerts-test");
             window.ShowPhoneAlertsSetupDemo(editing: false);
             Capture("settings-alerts-enabled");
             computer.MuteAlertsFor(TimeSpan.FromMinutes(30));
@@ -366,7 +369,7 @@ public static class TrayApp
     private sealed class TrayContext : ApplicationContext
     {
         private readonly BoardComputer _computer;
-        private readonly EveSsoService _sso;
+
         private readonly NotifyIcon _icon;
         private readonly ContextMenuStrip _menu = CreateMenu();
         private readonly SynchronizationContext _ui;
@@ -374,7 +377,7 @@ public static class TrayApp
         public TrayContext(IServiceProvider services, EventWaitHandle showSignal)
         {
             _computer = services.GetRequiredService<BoardComputer>();
-            _sso = services.GetRequiredService<EveSsoService>();
+            var roster = services.GetRequiredService<CharacterRoster>();
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
             _menu.Opening += (_, e) => { Build(); e.Cancel = false; };
@@ -400,7 +403,16 @@ public static class TrayApp
             _computer.AlertRaised += OnRouteAlert;
             Build();
 
-            if (_sso.Characters.Count == 0) ShowWindow();
+            _ = OpenIfSignedOutAsync();
+
+            async Task OpenIfSignedOutAsync()
+            {
+                await roster.RefreshAsync().ConfigureAwait(false);
+                _ui.Post(_ =>
+                {
+                    if (!_disposed && roster.Current is { Characters.Count: 0 }) ShowWindow();
+                }, null);
+            }
         }
 
         private MainWindow? _window;

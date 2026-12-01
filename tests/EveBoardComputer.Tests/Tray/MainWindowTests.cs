@@ -576,6 +576,7 @@ public sealed class MainWindowTests
 
     private static async Task WithViewAsync(IServiceProvider services, Func<MainWindow, Control, Task> run)
     {
+        await services.GetRequiredService<CharacterRoster>().RefreshAsync();
         using var view = new Panel();
         using var window = new MainWindow(services) { StartPosition = FormStartPosition.Manual };
         window.InitializeView();
@@ -718,6 +719,126 @@ public sealed class MainWindowTests
         Assert.Equal(("Open kill", url), MainWindow.AlertActionFor(kill)!.Value);
         Assert.Null(MainWindow.AlertActionFor(kill with { Url = "https://example.com/kill/123/" }));
     }
+
+    [Fact]
+    public Task PhoneSettingsTrackListenerReadinessAndAgeWithoutRebuildingCards() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowSetting("Phone");
+            Assert.DoesNotContain(Descendants(view).OfType<Label>(), label => label.Text == "Paired devices");
+            Assert.Contains(Descendants(view).OfType<Button>(), button => button.Text == "Pair phone");
+            window.ShowPairingDemo(paired: true);
+            var label = Descendants(view).OfType<Label>().Single(l => l.Text.StartsWith("Last seen", StringComparison.Ordinal));
+            var before = label.Text;
+            replay.Time.Advance(TimeSpan.FromMinutes(10));
+            window.RefreshView();
+            Assert.False(label.IsDisposed);
+            Assert.NotEqual(before, label.Text);
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Sharing on");
+
+            window.ShowPairingDemo(paired: true, unavailable: true);
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Text == "Unavailable");
+            Assert.Equal(2, Descendants(view).OfType<Button>().Count(b => b.Text == "Diagnostics"));
+            return Task.CompletedTask;
+        });
+    });
+
+    [Fact]
+    public Task PushSetupHasADirectTestAndSavingLeavesTheListenerOff() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var computer = replay.Get<BoardComputer>();
+        computer.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowPhoneAlertsSetupDemo();
+            var send = Descendants(view).OfType<Button>().Single(b => b.Text == "Send test");
+            Assert.True(send.Enabled);
+            Assert.DoesNotContain(Descendants(view).OfType<Button>(), b => b.Text == "Preview test");
+            Descendants(view).OfType<Button>().Single(b => b.Text == "Save").PerformClick();
+            Assert.NotNull(computer.Config.PushUrl);
+            Assert.False(computer.Config.WebUi);
+            return Task.CompletedTask;
+        });
+    });
+
+    [Fact]
+    public Task SignedOutPagesUseTheSameConnectLabel() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowFirstRunDemo(failed: false);
+            ConnectButton();
+            window.ShowSetting("Characters");
+            ConnectButton();
+            window.ShowTradingDemo("signed-out");
+            ConnectButton();
+            Assert.DoesNotContain(Descendants(view).OfType<Label>(), l => l.Text == "4.28 B");
+            window.ShowRouteDemo("public");
+            ConnectButton();
+            return Task.CompletedTask;
+
+            void ConnectButton() => Assert.Single(Descendants(view).OfType<Button>(), b => b.Text == "Connect EVE" && b.Visible);
+        });
+    });
+
+    [Fact]
+    public void AssistantSetupAndHistoricalActivityHaveDistinctLabels()
+    {
+        var at = new DateTimeOffset(2026, 11, 30, 9, 56, 0, TimeSpan.Zero);
+        Assert.Equal("—", MainWindow.AssistantLastUsed(null));
+        Assert.Equal("Awaiting first use", MainWindow.AssistantLastUsed(new("Codex", null)));
+        Assert.Equal(EveTime.Stamp(at.UtcDateTime), MainWindow.AssistantLastUsed(new("Codex", at)));
+    }
+
+    [Fact]
+    public Task RebuildingRouteKeepsTheCheckAndLeavingRouteCancelsIt() => RunOnSta(async stop =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        await WithViewAsync(replay.Services, async (window, view) =>
+        {
+            window.ShowPage("Route");
+            var finish = new TaskCompletionSource<RouteService.Preview>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var working = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var option = new RouteService.Option([1, 2], [new("Demo origin", 1, false), new("Demo destination", 1, false)], [], false);
+            RouteService.Preview Pending() => new(null, new(2, 2, "Demo destination"), option, option, Checking: true);
+            var check = window.RunRouteCheckAsync(async (progress, ct) =>
+            {
+                progress.Report(Pending());
+                working.TrySetResult(ct);
+                return await finish.Task.WaitAsync(ct);
+            });
+            var token = await working.Task.WaitAsync(stop);
+            window.ShowPage("Route"); // The same view rebuild used by OnDpiChanged.
+            Assert.False(token.IsCancellationRequested);
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Checking…" && !b.Enabled);
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Visible && l.Text == "0/2 systems checked");
+            finish.SetResult(Pending() with { Checking = false });
+            await check.WaitAsync(stop);
+            Assert.Contains(Descendants(view).OfType<Label>(), l => l.Visible && l.Text.Contains("Demo destination", StringComparison.Ordinal));
+
+            var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            check = window.RunRouteCheckAsync(async (_, ct) =>
+            {
+                started.SetResult(ct);
+                await Task.Delay(Timeout.Infinite, ct);
+                return Pending();
+            });
+            var next = await started.Task.WaitAsync(stop);
+            window.ShowPage("Ship");
+            await check.WaitAsync(stop);
+            Assert.True(next.IsCancellationRequested);
+        });
+    });
 
     [Fact]
     public void PhonePairing_HasALocalLinkWithoutLanAddresses()

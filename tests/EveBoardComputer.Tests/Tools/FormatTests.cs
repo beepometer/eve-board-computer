@@ -1,5 +1,5 @@
 using System.Globalization;
-using EveBoardComputer.Tools;
+using EveBoardComputer.Services;
 
 namespace EveBoardComputer.Tests.Tools;
 

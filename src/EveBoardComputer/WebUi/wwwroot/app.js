@@ -427,7 +427,7 @@ function showPair() {
 }
 
 async function start() {
-  const link = location.hash.match(/^#pair=([0-9]{4})$/);
+  const link = location.hash.match(/^#pair=([A-Za-z0-9_-]{43})$/);
   if (link) {
     history.replaceState(null, "", location.pathname + location.search);
     try { await api("/api/pair", { pin: link[1] }); } catch { /* Status determines whether pairing succeeded. */ }

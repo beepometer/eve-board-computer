@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Services;
 
 /// <summary>
 /// Formats fits as EFT text — the format the game's "Import from clipboard",

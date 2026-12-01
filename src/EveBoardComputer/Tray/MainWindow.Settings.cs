@@ -15,10 +15,11 @@ internal sealed partial class MainWindow
     private string? _pin;
     private bool _pairing;
     private bool _intelSettings;
-    private bool _lan;
+    private bool _demoLan;
+    private static readonly DateTime DemoPhoneLastSeen = DateTime.UtcNow;
     private bool _editPush;
-    private bool _demoPushPreview;
     private bool _demoPaired;
+    private bool _demoPhoneUnavailable;
     private HashSet<string> _devicesAtPin = [];
 
     private Control SettingsPage()
@@ -43,9 +44,10 @@ internal sealed partial class MainWindow
     private Control CharactersSettings()
     {
         var card = Column(card: true);
-        var logins = _computer.IsDemo ? null : _sso.ReadLogins();
-        var characters = logins?.Characters ?? TradingDemoRoster().Concat(
-            [new StoredCharacter(3, "Demo Scout", "", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow)]).ToList();
+        var logins = _computer.IsDemo ? null : _roster.Current;
+        var characters = _computer.IsDemo ? TradingDemoRoster() : logins?.Characters ?? [];
+        if (_computer.IsDemo && characters.Count > 0)
+            characters = [.. characters, new StoredCharacter(3, "Demo Scout", "", SsoOptions.DefaultScopes.ToList(), DateTimeOffset.UtcNow)];
         var followed = Followed(characters);
         if (logins?.Recovery is { } recovery)
             card.Controls.Add(Caption(recovery, color: Theme.Warn));
@@ -94,7 +96,7 @@ internal sealed partial class MainWindow
                 if (await GrantAsync(pilot, SsoOptions.DefaultReadScopes.ToArray())) ShowSetting("Characters");
             });
             access.Enabled = !SsoOptions.DefaultReadScopes.All(pilot.Scopes.Contains);
-            card.Controls.Add(Row(name, follow, tradingAccess, access, Action("Remove", () =>
+            card.Controls.Add(Row(name, follow, tradingAccess, access, Action("Remove", async () =>
             {
                 if (_computer.IsDemo) return;
                 if (MessageBox.Show(this, $"Remove {pilot.Name} from this PC?", "Remove character",
@@ -104,29 +106,31 @@ internal sealed partial class MainWindow
                     if (string.Equals(c.Character, pilot.Name, StringComparison.OrdinalIgnoreCase)) c.Character = null;
                     c.TradingAlts.Remove(pilot.CharacterId);
                 })) return;
-                _sso.Logout(pilot.CharacterId);
+                await Task.Run(() => _sso.Logout(pilot.CharacterId));
+                await _roster.RefreshAsync(force: true);
+                if (IsDisposed) return;
                 _computer.Feature<PositionFeature>()?.CheckOnlineSoon();
                 _routeResult = null;
                 _routeOrigin = null;
                 ShowSetting("Characters");
             })));
         }
-        card.Controls.Add(Action(characters.Count == 0 ? "Follow pilot" : "Add character", LoginAsync, primary: true));
+        card.Controls.Add(Action(characters.Count == 0 ? "Connect EVE" : "Add character", LoginAsync, primary: true));
         return card;
     }
 
     internal void PairPhone()
     {
-        _lan = false;
         if (_pin is { } pin && !WebUiAccess.IsCurrentPin(pin)) _pin = null;
         _pairing = _computer.Config.WebUi || Set(c => c.WebUi = true);
         ShowSetting("Phone");
         if (!_pairing) Feedback("Open the active instance", Theme.Bad);
     }
 
-    internal void ShowPairingDemo(bool paired)
+    internal void ShowPairingDemo(bool paired, bool unavailable = false)
     {
         _demoPaired = paired;
+        _demoPhoneUnavailable = unavailable;
         _pairing = !paired;
         _pin = paired ? null : "0427";
         ShowSetting("Phone");
@@ -134,14 +138,13 @@ internal sealed partial class MainWindow
 
     internal void ShowPairingNetworkDemo()
     {
-        _lan = true;
+        _demoLan = true;
         ShowSetting("Phone");
     }
 
-    internal void ShowPhoneAlertsSetupDemo(bool editing = true, bool preview = false)
+    internal void ShowPhoneAlertsSetupDemo(bool editing = true)
     {
         _editPush = editing;
-        _demoPushPreview = preview;
         ShowSetting("Alerts");
     }
 
@@ -152,6 +155,7 @@ internal sealed partial class MainWindow
         body.Controls.Add(content);
 
         string? previous = null;
+        var ages = new Dictionary<string, Label>();
         RefreshDevices();
         _refreshPage = RefreshDevices;
         return body;
@@ -159,10 +163,15 @@ internal sealed partial class MainWindow
         void RefreshDevices()
         {
             var enabled = _computer.Config.WebUi || _computer.IsDemo && (_pairing || _demoPaired);
-            var listener = _computer.IsDemo ? new WebUiServer.Listener(8790, DemoNetworks) : _web.CurrentListener;
-            var problem = _computer.IsDemo ? null : _web.Problem;
+            var active = _computer.Summary.Active;
+            var tailscale = _computer.IsDemo ? !_demoLan : _computer.Config.WebUiTailscale;
+            var listener = _computer.IsDemo
+                ? _demoPhoneUnavailable ? null : new WebUiServer.Listener(8790, DemoNetworks)
+                : _web.CurrentListener;
+            var phones = listener?.PhoneAddresses.Where(a => WebUiServer.InScope(a.Kind, tailscale)).ToArray() ?? [];
+            var problem = _computer.IsDemo ? _demoPhoneUnavailable ? "Port unavailable" : null : _web.Problem;
             var devices = _computer.IsDemo
-                ? _demoPaired ? new List<WebUiAccess.Session> { new("", "Demo phone", DateTime.UtcNow, DateTime.UtcNow) } : []
+                ? _demoPaired ? new List<WebUiAccess.Session> { new("", "Demo phone", DemoPhoneLastSeen, DemoPhoneLastSeen) } : []
                 : WebUiAccess.Sessions();
             if (_pairing && _pin is null && enabled && listener is not null)
                 IssuePin();
@@ -173,72 +182,86 @@ internal sealed partial class MainWindow
                 _pairing = false;
                 _pin = null;
             }
-            var signature = $"{enabled}:{listener?.Port}:{string.Join(' ', listener?.PhoneAddresses.Select(a => a.Url) ?? [])}:{problem}:{pinValid}:{_pin}:" +
+            foreach (var device in devices)
+                if (ages.TryGetValue(device.Hash, out var age))
+                    age.Text = LastSeen(device.LastSeen, _computer.UtcNow);
+            var signature = $"{enabled}:{active}:{tailscale}:{listener?.Port}:{string.Join(' ', phones.Select(a => a.Url))}:{problem}:{pinValid}:{_pin}:" +
                 string.Join(' ', devices.Select(d => d.Hash));
             if (signature == previous) return;
             previous = signature;
+            ages.Clear();
             content.SuspendLayout();
             foreach (Control old in content.Controls.Cast<Control>().ToArray()) old.Dispose();
 
             var pairing = Column(card: true);
             content.Controls.Add(pairing);
+            var (status, healthy) = PhoneSharingStatus(enabled, active, phones.Length > 0, problem ?? (listener is not null ? "No phone network" : null));
+            pairing.Controls.Add(Row(
+                Field(status, 130).Also(l => l.ForeColor = healthy ? Theme.Good : enabled ? Theme.Warn : Theme.Dim),
+                Action("LAN", () => SelectScope(false), primary: !tailscale),
+                Action("Tailscale", () => SelectScope(true), primary: tailscale)));
+            if (status == "Unavailable" || enabled && problem is not null)
+                pairing.Controls.Add(Action("Diagnostics", () => ShowSetting("Diagnostics")));
+
             if (!_pairing)
+                pairing.Controls.Add(Action("Pair phone", PairPhone, primary: true));
+            else if (listener is not null)
             {
-                pairing.Controls.Add(Row(Action("Pair phone", PairPhone, primary: true),
-                    Field(enabled ? "Sharing on" : "Sharing off", 130).Also(l => l.ForeColor = enabled ? Theme.Good : Theme.Dim)));
-            }
-            else if (!_computer.Summary.Active)
-                pairing.Controls.Add(Caption("Open the active instance", color: Theme.Warn));
-            else if (problem is not null && listener is null)
-                pairing.Controls.Add(Row(Field("Phone sharing unavailable", 190), Action("Diagnostics", () => ShowSetting("Diagnostics"))));
-            else if (listener is null)
-                pairing.Controls.Add(Caption("Starting phone sharing…"));
-            else if (!pinValid)
-                pairing.Controls.Add(Row(Field("PIN unavailable", 165),
-                    Action("New PIN", NewPin, primary: true)));
-            else
-            {
-                var (here, phone) = PairingLinks(listener.Port, _pin!, listener.PhoneAddresses);
-                if (phone.Length == 0)
-                    pairing.Controls.Add(Caption("No phone network", color: Theme.Warn));
+                if (!pinValid)
+                    pairing.Controls.Add(Action("New PIN", NewPin, primary: true));
                 else
                 {
-                    var link = _lan ? phone.FirstOrDefault(p => p.Label == "LAN", phone[0]) : phone[0];
-                    if (phone.Length > 1)
-                        pairing.Controls.Add(Row(phone.Select(network => (Control)Action(network.Label, () =>
-                        {
-                            _lan = network.Label == "LAN";
-                            ShowSetting("Phone");
-                        }, primary: network.Label == link.Label)).ToArray()));
-                    else pairing.Controls.Add(Section(link.Label));
-                    pairing.Controls.Add(Row(PairingQr(link.Url, link.Label), PairingDetails(link.Url)));
+                    var secret = _computer.IsDemo ? new string('a', 43) : WebUiAccess.QrSecret(_pin!);
+                    if (secret is not null)
+                    {
+                        var (here, phone) = PairingLinks(listener.Port, secret, phones);
+                        if (phone.FirstOrDefault() is { Url: not null } link)
+                            pairing.Controls.Add(Row(PairingQr(link.Url, link.Label), PairingDetails(link.Url)));
+                        else
+                            pairing.Controls.Add(Row(Field($"PIN  {_pin}", 96), Action("Open on this PC", () => LaunchDashboard(here))));
+                    }
                 }
-                if (phone.Length == 0)
-                    pairing.Controls.Add(Row(Field($"PIN  {_pin}", 96), Action("Open on this PC", () => LaunchDashboard(here))));
             }
 
-            var paired = Column(card: true);
-            paired.Controls.Add(Section("Paired devices"));
-            if (devices.Count == 0) paired.Controls.Add(Caption("No paired devices"));
-            foreach (var device in devices.OrderByDescending(x => x.LastSeen))
+            if (devices.Count != 0)
             {
-                var deviceInfo = Column();
-                deviceInfo.Controls.Add(Caption(device.Device, 300, Theme.Text));
-                deviceInfo.Controls.Add(Caption($"Last seen · {EveTime.Age(device.LastSeen, _computer.UtcNow)}", 300));
-                paired.Controls.Add(Row(deviceInfo, Action("Revoke", () =>
+                var paired = Column(card: true);
+                paired.Controls.Add(Section("Paired devices"));
+                foreach (var device in devices.OrderByDescending(x => x.LastSeen))
                 {
-                    if (!_computer.IsDemo) WebUiAccess.SignOut(device.Hash);
-                    RefreshDevices();
-                }).Also(b => b.Enabled = _computer.Summary.Active)));
+                    var deviceInfo = Column();
+                    deviceInfo.Controls.Add(Caption(device.Device, 300, Theme.Text));
+                    var age = Caption(LastSeen(device.LastSeen, _computer.UtcNow), 300);
+                    ages.Add(device.Hash, age);
+                    deviceInfo.Controls.Add(age);
+                    paired.Controls.Add(Row(deviceInfo, Action("Revoke", () =>
+                    {
+                        if (!_computer.IsDemo) WebUiAccess.SignOut(device.Hash);
+                        RefreshDevices();
+                    }).Also(b => b.Enabled = _computer.Summary.Active)));
+                }
+                content.Controls.Add(paired);
             }
-            content.Controls.Add(paired);
 
             if (enabled)
-                content.Controls.Add(Action("Stop sharing", () =>
+                content.Controls.Add(Action("Stop sharing & revoke", () =>
                 {
+                    if (!_computer.IsDemo)
+                    {
+                        if (!_computer.Summary.Active)
+                        {
+                            Feedback("Open the active instance", Theme.Bad);
+                            return;
+                        }
+                        try { WebUiAccess.SignOutAll(); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Feedback("Sessions could not be revoked", Theme.Bad);
+                            return;
+                        }
+                    }
                     if (!Set(c => c.WebUi = false)) return;
                     _pairing = false;
-                    WebUiAccess.CancelPin(_pin);
                     _pin = null;
                     ShowSetting("Phone");
                 }));
@@ -251,6 +274,13 @@ internal sealed partial class MainWindow
                 }
             }
             content.ResumeLayout();
+
+            void SelectScope(bool useTailscale)
+            {
+                if (_computer.IsDemo) _demoLan = !useTailscale;
+                else if (!Set(c => c.WebUiTailscale = useTailscale)) return;
+                ShowSetting("Phone");
+            }
 
             void NewPin()
             {
@@ -280,9 +310,18 @@ internal sealed partial class MainWindow
         }
     }
 
-    internal static (Uri Here, (string Url, string Label)[] Phone) PairingLinks(int port, string pin, IReadOnlyList<(string Url, string Kind)> addresses)
+    internal static string LastSeen(DateTime lastSeen, DateTime now) => $"Last seen · {EveTime.Age(lastSeen, now)}";
+
+    internal static (string Text, bool Ready) PhoneSharingStatus(bool enabled, bool active, bool bound, string? problem)
+        => !enabled ? ("Sharing off", false)
+            : !active ? ("Unavailable", false)
+            : bound ? ("Sharing on", true)
+            : problem is not null ? ("Unavailable", false)
+            : ("Starting…", false);
+
+    internal static (Uri Here, (string Url, string Label)[] Phone) PairingLinks(int port, string secret, IReadOnlyList<(string Url, string Kind)> addresses)
     {
-        var fragment = $"pair={pin}";
+        var fragment = $"pair={secret}";
         var phone = addresses.OrderBy(a => a.Kind != "Tailscale").DistinctBy(a => a.Kind)
             .Select(a => (Url: $"{a.Url}/#{fragment}", Label: a.Kind == "Tailscale" ? "Tailscale" : "LAN")).ToArray();
         return (DashboardAddress(port, fragment), phone);
@@ -357,7 +396,6 @@ internal sealed partial class MainWindow
                 {
                     if (Ambient.IsPushUrl(url.Text.Trim()) && Set(c =>
                     {
-                        if (c.PushUrl is null) c.WebUi = true; // Event links use the paired dashboard.
                         c.PushUrl = url.Text.Trim();
                         c.PushEvents = selected;
                     }))
@@ -430,16 +468,6 @@ internal sealed partial class MainWindow
     private Control PushTest(Func<string> destination, TextBox? url, params Button[] actions)
     {
         var payload = PushPayload.Test;
-        var group = Column();
-        var preview = Column();
-        var expanded = _demoPushPreview;
-        var toggle = ActionButton(expanded ? "Hide test" : "Preview test", 124);
-        toggle.Click += (_, _) =>
-        {
-            expanded = !expanded;
-            preview.Visible = expanded;
-            toggle.Text = expanded ? "Hide test" : "Preview test";
-        };
         var send = ActionButton("Send test", primary: true);
         var sending = false;
         BindAction(send, async () =>
@@ -462,28 +490,7 @@ internal sealed partial class MainWindow
         if (url is not null) url.TextChanged += (_, _) => UpdateDestination();
         UpdateDestination();
 
-        preview.Controls.Add(Section("Test payload"));
-        preview.Controls.Add(PayloadField("Title", payload.Title));
-        preview.Controls.Add(PayloadField("Message", payload.Body));
-        preview.Controls.Add(PayloadField("Priority", payload.Priority));
-        preview.Controls.Add(send);
-        preview.Visible = expanded;
-        group.Controls.Add(Row([.. actions, toggle]));
-        group.Controls.Add(preview);
-        return group;
-
-        static Control PayloadField(string label, string value)
-        {
-            var key = Field(label, 76);
-            var text = Field(value, 260);
-            text.ForeColor = Theme.Text;
-            foreach (var field in new[] { key, text })
-            {
-                field.Height = 22;
-                field.Margin = new Padding(0, 1, 8, 1);
-            }
-            return Row(key, text);
-        }
+        return Row([.. actions, send]);
     }
 
     private Control DiagnosticsSettings()

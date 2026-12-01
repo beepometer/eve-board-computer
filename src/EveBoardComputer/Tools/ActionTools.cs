@@ -45,55 +45,6 @@ public static class ActionTools
     internal static Task OpenContractAsync(CharacterDataService me, Auth.EveSsoService sso, Auth.StoredCharacter who, long contractId, CancellationToken ct)
         => Write(me, sso, who, HttpMethod.Post, $"/ui/openwindow/contract?contract_id={contractId}", null, OpenWindowScope, ct);
 
-    /// <summary>Resolve names (exact, any category) to IDs via ESI; falls back to the SDE for systems/types.</summary>
-    internal static async Task<Dictionary<string, (long Id, string Category)>> ResolveAsync(
-        SearchService search, SdeLite? sde, IEnumerable<string> names, CancellationToken ct, bool placesFirst = false)
-    {
-        var list = names.Select(n => n.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var result = new Dictionary<string, (long, string)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var n in list)
-            if (long.TryParse(n, out var id))
-                result[n] = (id, "id");
-        var lookup = list.Where(n => !result.ContainsKey(n)).ToList();
-        if (lookup.Count > 0)
-        {
-            var r = await search.ResolveNamesToIdsAsync(lookup, ct);
-            void Take(List<Models.IdNamePair>? pairs, string cat)
-            {
-                foreach (var p in pairs ?? [])
-                    result.TryAdd(p.Name, (p.Id, cat));
-            }
-            // A name can exist in several categories (there is a character called "Jita"):
-            // windows/destinations want places and items first, mail/contacts/fleet want people first
-            if (placesFirst)
-            {
-                Take(r?.Systems, "solar_system");
-                Take(r?.Stations, "station");
-                Take(r?.InventoryTypes, "inventory_type");
-                Take(r?.Regions, "region");
-                Take(r?.Constellations, "constellation");
-                Take(r?.Factions, "faction");
-            }
-            Take(r?.Characters, "character");
-            Take(r?.Corporations, "corporation");
-            Take(r?.Alliances, "alliance");
-            Take(r?.Systems, "solar_system");
-            Take(r?.Stations, "station");
-            Take(r?.InventoryTypes, "inventory_type");
-            Take(r?.Regions, "region");
-            Take(r?.Constellations, "constellation");
-            Take(r?.Factions, "faction");
-            Take(r?.Agents, "agent");
-        }
-        if (sde is not null)
-            foreach (var n in list.Where(n => !result.ContainsKey(n)))
-            {
-                if (sde.SystemByName.TryGetValue(n, out var sid)) result[n] = (sid, "solar_system");
-                else if (sde.TryResolveType(n, fuzzy: true) is { } t) result[n] = (t.Id, "inventory_type");
-            }
-        return result;
-    }
-
     private static async Task<SdeLite?> TrySde(SdeService s, CancellationToken ct)
     {
         try { return await s.GetAsync(ct); } catch (ArgumentException) { return null; }
@@ -140,7 +91,7 @@ public static class ActionTools
             {
                 var sde = await TrySde(sdeService, ct);
                 // Market wants items; CCP's info window only opens for characters, corporations and alliances
-                var hits = await ResolveAsync(search, sde, [target], ct, placesFirst: w == "market");
+                var hits = await search.ResolveExactAsync(sde, [target], ct, placesFirst: w == "market");
                 var hit = w == "market"
                     ? hits.Values.FirstOrDefault(v => v.Category is "inventory_type" or "id")
                     : hits.Values.FirstOrDefault(v => v.Category is "character" or "corporation" or "alliance" or "id");
@@ -293,7 +244,7 @@ public static class ActionTools
             var who = me.ResolveCharacter(character);
             RequireScope(who, "esi-mail.send_mail.v1");
             var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var hits = await ResolveAsync(search, null, names, ct);
+            var hits = await search.ResolveExactAsync(null, names, ct);
             var missing = names.Where(n => !hits.TryGetValue(n, out var h) || h.Category is not ("character" or "corporation" or "alliance")).ToList();
             if (missing.Count > 0)
                 throw new ArgumentException($"Not a character/corporation/alliance: {string.Join(", ", missing)}.");
@@ -324,7 +275,7 @@ public static class ActionTools
         {
             var who = me.ResolveCharacter(character);
             var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var found = await ResolveAsync(search, null, list, ct);
+            var found = await search.ResolveExactAsync(null, list, ct);
             // Contacts are characters, corporations, alliances (and factions); anything else would fail the whole batch
             var hits = found.Where(kv => kv.Value.Category is "character" or "corporation" or "alliance" or "faction")
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
@@ -408,7 +359,7 @@ public static class ActionTools
                 case "invite" or "kick":
                 {
                     var names = targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                    var hits = await ResolveAsync(search, null, names, ct);
+                    var hits = await search.ResolveExactAsync(null, names, ct);
                     var results = await RunFleetBatchAsync(names, hits, async id =>
                     {
                         if (op == "invite")

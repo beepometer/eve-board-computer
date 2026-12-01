@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace EveBoardComputer.Tests.WebUi;
 
@@ -227,35 +228,110 @@ public sealed class WebUiServerTests : IDisposable
     }
 
     [Fact]
-    public async Task BoardWritesNotifyPairedDevicesAndCanBeReadByObject()
+    public async Task PairedDeviceCannotReadAssistantEndpoints()
     {
         using var services = CreateServices();
-        var computer = services.GetRequiredService<BoardComputer>();
-        var pilot = new StoredCharacter(42, "Pilot", "refresh", [], DateTimeOffset.UtcNow);
-        services.GetRequiredService<PilotTracker>().SetWho(pilot);
-        using var server = new WebUiServer(computer, NullLogger<WebUiServer>.Instance);
-        await using var app = CreateStreamApp(server);
-        app.MapAssistantEndpoints(computer);
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var available = new TcpListener(IPAddress.Loopback, 0);
+        available.Start();
+        var port = ((IPEndPoint)available.LocalEndpoint).Port;
+        available.Stop();
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone")!;
+            using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
+            foreach (var path in new[] { "board", "receipts", "ask/relist/42/1", "ask/haul" })
+            {
+                using var response = await client.GetAsync($"/api/assistant/{path}", stop.Token);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            }
+            using var events = await Connect(client, session, stop.Token);
+            using var stream = new StreamReader(await events.Content.ReadAsStreamAsync(stop.Token));
+            Assert.Equal("retry: 3000", await stream.ReadLineAsync(stop.Token));
+            Assert.Equal("", await stream.ReadLineAsync(stop.Token));
+            Assert.Equal("event: status", await stream.ReadLineAsync(stop.Token));
+        }
+        finally { await server.StopAppAsync(); }
+    }
+
+    [Fact]
+    public void OnlyTheTailscaleInterfaceCanSupplyTailnetAddresses()
+    {
+        Assert.Null(WebUiServer.AddressKind(IPAddress.Parse("100.64.0.10"), false));
+        Assert.Equal("Tailscale", WebUiServer.AddressKind(IPAddress.Parse("100.64.0.10"), true));
+        Assert.Null(WebUiServer.AddressKind(IPAddress.Parse("192.168.1.10"), true));
+        Assert.Equal("local network", WebUiServer.AddressKind(IPAddress.Parse("192.168.1.10"), false));
+    }
+
+    [Fact]
+    public async Task FailedPhoneAddressIsRetriedWithoutClosingLoopbackAndScopeControlsBinds()
+    {
+        using var services = CreateServices();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var lan = IPAddress.Parse("127.0.0.2");
+        const string tailnet = "127.0.0.3";
+        using var occupied = new TcpListener(lan, 0) { ExclusiveAddressUse = true };
+        occupied.Start();
+        var port = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance)
+        {
+            Clock = clock,
+            Discover = port => [($"http://{lan}:{port}", "local network"), ($"http://{tailnet}:{port}", "Tailscale")]
+        };
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        try
+        {
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Empty(server.CurrentListener!.PhoneAddresses);
+            Assert.Contains(lan.ToString(), server.Problem);
+            var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
+            using var events = await Connect(client, session, stop.Token);
+            using var stream = new StreamReader(await events.Content.ReadAsStreamAsync(stop.Token));
+            await ReadEvent(stream, "status", stop.Token);
+
+            occupied.Stop();
+            clock.Advance(TimeSpan.FromSeconds(16));
+            await server.UpdateListenerAsync(true, port, stop.Token);
+            Assert.Equal("local network", Assert.Single(server.CurrentListener!.PhoneAddresses).Kind);
+            Assert.Null(server.Problem);
+            await ReadEvent(stream, "status", stop.Token);
+
+            await server.UpdateListenerAsync(true, port, stop.Token, tailscale: true);
+            Assert.Equal("Tailscale", Assert.Single(server.CurrentListener!.PhoneAddresses).Kind);
+            using var actual = await client.GetAsync($"http://{tailnet}:{port}", stop.Token);
+            Assert.Equal(HttpStatusCode.OK, actual.StatusCode);
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync($"http://{lan}:{port}", stop.Token));
+        }
+        finally { await server.StopAppAsync(); }
+    }
+
+    [Fact]
+    public async Task OpenStreamEndsAtTheAbsoluteDeadline()
+    {
+        using var services = CreateServices();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var server = new WebUiServer(services.GetRequiredService<BoardComputer>(), NullLogger<WebUiServer>.Instance) { Clock = clock };
+        await using var app = CreateStreamApp(server);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await app.StartAsync(stop.Token);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        const string url = "/api/assistant/board?characterId=42&kind=fight_debrief&objectRef=encounter";
-        using var unpaired = await client.GetAsync(url, stop.Token);
-        Assert.Equal(HttpStatusCode.Unauthorized, unpaired.StatusCode);
-        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Phone")!;
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session);
+        var session = WebUiAccess.Pair(WebUiAccess.NewPin(), "Demo phone", time: clock)!;
+        // Keep the session active so the absolute limit arrives before the idle deadline.
+        for (var i = 0; i < 9; i++)
+        {
+            clock.Advance(TimeSpan.FromDays(19));
+            Assert.True(WebUiAccess.Valid(session, clock));
+        }
         using var response = await Connect(client, session, stop.Token);
         using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(stop.Token));
-        Assert.Equal("{}", await ReadEvent(stream, "assistant-board", stop.Token));
+        await ReadEvent(stream, "status", stop.Token);
 
-        var id = services.GetRequiredService<AssistantBoard>().Save(new("fight_debrief", pilot.CharacterId,
-            "encounter", "Align earlier.", ["combat:1"], DateTimeOffset.UtcNow, "fight:1"), "Claude");
-        Assert.Equal("{}", await ReadEvent(stream, "assistant-board", stop.Token));
-        using var body = JsonDocument.Parse(await client.GetStringAsync(url, stop.Token));
-        var result = Assert.Single(body.RootElement.EnumerateArray()).GetProperty("Result");
-        Assert.Equal(id, result.GetProperty("Id").GetGuid());
-        Assert.Equal("Claude", result.GetProperty("Actor").GetString());
-        await stop.CancelAsync();
+        clock.Advance(TimeSpan.FromDays(9));
+        await stream.ReadToEndAsync(stop.Token);
     }
 
     private ServiceProvider CreateServices()

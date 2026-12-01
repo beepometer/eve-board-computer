@@ -1,7 +1,6 @@
 using System.Globalization;
-using EveBoardComputer.Sde;
 
-namespace EveBoardComputer.Tools;
+namespace EveBoardComputer.Sde;
 
 /// <summary>
 /// Names in CCP's static data, the same way in every tool: an ID or the exact in-game name

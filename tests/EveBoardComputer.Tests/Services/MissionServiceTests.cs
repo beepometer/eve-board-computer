@@ -34,7 +34,7 @@ public sealed class MissionServiceTests
     [Fact]
     public void Waves_CarryTheTriggerAndWhatSpawns()
     {
-        var plan = MissionTools.Parse("The Blockade (Guristas) (Level 4)", """
+        var plan = MissionPlan.Parse("The Blockade (Guristas) (Level 4)", """
             == Pocket 1 ==
             {{NPCTableHead|Group 1}}
             {{NPCTableRow|Frigate|3|Pithi Destroyer}}

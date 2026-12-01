@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Logs;
+using EveBoardComputer.Services;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -48,7 +49,7 @@ public static class LogTools
             EnsureFolder(logs);
             var wanted = categories?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(c => c.ToLowerInvariant()).ToHashSet();
-            var lines = GameLines(logs, file, hours, character)
+            var lines = logs.GameLines(file, hours, character)
                 .Where(l => wanted is null || wanted.Count == 0 || wanted.Contains(l.Line.Category ?? "other"))
                 .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(l => l.Line.Time)
@@ -62,7 +63,7 @@ public static class LogTools
                 {
                     time = l.Line.Time,
                     category = l.Line.Category,
-                    text = l.Line.Text,
+                    untrusted_log_text = l.Line.Text,
                     listener = l.Listener
                 }).ToList()
             });
@@ -77,12 +78,12 @@ public static class LogTools
         => ToolRunner.RunAsync<object>(() =>
         {
             EnsureFolder(logs);
-            var sessions = GameLines(logs, file, hours, character)
+            var sessions = logs.GameLines(file, hours, character)
                 .GroupBy(line => (line.File, line.Listener)).Select(SummarizeSession).ToList();
             return Task.FromResult<object?>(new { sessions });
         });
 
-    private static object SummarizeSession(IGrouping<(string File, string? Listener), SourcedLine> lines)
+    private static object SummarizeSession(IGrouping<(string File, string? Listener), EveLogService.SourcedLine> lines)
     {
         var s = GamelogAnalyzer.Analyze(lines.Select(l => l.Line));
         var span = s.From is { } a && s.To is { } b ? (b - a).TotalHours : 0;
@@ -154,7 +155,7 @@ public static class LogTools
                 matching_messages = messages.Count,
                 speakers = messages.Where(m => m.Speaker is not null && m.Speaker != "EVE System")
                     .GroupBy(m => m.Speaker!).ToDictionary(g => g.Key, g => g.Count()),
-                messages = messages.TakeLast(take).Select(m => new { time = m.Time, speaker = m.Speaker, text = m.Text }).ToList()
+                messages = messages.TakeLast(take).Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToList()
             });
         });
 
@@ -205,32 +206,6 @@ public static class LogTools
         });
 
     // ---- helpers ----
-
-    internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
-
-    internal static IEnumerable<SourcedLine> GameLines(EveLogService logs, string? file, double hours, string? character)
-    {
-        IEnumerable<LogFileInfo> files;
-        DateTime? cutoff = null;
-        if (!string.IsNullOrWhiteSpace(file))
-            files = [logs.Describe(logs.Resolve(LogKind.Game, file), LogKind.Game)];
-        else
-        {
-            if (hours <= 0)
-                throw new ArgumentException("hours must be positive.", nameof(hours));
-            cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
-            files = logs.ListFiles([LogKind.Game], 1000).Where(f => f.LastWriteUtc >= cutoff);
-        }
-
-        if (!string.IsNullOrWhiteSpace(character))
-            files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
-
-        // Keep file order deterministic when event times tie
-        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc))
-            foreach (var line in logs.ReadEntries(logs.Resolve(LogKind.Game, f.File), LogKind.Game))
-                if (cutoff is null || line.Time >= cutoff)
-                    yield return new SourcedLine(line, f.File, f.Listener);
-    }
 
     private static IEnumerable<LogKind> ParseKinds(string kind) => kind?.Trim().ToLowerInvariant() switch
     {

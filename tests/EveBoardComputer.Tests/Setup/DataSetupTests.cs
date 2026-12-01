@@ -285,6 +285,31 @@ public sealed class DataSetupTests : IDisposable
 
     private static HttpResponseMessage Response(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 
+    [Fact]
+    public async Task StaticDataStatusReadsTheExactNamedFixtureWithoutCreatingCaches()
+    {
+        var source = Directory.CreateTempSubdirectory();
+        var staged = Directory.CreateTempSubdirectory();
+        try
+        {
+            var selected = Path.Combine(source.FullName, "download-42.zip");
+            File.WriteAllBytes(selected, SdeZip(42));
+            File.WriteAllBytes(Path.Combine(source.FullName, "sde.zip"), SdeZip(99));
+            TestData.StageSde(selected, staged.FullName);
+            var sde = new SdeService(new SdeOptions { Path = staged.FullName }, NullLogger<SdeService>.Instance);
+            var setup = new DataSetup(sde, null!, NullLogger<DataSetup>.Instance, paths: new DataPathOptions(staged.FullName));
+            using var result = System.Text.Json.JsonDocument.Parse(await EveBoardComputer.Tools.AdvisorTools.StaticDataStatus(sde, setup));
+            Assert.Equal(42, result.RootElement.GetProperty("sde_build").GetInt32());
+            Assert.False(result.RootElement.GetProperty("wormholes_installed").GetBoolean());
+            Assert.Equal("sde.zip", Path.GetFileName(Assert.Single(Directory.GetFiles(staged.FullName))));
+        }
+        finally
+        {
+            source.Delete(recursive: true);
+            staged.Delete(recursive: true);
+        }
+    }
+
     private static byte[] SdeZip(int build, string? omit = null, string? dogma = null, bool? direct = null)
     {
         var rows = new Dictionary<string, string>

@@ -20,7 +20,7 @@ public sealed class ContractWatchFeature : IBoardFeature
     private readonly IPilotContext _pilot;
     private readonly PositionFeature _position;
     private readonly ContractService? _contracts;
-    private readonly IHttpClientFactory? _httpFactory;
+    private readonly FuzzworkClient? _fuzzwork;
     private readonly ILogger _logger;
     private readonly ConcurrentDictionary<Guid, MatchCheck> _matches = new();
     private readonly Dictionary<Guid, HashSet<long>> _seen = new();
@@ -68,7 +68,7 @@ public sealed class ContractWatchFeature : IBoardFeature
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public ContractWatchFeature(UniverseService universe, CharacterDataService me, SettingsStore settings, AlertBus alerts, IPilotContext pilot,
-        PositionFeature position, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, IHttpClientFactory? httpFactory = null, TimeProvider? time = null)
+        PositionFeature position, ILogger<ContractWatchFeature> logger, ContractService? contracts = null, FuzzworkClient? fuzzwork = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;
         _universe = universe;
@@ -79,7 +79,7 @@ public sealed class ContractWatchFeature : IBoardFeature
         _position = position;
         _logger = logger;
         _contracts = contracts;
-        _httpFactory = httpFactory;
+        _fuzzwork = fuzzwork;
     }
 
     public string Name => "contracts";
@@ -108,7 +108,7 @@ public sealed class ContractWatchFeature : IBoardFeature
 
     private async Task CheckAsync(StoredCharacter who, WatchQuery query, CancellationToken stop)
     {
-        if (_contracts is null || _httpFactory is null || _pilot.Now.Sde is not { } sde) return;
+        if (_contracts is null || _fuzzwork is null || _pilot.Now.Sde is not { } sde) return;
         var now = Now;
         var previous = _matches.GetValueOrDefault(who.GrantId);
         if (previous?.Query != query) { previous = null; _seen.Remove(who.GrantId); }
@@ -116,7 +116,7 @@ public sealed class ContractWatchFeature : IBoardFeature
         {
             var options = new ContractFinder.Options(query.Want, query.Jumps, "jita,amarr", 0, 0,
                 query.MaxPrice, false, "jita", 40, TimeSpan.FromMinutes(3), IncludeNeedsItems: false);
-            var result = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _httpFactory,
+            var result = await ContractFinder.FindAsync(_contracts, sde, _universe, _me, _fuzzwork,
                 options, who.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture), stop);
             var checkedAt = Now;
             var good = result.Deals.Where(d => Qualifies(d, query.MinDiscount, query.MaxPrice)).ToList();

@@ -26,11 +26,10 @@ public sealed class AssistantBoardTests
         var board = replay.Get<AssistantBoard>();
         var quoteIds = replay.Get<HaulQuoteIds>();
         var plan = Plan() with { ObjectRef = quoteIds.Issue(Route, Now, Now) };
-        var updates = 0;
-        board.Changed += () => Interlocked.Increment(ref updates);
+        var previous = board.Revision;
         var ids = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => board.Save(plan, "Codex"))));
         Assert.Single(ids.Distinct());
-        Assert.Equal(1, updates);
+        Assert.Equal(previous + 1, board.Revision);
         var readBack = new AssistantBoard(replay.Get<ComputerOptions>(), replay.Get<MarketService>(), replay.Time,
             new HaulQuoteIds(replay.Get<ComputerOptions>()));
         var saved = Assert.Single(readBack.Results(1, "haul_plan", plan.ObjectRef));
@@ -89,7 +88,7 @@ public sealed class AssistantBoardTests
         http.QueueJsonResponse(new[] { new { order_id = 2, location_id = 60008494, volume_remain = 10, price = 120, is_buy_order = true } },
             expiresIn: TimeSpan.FromMinutes(3));
 
-        var result = JsonSerializer.SerializeToElement(await WorldTools.RefreshHaulQuoteAsync(market, ids, old, default));
+        var result = JsonSerializer.SerializeToElement(await HaulPlanning.RefreshHaulQuoteAsync(market, ids, old, default));
         var refreshed = result.GetProperty("quote_id").GetString();
         var evidence = result.GetProperty("evidence_at").GetDateTimeOffset();
         Assert.Equal(old, result.GetProperty("previous_quote_id").GetString());
@@ -107,7 +106,7 @@ public sealed class AssistantBoardTests
         var (esi, http) = TestEsiClientFactory.Create();
         http.QueueJsonResponse(Array.Empty<object>(), expiresIn: TimeSpan.FromMinutes(3)).Queue500();
 
-        var result = JsonSerializer.SerializeToElement(await WorldTools.RefreshHaulQuoteAsync(new MarketService(esi), ids, old, default),
+        var result = JsonSerializer.SerializeToElement(await HaulPlanning.RefreshHaulQuoteAsync(new MarketService(esi), ids, old, default),
             CompactJson.Options);
 
         Assert.Equal("empty", result.GetProperty("origin_coverage").GetString());
