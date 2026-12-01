@@ -91,7 +91,7 @@ EVE Board Computer grew out of [pfh59/eve-mcp-server](https://github.com/pfh59/e
 ### Watch officer (added before 1.0)
 - Speech arbiter: urgent lines interrupt, notable ones wait for quiet and never during combat, info goes to briefings, stale lines expire; per-alert-type modes.
 - Live pilot state from the game log (undock, jumps, autopilot, combat), session reports with ISK/hour against your usual and a coaching line, undock briefing.
-- Military Campaigns and Freelance Jobs board (eve_opportunities), fight review (eve_fight_review), danger vs normal (eve_danger, monthly CCP kill baseline), price trends (eve_price_trend), signature lookup (eve_signature), blueprint library and order history.
+- Military Campaigns and Freelance Jobs board (eve_opportunities), fight review (eve_fight_review), danger vs normal (eve_danger, monthly CCP kill baseline), price trends (eve_price_trend), signature lookup, blueprint library and order history.
 - Opt-in clipboard intel, voice commands, and phone push when away.
 - Wormhole data from WormholeSystems (class, effect strength, statics, signature strength); EVE-KILL behaviour flags in pilot checks.
 - MCP resources (eve://pilot/now, eve://alerts/recent), prompts where_to_earn and post_fight, Claude Desktop .mcpb bundle.

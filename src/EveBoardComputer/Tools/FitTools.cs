@@ -11,7 +11,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class FitTools
 {
-    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate a fit like Pyfa: DPS/volley by weapon and damage type (turrets, missiles, drones) with ranges, EHP and resists per layer (optionally against an enemy's damage profile), active/passive repair, capacitor stability, speed with prop module, align time and the warp tick, signature, lock range, plus CPU/powergrid/calibration and slot use. Fit: EFT text, or 'current' for the ship the character is flying. Skills: 'mine' (active levels), 'trained' (what Omega gives), or 'all5'. Optionally: overheat, a wormhole/system environment, boosters; Reactive Armor Hardeners adapt to the enemy. Optionally compare with a second EFT.")]
+    [McpServerTool(Name = "eve_fit_stats"), Description("Simulate an EFT or current fit for damage, tank, capacitor, mobility and fitting limits.")]
     public static Task<string> FitStatsTool(
         DogmaService dogmaService,
         SdeService sdeService,
@@ -26,11 +26,20 @@ public static class FitTools
         [Description("Optional environment: a wormhole effect like 'Wolf-Rayet C4' or 'Pulsar C2', a J-system name (its effect is looked up), or a system effect name like 'Triglavian Invasion Strong System Effects'")] string? environment = null,
         [Description("Optional: comma-separated boosters, e.g. 'Synth Drop Booster, Standard Exile Booster'")] string? boosters = null,
         [Description("Include booster side effects (they happen by chance in game; off by default)")] bool boosterSideEffects = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var request = new FitAnalysisRequest(fit, skills, ParseProfile(enemy), compareWith, tacticalMode, character, overheat, environment,
                 (boosters ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), boosterSideEffects);
+            object Read(object result, long? pilotId = null)
+            {
+                var page = new ReferencePage(new { tool = "eve_fit_stats", request, pilotId, detail }, limit, cursor, ct);
+                return ToolProjection.Decision(result, page, detail, preview: ["/unknown"], completeWhenSmall: true);
+            }
+
             FitAnalysis r;
             try
             {
@@ -38,17 +47,17 @@ public static class FitTools
             }
             catch (FitParser.UnknownHull ex)
             {
-                return new { warning = FitInput.Warning(ex.Input.Unknown, "the fit could not be simulated"), unknown = ex.Input.Unknown,
-                    resolutions = FitInput.Notes(ex.Input.Resolutions) };
+                return Read(new { warning = FitInput.Warning(ex.Input.Unknown, "the fit could not be simulated"), unknown = ex.Input.Unknown,
+                    resolutions = FitInput.Notes(ex.Input.Resolutions) });
             }
             const string limitations = "Heat damage and fleet boosts are omitted. Reactive hardeners use settled resistances.";
             if (r.CompareWith is null)
-                return new { warning = FitInput.Warning(r.Fit.Unknown, "stats exclude them"),
-                    unknown = r.Fit.Unknown.Count > 0 ? r.Fit.Unknown : null, skills = r.SkillNote, fit = Project(r.Fit), limitations };
+                return Read(new { warning = FitInput.Warning(r.Fit.Unknown, "stats exclude them"),
+                    unknown = r.Fit.Unknown.Count > 0 ? r.Fit.Unknown : null, skills = r.SkillNote, fit = Project(r.Fit), limitations }, r.CharacterId);
             var unknown = r.Fit.Unknown.Concat(r.CompareWith.Unknown).ToList();
-            return new { warning = FitInput.Warning(unknown, "stats exclude them"), unknown = unknown.Count > 0 ? unknown : null,
-                skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith), limitations };
-        });
+            return Read(new { warning = FitInput.Warning(unknown, "stats exclude them"), unknown = unknown.Count > 0 ? unknown : null,
+                skills = r.SkillNote, a = Project(r.Fit), b = Project(r.CompareWith), limitations }, r.CharacterId);
+        }, cancellationToken: ct);
 
     /// <summary>One fit as eve_fit_stats shows it: name, unknown lines, tactical modes in brief, full stats.</summary>
     private static object Project(FitVariant v)

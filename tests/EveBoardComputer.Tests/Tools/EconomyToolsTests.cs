@@ -56,7 +56,7 @@ public sealed class EconomyToolsTests
         handler.QueueJsonResponse(new[] { new { price = 1_000, location_id = 60003760, volume_remain = 200, is_buy_order = true } })
             .QueueJsonResponse(Array.Empty<object>());
 
-        using var result = JsonDocument.Parse(oreValues ? await EconomyTools.OreValues(data.Service, market, me, "Veldspar")
+        using var result = JsonDocument.Parse(oreValues ? await EconomyTools.Reprocess(data.Service, market, me, "Veldspar", view: EconomyTools.ReprocessView.OreRank)
             : await EconomyTools.Reprocess(data.Service, market, me, "Veldspar", yield: 1));
         var row = Assert.Single(result.RootElement.GetProperty(oreValues ? "ores" : "items").EnumerateArray());
         Assert.Equal("missing_buy_prices", row.GetProperty("status").GetString());
@@ -96,7 +96,7 @@ public sealed class EconomyToolsTests
         using var http = new HttpClient();
         var auth = new EveSsoService(options, new TokenStore(options), http, NullLogger<EveSsoService>.Instance);
         var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
-        using var rejected = JsonDocument.Parse(await EconomyTools.OreValues(data.Service, market, me, "Tritanium,Veldsapr"));
+        using var rejected = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, me, "Tritanium,Veldsapr", view: EconomyTools.ReprocessView.OreRank));
         Assert.Empty(rejected.RootElement.GetProperty("ores").EnumerateArray());
         Assert.Equal("Tritanium", rejected.RootElement.GetProperty("non_ore")[0].GetString());
         Assert.Equal("Veldsapr", rejected.RootElement.GetProperty("unresolved")[0].GetString());
@@ -111,6 +111,13 @@ public sealed class EconomyToolsTests
         Assert.Equal(1, rows["Veldspar"].GetProperty("leftover").GetInt64());
         Assert.Equal("no_recipe", rows["Tritanium"].GetProperty("refining_status").GetString());
         Assert.Equal("Veldsapr", result.RootElement.GetProperty("unknown")[0].GetString());
+
+        handler.QueueJsonResponse(new[] { Bid() }).QueueJsonResponse(new[] { Bid() });
+        using var rank = JsonDocument.Parse(await EconomyTools.Reprocess(data.Service, market, me, "Veldspar",
+            yield: 0.5, view: EconomyTools.ReprocessView.OreRank));
+        var ranked = Assert.Single(rank.RootElement.GetProperty("ores").EnumerateArray());
+        Assert.Equal(10, ranked.GetProperty("isk_per_m3_raw").GetDouble());
+        Assert.Equal(5, ranked.GetProperty("isk_per_m3_reprocessed").GetDouble());
     }
 
     [Theory]

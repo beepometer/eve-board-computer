@@ -419,6 +419,21 @@ public sealed class AuthTests : IDisposable
         Assert.Equal(new[] { "missing" }, character.GetProperty("scopes_missing").Deserialize<string[]>());
     }
 
+    [Fact]
+    public async Task LogoutAcknowledgesAndRemovesTheSelectedPilot()
+    {
+        var options = new SsoOptions { ClientId = "client-123", TokenFile = Path.Combine(_dir, "tokens.bin") };
+        var store = new TokenStore(options);
+        store.Upsert(new StoredCharacter(1, "Pilot One", "token", [], DateTimeOffset.UtcNow));
+        store.Upsert(new StoredCharacter(2, "Pilot Two", "token", [], DateTimeOffset.UtcNow));
+        using var http = new HttpClient();
+        var sso = new EveSsoService(options, store, http, NullLogger<EveSsoService>.Instance);
+
+        using var logout = JsonDocument.Parse(await AuthTools.Logout(sso, "Pilot One"));
+        Assert.Equal(1, logout.RootElement.GetProperty("character_id").GetInt64());
+        Assert.Equal(2, Assert.Single(store.Load()).CharacterId);
+    }
+
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;

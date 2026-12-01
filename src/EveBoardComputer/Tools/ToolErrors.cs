@@ -1,13 +1,12 @@
 using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
 
 /// <summary>
-/// MCP call-tool filter: a tool run that ended in an error (<see cref="ToolRunner.RunAsync{T}"/> mapped
-/// an exception to a message) is returned with <c>isError: true</c>, so clients can tell a failure
-/// from data. The tool text itself is unchanged, so internal callers that read it keep working.
+/// Mark tool failures and enforce the tool payload budget at the MCP boundary.
 /// </summary>
 public static class ToolErrorFilter
 {
@@ -15,30 +14,52 @@ public static class ToolErrorFilter
         McpRequestHandler<CallToolRequestParams, CallToolResult> next)
         => async (request, ct) =>
         {
-            if (request.Params is { } call && request.MatchedPrimitive is McpServerTool tool
-                && tool.ProtocolTool.InputSchema.TryGetProperty("required", out var required))
-            {
-                var missing = required.EnumerateArray().Select(p => p.GetString()!)
-                    .Where(p => call.Arguments?.ContainsKey(p) != true).ToArray();
-                if (missing.Length > 0)
-                    return new CallToolResult
-                    {
-                        IsError = true,
-                        Content = [new TextContentBlock { Text = $"Missing required argument(s): {string.Join(", ", missing)}." }]
-                    };
-            }
+            if (ValidateArguments(request) is { } error)
+                return error;
             try
             {
-                return await ToolRunner.TrackErrorsAsync(() => next(request, ct));
+                var result = await ToolRunner.TrackErrorsAsync(() => next(request, ct));
+                ct.ThrowIfCancellationRequested();
+                long bytes = result.StructuredContent is { } structured ? ToolOutput.ByteCount(structured.GetRawText()) : 0;
+                bytes += result.Content.Sum(block => (long)(block is TextContentBlock text
+                    ? ToolOutput.ByteCount(text.Text)
+                    : JsonSerializer.SerializeToUtf8Bytes(block, McpJsonUtilities.DefaultOptions).Length));
+                return bytes > ToolOutput.ByteBudget
+                    ? Error(ToolOutput.OversizedMessage)
+                    : result;
             }
             catch (JsonException)
             {
                 // Argument binding happens before the tool's own validation wrapper.
-                return new CallToolResult
-                {
-                    IsError = true,
-                    Content = [new TextContentBlock { Text = "Invalid argument type or format. Use the tool's input schema." }]
-                };
+                return Error("Invalid argument type or format. Use the tool's input schema.");
             }
         };
+
+    internal static CallToolResult? ValidateArguments(RequestContext<CallToolRequestParams> request)
+    {
+        if (request.Params is not { } call || request.MatchedPrimitive is not McpServerTool tool)
+            return null;
+        var schema = tool.ProtocolTool.InputSchema;
+        if (schema.TryGetProperty("required", out var required))
+        {
+            var missing = required.EnumerateArray().Select(p => p.GetString()!)
+                .Where(p => call.Arguments?.ContainsKey(p) != true).ToArray();
+            if (missing.Length > 0)
+                return Error($"Missing required argument(s): {string.Join(", ", missing)}.");
+        }
+        if (call.Arguments is { Count: > 0 } arguments)
+        {
+            bool hasProperties = schema.TryGetProperty("properties", out var properties);
+            foreach (string key in arguments.Keys)
+                if (!hasProperties || !properties.TryGetProperty(key, out _))
+                    return Error($"Unknown argument '{key}'. Use the tool's input schema.");
+        }
+        return null;
+    }
+
+    internal static CallToolResult Error(string message) => new()
+    {
+        IsError = true,
+        Content = [new TextContentBlock { Text = ToolOutput.BoundError(message) }]
+    };
 }

@@ -33,7 +33,10 @@ public sealed record FitVariant(string Name, List<string> Unknown, string? Mode,
 }
 
 /// <summary>The fit (and the one compared with it, if any), and whose skills were used.</summary>
-public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? CompareWith);
+public sealed record FitAnalysis(string SkillNote, FitVariant Fit, FitVariant? CompareWith)
+{
+    internal long? CharacterId { get; init; }
+}
 
 /// <summary>
 /// Fit simulation through the fitting engine: shared by eve_fit_stats, the duel and mission
@@ -72,7 +75,7 @@ public sealed class FitAnalysisService(DogmaService dogmaService, SdeService sde
         }
         var first = await prepare(request.Fit);
         return new FitAnalysis(first.SkillNote, Report(first),
-            request.CompareWith is { } other ? Report(await prepare(other)) : null);
+            request.CompareWith is { } other ? Report(await prepare(other)) : null) { CharacterId = first.CharacterId };
     }
 
     internal async Task<Func<string, Task<PreparedFit>>> PrepareAsync(FitAnalysisRequest request, bool requireLogin,

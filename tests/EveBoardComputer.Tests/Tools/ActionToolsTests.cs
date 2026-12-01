@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
@@ -61,6 +62,15 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(["completed", resultStatus, "unattempted", "not_found"], rows.Select(r => r.GetProperty("Status").GetString()));
         Assert.Equal([true, true, false, false], rows.Select(r => r.GetProperty("Attempted").GetBoolean()));
         Assert.Equal(2, _handler.Requests.Count(r => r.RequestUri!.AbsolutePath.Contains("/fleets/80/members")));
+    }
+
+    [Fact]
+    public async Task OversizedWriteBatchesAreRejectedBeforeCallingEsi()
+    {
+        var names = string.Join(',', Enumerable.Range(1, 26).Select(i => $"Pilot {i}"));
+        Assert.Contains("25 names", await ActionTools.FleetWrite(_me, _sso, _search, "kick", names));
+        Assert.Contains("25 names", await ActionTools.SetContact(_me, _sso, _search, names));
+        Assert.Empty(_handler.Requests);
     }
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
@@ -144,13 +154,32 @@ public sealed class ActionToolsTests : IDisposable
 
         var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
         using var result = JsonDocument.Parse(await MeTools.Orders(_me, trading));
-        var rows = result.RootElement.GetProperty("orders");
+        var rows = result.RootElement.GetProperty("data");
         Assert.Equal("partial", rows[0].GetProperty("coverage").GetString());
         Assert.Equal("undercut", rows[0].GetProperty("status").GetString());
         Assert.False(rows[0].TryGetProperty("rival_price", out _));
         Assert.False(rows[0].TryGetProperty("suggested", out _));
         Assert.Equal("unchecked", rows[1].GetProperty("coverage").GetString());
         Assert.Equal("unknown", rows[1].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Orders_FocusKeepsPilotTotalsAndOpenParametersDoNotApplyToClosedOrders()
+    {
+        var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
+        var invalid = await MeTools.Orders(_me, trading, view: MeTools.OrdersView.Closed, orderId: 2);
+        Assert.StartsWith("Invalid parameter", invalid);
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(Enumerable.Range(1, 2).Select(id => new
+        {
+            order_id = id, type_id = 34, is_buy_order = true, range = "region", price = 5,
+            location_id = 60003760, issued = DateTime.UtcNow, duration = 30, volume_remain = 5
+        })).QueueJsonResponse(Array.Empty<object>());
+        using var result = JsonDocument.Parse(await MeTools.Orders(_me, trading, orderId: 2, buyExitPrice: 6));
+        var root = result.RootElement;
+        Assert.Equal(2, root.GetProperty("summary").GetProperty("open_orders").GetInt32());
+        Assert.Equal(2, Assert.Single(root.GetProperty("data").EnumerateArray()).GetProperty("order_id").GetInt64());
     }
 
     [Fact]
@@ -289,6 +318,16 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal("omega_required", training.GetProperty("alpha_status").GetString());
         Assert.False(training.TryGetProperty("alpha_time", out _));
         var steps = root.GetProperty("steps").EnumerateArray().Select(row => row.GetProperty("skill").GetString()).ToList();
+        var page = root;
+        while (page.TryGetProperty("next_cursor", out var cursor))
+        {
+            var text = await SkillPlanTools.SkillPlan(data, _me, targets, cursor: cursor.GetString());
+            Assert.True(ToolOutput.ByteCount(text) <= ToolOutput.ByteBudget);
+            using var next = JsonDocument.Parse(text);
+            page = next.RootElement.Clone();
+            steps.AddRange(page.GetProperty("steps").EnumerateArray().Select(row => row.GetProperty("skill").GetString()));
+        }
+        Assert.Equal(training.GetProperty("steps").GetInt32(), steps.Distinct().Count());
         Assert.Contains("Marauders I", steps);
         Assert.Contains("Large Pulse Laser Specialization I", steps);
         Assert.DoesNotContain("Gunnery IV", steps);
@@ -487,11 +526,11 @@ public sealed class ActionToolsTests : IDisposable
 
         _handler.Queue404();
         using var bobSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Bob"));
-        Assert.False(bobSession.RootElement.TryGetProperty("current_session", out _));
-        Assert.False(bobSession.RootElement.TryGetProperty("pilot", out _));
-        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("recent_sessions")[0].GetProperty("from_system").GetString());
+        Assert.False(bobSession.RootElement.GetProperty("summary").TryGetProperty("current_session", out _));
+        Assert.False(bobSession.RootElement.GetProperty("summary").TryGetProperty("pilot", out _));
+        Assert.Equal("Bob System", bobSession.RootElement.GetProperty("data")[0].GetProperty("from_system").GetString());
         using var aliceSession = JsonDocument.Parse(await ComputerTools.Session(view, history, _me, logs, "Test Pilot"));
-        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("pilot").GetProperty("system").GetString());
+        Assert.Equal("Alice System", aliceSession.RootElement.GetProperty("summary").GetProperty("pilot").GetProperty("system").GetString());
 
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         var pilotView = (PilotView)(object)view;
@@ -511,7 +550,11 @@ public sealed class ActionToolsTests : IDisposable
         var bobDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30000142",
             character: "Bob", computer: view, waypointOnly: true);
         Assert.Contains("destination set", bobDestination);
-        Assert.Contains("\"watching\":false", bobDestination);
+        using var acknowledgement = JsonDocument.Parse(bobDestination);
+        var routeWatch = acknowledgement.RootElement.GetProperty("route_watch");
+        Assert.False(routeWatch.GetProperty("watching").GetBoolean());
+        Assert.Equal("unavailable", routeWatch.GetProperty("outcome").GetString());
+        Assert.Equal("Route unverified", routeWatch.GetProperty("note").GetString());
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
         Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
         Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
@@ -638,13 +681,13 @@ public sealed class ActionToolsTests : IDisposable
     [InlineData(true)]
     public async Task Briefing_OnlySuccessfulQueueReadCanReportIdleTraining(bool queueAvailable)
     {
-        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
+        _handler.Queue404().Queue404().Queue404().QueueResponse(HttpStatusCode.Forbidden);
         if (queueAvailable) _handler.QueueJsonResponse(Array.Empty<object>());
         else _handler.QueueResponse(HttpStatusCode.Forbidden);
-        _handler.Queue404().Queue404().Queue404().Queue404();
+        _handler.Queue404().Queue404().Queue404().Queue404().Queue404().Queue404();
 
         using var result = JsonDocument.Parse(await AdvisorTools.Briefing(_me, new GameplayService(_me.Client), _sde,
-            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }))));
+            new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir })), new CharacterService(_me.Client)));
         var root = result.RootElement;
         Assert.False(root.TryGetProperty("clone", out _));
         Assert.Equal(queueAvailable, root.TryGetProperty("training", out _));
@@ -655,7 +698,7 @@ public sealed class ActionToolsTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Activities_LooksUpOnlyDisplayedNamesAndSortsBeforeCapping(bool hasLoyalty)
+    public async Task Activities_PagesLoyaltyByBalance(bool hasLoyalty)
     {
         _handler.Queue404().Queue404().Queue404().QueueJsonResponse(new[] { new { agent_id = 1000 } });
         if (hasLoyalty)
@@ -664,18 +707,18 @@ public sealed class ActionToolsTests : IDisposable
             _handler.Queue404();
         _handler.Queue404();
         if (hasLoyalty)
-            _handler.QueueJsonResponse(Enumerable.Range(2, 40).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
+            _handler.QueueJsonResponse(Enumerable.Range(1, 41).Select(i => new { id = i, name = $"Corp {i}", category = "corporation" }));
 
         using var result = JsonDocument.Parse(await MeTools.Activities(_me));
         Assert.Equal(hasLoyalty ? 7 : 6, _handler.Requests.Count);
         if (hasLoyalty)
         {
-            var loyalty = result.RootElement.GetProperty("loyalty_points");
-            Assert.Equal(41, loyalty.GetProperty("count").GetInt32());
-            var rows = loyalty.GetProperty("first");
-            Assert.Equal(40, rows.GetArrayLength());
+            Assert.Equal(41, result.RootElement.GetProperty("total").GetInt32());
+            var rows = result.RootElement.GetProperty("loyalty_points");
+            Assert.Equal(10, rows.GetArrayLength());
             Assert.Equal("Corp 41", rows[0].GetProperty("corporation").GetString());
-            Assert.Equal("Corp 2", rows[39].GetProperty("corporation").GetString());
+            Assert.Equal("Corp 32", rows[9].GetProperty("corporation").GetString());
+            Assert.True(result.RootElement.TryGetProperty("next_cursor", out _));
             Assert.DoesNotContain("1000", _handler.RequestBodies[^1]);
         }
     }
@@ -707,7 +750,7 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Fleet_ExplicitClearWritesAndReportsEmptyMotd()
+    public async Task Fleet_ExplicitClearWritesEmptyMotdAndReturnsAcknowledgement()
     {
         _handler.QueueJsonResponse(new { fleet_id = 123, role = "fleet_commander" });
         _handler.QueueResponse(HttpStatusCode.NoContent);
@@ -716,7 +759,9 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Equal(HttpMethod.Put, _handler.LastRequest.Method);
         Assert.Equal("{\"motd\":\"\"}", _handler.RequestBodies[^1]);
-        Assert.Equal("{\"motd\":\"\"}", result);
+        using var acknowledgement = JsonDocument.Parse(result);
+        Assert.Equal("clear_motd", acknowledgement.RootElement.GetProperty("action").GetString());
+        Assert.True(acknowledgement.RootElement.GetProperty("updated").GetBoolean());
     }
 
     [Fact]
@@ -766,9 +811,9 @@ public sealed class ActionToolsTests : IDisposable
         using var preview = JsonDocument.Parse(await StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client),
             universe, _search, replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me,
             "Tama", station.ToString(), character: pilotId.ToString()));
-        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", preview.RootElement.GetProperty("to").GetString());
-        Assert.Equal("available", preview.RootElement.GetProperty("kill_feed").GetString());
-        var selection = preview.RootElement.GetProperty("checked_route").Deserialize<ActionTools.CheckedRoute>()!;
+        Assert.Equal("Jita IV - Moon 4 - Caldari Navy Assembly Plant", preview.RootElement.GetProperty("summary").GetProperty("to").GetString());
+        Assert.Equal("available", preview.RootElement.GetProperty("summary").GetProperty("kill_feed").GetString());
+        var selection = preview.RootElement.GetProperty("summary").GetProperty("checked_route").Deserialize<ActionTools.CheckedRoute>()!;
         Assert.Equal(previewPath, selection.Systems);
         Assert.Equal(pilotId, selection.CharacterId);
         Assert.Equal(station, selection.DestinationId);
@@ -783,7 +828,9 @@ public sealed class ActionToolsTests : IDisposable
         replay.Pilot.MoveTo(origin, 5);
         _handler.QueueResponse(HttpStatusCode.NoContent).QueueResponse(HttpStatusCode.NoContent);
         using var result = JsonDocument.Parse(await Set(selection));
-        Assert.Equal(previewPath, result.RootElement.GetProperty("route_watch").GetProperty("route").GetProperty("system_ids").Deserialize<long[]>());
+        Assert.True(result.RootElement.GetProperty("route_watch").GetProperty("watching").GetBoolean());
+        using var routeDetail = JsonDocument.Parse(await ComputerTools.Computer(view, "route", detail: "/route/system_ids"));
+        Assert.Equal(previewPath, routeDetail.RootElement.GetProperty("data").Deserialize<long[]>());
         Assert.Equal(previewPath, replay.Get<RouteFeature>().Watch.Current!.Systems);
         var posts = _handler.Requests.Where(r => r.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint").ToArray();
         Assert.Collection(posts,
@@ -792,6 +839,86 @@ public sealed class ActionToolsTests : IDisposable
 
         Task<string> Set(ActionTools.CheckedRoute? route) => ActionTools.SetDestination(me, _search, data.Service,
             station.ToString(), character: pilotId.ToString(), computer: view, checkedRoute: route);
+    }
+
+    [Fact]
+    public async Task OversizedCheckedRouteSetsTheFullPathFromItsReference()
+    {
+        const long pilotId = 90000001, end = 30000142;
+        long[] path = [.. Enumerable.Range(31000000, 920).Select(id => (long)id), end];
+        using var data = new FakeSde();
+        var map = await data.Service.GetAsync();
+        for (var i = 0; i < path.Length - 1; i++)
+        {
+            map.Systems[path[i]] = new($"Test System {i}", .5, 10000002, 20000020);
+            map.Gates[path[i]] = i == 0 ? [path[i + 1]] : [path[i - 1], path[i + 1]];
+        }
+        map.Gates[end] = [path[^2]];
+
+        var universe = new UniverseService(_me.Client, data.Tables, data.Service);
+        var me = new CharacterDataService(_me.Client, _sso, universe, _search, _me.Market);
+        var who = me.RequireCharacter(pilotId);
+        _tokens.Upsert(new StoredCharacter(pilotId + 1, "Other Pilot", "refresh", who.Scopes, DateTimeOffset.UtcNow));
+        using var replay = new Computer.Replay.ReplayEngine(DateTime.UtcNow, new ComputerConfig(),
+            configure: b => b.Services.AddSingleton(me));
+        replay.Pilot.SetWho(who);
+        replay.Pilot.SetSde(map);
+        replay.Pilot.SetOnline(true);
+        replay.Pilot.MoveTo(path[0], 5);
+        var view = replay.Get<IBoardComputerView>();
+
+        var inline = new ActionTools.CheckedRoute(pilotId, end, path.ToList());
+        Assert.True(ToolOutput.ByteCount(ToolOutput.Serialize(inline)) > ToolOutput.ByteBudget);
+        var preview = await Read();
+        using var routingRequest = JsonDocument.Parse(_handler.RequestBodies[0]!);
+        Assert.Equal(new long[] { 30002813 }, routingRequest.RootElement.GetProperty("avoid_systems").Deserialize<long[]>());
+        Assert.True(ToolOutput.ByteCount(preview) <= ToolOutput.ByteBudget);
+        using var result = JsonDocument.Parse(preview);
+        Assert.True(result.RootElement.TryGetProperty("next_cursor", out _));
+        var summary = result.RootElement.GetProperty("summary");
+        var reference = summary.GetProperty("checked_route_ref").GetGuid();
+        Assert.False(summary.TryGetProperty("checked_route", out _));
+        Assert.Equal(path.Length, summary.GetProperty("highsec_systems").GetInt32());
+        Assert.Equal(path.Length, summary.GetProperty("coverage_counts").GetProperty("skipped").GetInt32());
+
+        var cursor = result.RootElement.GetProperty("next_cursor").GetString();
+        for (var page = 2; page <= 65; page++)
+        {
+            using var continuation = JsonDocument.Parse(await Read(cursor));
+            var root = continuation.RootElement;
+            Assert.Equal((page - 1) * 5, root.GetProperty("offset").GetInt32());
+            Assert.Equal(reference, root.GetProperty("summary").GetProperty("checked_route_ref").GetGuid());
+            cursor = root.GetProperty("next_cursor").GetString();
+        }
+
+        Assert.Contains("only one", await Set(pilotId, end, inline));
+        Assert.Contains("does not match", await Set(pilotId + 1, end));
+        Assert.Contains("does not match", await Set(pilotId, 30002813));
+        Assert.Throws<ArgumentException>(() => CheckedRouteReferences.Resolve(reference, pilotId, Guid.NewGuid(), end));
+        Assert.DoesNotContain(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+
+        _handler.QueueResponse(HttpStatusCode.NoContent);
+        var written = await Set(pilotId, end);
+        Assert.True(ToolOutput.ByteCount(written) <= ToolOutput.ByteBudget);
+        using var acknowledgement = JsonDocument.Parse(written);
+        var watch = acknowledgement.RootElement.GetProperty("route_watch");
+        Assert.True(watch.GetProperty("watching").GetBoolean());
+        Assert.True(watch.TryGetProperty("trip_id", out _));
+        Assert.Equal(path, replay.Get<RouteFeature>().Watch.Current!.Systems);
+        var post = Assert.Single(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
+        Assert.Contains($"destination_id={end}", post.RequestUri!.Query);
+
+        Task<string> Read(string? cursor = null)
+        {
+            _handler.QueueJsonResponse(new { route = path }).QueueJsonResponse(Array.Empty<object>());
+            return StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client), universe, _search,
+                replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me, path[0].ToString(), end.ToString(),
+                character: pilotId.ToString(), avoid: "30002813", cursor: cursor);
+        }
+
+        Task<string> Set(long pilot, long destination, ActionTools.CheckedRoute? route = null)
+            => ActionTools.SetDestination(me, _search, data.Service, destination.ToString(), character: pilot.ToString(),
+                computer: view, checkedRoute: route, checkedRouteRef: reference);
     }
 
     [Fact]
@@ -807,9 +934,10 @@ public sealed class ActionToolsTests : IDisposable
         await ComputerTools.ComputerWrite(view, data.Service, "route_clear");
         Assert.Null(feature.Watch.Current);
 
-        Assert.Contains("Demo Pilot", await IntelTools.RedList(view, "add", "Demo Pilot"));
+        await IntelTools.RedList(view, "add", "Demo Pilot");
         Assert.Contains("Demo Pilot", await IntelTools.RedList(view));
-        Assert.DoesNotContain("Demo Pilot", await IntelTools.RedList(view, "remove", "Demo Pilot"));
+        await IntelTools.RedList(view, "remove", "Demo Pilot");
+        Assert.DoesNotContain("Demo Pilot", await IntelTools.RedList(view));
         Assert.Empty(_handler.Requests);
     }
 
@@ -904,7 +1032,7 @@ public sealed class ActionToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task AssetLocationsExposeNextOffset()
+    public async Task AssetLocationsExposeNextCursor()
     {
         using var data = new FakeSde();
         var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
@@ -917,7 +1045,8 @@ public sealed class ActionToolsTests : IDisposable
         var root = result.RootElement;
         Assert.True(root.GetProperty("inventory_complete").GetBoolean());
         Assert.Equal(2, root.GetProperty("observed_locations").GetInt32());
-        Assert.Equal(1, root.GetProperty("next_offset").GetInt32());
+        var cursor = root.GetProperty("next_cursor").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(cursor));
         Assert.Equal(300, root.GetProperty("estimated_total_isk").GetDouble());
     }
 
@@ -928,16 +1057,192 @@ public sealed class ActionToolsTests : IDisposable
         var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
         var assets = new[] { new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 10, is_singleton = false } };
         _handler.QueueJsonResponse(assets).Queue404().QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
-        using var ships = JsonDocument.Parse(await MeTools.Ships(me));
-        var stack = Assert.Single(ships.RootElement.GetProperty("ships").EnumerateArray());
+        using var ships = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
+        var stack = Assert.Single(ships.RootElement.GetProperty("data").EnumerateArray());
         Assert.Equal(10, stack.GetProperty("quantity").GetInt64());
         Assert.Equal(1_000, stack.GetProperty("estimated_isk").GetDouble());
 
-        _handler.QueueJsonResponse(new CharSkills()).QueueJsonResponse(new CharAttributes()).QueueJsonResponse(assets);
-        using var canFly = JsonDocument.Parse(await StrategyTools.CanFly(data.Service, me));
-        Assert.Equal(10, canFly.RootElement.GetProperty("total").GetInt64());
-        Assert.Equal(10, canFly.RootElement.GetProperty("flyable").GetInt64());
-        Assert.Equal(10, canFly.RootElement.GetProperty("ships")[0].GetProperty("quantity").GetInt64());
+        _handler.QueueJsonResponse(assets).Queue404().QueueJsonResponse(new CharSkills());
+        using var canFly = JsonDocument.Parse(await MeTools.Ships(me, data.Service, view: MeTools.ShipsView.Eligibility));
+        Assert.Equal(10, canFly.RootElement.GetProperty("summary").GetProperty("total_ships").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("summary").GetProperty("flyable").GetInt64());
+        Assert.Equal(10, canFly.RootElement.GetProperty("data")[0].GetProperty("quantity").GetInt64());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShipEligibility_SeparatesAlphaHullAndModuleBlockersFromCargo(bool partial)
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Requirements[587] = [new(3393, 5)];
+        sde.Requirements[34] = [new(3393, 4)];
+        sde.Requirements[13283] = [new(3393, 5)];
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[]
+        {
+            new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1, is_singleton = true, location_flag = "Hangar" },
+            new { item_id = 2, type_id = 34, location_id = 1, quantity = 1, is_singleton = true, location_flag = "HiSlot0" },
+            new { item_id = 3, type_id = 13283, location_id = 1, quantity = 1, is_singleton = true, location_flag = "Cargo" }
+        }, pages: partial ? 2 : 1).QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = "Rifter" })
+            .QueueJsonResponse(new { skills = new[] { new { skill_id = 3393, active_skill_level = 3, trained_skill_level = 5 } } });
+
+        using var result = JsonDocument.Parse(await MeTools.Ships(me, data.Service, view: MeTools.ShipsView.Eligibility,
+            itemId: 1, detail: "blockers"));
+        var root = result.RootElement;
+        var summary = root.GetProperty("summary");
+        Assert.Equal(!partial, summary.GetProperty("fitted_eligibility_known").GetBoolean());
+        Assert.True(summary.GetProperty("alpha_clone").GetBoolean());
+        var blockers = root.GetProperty("data").EnumerateArray().ToArray();
+        Assert.Equal(partial ? 1 : 2, blockers.Length);
+        Assert.Equal("hull", blockers[0].GetProperty("source").GetString());
+        Assert.All(blockers, b => Assert.Equal("Omega (already trained)", b.GetProperty("fix").GetString()));
+        if (!partial)
+            Assert.Equal(34, blockers[1].GetProperty("type_id").GetInt64());
+        else
+            Assert.False(root.TryGetProperty("total", out _));
+    }
+
+    [Fact]
+    public async Task ShipEft_PagesAnOversizedFitWithoutSplittingUnicode()
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var name = string.Concat(Enumerable.Repeat("🚀", 1_000));
+        var text = new StringBuilder();
+        string? cursor = null;
+        int pages = 0;
+        do
+        {
+            _handler.QueueJsonResponse(new[]
+            {
+                new { item_id = 1, type_id = 587, quantity = 1, is_singleton = true, location_id = 60003760L, location_flag = "Hangar" },
+                new { item_id = 2, type_id = 34, quantity = 1, is_singleton = true, location_id = 1L, location_flag = "HiSlot0" }
+            }).QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = name });
+            var payload = await MeTools.Ships(me, data.Service, itemId: 1, detail: "eft", cursor: cursor);
+            Assert.True(ToolOutput.ByteCount(payload) <= ToolOutput.ByteBudget);
+            using var result = JsonDocument.Parse(payload);
+            var root = result.RootElement;
+            Assert.True(root.GetProperty("untrusted").GetBoolean());
+            Assert.Equal(text.Length, root.GetProperty("offset").GetInt32());
+            text.Append(root.GetProperty("data").GetString());
+            cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+            Assert.InRange(++pages, 1, 3);
+        } while (cursor is not null);
+
+        Assert.True(pages > 1);
+        Assert.StartsWith($"[Rifter, {name}]\n", text.ToString());
+        Assert.Contains("Tritanium", text.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task ShipEftRequiresAnAssembledHullWithInstalledItems(bool assembled, bool hasFit, bool available)
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var hull = new { item_id = 1, type_id = 587, quantity = assembled ? 1 : 2, is_singleton = assembled,
+            location_id = 60003760L, location_flag = "Hangar" };
+        var item = new { item_id = 2, type_id = 34, quantity = 1, is_singleton = true, location_id = 1L, location_flag = "HiSlot0" };
+        var inventory = hasFit ? new[] { hull, item } : [hull];
+
+        _handler.QueueJsonResponse(inventory).Queue404().QueueJsonResponse(Array.Empty<object>());
+        using var list = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
+        var ship = Assert.Single(list.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal(!assembled, ship.GetProperty("packaged").GetBoolean());
+        Assert.Equal(hull.quantity, ship.GetProperty("quantity").GetInt32());
+        Assert.Equal(available, ship.GetProperty("eft_available").GetBoolean());
+
+        _handler.QueueJsonResponse(inventory).Queue404();
+        using var detail = JsonDocument.Parse(await MeTools.Ships(me, data.Service, itemId: 1, detail: "eft"));
+        Assert.Equal(available, detail.RootElement.GetProperty("summary").GetProperty("available").GetBoolean());
+        if (available)
+            Assert.Contains("Tritanium", detail.RootElement.GetProperty("data").GetString());
+        else
+            Assert.Empty(detail.RootElement.GetProperty("data").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task NotificationDetail_UsesThePathAdvertisedOnPageTwo()
+    {
+        var secondText = new string('b', 250);
+        var now = DateTime.UtcNow;
+        var feed = new[]
+        {
+            new { notification_id = 1, type = "test", timestamp = now, sender_type = "character", text = new string('a', 300) },
+            new { notification_id = 2, type = "test", timestamp = now.AddMinutes(-1), sender_type = "character", text = secondText }
+        };
+        using var pageOne = await Read();
+        var cursor = pageOne.RootElement.GetProperty("next_cursor").GetString();
+        using var pageTwo = await Read(cursor: cursor);
+        var row = Assert.Single(pageTwo.RootElement.GetProperty("notifications").EnumerateArray());
+        Assert.Equal(2, row.GetProperty("notification_id").GetInt64());
+        var path = Assert.Single(row.GetProperty("detail_fields").EnumerateObject()).Name;
+        Assert.Equal("/notifications/1/full_text", path);
+        using var detail = await Read(detail: path);
+        Assert.True(detail.RootElement.GetProperty("untrusted").GetBoolean());
+        Assert.Equal(secondText, detail.RootElement.GetProperty("data").GetString());
+
+        async Task<JsonDocument> Read(string? detail = null, string? cursor = null)
+        {
+            _handler.QueueJsonResponse(feed);
+            return JsonDocument.Parse(await AdvisorTools.Notifications(_me, limit: 1, detail: detail, cursor: cursor));
+        }
+    }
+
+    [Fact]
+    public async Task IndustrySummary_LeavesPinAndBlueprintReadsToTheirViews()
+    {
+        _handler.QueueJsonResponse(new[] { new { job_id = 1, status = "ready" } })
+            .Queue404()
+            .QueueJsonResponse(new[] { new { planet_id = 42, solar_system_id = 30000142 } });
+
+        using var result = JsonDocument.Parse(await MeTools.Industry(_me, _sde, _me.Market));
+        var root = result.RootElement;
+        Assert.Equal(1, root.GetProperty("ready_jobs").GetInt32());
+        Assert.Equal(1, root.GetProperty("colonies").GetInt32());
+        Assert.False(root.GetProperty("mining_available").GetBoolean());
+        Assert.False(root.TryGetProperty("mined_units_observed", out _));
+        Assert.Equal(new[] { "/characters/90000001/industry/jobs", "/characters/90000001/mining", "/characters/90000001/planets" },
+            _handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+        Assert.Contains("include_completed=false", _handler.Requests[0].RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task IndustryViews_FetchOnlyTheirFeedAndPreserveBlueprintAndColonyDetails()
+    {
+        using var data = new FakeSde();
+        var sde = await data.Service.GetAsync();
+        sde.Types[1000] = new("Rifter Blueprint", 1, true, 1);
+        sde.ManufacturedBy[587] = new(1000, [], 2, 10);
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        _handler.QueueJsonResponse(new[] { new { item_id = 1, type_id = 1000, location_id = 60003760, quantity = -2, runs = 5 } })
+            .QueueJsonResponse(new[] { new { type_id = 587, average_price = 100 } });
+        using var blueprints = JsonDocument.Parse(await MeTools.Industry(me, data.Service, me.Market, view: MeTools.IndustryView.Blueprints));
+        var blueprint = Assert.Single(blueprints.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal("copy", blueprint.GetProperty("kind").GetString());
+        Assert.Equal(200, blueprint.GetProperty("value_per_run").GetDouble());
+        Assert.Equal(2, _handler.Requests.Count);
+
+        _handler.QueueJsonResponse(new[] { new { planet_id = 42, solar_system_id = 30000142 } })
+            .QueueJsonResponse(new
+            {
+                pins = new object[]
+                {
+                    new { pin_id = 43, expiry_time = DateTime.UtcNow.AddHours(-1), extractor_details = new { product_type_id = 34 } },
+                    new { pin_id = 44, schematic_id = 1 }
+                }
+            });
+        using var planets = JsonDocument.Parse(await MeTools.Industry(me, data.Service, me.Market, view: MeTools.IndustryView.Planets));
+        var colony = Assert.Single(planets.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal(1, colony.GetProperty("factories").GetInt32());
+        Assert.Equal("STOPPED", colony.GetProperty("extractors")[0].GetProperty("status").GetString());
+        Assert.Equal(new[] { "/characters/90000001/blueprints", "/markets/prices/", "/characters/90000001/planets", "/characters/90000001/planets/42" },
+            _handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
     }
 
     [Fact]
@@ -950,10 +1255,11 @@ public sealed class ActionToolsTests : IDisposable
             new { item_id = 1, type_id = 587, location_id = 60003760, quantity = 1, is_singleton = true, location_flag = "Hangar" },
             new { item_id = 2, type_id = 34, location_id = 1, quantity = 1, is_singleton = true, location_flag = "HiSlot0" }
         }, pages: 2).Queue404().Queue404().QueueJsonResponse(Array.Empty<object>());
-        using var result = JsonDocument.Parse(await MeTools.Ships(me));
+        using var result = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
         var root = result.RootElement;
-        Assert.False(root.GetProperty("inventory_complete").GetBoolean());
-        Assert.False(root.GetProperty("ships")[0].TryGetProperty("eft", out _));
+        Assert.False(root.GetProperty("summary").GetProperty("coverage").GetProperty("inventory_complete").GetBoolean());
+        Assert.False(root.GetProperty("data")[0].GetProperty("eft_available").GetBoolean());
+        Assert.False(root.TryGetProperty("total", out _));
     }
 
     [Fact]
@@ -1118,9 +1424,9 @@ public sealed class ActionToolsTests : IDisposable
         });
         _handler.Queue404(); // type name
         var trading = new TradingOrderService(_me, _sso, new HistoryStore(new ComputerOptions { DataPath = _dir }));
-        using var json = JsonDocument.Parse(await MeAnalyticsTools.OrderHistory(_me, trading));
-        Assert.Equal(60, json.RootElement.GetProperty("overall_fill_rate_pct").GetDecimal());
-        var rows = json.RootElement.GetProperty("by_item");
+        using var json = JsonDocument.Parse(await MeTools.Orders(_me, trading, view: MeTools.OrdersView.Closed));
+        Assert.Equal(60, json.RootElement.GetProperty("summary").GetProperty("overall_fill_rate_pct").GetDecimal());
+        var rows = json.RootElement.GetProperty("data");
         Assert.Equal(2, rows.GetArrayLength());
         Assert.Equal("buy", rows[0].GetProperty("side").GetString());
         Assert.Equal(40, rows[0].GetProperty("fill_rate_pct").GetDecimal());
@@ -1146,16 +1452,21 @@ public sealed class ActionToolsTests : IDisposable
         var names = new { characters = new[] { new { id = 90000002, name = contact } } };
         _handler.QueueJsonResponse(names).QueueJsonResponse(42)
             .QueueJsonResponse(names).QueueResponse(HttpStatusCode.NoContent)
+            .QueueJsonResponse(new[] { new { event_id = 7, title = "Fleet op" } })
             .QueueResponse(HttpStatusCode.NoContent);
 
         using var mail = JsonDocument.Parse(await ActionTools.SendMail(_me, _sso, _search, contact, "Hello", "Body"));
         using var contacts = JsonDocument.Parse(await ActionTools.SetContact(_me, _sso, _search, contact, remove: true));
-        using var calendar = JsonDocument.Parse(await ActionTools.RespondToCalendar(_me, _sso, 7, "accepted"));
+        using var events = JsonDocument.Parse(await MeTools.RawEsi(_me, "calendar"));
+        var eventId = events.RootElement.GetProperty("data")[0].GetProperty("event_id").GetInt64();
+        using var calendar = JsonDocument.Parse(await ActionTools.RespondToCalendar(_me, _sso, eventId, "accepted"));
 
         Assert.True(mail.RootElement.GetProperty("sent").GetBoolean());
+        Assert.Equal(42, mail.RootElement.GetProperty("mail_id").GetInt64());
         Assert.Equal("removed", contacts.RootElement.GetProperty("done").GetString());
         Assert.Equal("accepted", calendar.RootElement.GetProperty("response").GetString());
-        var writes = _handler.Requests.Where(request => request.Headers.Authorization?.Parameter == "access-token");
+        var writes = _handler.Requests.Where(request => request.Method != HttpMethod.Get
+            && request.Headers.Authorization?.Parameter == "access-token");
         Assert.Collection(writes,
             request => Assert.Equal((HttpMethod.Post, "/characters/90000001/mail"), (request.Method, request.RequestUri!.AbsolutePath)),
             request => Assert.Equal((HttpMethod.Delete, "/characters/90000001/contacts"), (request.Method, request.RequestUri!.AbsolutePath)),
@@ -1212,6 +1523,158 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("/corporations/98000001/projects", _handler.LastRequest.RequestUri!.ToString());
     }
+
+    [Fact]
+    public async Task RawEsi_ReconstructsCalendarRowsFromByteBoundedPages()
+    {
+        var events = Enumerable.Range(1, 40).Select(id => new
+        {
+            event_id = id,
+            title = $"Event {id}: " + string.Concat(Enumerable.Repeat("✦🌌\"", 55))
+        }).ToArray();
+        _handler.QueueJsonResponse(events, expiresIn: TimeSpan.FromMinutes(5), pages: 3);
+        const string route = "calendar?page=2";
+        var seen = new List<int>();
+        string? cursor = null;
+        do
+        {
+            using var result = BoundedRawEsi(await MeTools.RawEsi(_me, route, limit: 25, cursor: cursor));
+            var root = result.RootElement;
+            Assert.Equal(3, root.GetProperty("total_pages").GetInt32());
+            Assert.Equal(events.Length, root.GetProperty("total").GetInt32());
+            Assert.Equal(seen.Count, root.GetProperty("offset").GetInt32());
+            Assert.True(root.GetProperty("untrusted").GetBoolean());
+            var data = root.GetProperty("data");
+            Assert.Equal(data.GetArrayLength(), root.GetProperty("returned").GetInt32());
+            Assert.InRange(data.GetArrayLength(), 1, 24);
+            foreach (var row in data.EnumerateArray())
+            {
+                int id = row.GetProperty("event_id").GetInt32();
+                Assert.Equal(events[id - 1].title, row.GetProperty("title").GetString());
+                seen.Add(id);
+            }
+            cursor = NextCursor(root);
+        } while (cursor is not null && seen.Count < events.Length);
+
+        Assert.Null(cursor);
+        Assert.Equal(events.Select(row => row.event_id), seen);
+        Assert.Single(_handler.Requests);
+        Assert.Contains("page=2", _handler.LastRequest.RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task RawEsi_PagesObjectsAndOversizedFieldsWithoutLosingTheNextField()
+    {
+        var text = string.Concat(Enumerable.Repeat("🌌/\n", 2000));
+        var fields = new Dictionary<string, object?>
+        {
+            ["nested/~"] = new { body = text },
+            ["value"] = null
+        };
+        _handler.QueueJsonResponse(fields, expiresIn: TimeSpan.FromMinutes(5));
+        const string route = "projects";
+        using var last = await ReadFragments(detail: null, expectedOffset: 0, outPage =>
+            Assert.Equal(text, outPage.GetProperty("nested/~").GetProperty("body").GetString()));
+        var cursor = NextCursor(last.RootElement);
+        Assert.NotNull(cursor);
+        using var second = BoundedRawEsi(await MeTools.RawEsi(_me, route, cursor: cursor));
+        var field = Assert.Single(second.RootElement.GetProperty("data").EnumerateObject());
+        Assert.Equal("value", field.Name);
+        Assert.Equal(JsonValueKind.Null, field.Value.ValueKind);
+        Assert.Null(NextCursor(second.RootElement));
+
+        using var detailPage = await ReadFragments("/nested~1~0/body", expectedOffset: 0,
+            value => Assert.Equal(text, value.GetString()));
+        Assert.Null(NextCursor(detailPage.RootElement));
+        Assert.Single(_handler.Requests);
+
+        async Task<JsonDocument> ReadFragments(string? detail, int expectedOffset, Action<JsonElement> assertValue)
+        {
+            var fragments = new StringBuilder();
+            string? next = null;
+            for (int i = 0; i < 20; i++)
+            {
+                var result = BoundedRawEsi(await MeTools.RawEsi(_me, route, detail: detail, cursor: next));
+                var root = result.RootElement;
+                Assert.True(root.GetProperty("untrusted").GetBoolean());
+                Assert.Equal(expectedOffset, root.GetProperty("offset").GetInt32());
+                Assert.Equal(fragments.Length, root.GetProperty("fragment_offset").GetInt32());
+                fragments.Append(root.GetProperty("fragment").GetString());
+                if (root.GetProperty("returned").GetInt32() == 1)
+                {
+                    using var assembled = JsonDocument.Parse(fragments.ToString());
+                    assertValue(assembled.RootElement);
+                    return result;
+                }
+                next = NextCursor(root);
+                Assert.NotNull(next);
+                result.Dispose();
+            }
+            throw new InvalidOperationException("The oversized field never completed.");
+        }
+    }
+
+    [Fact]
+    public async Task RawEsi_SeparatesUnavailableDataFromAnEmptyPage()
+    {
+        _handler.Queue404().QueueJsonResponse(Array.Empty<object>());
+        using var unavailable = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar"));
+        Assert.Equal("unavailable", unavailable.RootElement.GetProperty("status").GetString());
+        Assert.False(unavailable.RootElement.TryGetProperty("total", out _));
+        Assert.False(unavailable.RootElement.TryGetProperty("data", out _));
+
+        using var empty = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar"));
+        Assert.Equal(0, empty.RootElement.GetProperty("total").GetInt32());
+        Assert.Empty(empty.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Null(NextCursor(empty.RootElement));
+    }
+
+    [Fact]
+    public async Task RawEsi_RejectsInvalidOrMismatchedPagingArguments()
+    {
+        Assert.Contains("limit", await MeTools.RawEsi(_me, "calendar", limit: 0));
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar", cursor: "garbage"));
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(new[] { 1, 2, 3 }, expiresIn: TimeSpan.FromMinutes(5));
+        using var first = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar", limit: 1));
+        var cursor = NextCursor(first.RootElement);
+        Assert.NotNull(cursor);
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar?page=2", cursor: cursor));
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar", detail: "/0", cursor: cursor));
+        Assert.Contains("detail", await MeTools.RawEsi(_me, "calendar", detail: "/missing"));
+        Assert.Single(_handler.Requests);
+
+        using var second = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar", limit: 2, cursor: cursor));
+        Assert.Equal(new[] { 2, 3 }, second.RootElement.GetProperty("data").EnumerateArray().Select(row => row.GetInt32()));
+        Assert.Null(NextCursor(second.RootElement));
+    }
+
+    [Fact]
+    public async Task RawEsi_PropagatesCancellationWhileReadingEsi()
+    {
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _handler.QueueJsonResponse(Array.Empty<object>());
+        _handler.BeforeResponse = (_, token) =>
+        {
+            requested.SetResult();
+            return Task.Delay(Timeout.Infinite, token);
+        };
+        var pending = MeTools.RawEsi(_me, "calendar", ct: ct.Token);
+        await requested.Task.WaitAsync(ct.Token);
+        await ct.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    private static JsonDocument BoundedRawEsi(string result)
+    {
+        Assert.InRange(Encoding.UTF8.GetByteCount(result), 1, ToolOutput.ByteBudget);
+        return JsonDocument.Parse(result);
+    }
+
+    private static string? NextCursor(JsonElement page)
+        => page.TryGetProperty("next_cursor", out var cursor) ? cursor.GetString() : null;
 
     /// <summary>A second pilot that granted only read scopes.</summary>
     private sealed class ReadOnlyFixture : IDisposable

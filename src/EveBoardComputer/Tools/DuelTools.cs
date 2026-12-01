@@ -9,7 +9,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class DuelTools
 {
-    [McpServerTool(Name = "eve_duel"), Description("Compare your current fit with recent loss fits of a hull. Shows tackle and neuts on the samples, applied damage by modeled range, and tank-time estimates. An optional pilot's losses are sampled first.")]
+    [McpServerTool(Name = "eve_duel"), Description("Compare the current fit with recent loss fits for a hull.")]
     public static Task<string> Duel(
         DogmaService dogma, SdeService sdeService, CharacterDataService me, SearchService search, GameplayService gameplay, ZkillClient zkill,
         [Description("The other pilot's name (optional: without it, recent losses of the hull by anyone are used)")] string? pilot = null,
@@ -20,16 +20,27 @@ public static class DuelTools
         [Description("Optional: other players already shooting you in this fight")] int others_in_fight = 0,
         [Description("Optional: the weapon their hits show in your combat log, e.g. 'Light Neutron Blaster II': fits carrying it rank higher")] string? their_weapon = null,
         [Description("Optional: the biggest single hit you took from them (combat log damage): deprioritizes fits that cannot hit that hard")] double? top_hit = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_duel", pilot, ship, fits, pilotId = who.CharacterId,
+                local, others_in_fight, their_weapon, top_hit, detail }, limit, cursor, ct);
             var context = new DuelService.Context(
                 Math.Max(0, others_in_fight),
                 local?.Replace("\r", "").Split(['\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 their_weapon is null && top_hit is null ? null : new DuelModel.Observed(their_weapon, top_hit));
-            var r = await DuelService.RunAsync(dogma, sdeService, me, search, gameplay, zkill, pilot, ship, Math.Clamp(fits, 1, 5), character, ct, context);
-            return Shape(r);
-        });
+            var r = await DuelService.RunAsync(dogma, sdeService, me, search, gameplay, zkill, pilot, ship, Math.Clamp(fits, 1, 5), who.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture), ct, context);
+            return Project(r, page, detail);
+        }, cancellationToken: ct);
+
+    internal static object Project(DuelService.Result result, ReferencePage page, string? detail)
+        => ToolProjection.Decision(Shape(result), page, detail, "fits", 5,
+            preview: ["/unknown", "/assumptions"],
+            projectRow: (row, path) => ToolProjection.Summary(row, ["/tackle", "/unknown"], ["/fit"], rowPath: path));
 
     internal static object Shape(DuelService.Result r)
     {

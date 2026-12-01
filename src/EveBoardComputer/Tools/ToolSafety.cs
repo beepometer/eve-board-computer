@@ -1,4 +1,5 @@
 using System.Reflection;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace EveBoardComputer.Tools;
@@ -59,15 +60,12 @@ public sealed class ToolSafetyAttribute(ToolSafety safety) : Attribute
         .Where(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name is not null)
         .ToDictionary(m => m.GetCustomAttribute<McpServerToolAttribute>()!.Name!);
 
-    /// <summary>Set the MCP hints of a created tool from its <see cref="ToolSafetyAttribute"/>.</summary>
-    public static McpServerTool Annotate(McpServerTool tool)
+    /// <summary>Set the MCP hints from the effective safety attribute.</summary>
+    internal void ApplyTo(Tool tool)
     {
-        if (!ToolMethods.TryGetValue(tool.ProtocolTool.Name, out var method) || For(method) is not { } safety)
-            return tool;
-        var hints = tool.ProtocolTool.Annotations ??= new ModelContextProtocol.Protocol.ToolAnnotations();
-        hints.ReadOnlyHint = safety.Safety == ToolSafety.ReadOnly;
-        if (safety.Idempotent) hints.IdempotentHint = true;
-        hints.DestructiveHint = safety.Safety != ToolSafety.ReadOnly && safety.Destructive;
-        return tool;
+        var hints = tool.Annotations ??= new ToolAnnotations();
+        hints.ReadOnlyHint = Safety == ToolSafety.ReadOnly;
+        if (Idempotent) hints.IdempotentHint = true;
+        hints.DestructiveHint = Safety != ToolSafety.ReadOnly && Destructive;
     }
 }

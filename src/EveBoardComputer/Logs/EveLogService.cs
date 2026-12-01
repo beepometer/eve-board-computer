@@ -86,6 +86,9 @@ public sealed partial class EveLogService
 
     /// <summary>Log files of the given kinds, newest first.</summary>
     public List<LogFileInfo> ListFiles(IEnumerable<LogKind> kinds, int limit = 50)
+        => FindFiles(kinds).Take(limit).Select(Describe).ToList();
+
+    internal FileInfo[] FindFiles(IEnumerable<LogKind> kinds)
     {
         var files = new List<FileInfo>();
         foreach (var kind in kinds)
@@ -96,10 +99,11 @@ public sealed partial class EveLogService
         }
         return files
             .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Take(limit)
-            .Select(f => Describe(f, KindOf(f)))
-            .ToList();
+            .ThenBy(f => f.FullName, StringComparer.Ordinal)
+            .ToArray();
     }
+
+    internal LogFileInfo Describe(FileInfo file) => Describe(file, KindOf(file));
 
     private LogKind KindOf(FileInfo f)
     {
@@ -288,6 +292,8 @@ public sealed partial class EveLogService
     [GeneratedRegex(@"^(.+?)-(.+)-(\d{4}\.\d\d\.\d\d \d{6})\.txt$")]
     private static partial Regex MarketFileName();
 
+    internal const int GameFileScanLimit = 1000;
+
     internal sealed record SourcedLine(LogLine Line, string File, string? Listener);
 
     internal IEnumerable<SourcedLine> GameLines(string? file, double hours, string? character)
@@ -301,14 +307,14 @@ public sealed partial class EveLogService
             if (hours <= 0)
                 throw new ArgumentException("hours must be positive.", nameof(hours));
             cutoff = DateTime.UtcNow.AddHours(-Math.Min(hours, 24 * 90));
-            files = ListFiles([LogKind.Game], 1000).Where(f => f.LastWriteUtc >= cutoff);
+            files = ListFiles([LogKind.Game], GameFileScanLimit).Where(f => f.LastWriteUtc >= cutoff);
         }
 
         if (!string.IsNullOrWhiteSpace(character))
             files = files.Where(f => string.Equals(f.Listener, character.Trim(), StringComparison.OrdinalIgnoreCase));
 
         // Keep file order deterministic when event times tie
-        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc))
+        foreach (var f in files.OrderBy(f => f.SessionStarted ?? f.LastWriteUtc).ThenBy(f => f.File, StringComparer.Ordinal))
             foreach (var line in ReadEntries(Resolve(LogKind.Game, f.File), LogKind.Game))
                 if (cutoff is null || line.Time >= cutoff)
                     yield return new SourcedLine(line, f.File, f.Listener);

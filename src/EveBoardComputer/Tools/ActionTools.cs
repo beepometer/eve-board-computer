@@ -57,7 +57,7 @@ public static class ActionTools
         [property: JsonPropertyName("destination_id")] long DestinationId,
         [property: JsonPropertyName("systems")] List<long> Systems);
 
-    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set and watch the route returned by eve_route_danger, or add a waypoint to a managed route. Confirm the pilot and route before calling. The pilot must be online.")]
+    [McpServerTool(Name = "eve_set_destination"), ToolSafety(ToolSafety.InGameAction, Destructive = true), Description("Set a checked route, add a managed waypoint, or set one unwatched waypoint. Confirm the online pilot, path and security exposure.")]
     public static Task<string> SetDestination(
         CharacterDataService me, SearchService search, SdeService sdeService,
         [Description("System or station name, or a structure/station/system ID")] string destination,
@@ -65,22 +65,27 @@ public static class ActionTools
         [Description("With addWaypoint: put it first instead of last")] bool first = false,
         [Description(CharacterParam)] string? character = null,
         [Description("Allow low-sec or null-sec on the pinned route only after the pilot explicitly accepts that route's security exposure")] bool allowInsecureRoute = false,
-        [Description("Copy checked_route from eve_route_danger. Required to replace a route unless waypointOnly is true.")] CheckedRoute? checkedRoute = null,
+        [Description("Use checked_route from eve_route_danger, or pass checkedRouteRef.")] CheckedRoute? checkedRoute = null,
         [Description("Write one waypoint with no path verification or watch. Confirm that choice with the pilot.")] bool waypointOnly = false,
         Computer.IBoardComputerView? computer = null,
-        CancellationToken ct = default, McpServer? server = null)
+        CancellationToken ct = default, McpServer? server = null,
+        [Description("Use checked_route_ref from eve_route_danger in place of checkedRoute.")] Guid? checkedRouteRef = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             RequireScope(who, CharacterDataService.WaypointScope);
+            if (checkedRoute is not null && checkedRouteRef is not null)
+                throw new ArgumentException("Pass only one of checkedRoute or checkedRouteRef.");
             var sde = await TrySde(sdeService, ct);
             var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: !waypointOnly, ct, me, who);
+            if (checkedRouteRef is { } reference)
+                checkedRoute = CheckedRouteReferences.Resolve(reference, who.CharacterId, who.GrantId, target.Id);
             var path = ValidateCheckedRoute(who.CharacterId, target.Id, checkedRoute, addWaypoint, waypointOnly);
             var watch = await RouteService.SetAndWatchAsync(me, computer, who.CharacterId, target, ct, addWaypoint, first, path,
                 actor: McpAssistant.Actor(server), source: WriteSource.Assistant, allowInsecureRoute: allowInsecureRoute,
                 waypointOnly: waypointOnly, expectedGrant: who.GrantId);
-            return new { done = addWaypoint ? "waypoint added" : "destination set", destination = target.Name, id = target.Id,
-                character = who.Name, character_id = who.CharacterId, route_watch = watch };
+            return new { done = addWaypoint ? "waypoint added" : "destination set", destination = ToolOutput.Excerpt(target.Name, 160), id = target.Id,
+                character = ToolOutput.Excerpt(who.Name, 80), character_id = who.CharacterId, route_watch = ComputerTools.RouteAcknowledgement(watch) };
         });
 
     internal static List<long>? ValidateCheckedRoute(long characterId, long destinationId, CheckedRoute? route, bool append, bool waypointOnly)
@@ -96,7 +101,7 @@ public static class ActionTools
         return route.Systems;
     }
 
-    [McpServerTool(Name = "eve_open_window"), Description("Open a window in the EVE client: 'market' (market details for an item), 'info' (show info for a character, corporation or alliance only — CCP's API does not open info for systems or items), or 'contract' (by contract ID). The character must be logged in to the game; the client ignores the request silently otherwise.")]
+    [McpServerTool(Name = "eve_open_window"), Description("Open a market, character, corporation, alliance or contract window in the pilot’s running EVE client.")]
     public static Task<string> OpenWindow(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description("'market', 'info' or 'contract'")] string window,
@@ -137,12 +142,12 @@ public static class ActionTools
                 };
                 await Write(me, sso, who, HttpMethod.Post, path, null, OpenWindowScope, ct);
             }
-            return new { opened = w, target, id };
+            return new { opened = w, id, character_id = who.CharacterId };
         });
 
     // ---- fittings ----
 
-    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT fit to the character's in-game Fitting window (then fit it in game with one click). Preserves slot families and explicit empty slots.")]
+    [McpServerTool(Name = "eve_save_fitting"), Description("Save an EFT to in-game fittings with slot positions preserved. Unresolved items prevent saving.")]
     public static Task<string> SaveFitting(
         CharacterDataService me, Auth.EveSsoService sso, SdeService sdeService, DogmaService dogmaService,
         [Description("EFT fit text")] string eft,
@@ -155,9 +160,14 @@ public static class ActionTools
             var dogma = await dogmaService.GetAsync(sde, ct);
             var fitting = EftToFitting(eft, sde, dogma);
             var (shipId, fitName, items, unknown) = fitting;
-            var resolutions = FitInput.Notes(fitting.Resolutions);
             if (unknown.Count > 0)
-                return new { status = "not_saved", warning = FitInput.Warning(unknown, "the fitting was not saved"), unknown, resolutions };
+                return new
+                {
+                    status = "not_saved",
+                    warning = FitInput.Warning(unknown, "the fitting was not saved"),
+                    unknown_count = unknown.Count,
+                    unknown = unknown.Take(5).Select(item => ToolOutput.Excerpt(item, 120)).ToArray()
+                };
 
             var who = me.ResolveCharacter(character);
             var body = new
@@ -185,19 +195,27 @@ public static class ActionTools
                 throw;
             }
 
-            JsonElement? result = null;
-            try
+            long? fittingId = null;
+            if (response.Length > 0)
             {
-                if (response.Length > 0) result = JsonSerializer.Deserialize<JsonElement>(response);
-                if (result is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty("fitting_id", out var id))
-                    objectId = id.ToString();
+                try
+                {
+                    using var result = JsonDocument.Parse(response);
+                    if (result.RootElement.ValueKind == JsonValueKind.Object
+                        && result.RootElement.TryGetProperty("fitting_id", out var id)
+                        && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var value))
+                        fittingId = value;
+                }
+                catch (JsonException) { } // ESI confirmed the save even when its response has no usable ID.
             }
-            finally
+
+            receipts?.Record(actor, who.CharacterId, "fitting", fittingId?.ToString() ?? objectId, objectName,
+                "Saved to fittings", WriteSource.Assistant);
+            return new
             {
-                // A successful ESI response establishes the save even if the response contains no usable ID.
-                receipts?.Record(actor, who.CharacterId, "fitting", objectId, objectName, "Saved to fittings", WriteSource.Assistant);
-            }
-            return new { saved = body.name, ship, items = items.Count, resolutions, response = result };
+                saved = body.name, fitting_id = fittingId, character_id = who.CharacterId, ship_type_id = shipId,
+                items = items.Count, resolutions_count = fitting.Resolutions.Count
+            };
         });
 
     internal sealed record FitSlot(long TypeId, string Flag, long Quantity);
@@ -254,7 +272,7 @@ public static class ActionTools
 
     // ---- mail ----
 
-    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send an EVE mail from the character to characters, corporations or alliances (by name). Only when the user explicitly asks to send it; show them the text first if it was drafted.")]
+    [McpServerTool(Name = "eve_send_mail"), ToolSafety(ToolSafety.Blocked), Description("Send EVE mail when explicitly requested. Show drafted text before sending.")]
     public static Task<string> SendMail(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("Comma-separated recipient names (characters, corporations, alliances)")] string recipients,
@@ -267,6 +285,8 @@ public static class ActionTools
             var who = me.ResolveCharacter(character);
             RequireScope(who, "esi-mail.send_mail.v1");
             var names = recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (names.Length == 0)
+                throw new ArgumentException("Give at least one recipient.", nameof(recipients));
             var hits = await search.ResolveExactAsync(null, names, ct);
             var missing = names.Where(n => !hits.TryGetValue(n, out var h) || h.Category is not ("character" or "corporation" or "alliance")).ToList();
             if (missing.Count > 0)
@@ -280,15 +300,16 @@ public static class ActionTools
             };
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
             var mailId = await me.Client.WriteAsync(HttpMethod.Post, $"/characters/{who.CharacterId}/mail", payload, auth, ct);
-            return new { sent = true, mail_id = mailId, to = names };
+            return new { sent = true, mail_id = long.TryParse(mailId, out var id) ? id : (long?)null,
+                character_id = who.CharacterId, recipients = names.Length };
         });
 
     // ---- contacts ----
 
-    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add or update contacts (characters, corps, alliances by name) with a standing from -10 to +10, e.g. mark a hostile at -10 so the overview flags them. Set remove=true to delete them from contacts.")]
+    [McpServerTool(Name = "eve_set_contact"), ToolSafety(ToolSafety.Blocked), Description("Add, update or remove EVE contacts and set standings or watch-list membership.")]
     public static Task<string> SetContact(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
-        [Description("Comma-separated names")] string names,
+        [Description("Comma-separated names (max 25).")] string names,
         [Description("Standing -10..10 (ignored with remove)")] double standing = -10,
         [Description("Add to watch list (characters only)")] bool watched = false,
         [Description("Remove instead of add/update")] bool remove = false,
@@ -297,7 +318,9 @@ public static class ActionTools
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
-            var list = names.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var list = WriteTargets(names);
+            if (!remove && !double.IsFinite(standing))
+                throw new ArgumentException("standing must be a finite number.", nameof(standing));
             var found = await search.ResolveExactAsync(null, list, ct);
             // Contacts are characters, corporations, alliances (and factions); anything else would fail the whole batch
             var hits = found.Where(kv => kv.Value.Category is "character" or "corporation" or "alliance" or "faction")
@@ -305,11 +328,12 @@ public static class ActionTools
             var ids = list.Where(n => hits.ContainsKey(n)).Select(n => hits[n].Id).Distinct().ToList();
             if (ids.Count == 0)
                 throw new ArgumentException("None of those names is a character, corporation, alliance or faction.");
+            var appliedStanding = Math.Round(Math.Clamp(standing, -10, 10), 1);
             if (remove)
                 await Write(me, sso, who, HttpMethod.Delete, $"/characters/{who.CharacterId}/contacts?contact_ids={string.Join(',', ids)}", null, "esi-characters.write_contacts.v1", ct);
             else
             {
-                var s = Math.Clamp(standing, -10, 10).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                var s = appliedStanding.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
                 // POST adds new contacts; PUT updates existing ones. Try add, then update on conflict.
                 try
                 {
@@ -320,45 +344,57 @@ public static class ActionTools
                     await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/contacts?standing={s}&watched={(watched ? "true" : "false")}", ids, "esi-characters.write_contacts.v1", ct);
                 }
             }
-            return new { done = remove ? "removed" : $"standing {standing:0.#}", contacts = list.Where(hits.ContainsKey).ToList(), not_found = list.Where(n => !hits.ContainsKey(n)).ToList() };
+            return new
+            {
+                done = remove ? "removed" : "standing set",
+                standing = remove ? (double?)null : appliedStanding,
+                watched = remove ? (bool?)null : watched,
+                character_id = who.CharacterId,
+                affected = ids.Count,
+                contacts = list.Where(hits.ContainsKey).Select(name => new { name, id = hits[name].Id }).ToArray(),
+                not_found = list.Where(name => !hits.ContainsKey(name)).ToArray()
+            };
         });
 
     // ---- fleet ----
 
-    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.ReadOnly), Description("Read the character's fleet and role, with members, ships and locations when they are the fleet boss.")]
+    [McpServerTool(Name = "eve_fleet"), ToolSafety(ToolSafety.ReadOnly), Description("Read fleet ID, role and available roster.")]
     public static Task<string> Fleet(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search, SdeService sdeService,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
             var fleet = await me.GetAsync<CharFleet>(who, "fleet", ct)
                         ?? throw new ArgumentException($"{who.Name} is not in a fleet.");
             var auth = await sso.GetAuthAsync(who.CharacterId, ct);
-            object? members = null;
-            try
+            var page = new ReferencePage(new { tool = "eve_fleet", pilot = who.CharacterId, grant = who.GrantId, fleet.FleetId }, limit, cursor, ct);
+            List<FleetMember>? members;
+            try { members = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct); }
+            catch (EsiApiException ex) when (ex.StatusCode is 401 or 403) { members = null; }
+            if (members is null)
+                return page.Record(new { fleet_id = fleet.FleetId, role = fleet.Role, roster_available = false });
+            var sde = await TrySde(sdeService, ct);
+            var names = await search.TryGetNamesAsync(members.Select(x => x.CharacterId), ct);
+            var rows = members.OrderBy(x => x.CharacterId).Select(x => new
             {
-                var m = await me.Client.GetAsync<List<FleetMember>>($"/fleets/{fleet.FleetId}/members", auth, ct) ?? [];
-                var sde = await TrySde(sdeService, ct);
-                var names = await search.TryGetNamesAsync(m.Select(x => x.CharacterId), ct);
-                members = m.Select(x => new
-                {
-                    pilot = names.GetValueOrDefault(x.CharacterId),
-                    role = x.Role,
-                    ship = sde?.Types.GetValueOrDefault(x.ShipTypeId)?.Name ?? x.ShipTypeId.ToString(),
-                    system = sde?.Systems.GetValueOrDefault(x.SolarSystemId)?.Name ?? x.SolarSystemId.ToString()
-                }).ToList();
-            }
-            catch (EsiApiException) { members = "only the fleet boss can list members"; }
-            return new { fleet_id = fleet.FleetId, role = fleet.Role, members };
-        });
+                character_id = x.CharacterId,
+                pilot = names.GetValueOrDefault(x.CharacterId),
+                role = x.Role,
+                ship = sde?.Types.GetValueOrDefault(x.ShipTypeId)?.Name ?? x.ShipTypeId.ToString(),
+                system = sde?.Systems.GetValueOrDefault(x.SolarSystemId)?.Name ?? x.SolarSystemId.ToString()
+            }).ToArray();
+            return page.Rows(rows, new { fleet_id = fleet.FleetId, role = fleet.Role, roster_available = true }, field: "members");
+        }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Change a character's fleet: 'invite' pilots by name, 'kick' members, 'motd' to set the message of the day, or 'clear_motd' to clear it (boss/FC only).")]
+    [McpServerTool(Name = "eve_fleet_write"), ToolSafety(ToolSafety.Blocked), Description("Invite or kick pilots, or set or clear the fleet MOTD.")]
     public static Task<string> FleetWrite(
         CharacterDataService me, Auth.EveSsoService sso, SearchService search,
         [Description("'invite', 'kick', 'motd' or 'clear_motd'")] string action,
-        [Description("invite/kick: comma-separated pilot names; motd: the text")] string? value = null,
+        [Description("Invite/kick: up to 25 comma-separated pilots. MOTD: text.")] string? value = null,
         [Description(CharacterParam)] string? character = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
@@ -366,9 +402,7 @@ public static class ActionTools
             var op = action.Trim().ToLowerInvariant();
             if (op is not ("invite" or "kick" or "motd" or "clear_motd"))
                 throw new ArgumentException("Use invite, kick, motd or clear_motd.", nameof(action));
-            var targets = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (op is "invite" or "kick" && targets.Length == 0)
-                throw new ArgumentException("Give at least one pilot name.", nameof(value));
+            var targets = op is "invite" or "kick" ? WriteTargets(value ?? "") : [];
             if (op == "motd" && string.IsNullOrWhiteSpace(value))
                 throw new ArgumentException("Give MOTD text or use clear_motd.", nameof(value));
 
@@ -381,21 +415,20 @@ public static class ActionTools
             {
                 case "invite" or "kick":
                 {
-                    var names = targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                    var hits = await search.ResolveExactAsync(null, names, ct);
-                    var results = await RunFleetBatchAsync(names, hits, async id =>
+                    var hits = await search.ResolveExactAsync(null, targets, ct);
+                    var results = await RunFleetBatchAsync(targets, hits, async id =>
                     {
                         if (op == "invite")
                             await Write(me, sso, who, HttpMethod.Post, $"/fleets/{fleet.FleetId}/members", new { character_id = id, role = "squad_member" }, Auth.SsoOptions.FleetWriteScope, ct);
                         else
                             await Write(me, sso, who, HttpMethod.Delete, $"/fleets/{fleet.FleetId}/members/{id}", null, Auth.SsoOptions.FleetWriteScope, ct);
                     }, ct);
-                    return new { action = op, results };
+                    return new { action = op, fleet_id = fleet.FleetId, character_id = who.CharacterId, results };
                 }
                 default:
                     var motd = op == "clear_motd" ? "" : value!;
                     await Write(me, sso, who, HttpMethod.Put, $"/fleets/{fleet.FleetId}", new { motd }, Auth.SsoOptions.FleetWriteScope, ct);
-                    return new { motd };
+                    return new { action = op, fleet_id = fleet.FleetId, character_id = who.CharacterId, updated = true };
             }
         });
 
@@ -429,23 +462,29 @@ public static class ActionTools
                 {
                     failed = true;
                     var status = WriteReceipts.Failed(ex) == "Outcome unconfirmed" ? "outcome_unconfirmed" : "failed";
-                    results.Add(new(name, hit.Id, true, status, ToolRunner.Describe(ex)));
+                    results.Add(new(name, hit.Id, true, status,
+                        ToolRunner.Describe(ex) is { } error ? ToolOutput.Excerpt(error, 240) : null));
                 }
             }
         }
         return results;
     }
 
+    // Keep every target outcome in one acknowledgement, including an escaped ESI error.
+    private static string[] WriteTargets(string input)
+    {
+        var targets = input.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (targets.Length == 0)
+            throw new ArgumentException("Give at least one name.");
+        if (targets.Length > 25 || ToolOutput.ByteCount(ToolOutput.Serialize(targets)) > 3000)
+            throw new ArgumentException("Use up to 25 names per call and keep the name list under 3 KB.");
+        return targets;
+    }
+
     // ---- calendar ----
 
-    [McpServerTool(Name = "eve_calendar"), ToolSafety(ToolSafety.ReadOnly), Description("Read upcoming calendar events for the character (corp ops and alliance fleets).")]
-    public static Task<string> Calendar(
-        CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
-        => ToolRunner.RunAsync<object>(async () => await me.GetAsync<JsonElement>(me.ResolveCharacter(character), "calendar", ct));
-
-    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked), Description("Respond to a calendar event in the character's name. Confirm the event and response before calling.")]
+    [McpServerTool(Name = "eve_calendar_respond"), ToolSafety(ToolSafety.Blocked), Description("RSVP to a confirmed calendar event for the pilot.")]
     public static Task<string> RespondToCalendar(
         CharacterDataService me, Auth.EveSsoService sso,
         [Description("Event ID")] long eventId,
@@ -460,7 +499,7 @@ public static class ActionTools
                 throw new ArgumentException("response must be accepted, declined or tentative.", nameof(response));
             await Write(me, sso, who, HttpMethod.Put, $"/characters/{who.CharacterId}/calendar/{eventId}",
                 new { response = reply }, "esi-calendar.respond_calendar_events.v1", ct);
-            return new { event_id = eventId, response = reply };
+            return new { event_id = eventId, character_id = who.CharacterId, response = reply };
         });
 
     // ---- models ----

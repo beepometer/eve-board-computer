@@ -105,7 +105,7 @@ public sealed class AssistantWatchesTests
         Assert.Equal(Now, watches.CurrentAlert(Pilot, phone: true)!.LastMatch!.EvidenceAt);
         using var read = JsonDocument.Parse(await ComputerTools.Computer(flight.Get<IBoardComputerView>(), "watches",
             characterId: Pilot, tripId: route));
-        var current = Assert.Single(read.RootElement.GetProperty("watches").EnumerateArray());
+        var current = Assert.Single(read.RootElement.GetProperty("data").EnumerateArray());
         Assert.True(current.GetProperty("armed").GetBoolean());
         Assert.Equal("Kedama / Okkamon gate", current.GetProperty("LastMatch").GetProperty("Place").GetString());
 

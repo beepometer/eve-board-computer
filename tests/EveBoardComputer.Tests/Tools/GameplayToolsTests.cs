@@ -63,7 +63,7 @@ public class GameplayToolsTests
             new { name = "Basic", cost = 120514.09999999999, payout = 1931999.9999999998 }
         } } });
         using var result = JsonDocument.Parse(await GameplayTools.GetInsurancePrices(_svc, "587"));
-        var level = result.RootElement[0].GetProperty("levels")[0];
+        var level = result.RootElement.GetProperty("prices")[0].GetProperty("levels")[0];
         Assert.Equal("120514.1", level.GetProperty("cost").GetRawText());
         Assert.Equal("1932000", level.GetProperty("payout").GetRawText());
     }
@@ -92,9 +92,50 @@ public class GameplayToolsTests
     {
         _handler.QueueJsonResponse(new[] { 1000L, 999L });
 
-        var result = await GameplayTools.GetWars(_svc, null, CancellationToken.None);
+        var result = await GameplayTools.War(_svc);
 
         Assert.Contains("1000", result);
+    }
+
+    [Fact]
+    public async Task War_PagesWithinAndAcrossEsiPages()
+    {
+        _handler.QueueJsonResponse(new[]
+        {
+            new { killmail_id = 11, killmail_hash = ValidHash },
+            new { killmail_id = 12, killmail_hash = ValidHash }
+        }, expiresIn: TimeSpan.FromMinutes(1), pages: 2);
+        _handler.QueueJsonResponse(new[] { new { killmail_id = 10, killmail_hash = ValidHash } }, pages: 2);
+
+        string? cursor = null;
+        foreach (var (killmailId, sourcePage) in new[] { (12, 1), (11, 1), (10, 2) })
+        {
+            using var result = JsonDocument.Parse(await GameplayTools.War(_svc, 77, "killmails", limit: 1, cursor: cursor));
+            var page = result.RootElement;
+            Assert.Equal(sourcePage, page.GetProperty("summary").GetProperty("upstream_page").GetInt32());
+            Assert.Equal(2, page.GetProperty("summary").GetProperty("total_pages").GetInt32());
+            Assert.False(page.TryGetProperty("total", out _));
+            var row = Assert.Single(page.GetProperty("data").EnumerateArray());
+            Assert.Equal(killmailId, row.GetProperty("killmail_id").GetInt32());
+            Assert.Equal(ValidHash, row.GetProperty("killmail_hash").GetString());
+            cursor = page.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
+        }
+        Assert.Null(cursor);
+        Assert.Collection(_handler.Requests,
+            first => Assert.Contains("page=1", first.RequestUri!.Query),
+            last => Assert.Contains("page=2", last.RequestUri!.Query));
+    }
+
+    [Fact]
+    public async Task War_ListKeepsTheBeforeIdFilterAcrossDisplayPages()
+    {
+        _handler.QueueJsonResponse(new[] { 999L, 998L, 997L }, expiresIn: TimeSpan.FromMinutes(1));
+        using var first = JsonDocument.Parse(await GameplayTools.War(_svc, maxWarId: 1000, limit: 2));
+        var cursor = first.RootElement.GetProperty("next_cursor").GetString();
+        Assert.Contains("Invalid parameter", await GameplayTools.War(_svc, maxWarId: 999, cursor: cursor));
+        using var last = JsonDocument.Parse(await GameplayTools.War(_svc, maxWarId: 1000, cursor: cursor));
+        Assert.Equal(997, Assert.Single(last.RootElement.GetProperty("data").EnumerateArray()).GetInt64());
+        Assert.Contains("max_war_id=1000", Assert.Single(_handler.Requests).RequestUri!.Query);
     }
 
     [Fact]

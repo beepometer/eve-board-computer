@@ -9,6 +9,8 @@ public class MarketToolsTests
 {
     private readonly MarketService _svc;
     private readonly SearchService _search;
+    private readonly UniverseService _universe;
+    private readonly InfrastructureService _infrastructure;
     private readonly MockHttpMessageHandler _handler;
 
     public MarketToolsTests()
@@ -17,6 +19,8 @@ public class MarketToolsTests
         _handler = handler;
         _svc = new MarketService(client);
         _search = new SearchService(client);
+        _universe = new UniverseService(client);
+        _infrastructure = new InfrastructureService(client);
     }
 
     [Fact]
@@ -33,7 +37,7 @@ public class MarketToolsTests
 
         Assert.Contains("Tritanium", result);
         using var doc = JsonDocument.Parse(result);
-        var item = Assert.Single(doc.RootElement.EnumerateArray());
+        var item = Assert.Single(doc.RootElement.GetProperty("prices").EnumerateArray());
         Assert.Equal("5.5", item.GetProperty("average_price").GetRawText());
         Assert.Equal("5.2", item.GetProperty("adjusted_price").GetRawText());
         Assert.DoesNotContain("9.9", result);
@@ -159,6 +163,34 @@ public class MarketToolsTests
         Assert.Equal(5.0, orders[1].GetProperty("price").GetDouble());
     }
 
+    [Fact]
+    public async Task GetMarketOrders_ContinuesWithinAndAcrossEsiPages()
+    {
+        var first = new[]
+        {
+            new { order_id = 11, type_id = 34, price = 4.0 },
+            new { order_id = 10, type_id = 34, price = 4.0 }
+        };
+        _handler.QueueJsonResponse(first, pages: 2).QueueJsonResponse(first, pages: 2)
+            .QueueJsonResponse(new[] { new { order_id = 12, type_id = 34, price = 3.0 } }, pages: 2);
+
+        async Task<JsonDocument> Read(string? cursor = null)
+            => JsonDocument.Parse(await MarketTools.GetMarketOrders(_svc, 10000002, typeId: 34, limit: 1, cursor: cursor));
+
+        using var a = await Read();
+        var firstCursor = a.RootElement.GetProperty("next_cursor").GetString();
+        Assert.Equal(10, a.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.StartsWith("Invalid parameter", await MarketTools.GetMarketOrders(_svc, 10000002, typeId: 35, cursor: firstCursor));
+        using var b = await Read(firstCursor);
+        Assert.Equal(11, b.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.Equal(1, b.RootElement.GetProperty("page").GetInt32());
+        using var c = await Read(b.RootElement.GetProperty("next_cursor").GetString());
+        Assert.Equal(12, c.RootElement.GetProperty("orders")[0].GetProperty("order_id").GetInt64());
+        Assert.Equal(2, c.RootElement.GetProperty("page").GetInt32());
+        Assert.False(c.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.Contains("page=2", _handler.LastRequest.RequestUri!.Query);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.OK, "no_orders_on_page")]
     [InlineData(HttpStatusCode.NotFound, "unavailable")]
@@ -217,9 +249,22 @@ public class MarketToolsTests
     {
         _handler.Queue404();
 
-        var result = await MarketTools.GetMarketGroup(_svc, 999999, CancellationToken.None);
+        var result = await UniverseTools.ItemCatalog(_universe, _svc, _infrastructure, UniverseTools.ItemKind.MarketGroup, 999999);
 
-        Assert.Contains("""{"status":"not_found","message":"Market group not found."}""", result);
+        Assert.Contains("""{"status":"not_found","message":"Catalogue record not found."}""", result);
+    }
+
+    [Fact]
+    public async Task ItemCatalog_MarketGroupUsesItsOwnEsiHierarchy()
+    {
+        _handler.QueueJsonResponse(new { market_group_id = 25, parent_group_id = 11, name = "Market group", types = new[] { 34, 100 } });
+        using var result = JsonDocument.Parse(await UniverseTools.ItemCatalog(
+            _universe, _svc, _infrastructure, UniverseTools.ItemKind.MarketGroup, 25, "children", limit: 1));
+        var root = result.RootElement;
+        Assert.Equal(11, root.GetProperty("summary").GetProperty("parent_group_id").GetInt64());
+        Assert.Equal(34, root.GetProperty("data")[0].GetInt64());
+        Assert.Equal(2, root.GetProperty("total").GetInt32());
+        Assert.Contains("/markets/groups/25/", Assert.Single(_handler.Requests).RequestUri!.AbsolutePath);
     }
 
     [Fact]

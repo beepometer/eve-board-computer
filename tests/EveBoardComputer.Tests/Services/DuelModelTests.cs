@@ -155,6 +155,25 @@ public sealed class DuelModelTests
     }
 
     [Fact]
+    public void DuelFitDetail_UsesThePathAdvertisedOnPageTwo()
+    {
+        var first = Candidate();
+        var second = first with { Fit = "[Comet, Second fit]" };
+        var result = new DuelService.Result("Demo Pilot", "Comet", [first, second]);
+        using var pageOne = Read();
+        var cursor = pageOne.RootElement.GetProperty("next_cursor").GetString();
+        using var pageTwo = Read(cursor: cursor);
+        var row = Assert.Single(pageTwo.RootElement.GetProperty("fits").EnumerateArray());
+        var path = Assert.Single(row.GetProperty("detail_fields").EnumerateObject()).Name;
+        Assert.Equal("/fits/1/fit", path);
+        using var detail = Read(detail: path);
+        Assert.Equal(second.Fit, detail.RootElement.GetProperty("data").GetString());
+
+        JsonDocument Read(string? detail = null, string? cursor = null) => JsonDocument.Parse(ToolOutput.Serialize(
+            DuelTools.Project(result, new ReferencePage(new { detail }, 1, cursor, default), detail)));
+    }
+
+    [Fact]
     public void DuelAnswer_ReportsMissingFitItems()
     {
         var c = Candidate() with { Unknown = ["type 123456789"] };

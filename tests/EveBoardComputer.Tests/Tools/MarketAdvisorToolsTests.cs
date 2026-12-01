@@ -249,7 +249,7 @@ public sealed class MarketAdvisorToolsTests
             handler.QueueJsonResponse(new[] { Order(hub.StationId, 30, 100, station: hub.StationId),
                 Order(hub.StationId + 1, 50, 100, buy: true, station: hub.StationId) });
 
-        using var output = JsonDocument.Parse(await MarketAdvisorTools.CompareHubs(data.Service, new MarketService(esi), "Tritanium"));
+        using var output = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, new MarketService(esi), "Tritanium", view: MarketAdvisorTools.PriceView.CompareHubs));
         var item = output.RootElement.GetProperty("items")[0];
         Assert.Equal(state, item.GetProperty("hubs").GetProperty(home.Key).GetProperty("coverage").GetString());
         foreach (var field in new[] { "buy_cheapest_at", "instant_sell_best_at", "instant_haul_margin_pct", "relist_margin_pct" })
@@ -333,8 +333,9 @@ public sealed class MarketAdvisorToolsTests
             else handler.QueueJsonResponse(new[] { Order(hub.StationId, 10, 100, station: hub.StationId) });
         }
 
-        using var quoted = JsonDocument.Parse(await MarketAdvisorTools.CompareHubs(data.Service, new MarketService(esi), "PLEX, Tritanium"));
+        using var quoted = JsonDocument.Parse(await MarketAdvisorTools.PriceCheck(data.Service, new MarketService(esi), "PLEX x500, Tritanium", view: MarketAdvisorTools.PriceView.CompareHubs));
         Assert.Single(handler.Requests, r => r.RequestUri!.Query.Contains("type_id=44992"));
+        Assert.Contains("unit prices", quoted.RootElement.GetProperty("price_basis").GetString());
         var items = quoted.RootElement.GetProperty("items");
         Assert.Equal("global", items[0].GetProperty("market").GetString());
         Assert.Equal(500, items[0].GetProperty("sell").GetDouble());

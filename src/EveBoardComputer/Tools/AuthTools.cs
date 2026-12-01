@@ -8,7 +8,7 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AuthTools
 {
-    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Sign in through EVE SSO. Default sign-in follows a pilot. Optional scope adds access for the named pilot.")]
+    [McpServerTool(Name = "eve_auth_login"), ToolSafety(ToolSafety.Blocked, Destructive = false), Description("Link a pilot through browser SSO or add scopes to a linked pilot.")]
     public static Task<string> Login(EveSsoService sso, CancellationToken ct = default,
         [Description("An already signed-in character name or ID for additional access")] string? character = null,
         [Description("One additional ESI scope, or 'read' for character data access")] string? scope = null)
@@ -57,29 +57,45 @@ public static class AuthTools
             };
         });
 
-    [McpServerTool(Name = "eve_auth_status"), Description("Which EVE characters are logged in, which scopes each granted, and whether SSO is configured.")]
-    public static Task<string> Status(EveSsoService sso)
+    [McpServerTool(Name = "eve_auth_status"), Description("Check SSO configuration, linked pilots, scopes and token-store recovery.")]
+    public static Task<string> Status(
+        EveSsoService sso,
+        [Description("Pilot name or ID.")] string? character = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
             var requested = sso.Options.RequestedScopes;
             var logins = sso.ReadLogins();
-            return Task.FromResult<object?>(new
+            var pilots = logins.Characters.AsEnumerable();
+            if (character is not null)
+            {
+                var selector = character.Trim();
+                var selected = pilots.FirstOrDefault(c => c.Name.Equals(selector, StringComparison.OrdinalIgnoreCase)
+                    || c.CharacterId.ToString() == selector)
+                    ?? throw new NotLoggedInException($"'{selector}' is not logged in.");
+                pilots = [selected];
+            }
+
+            var page = new ReferencePage(new { tool = "eve_auth_status", character }, limit, cursor, ct);
+            var rows = pilots.OrderBy(c => c.CharacterId).Select(c => new
+            {
+                name = c.Name,
+                character_id = c.CharacterId,
+                logged_in_at = c.LoggedInAt,
+                scopes_granted = c.Scopes,
+                scopes_missing = requested.Except(c.Scopes).ToArray()
+            }).ToArray();
+            return Task.FromResult<object?>(page.Rows(rows, new
             {
                 configured = sso.Configured,
                 callback_url = sso.Options.CallbackUrl,
-                token_store_recovery = logins.Recovery,
-                characters = logins.Characters.Select(c => new
-                {
-                    name = c.Name,
-                    character_id = c.CharacterId,
-                    logged_in_at = c.LoggedInAt,
-                    scopes_granted = c.Scopes,
-                    scopes_missing = requested.Except(c.Scopes).ToList()
-                }).ToList()
-            });
-        });
+                token_store_recovery = logins.Recovery
+            }, defaultLimit: 5, field: "characters"));
+        }, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_auth_logout"), ToolSafety(ToolSafety.Blocked), Description("Forget a character's EVE login on this PC (deletes its stored token). To revoke the app's access entirely, also remove it on the EVE third-party applications page.")]
+    [McpServerTool(Name = "eve_auth_logout"), ToolSafety(ToolSafety.Blocked), Description("Remove a pilot's stored EVE login from this PC.")]
     public static Task<string> Logout(
         EveSsoService sso,
         [Description("Character name or ID")] string character)
@@ -89,6 +105,6 @@ public static class AuthTools
                                                        || x.CharacterId.ToString() == character.Trim())
                     ?? throw new NotLoggedInException($"'{character}' is not logged in.");
             sso.Logout(c.CharacterId);
-            return Task.FromResult<object?>(new { logged_out = c.Name });
+            return Task.FromResult<object?>(new { logged_out = c.Name, character_id = c.CharacterId });
         });
 }

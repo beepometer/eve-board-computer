@@ -48,11 +48,11 @@ public static class OpportunityService
         var pilot = await EligibilityAsync(esi, characterId, ct);
         var campaigns = await CampaignsAsync(esi, tables, "solo PvE", pilot.EmpireFaction, ct);
         var freelance = await FreelanceAsync(esi, "solo PvE", pilot.AgeDays, ct);
-        return campaigns.Concat(freelance.Rows).OrderByDescending(r => r.Value).Select(r => r.Brief).FirstOrDefault();
+        return (campaigns?.Rows ?? []).Concat(freelance.Rows).OrderByDescending(r => r.Value).Select(r => r.Brief).FirstOrDefault();
     }
 
     /// <summary>The pilot's age (freelance age limits) and home empire (campaigns of their own empire first).</summary>
-    internal static async Task<(int? AgeDays, long? EmpireFaction)> PilotAsync(EsiClient esi, CharacterDataService me, string? character, CancellationToken ct)
+    internal static async Task<(int? AgeDays, long? EmpireFaction, long? CharacterId)> PilotAsync(EsiClient esi, CharacterDataService me, string? character, CancellationToken ct)
     {
         long characterId;
         try
@@ -61,9 +61,10 @@ public static class OpportunityService
         }
         catch (NotLoggedInException)
         {
-            return (null, null); // not logged in: no filters
+            return (null, null, null); // not logged in: no filters
         }
-        return await EligibilityAsync(esi, characterId, ct);
+        var eligibility = await EligibilityAsync(esi, characterId, ct);
+        return (eligibility.AgeDays, eligibility.EmpireFaction, characterId);
     }
 
     private static async Task<(int? AgeDays, long? EmpireFaction)> EligibilityAsync(EsiClient esi, long? characterId, CancellationToken ct)
@@ -77,26 +78,33 @@ public static class OpportunityService
 
     // ---- military campaigns ----
 
-    internal static async Task<List<(double Value, object Row, Opportunity Brief)>> CampaignsAsync(EsiClient esi, SdeTables tables, string? fit, long? empireFaction, CancellationToken ct)
+    internal sealed record CampaignScan(List<(double Value, object Row, Opportunity Brief)> Rows, int Active, int DetailsRead);
+
+    internal static async Task<CampaignScan?> CampaignsAsync(EsiClient esi, SdeTables tables, string? fit, long? empireFaction, CancellationToken ct)
     {
         var rows = new List<(double, object, Opportunity)>();
         var list = await esi.GetAsync<JsonElement>("/military-campaigns", ct);
-        if (list.ValueKind != JsonValueKind.Object || !list.TryGetProperty("campaigns", out var cs))
-            return rows;
-        var active = cs.EnumerateArray().Where(c => c.GetProperty("state").GetString() == "Active").ToList();
+        if (list.ValueKind != JsonValueKind.Object || !list.TryGetProperty("campaigns", out var cs) || cs.ValueKind != JsonValueKind.Array)
+            return null;
+        var active = cs.EnumerateArray().Where(c => c.GetProperty("state").GetString() == "Active")
+            .OrderBy(c => c.GetProperty("id").GetString(), StringComparer.Ordinal).ToList();
         if (active.Count == 0)
-            return rows;
+            return new(rows, 0, 0);
         var defs = tables.Rows("militaryCampaignObjectives").ToDictionary(o => o.GetProperty("_key").GetString()!, o => o);
         var campaignDefs = tables.Rows("militaryCampaigns").ToDictionary(c => c.GetProperty("_key").GetString()!, c => c);
         var titles = campaignDefs.ToDictionary(kv => kv.Key, kv => SdeTables.Text(kv.Value, "title") ?? "Campaign");
         long? IssuerFaction(string campaignId) => campaignDefs.TryGetValue(campaignId, out var c) && c.TryGetProperty("issuer", out var i) ? SdeTables.Long(i, "factionID") : null;
 
+        var detailsRead = 0;
         foreach (var campaign in active)
         {
             var id = campaign.GetProperty("id").GetString()!;
             var objectives = await esi.GetAsync<JsonElement>($"/military-campaigns/{id}/objectives", ct);
-            if (objectives.ValueKind != JsonValueKind.Object || !objectives.TryGetProperty("objectives", out var objs)) continue;
-            foreach (var o in objs.EnumerateArray().Where(o => o.GetProperty("state").GetString() == "Active"))
+            if (objectives.ValueKind != JsonValueKind.Object || !objectives.TryGetProperty("objectives", out var objs)
+                || objs.ValueKind != JsonValueKind.Array) continue;
+            detailsRead++;
+            foreach (var o in objs.EnumerateArray().Where(o => o.GetProperty("state").GetString() == "Active")
+                .OrderBy(o => o.GetProperty("id").GetString(), StringComparer.Ordinal))
             {
                 if (!defs.TryGetValue(o.GetProperty("id").GetString()!, out var def)) continue;
                 var method = def.GetProperty("contributionMethodConfiguration").GetProperty("name").GetString() ?? "";
@@ -126,6 +134,8 @@ public static class OpportunityService
                 if (ownEmpire) value *= 2; // your own empire's campaign: nearer, and its standings matter to you
                 rows.Add((value, new
                 {
+                    campaign_id = id,
+                    objective_id = o.GetProperty("id").GetString(),
                     campaign = campaignTitle,
                     your_empire = ownEmpire ? true : (bool?)null,
                     objective = title,
@@ -144,7 +154,7 @@ public static class OpportunityService
                         : $"{campaignTitle}, {title}, {Format.Number(iskPer / interval)} ISK and {Format.Number(lpPer / interval)} LP each")));
             }
         }
-        return rows;
+        return new(rows, active.Count, detailsRead);
     }
 
     /// <summary>CCP's rich text (font/color/link tags) as plain text.</summary>
@@ -217,7 +227,7 @@ public static class OpportunityService
         jobs = jobs.DistinctBy(j => j.GetProperty("id").GetString()).ToList();
         static double Remaining(JsonElement j) => j.TryGetProperty("reward", out var r) ? SdeTables.Double(r, "remaining") ?? 0 : 0;
         var candidates = jobs.Where(j => j.GetProperty("state").GetString() == "Active" && Remaining(j) > 0)
-            .OrderByDescending(Remaining).ToList();
+            .OrderByDescending(Remaining).ThenBy(j => j.GetProperty("id").GetString(), StringComparer.Ordinal).ToList();
         var checkedJobs = 0;
         var failures = 0;
 
@@ -255,6 +265,7 @@ public static class OpportunityService
             var name = j.GetProperty("name").GetString() ?? "Freelance job";
             rows.Add((pilotMax, new
             {
+                job_id = jobId,
                 name,
                 type = method,
                 fit = fits,

@@ -18,18 +18,23 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class PriceTrendTools
 {
-    [McpServerTool(Name = "eve_price_trend"), Description("Is this a good time to buy or sell? For items by name at a trade hub: the live best buy and sell (EVE Tycoon), against last week's, month's, quarter's and year's average prices and VWAP, the 52-week low and high, where today sits in that range, daily volume and volatility (Mokaam). PLEX uses the global PLEX market automatically.")]
+    [McpServerTool(Name = "eve_price_trend"), Description("Compare hub quotes with historical averages, VWAP and the 52-week range.")]
     public static Task<string> PriceTrend(
         SdeService sdeService,
         IHttpClientFactory httpFactory,
         [Description("Item names, comma-separated (max 20), e.g. 'PLEX, Large Skill Injector, Small Focused Pulse Laser II'")] string items,
         [Description("Hub: jita (default), amarr, dodixie, rens, hek")] string? hub = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var names = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
+            var page = new ReferencePage(new { tool = "eve_price_trend", items, hub = h.Key, detail }, limit, cursor, ct);
+            var requested = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var names = requested.Take(20);
             var ids = names.Select(n => (Name: n, Id: sde.TryResolveType(n)?.Id)).ToList();
             var unknown = ids.Where(i => i.Id is null).Select(i => i.Name).ToList();
             var known = ids.Where(i => i.Id is not null).Select(i => i.Id!.Value).ToList();
@@ -113,14 +118,15 @@ public static class PriceTrendTools
                     data_date = dataDate
                 });
             }
-            return new
+            return ToolProjection.Decision(new
             {
+                types_omitted = Math.Max(0, requested.Length - 20),
                 hub = h.Name,
                 items = results,
                 unknown = unknown.Count > 0 ? unknown : null,
                 sources = "Live prices: EVE Tycoon. History: Mokaam (daily, from 12:05 UTC). Both are free community services."
-            };
-        });
+            }, page, detail, "items", 5, preview: ["/unknown"]);
+        }, cancellationToken: ct);
 
     internal sealed record Comparison(double vs_quarter_pct, string? verdict);
 

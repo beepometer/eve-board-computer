@@ -298,7 +298,7 @@ public sealed class DataSetupTests : IDisposable
             TestData.StageSde(selected, staged.FullName);
             var sde = new SdeService(new SdeOptions { Path = staged.FullName }, NullLogger<SdeService>.Instance);
             var setup = new DataSetup(sde, null!, NullLogger<DataSetup>.Instance, paths: new DataPathOptions(staged.FullName));
-            using var result = System.Text.Json.JsonDocument.Parse(await EveBoardComputer.Tools.AdvisorTools.StaticDataStatus(sde, setup));
+            using var result = System.Text.Json.JsonDocument.Parse(await EveBoardComputer.Tools.AdvisorTools.StaticDataStatus(sde, setup, null!));
             Assert.Equal(42, result.RootElement.GetProperty("sde_build").GetInt32());
             Assert.False(result.RootElement.GetProperty("wormholes_installed").GetBoolean());
             Assert.Equal("sde.zip", Path.GetFileName(Assert.Single(Directory.GetFiles(staged.FullName))));
@@ -308,6 +308,47 @@ public sealed class DataSetupTests : IDisposable
             source.Delete(recursive: true);
             staged.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task StaticDataChangesPageNamesFromTheInstalledBuild()
+    {
+        var sde = NewSde();
+        Directory.CreateDirectory(_paths.Sde);
+        File.WriteAllBytes(sde.ZipPath, SdeZip(42));
+        var requests = new List<string>();
+        using var handler = new Handler((request, _) =>
+        {
+            requests.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"_key":"_meta","buildNumber":43,"lastBuildNumber":42}
+                    {"_key":"types","updated":[587],"removed":[999999]}
+                    {"_key":"typeDogma","changed":[587]}
+                    {"_key":"militaryCampaignObjectives","changedLocalization":["6fba3f55-e290-4739-aeff-d53102c4e90f"]}
+                    """)
+            });
+        });
+        var http = new Factory(handler);
+        var setup = new DataSetup(sde, null!, NullLogger<DataSetup>.Instance, paths: _paths);
+
+        Task<string> Changes(string? cursor = null) => EveBoardComputer.Tools.AdvisorTools.StaticDataStatus(sde, setup, http,
+            EveBoardComputer.Tools.AdvisorTools.StaticDataView.Changes, build: 43, limit: 1, cursor: cursor);
+        using var first = System.Text.Json.JsonDocument.Parse(await Changes());
+        var root = first.RootElement;
+        Assert.Equal(43, root.GetProperty("requested_build").GetInt32());
+        Assert.Equal(42, root.GetProperty("names_from_build").GetInt32());
+        var counts = root.GetProperty("changed_counts");
+        Assert.Equal(2, counts.GetProperty("types").GetInt32());
+        Assert.Equal(1, counts.GetProperty("militaryCampaignObjectives").GetInt32());
+        Assert.Equal("Rifter", root.GetProperty("changes")[0].GetProperty("name").GetString());
+        var cursor = root.GetProperty("next_cursor").GetString();
+        using var second = System.Text.Json.JsonDocument.Parse(await Changes(cursor));
+        Assert.Equal("dogma", second.RootElement.GetProperty("changes")[0].GetProperty("kind").GetString());
+        Assert.False(second.RootElement.TryGetProperty("next_cursor", out _));
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, path => Assert.EndsWith("/changes/43.jsonl", path));
     }
 
     private static byte[] SdeZip(int build, string? omit = null, string? dogma = null, bool? direct = null)

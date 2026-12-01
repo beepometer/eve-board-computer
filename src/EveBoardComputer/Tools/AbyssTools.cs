@@ -15,10 +15,11 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class AbyssTools
 {
+    private const int PredictionIdLength = 24;
     private static readonly string[] Tiers = AbyssData.Tiers;
     private static readonly string[] Sizes = AbyssTrace.All.Select(t => t.Name).ToArray();
 
-    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats, missing charges and the worst modeled failures for one tier and weather. Use eve_abyss_room_detail with the prediction ID for diagnostics.")]
+    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyss entry, weather-adjusted fit and worst modeled failures.")]
     public static Task<string> Check(
         DogmaService dogmaService, SdeService sdeService, CharacterDataService me, EveLogService logs,
         [Description("EFT fit including loaded charges and spare cargo, or 'current'")] string fit,
@@ -32,7 +33,10 @@ public static class AbyssTools
         [Description("Also test hypothetical repeated and mixed three-pocket sequences")] bool stress = false,
         [Description("Optional local gamelog comparison for a modeled room or repeated sequence")] AbyssReviewInput? review = null,
         AbyssHistory? history = null, AbyssTelemetry? telemetry = null,
-        CancellationToken ct = default, AbyssPredictions? predictions = null) => ToolRunner.RunAsync<object>(async () =>
+        CancellationToken ct = default, AbyssPredictions? predictions = null,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null) => ToolRunner.RunAsync<object>(async () =>
     {
         var n = ParseTier(tier.ValueKind switch
         {
@@ -51,9 +55,29 @@ public static class AbyssTools
         if (supplies?.Any(kv => kv.Key <= 0 || kv.Value < 0) == true)
             throw new AbyssInputException("invalid_input", "supplies");
 
+        var skillPilot = skillMode == "all5" ? null : me.ResolveCharacter(character);
+        var (pilot, grant) = skillPilot is null ? HistoryPilot(history, me, character) : (skillPilot.CharacterId, skillPilot.GrantId);
+        var requestKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            fit, tier = n, weather = w, size, skillMode, mode,
+            supplies = supplies?.OrderBy(item => item.Key).ToArray(), stress, review, pilot, grant
+        }, CompactJson.Options)));
+        var pageScope = new { tool = "eve_abyss_check", requestKey, detail };
+        if (cursor is not null)
+        {
+            var separator = cursor.IndexOf('.');
+            if (separator != PredictionIdLength)
+                throw ToolOutput.InvalidCursor();
+            var predictionId = cursor[..separator];
+            var continuation = new ReferencePage(pageScope, limit, cursor, ct, cursorPrefix: predictionId);
+            var saved = predictions?.FindAssessment(predictionId, requestKey) ?? throw ToolOutput.InvalidCursor();
+            return PageAssessment(saved, continuation, detail);
+        }
+
         if (!File.Exists(sdeService.ZipPath)) throw new FileNotFoundException("Install CCP static data.");
         var analyzer = new FitAnalysisService(dogmaService, sdeService, me);
-        var prepare = await analyzer.PrepareAsync(new(fit, skillMode, [0, 0, 0, 0], TacticalMode: mode, Character: character),
+        var prepare = await analyzer.PrepareAsync(new(fit, skillMode, [0, 0, 0, 0], TacticalMode: mode,
+            Character: skillPilot?.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? character),
             requireLogin: true, ct);
         var context = await prepare(fit);
         var parsed = context.Fit;
@@ -118,6 +142,13 @@ public static class AbyssTools
         if (pack.HazardScope != "verified") gaps.Add("pylons_clouds_boundary");
         if (pack.SequenceScope != "verified") gaps.Add("room_sequence");
 
+        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
+            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll, roster = Signature(r.Members) }), stress, model = "known_rooms_v3"
+        })))[..PredictionIdLength].ToLowerInvariant();
+        var page = new ReferencePage(pageScope, limit, null, ct, cursorPrefix: fingerprint);
+
         var scenarios = new List<AbyssScenario>();
         var stats = new List<object>();
         long filament = 0;
@@ -147,25 +178,12 @@ public static class AbyssTools
         var knownTypes = documented.Select(r => (r.Family, r.Table)).Distinct().ToArray();
         var pendingTypes = pending.Select(r => (r.Family, r.Table)).Distinct().ToArray();
 
-        long? pilot = context.CharacterId ?? (character is null ? history?.FollowedPilot() : null);
-        if (pilot is null && history is not null && me is not null)
-        {
-            try { pilot = me.ResolveCharacter(character).CharacterId; }
-            catch (NotLoggedInException) { }
-        }
         var personalRuns = pilot is { } characterId && history is not null ? history.Runs(characterId) : [];
         var local = AbyssHistory.Summarize(personalRuns, n, w, loadout, name => AbyssData.Family(name, sde));
         var killEvidence = history?.Losses(size, parsed.ShipTypeId);
-        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
-            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll, roster = Signature(r.Members) }), stress, model = "known_rooms_v3"
-        })))[..24].ToLowerInvariant();
-
-        predictions?.Remember(fingerprint, warnings);
         var fresh = WarningSummary(warnings, stress: false);
         var multiRoom = WarningSummary(warnings, stress: true);
-        return new
+        var assessment = JsonSerializer.SerializeToElement(new
         {
             dangerous_rooms = fresh.Rows, dangerous_rooms_omitted = fresh.Omitted,
             stress_dangerous_rooms = stress ? multiRoom.Rows : null,
@@ -225,14 +243,48 @@ public static class AbyssTools
             data = new { sde = sde.Build, rooms_revision = pack.Revision },
             resolutions = FitInput.Notes(context.Resolutions),
             review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
-        };
-    }, errorPayload: Error);
+        }, CompactJson.Options);
+        var output = PageAssessment(assessment, page, detail);
+        predictions?.Remember(fingerprint, requestKey, warnings, assessment);
+        return output;
+    }, errorPayload: Error, cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_abyss_room_detail"), Description("Read diagnostics for a modeled failure in a recent eve_abyss_check prediction from this session.")]
+    private static (long? Pilot, Guid? Grant) HistoryPilot(AbyssHistory? history, CharacterDataService? me, string? character)
+    {
+        if (history is null)
+            return (null, null);
+        if (character is null && history.FollowedPilot() is { } followed)
+            return (followed, me?.Characters.FirstOrDefault(who => who.CharacterId == followed)?.GrantId);
+        if (me is null)
+            return (null, null);
+        try
+        {
+            var pilot = me.ResolveCharacter(character);
+            return (pilot.CharacterId, pilot.GrantId);
+        }
+        catch (NotLoggedInException)
+        {
+            return (null, null);
+        }
+    }
+
+    private static object PageAssessment(JsonElement assessment, ReferencePage page, string? detail)
+        => ToolProjection.Decision(assessment, page, detail, preview:
+        [
+            "/dangerous_rooms", "/stress_dangerous_rooms", "/weather_fit", "/coverage/pending",
+            "/coverage/unmodeled_hazards", "/missing_charges", "/review/comparisons", "/review/gaps",
+            "/lethal_evidence", "/resolutions"
+        ], previewBudget: 4800, detailOnly: ["/your_runs/first_room_families"]);
+
+    [McpServerTool(Name = "eve_abyss_room_detail"), Description("Page diagnostics for a cached Abyss prediction, room and case.")]
     public static Task<string> RoomDetail(AbyssPredictions predictions,
         [Description("Prediction ID from eve_abyss_check")] string predictionId,
         [Description("Failing room ID from eve_abyss_check")] string roomId,
-        [Description("Optional case ID from the warning summary")] int? caseId = null)
+        [Description("Optional case ID from the warning summary")] int? caseId = null,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
             var rows = predictions.Find(predictionId.Trim());
@@ -241,24 +293,37 @@ public static class AbyssTools
             var matches = rows.Select((warning, i) => (Warning: warning, Id: i + 1))
                 .Where(row => row.Warning.Room.Encounter.Room.Id == roomId.Trim()).ToArray();
             var match = matches.FirstOrDefault(row => caseId is null || row.Id == caseId);
-            return Task.FromResult<object?>(match.Warning is null ? null : new
+            if (match.Warning is null)
+                return Task.FromResult<object?>(null);
+            var page = new ReferencePage(new { tool = "eve_abyss_room_detail", predictionId = predictionId.Trim(),
+                roomId = roomId.Trim(), caseId = match.Id, detail }, limit, cursor, ct);
+            var output = ToolProjection.Decision(new
             {
                 prediction_id = predictionId.Trim(),
+                room_id = roomId.Trim(),
                 case_id = match.Id,
                 detail = Warning(match.Warning),
                 other_case_ids = matches.Where(row => row.Id != match.Id).Select(row => row.Id).ToArray()
-            });
-        }, "No modeled failure matches this room and case.");
+            }, page, detail, preview: ["/detail/roster", "/detail/breakdown/damage_by_npc", "/detail/sequence",
+                "/detail/documented_hazards", "/detail/breakdown/last_kill_intervals", "/other_case_ids"]);
+            return Task.FromResult<object?>(output);
+        }, "No modeled failure matches this room and case.", cancellationToken: ct);
 
-    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the latest locally observed Abyss run and its observed room splits for a logged-in pilot.")]
+    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the pilot’s latest observed Abyss run and room splits.")]
     public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
-        [Description("Optional character name or ID, required when several are logged in")] string? character = null)
+        [Description("Optional character name or ID, required when several are logged in")] string? character = null,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null,
+        CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(() =>
         {
             var who = me.ResolveCharacter(character);
             var run = history.LastRun(who.CharacterId);
-            return Task.FromResult<object?>(run is null ? null : new { pilot_id = who.CharacterId, run });
-        }, "No Abyss run recorded for this pilot.");
+            var page = new ReferencePage(new { tool = "eve_abyss_last_run", pilotId = who.CharacterId, detail }, limit, cursor, ct);
+            return Task.FromResult<object?>(run is null ? null : ToolProjection.Decision(new { pilot_id = who.CharacterId, run },
+                page, detail, preview: ["/run/Rooms"]));
+        }, "No Abyss run recorded for this pilot.", cancellationToken: ct);
 
     internal static (object[] Rows, int Omitted) WarningSummary(AbyssWarning[] warnings, bool stress)
     {
@@ -272,7 +337,7 @@ public static class AbyssTools
             var r = c.Warning.Room;
             return (object)new
             {
-                case_id = c.Id, room_id = r.Encounter.Room.Id, room = r.Encounter.Room.Label ?? r.Encounter.Room.Id,
+                case_id = c.Id, room_id = r.Encounter.Room.Id, room = ToolOutput.Excerpt(r.Encounter.Room.Label ?? r.Encounter.Room.Id, 80),
                 failure = r.Outcome == "timeout" ? "timer_exceeded" : r.Outcome, pocket = c.Warning.Pocket,
                 pocket_elapsed_s = r.Elapsed, roll_pct = c.Warning.Scenario.Roll,
                 failed_cases = c.Warning.FailedCases, tested_cases = c.Warning.TestedCases,

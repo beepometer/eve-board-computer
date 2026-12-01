@@ -16,30 +16,44 @@ public static class OpportunityTools
 {
     private const string CharacterParam = "Optional: character name or ID (needed only when several are logged in)";
 
-    [McpServerTool(Name = "eve_opportunities"), Description("Where ISK, LP and standings are being paid right now: CCP's active Military Campaign objectives (what counts, ISK/LP per contribution, the per-pilot cap, progress and estimated time left) and the player Freelance Jobs board (job type, reward left, reward per contribution, per-pilot cap, age limits — jobs your character is too old/young for are dropped). Ranked by what one pilot can earn; filter with 'fit' ('solo PvE', 'exploration', 'mining', 'industry/trade', 'PvP / faction warfare', 'fleet support').")]
+    [McpServerTool(Name = "eve_opportunities"), Description("Rank active military campaign objectives and public freelance jobs by pilot rewards.")]
     public static Task<string> Opportunities(
         EsiClient esi,
         CharacterDataService me,
         SdeTables tables,
         [Description("campaigns | freelance | all (default)")] string kind = "all",
         [Description("Only this kind of work: 'solo PvE', 'exploration', 'mining', 'industry/trade', 'PvP / faction warfare', 'fleet support' (default: all)")] string? fit = null,
-        [Description("Results per list (default 10)")] int top = 10,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var k = kind.Trim().ToLowerInvariant();
             if (k is not ("all" or "campaigns" or "freelance"))
                 throw new ArgumentException("kind must be campaigns, freelance or all.", nameof(kind));
             fit = OpportunityService.ParseFit(fit);
-            top = Math.Clamp(top, 1, 30);
             var pilot = await OpportunityService.PilotAsync(esi, me, character, ct);
-            var campaigns = k is "all" or "campaigns" ? await OpportunityService.CampaignsAsync(esi, tables, fit, pilot.EmpireFaction, ct) : [];
+            var page = new ReferencePage(new { tool = "eve_opportunities", k, fit, pilot.CharacterId, detail }, limit, cursor, ct);
+            var campaigns = k is "all" or "campaigns" ? await OpportunityService.CampaignsAsync(esi, tables, fit, pilot.EmpireFaction, ct) : null;
             var freelance = k is "all" or "freelance" ? await OpportunityService.FreelanceAsync(esi, fit, pilot.AgeDays, ct) : null;
-            return new
+            var jobs = freelance is { PagesRead: > 0 }
+                ? freelance.Rows.OrderByDescending(r => r.Value).ThenBy(r => r.Brief.Title, StringComparer.Ordinal).ToArray()
+                : null;
+            return ToolProjection.Decision(new
             {
-                campaigns = campaigns.OrderByDescending(r => r.Value).Take(top).Select(r => r.Row).ToList(),
-                freelance = freelance?.Rows.OrderByDescending(r => r.Value).Take(top).Select(r => r.Row).ToList(),
+                campaigns = campaigns?.Rows.OrderByDescending(r => r.Value).ThenBy(r => r.Brief.Title, StringComparer.Ordinal).Select(r => r.Row),
+                campaign_coverage = k == "freelance" ? null : new
+                {
+                    listings_available = campaigns is not null,
+                    active_campaigns = campaigns?.Active,
+                    details_read = campaigns?.DetailsRead
+                },
+                freelance = jobs?.Select(r => r.Row),
+                best_freelance = k == "all" && jobs is { Length: > 0 }
+                    ? new { title = jobs[0].Brief.Title, isk = jobs[0].Brief.MaxIsk, fit = jobs[0].Brief.Fit }
+                    : null,
                 freelance_coverage = freelance is null ? null : new
                 {
                     listings_complete = freelance.ListingsComplete,
@@ -56,6 +70,8 @@ public static class OpportunityTools
                     "Freelance rewards are paid by the job's creator as you contribute; claim them in game.",
                     "Your own campaign contributions need the esi.activity.char:read permission (not requested yet)."
                 }
-            };
-        });
+            }, page, detail, k == "freelance" ? "freelance" : "campaigns",
+                5, untrusted: true, preview: ["/notes"],
+                projectRow: (row, path) => ToolProjection.Summary(row, rowPath: path));
+        }, cancellationToken: ct);
 }

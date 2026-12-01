@@ -1,3 +1,5 @@
+using System.Diagnostics.Metrics;
+
 namespace EveBoardComputer.Services.Abyss;
 
 internal enum AbyssPlan { Fresh, Repeat, Mixed }
@@ -13,9 +15,13 @@ internal sealed record AbyssWarning(AbyssScenario Scenario, int FailedCases, int
 
 internal static class AbyssAssessment
 {
+    private static readonly Meter Metrics = new("EveBoardComputer.Abyss");
+    private static readonly Counter<long> Assessments = Metrics.CreateCounter<long>("abyss.assessments");
+
     public static AbyssScenario[] Assess(AbyssWeather weather, AbyssFit fit, AbyssEncounter[] encounters, bool stress,
         CancellationToken ct)
     {
+        Assessments.Add(1);
         var scenarios = new List<AbyssScenario>();
         var policies = AbyssSimulation.Policies.Append(AbyssSimulation.Policies[0] with { DamageFirst = true });
         if (fit.Hot.Count > 0) policies = policies.Append(AbyssSimulation.Policies[0] with { BurstHeat = true });

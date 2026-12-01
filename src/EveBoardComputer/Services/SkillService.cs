@@ -29,13 +29,15 @@ public static class SkillService
             || (skills.UnallocatedSp ?? 0) > long.MaxValue - skills.TotalSp))
             throw new ToolUserException($"ESI skill data for {who.Name} is missing or incomplete.");
 
-        skills ??= new CharSkills();
-        return new SkillLevels(
+        return ToLevels(skills ?? new CharSkills());
+    }
+
+    internal static SkillLevels ToLevels(CharSkills skills)
+        => new(
             skills.Skills.ToDictionary(s => s.SkillId, s => s.TrainedLevel),
             skills.Skills.ToDictionary(s => s.SkillId, s => s.ActiveLevel),
             skills.Skills.ToDictionary(s => s.SkillId, s => s.Skillpoints),
             skills.TotalSp + (skills.UnallocatedSp ?? 0));
-    }
 
     /// <summary>True when the character's active levels sit below trained ones, i.e. an Alpha clone.</summary>
     public static bool LooksAlpha(SkillLevels l) => l.Trained.Any(kv => l.Active.GetValueOrDefault(kv.Key) < kv.Value);

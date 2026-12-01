@@ -14,41 +14,108 @@ namespace EveBoardComputer.Tools;
 [McpServerToolType, ToolSafety(ToolSafety.ReadOnly)]
 public static class ComputerTools
 {
-    [McpServerTool(Name = "eve_computer"), Description("Read live status, recent alerts, Route Watch, intel reporter evidence, fight review, and a linked pilot’s saved board items, write receipts and trip watches.")]
+    [McpServerTool(Name = "eve_computer"), Description("Read board status, alerts, watched route, encounter or shared evidence, trust, and linked-pilot records.")]
     public static Task<string> Computer(
         IBoardComputerView computer,
         [Description("status | alerts | route | fight | fight_share | debrief | autopsy | intel | trust | board | receipts | watches")] string action = "status",
-        [Description("Number of alerts or review entries (default 20)")] int count = 20,
         CancellationToken ct = default,
-        [Description("Encounter ID, fight share ID, board item ID, receipt object ID, or watch ID")] string? id = null,
-        [Description("Character ID. Required for board, receipts and watches. Route defaults to the followed pilot.")] long? characterId = null,
-        [Description("Optional board item or receipt kind")] string? kind = null,
-        [Description("Optional board or receipt object reference")] string? objectRef = null,
-        [Description("Optional trip ID for watches")] Guid? tripId = null)
+        [Description("Encounter, fight share, board item, receipt object, or watch ID.")] string? id = null,
+        [Description("Pilot ID for board, receipts, watches, or route.")] long? characterId = null,
+        [Description("Board item or receipt kind.")] string? kind = null,
+        [Description("Board or receipt object reference.")] string? objectRef = null,
+        [Description("Trip ID for watches.")] Guid? tripId = null,
+        [Description("JSON Pointer from detail_fields.")] string? detail = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var part = action.Trim().ToLowerInvariant();
-            return part switch
+            id = id?.Trim();
+            kind = kind?.Trim();
+            objectRef = objectRef?.Trim();
+            var sourceLimit = part switch
+            {
+                "alerts" => 300,
+                "board" or "receipts" or "watches" or "debrief" => 50,
+                "autopsy" => 20,
+                _ => (int?)null
+            };
+            object record = part switch
             {
                 "board" or "receipts" or "watches" => await computer.AssistantReadAsync(part,
                     characterId is > 0 ? characterId.Value : throw new ArgumentException("Give the linked pilot’s ID.", nameof(characterId)),
-                    kind?.Trim(), objectRef?.Trim(),
-                    id?.Trim(), tripId, count, ct),
+                    kind, objectRef, id, tripId, sourceLimit!.Value, ct),
                 "status" => await computer.StatusAsync(ct),
-                "alerts" => (await computer.RecentAsync(Math.Clamp(count, 1, 300), ct))
-                    .Select(a => AlertEvidence(a, includeJournalFacts: false)).ToList(),
+                "alerts" => (await computer.RecentAsync(sourceLimit!.Value, ct)).AsEnumerable().Reverse()
+                    .Select(a => AlertEvidence(a, includeJournalFacts: false)).ToArray(),
                 "route" => await computer.RouteAsync(null, ct, characterId),
-                "fight" when !string.IsNullOrWhiteSpace(id) => await computer.TrustAsync("fight:" + id.Trim(), 1, ct),
+                "fight" when !string.IsNullOrEmpty(id) => await computer.TrustAsync("fight:" + id, 1, ct),
                 "fight" => throw new ArgumentException("An encounter ID is required."),
                 "fight_share" when Guid.TryParse(id, out var shareId) => await computer.TrustAsync($"fight_share:{shareId:D}", 1, ct),
                 "fight_share" => throw new ArgumentException("A fight share ID is required."),
-                "debrief" => await computer.TrustAsync("debriefs", Math.Clamp(count, 1, 50), ct),
-                "autopsy" => await computer.TrustAsync("autopsies", Math.Clamp(count, 1, 20), ct),
+                "debrief" => await computer.TrustAsync("debriefs", sourceLimit!.Value, ct),
+                "autopsy" => await computer.TrustAsync("autopsies", sourceLimit!.Value, ct),
                 "intel" => await computer.IntelAsync(ct),
-                "trust" => await computer.TrustAsync("trust", Math.Clamp(count, 1, 50), ct),
+                "trust" => await computer.TrustAsync("trust", 10, ct),
                 _ => throw new ArgumentException("Use status, alerts, route, fight, fight_share, debrief, autopsy, intel, trust, board, receipts or watches.", nameof(action))
             };
+            var data = JsonSerializer.SerializeToElement(record, CompactJson.Options);
+            var routePilot = part == "route" && data.TryGetProperty("pilot_id", out var pilot)
+                && pilot.ValueKind == JsonValueKind.Number && pilot.TryGetInt64(out var pilotId)
+                ? pilotId : (long?)null;
+            var page = new ReferencePage(new { tool = "eve_computer", part, characterId, routePilot, id, kind, objectRef, tripId, detail },
+                limit, cursor, ct);
+
+            if (part == "fight_share")
+            {
+                if (detail is not (null or "/evidence"))
+                    throw new ArgumentException("Use /evidence for a fight share.", nameof(detail));
+                return page.Text(data.GetProperty("evidence").GetString(), new
+                {
+                    share_id = id,
+                    evidence_at = data.GetProperty("evidence_at")
+                }, untrusted: true);
+            }
+
+            var collection = part switch
+            {
+                "board" => "/items",
+                "receipts" => "/receipts",
+                "watches" => "/watches",
+                "intel" => "/reporters",
+                _ => null
+            };
+            return ToolProjection.Read(data, page, detail, collection,
+                defaultLimit: (part, detail) switch
+                {
+                    ("route", "/route/system_ids") => 50,
+                    ("board" or "debrief" or "autopsy", _) => 5,
+                    _ => 20
+                },
+                sourceLimit: sourceLimit, untrusted: part is "status" or "alerts" or "fight" or "board",
+                inlineCollections: part switch
+                {
+                    "route" => ["/route/ahead"],
+                    "trust" => ["/summary", "/proposals"],
+                    _ => null
+                });
         });
+
+    internal static object RouteAcknowledgement(object route)
+    {
+        var data = JsonSerializer.SerializeToElement(route, CompactJson.Options);
+        var fields = Select(data, "watching", "state", "pilot_id", "trip_id", "destination", "destination_id", "issue", "outcome", "note");
+        if (data.TryGetProperty("route", out var path) && path.ValueKind == JsonValueKind.Object)
+            fields["route"] = Select(path, "jumps_left", "following", "planned", "watch_only");
+        if (data.TryGetProperty("auto_reroute", out var reroute) && reroute.ValueKind == JsonValueKind.Object)
+            fields["auto_reroute"] = Select(reroute, "route_id", "enabled", "stopped");
+        return fields;
+
+        static Dictionary<string, object?> Select(JsonElement value, params string[] keys)
+            => value.EnumerateObject().Where(field => keys.Contains(field.Name))
+                .ToDictionary(field => field.Name, field => field.Value.ValueKind == JsonValueKind.String
+                    ? (object?)ToolOutput.Excerpt(field.Value.GetString()!, 160) : field.Value);
+    }
 
     internal static object AlertEvidence(Alert alert, bool includeJournalFacts)
     {
@@ -72,7 +139,7 @@ public static class ComputerTools
         };
     }
 
-    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change board-computer settings, speak a line, set or clear Route Watch, stop automatic rerouting for an app-set route, or apply a trust proposal. Get the current route ID from eve_computer route.")]
+    [McpServerTool(Name = "eve_computer_write"), ToolSafety(ToolSafety.Blocked), Description("Change settings, speak, manage Route Watch, stop rerouting or accept a trust proposal.")]
     public static Task<string> ComputerWrite(
         IBoardComputerView computer,
         Sde.SdeService sdeService,
@@ -97,11 +164,12 @@ public static class ComputerTools
             var actor = McpAssistant.Actor(server);
             return action.Trim().ToLowerInvariant() switch
             {
-                "configure" => await computer.ConfigureAsync(Patch(radius, intelChannels, killfeed, chatIntel,
+                "configure" => await Configure(computer, Patch(radius, intelChannels, killfeed, chatIntel,
                     combatAlerts, systemReports, watchers, character, events, contractWatch, contractMinDiscount, contractMaxPrice), ct, actor),
                 "say" => await Say(computer, text, ct),
                 "route_set" => await SetRoute(computer, sdeService, text, ct, actor, characterId),
-                "route_clear" => await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId),
+                "route_clear" => RouteAcknowledgement(await computer.RouteAsync(new RouteRequest(0, Clear: true, Actor: actor,
+                    AttributionSource: WriteSource.Assistant), ct, characterId)),
                 "reroute_stop" when Guid.TryParse(text, out var id) && id != Guid.Empty => characterId is > 0
                     ? await computer.RouteAsync(new RouteRequest(0, StopRerouteId: id, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId)
                     : throw new ArgumentException("Pass the pilot's ID in characterId."),
@@ -117,7 +185,14 @@ public static class ComputerTools
             throw new ArgumentException("route_set needs text: a destination system name or ID.");
         var sde = await sdeService.GetAsync(ct);
         var id = sde.ResolveSystem(destination);
-        return await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name, WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId);
+        return RouteAcknowledgement(await computer.RouteAsync(new RouteRequest(id, DestinationName: sde.Systems[id].Name,
+            WatchOnly: true, Actor: actor, AttributionSource: WriteSource.Assistant), ct, characterId));
+    }
+
+    private static async Task<object> Configure(IBoardComputerView computer, JsonObject patch, CancellationToken ct, string actor)
+    {
+        await computer.ConfigureAsync(patch, ct, actor);
+        return new { configured = true, settings = patch.Select(field => field.Key).ToArray() };
     }
 
     /// <summary>The tool's parameters as a settings patch (checked and clamped by the engine's <see cref="SettingsStore"/>).</summary>
@@ -164,7 +239,7 @@ public static class ComputerTools
                 if (p.TryGetProperty("id", out var pid) && pid.GetString() == id.Trim() && p.TryGetProperty("setting", out var setting) && p.TryGetProperty("to", out var to))
                 {
                     await computer.ConfigureAsync(new JsonObject { [setting.GetString()!] = JsonNode.Parse(to.GetRawText()) }, ct, actor);
-                    return new { accepted = id.Trim(), setting = setting.GetString(), to = JsonNode.Parse(to.GetRawText()) };
+                    return new { accepted = id.Trim(), setting = setting.GetString() };
                 }
         throw new ArgumentException($"No proposal '{id}' right now (see action 'trust').");
     }
@@ -174,18 +249,20 @@ public static class ComputerTools
         if (string.IsNullOrWhiteSpace(text))
             throw new ArgumentException("say needs text.");
         await computer.SayAsync(text, 2, DateTime.UtcNow, ct);
-        return new { speaking = text };
+        return new { speech_requested = true };
     }
 
-    [McpServerTool(Name = "eve_session"), Description("Pilot location, autopilot, combat, current activity, recent game log sessions, usual bounty ISK/hour, and undock briefing. Uses ESI when the game log has no location.")]
+    [McpServerTool(Name = "eve_session"), Description("Read pilot location, activity, recent sessions and undock briefing.")]
     public static Task<string> Session(
         IBoardComputerView computer,
         HistoryStore history,
         CharacterDataService me,
         EveLogService logs,
         [Description("Optional: character name or ID (needed only when several are logged in)")] string? character = null,
-        [Description("How many past sessions (default 10)")] int sessions = 10,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description("JSON Pointer from detail_fields.")] string? detail = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             var who = me.ResolveCharacter(character);
@@ -195,13 +272,15 @@ public static class ComputerTools
             if (live?.CharacterId != who.CharacterId) live = null;
 
             var pilot = await SessionLocationAsync(live, me, who, ct);
-            var limit = Math.Clamp(sessions, 1, 50);
-            var recent = RecentSessions(logs, who, limit, ct).ToList();
+            const int sourceLimit = 50;
+            var page = new ReferencePage(new { tool = "eve_session", pilot = who.CharacterId, grant = who.GrantId, detail }, limit, cursor, ct);
+            var recent = RecentSessions(logs, who, sourceLimit, ct).ToList();
             if (recent.Count == 0)
-                recent = history.Sessions(who.CharacterId).TakeLast(limit).Reverse().ToList();
-            return new
+                recent = history.Sessions(who.CharacterId).TakeLast(sourceLimit).Reverse().ToList();
+            var result = new
             {
                 character = who.Name,
+                pilot_id = who.CharacterId,
                 pilot = pilot is null ? null : new
                 {
                     where = pilot.Where,
@@ -218,6 +297,8 @@ public static class ComputerTools
                 note = live is null ? "Live tracking is unavailable for this pilot."
                     : live.LastLogLine is null ? "No live game log lines yet." : null
             };
+            return ToolProjection.Read(result, page, detail, "/recent_sessions", defaultLimit: 5, sourceLimit: sourceLimit,
+                inlineCollections: ["/briefing"]);
         });
 
     private static async Task<PilotNow?> SessionLocationAsync(PilotNow? live, CharacterDataService me, StoredCharacter who, CancellationToken ct)

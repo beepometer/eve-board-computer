@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
 using EveBoardComputer.Models;
 using EveBoardComputer.Sde;
@@ -20,72 +21,70 @@ public static class StrategyTools
 
     // ---- ships the character can use ----
 
-    [McpServerTool(Name = "eve_me_can_fly"), Description("For ships in the character inventory: can they fly it right now, and can they use every fitted module? Lists what blocks each one and whether that is an Alpha-clone cap (trained but inactive) or untrained skills.")]
-    public static Task<string> CanFly(
-        SdeService sdeService,
-        CharacterDataService me,
-        [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default,
-        [Description("Number of ship stacks to skip")] int offset = 0,
-        [Description("Max stacks (default 60, max 300)")] int limit = 60)
-        => ToolRunner.RunAsync<object>(async () =>
+    internal static async Task<ToolOutput.PagePayload> ShipEligibilityAsync(SdeService sdeService, CharacterDataService me,
+        StoredCharacter who, CharAsset[] ships, ILookup<long, CharAsset> fitItems, CharShip? active,
+        bool inventoryComplete, bool shipScanComplete, object coverage, string? detail, ReferencePage page, CancellationToken ct)
+    {
+        var sde = await sdeService.GetAsync(ct);
+        var planner = new SkillPlanner(sde);
+        var skills = await CharacterDataService.TryReadAsync(() => me.GetAsync<CharSkills>(who, "skills", ct), ct);
+        var levels = skills is null ? null : SkillService.ToLevels(skills);
+        var rows = ships.Select(s =>
         {
-            var sde = await sdeService.GetAsync(ct);
-            var planner = new SkillPlanner(sde);
-            var who = me.ResolveCharacter(character);
-            var (levels, _) = await SkillService.LoadSkillsAsync(me, who, ct);
-            var inventory = await me.GetAssetsAsync(who, ct);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            var hull = levels is not null && sde.Types.ContainsKey(s.TypeId) ? planner.MissingFor(s.TypeId, levels) : null;
+            var fitted = fitItems[s.ItemId].Where(a => a.LocationFlag != "Cargo").Select(a => a.TypeId).Distinct().Order().ToArray();
+            var modules = levels is not null && inventoryComplete && fitted.All(sde.Types.ContainsKey)
+                ? fitted.Select(t => (Type: t, Missing: planner.MissingFor(t, levels))).Where(x => x.Missing.Count > 0).ToArray()
+                : null;
+            return (Ship: s, Hull: hull, Modules: modules);
+        }).OrderByDescending(r => r.Hull is { Count: 0 }).ThenByDescending(r => r.Ship.ItemId == active?.ShipItemId)
+            .ThenBy(r => r.Ship.ItemId).ToArray();
 
-            bool IsShip(long typeId) => sde.Types.TryGetValue(typeId, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 6;
-            var ships = inventory.Ships(IsShip);
-            var fitItems = inventory.Rows.Where(a => Eft.IsFitFlag(a.LocationFlag) && a.LocationFlag != "Cargo").ToLookup(a => a.LocationId);
+        var summary = new
+        {
+            coverage,
+            skills_available = levels is not null,
+            alpha_clone = levels is null ? (bool?)null : SkillService.LooksAlpha(levels),
+            observed_stacks = rows.Length,
+            flyable = levels is not null && shipScanComplete && rows.All(r => r.Hull is not null)
+                ? rows.Where(r => r.Hull is { Count: 0 }).Sum(r => r.Ship.Quantity) : (long?)null,
+            total_ships = shipScanComplete ? rows.Sum(r => r.Ship.Quantity) : (long?)null,
+            hull_known = detail is null ? (bool?)null : rows.Any(r => r.Hull is not null),
+            fitted_eligibility_known = detail is null ? (bool?)null : rows.Any(r => r.Modules is not null)
+        };
 
-            object Blockers(List<SkillPlanner.Missing> m) => m.Select(x => new
-            {
-                skill = $"{x.Skill} {Format.Roman(x.Need)}",
-                trained = x.Trained,
-                active = x.Active,
-                fix = x.Trained >= x.Need ? "Omega (already trained)" : x.Need <= x.AlphaCap ? "train (Alpha can)" : "train as Omega"
-            }).ToList();
+        if (detail == "blockers")
+        {
+            var blockers = rows.SelectMany(r => (r.Hull ?? []).Select(b => Blocker("hull", r.Ship.TypeId, b))
+                .Concat((r.Modules ?? []).SelectMany(m => m.Missing.Select(b => Blocker("module", m.Type, b))))).ToArray();
+            return page.Rows(blockers, summary, totalKnown: shipScanComplete && rows.All(r => r.Hull is not null && r.Modules is not null));
+        }
 
-            var rows = ships.Select(s =>
-            {
-                var shipMissing = planner.MissingFor(s.TypeId, levels);
-                var modules = fitItems[s.ItemId]
-                    .Select(a => a.TypeId).Distinct()
-                    .Select(t => (Type: t, Missing: planner.MissingFor(t, levels)))
-                    .Where(x => x.Missing.Count > 0)
-                    .ToList();
-                return new
-                {
-                    ship = planner.Name(s.TypeId),
-                    location_id = s.LocationId,
-                    quantity = s.Quantity,
-                    can_fly_now = shipMissing.Count == 0,
-                    ship_blockers = shipMissing.Count > 0 ? Blockers(shipMissing) : null,
-                    unusable_modules = inventory.Complete && modules.Count > 0
-                        ? modules.Select(m => new { module = planner.Name(m.Type), blockers = Blockers(m.Missing) }).ToList()
-                        : null
-                };
-            }).OrderByDescending(r => r.can_fly_now).ToList();
+        var names = await me.LookupNamesAsync(who, rows.Skip(page.Offset).Take(page.PageSize(10)).Select(r => r.Ship.LocationId), ct);
+        return page.Rows(rows.Select(r => new
+        {
+            item_id = r.Ship.ItemId,
+            type_id = r.Ship.TypeId,
+            ship = planner.Name(r.Ship.TypeId),
+            location_id = r.Ship.LocationId,
+            location = names.DisplayName(r.Ship.LocationId),
+            quantity = r.Ship.Quantity,
+            packaged = !r.Ship.IsSingleton,
+            active = r.Ship.ItemId == active?.ShipItemId,
+            can_fly_now = r.Hull is null ? (bool?)null : r.Hull.Count == 0,
+            hull_blockers = r.Hull?.Count,
+            fitted_eligibility_known = r.Modules is not null,
+            unusable_modules = r.Modules?.Length
+        }).ToArray(), summary, defaultLimit: 10, untrusted: true, totalKnown: shipScanComplete);
 
-            var listed = rows.Skip(offset).Take(Math.Clamp(limit, 1, 300)).ToArray();
-            var names = await me.LookupNamesAsync(who, listed.Select(s => s.location_id), ct);
-            return new
-            {
-                character = who.Name,
-                alpha_clone = SkillService.LooksAlpha(levels),
-                inventory_complete = inventory.Complete,
-                pages_read = inventory.PagesRead,
-                total_pages = inventory.TotalPages,
-                flyable = inventory.Complete ? rows.Where(r => r.can_fly_now).Sum(r => r.quantity) : (long?)null,
-                total = inventory.Complete ? rows.Sum(r => r.quantity) : (long?)null,
-                next_offset = (long)offset + listed.Length < rows.Count ? offset + listed.Length : (int?)null,
-                ships = listed.Select(r => new { r.ship, location = names.DisplayName(r.location_id), r.quantity, r.can_fly_now, r.ship_blockers, r.unusable_modules }),
-                unavailable = names.Unavailable
-            };
-        });
+        object Blocker(string source, long typeId, SkillPlanner.Missing b) => new
+        {
+            source, type_id = typeId, item = planner.Name(typeId),
+            skill = $"{b.Skill} {Format.Roman(b.Need)}",
+            trained = b.Trained, active = b.Active,
+            fix = b.Trained >= b.Need ? "Omega (already trained)" : b.Need <= b.AlphaCap ? "train (Alpha can)" : "train as Omega"
+        };
+    }
 
     // ---- agents ----
 
@@ -98,7 +97,7 @@ public static class StrategyTools
         return (best, blocked, level == 1 || !blocked && best >= RequiredStanding(level));
     }
 
-    [McpServerTool(Name = "eve_find_agents"), Description("Mission agents the character can use now, nearest first, using their standings (agent, corporation or faction; Connections/Diplomacy applied) and jump distance from where they are (optionally high-sec-only routes). Also lists the closest agents one level up and the standing still needed.")]
+    [McpServerTool(Name = "eve_find_agents"), Description("Find nearby mission agents by standings and show gaps for the next level.")]
     public static Task<string> FindAgents(
         SdeService sdeService,
         CharacterDataService me,
@@ -107,13 +106,17 @@ public static class StrategyTools
         [Description("Max jumps from the character's current system (default 10, max 30)")] int maxJumps = 10,
         [Description("Only routes through high-sec (default true)")] bool highSecOnly = true,
         [Description(CharacterParam)] string? character = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [Description(ToolProjection.DetailParam)] string? detail = null,
+        [Description(ToolProjection.LimitParam)] int? limit = null,
+        [Description(ToolProjection.CursorParam)] string? cursor = null)
         => ToolRunner.RunAsync<object>(async () =>
         {
             if (level is < 1 or > 5)
                 throw new ArgumentOutOfRangeException(nameof(level), "Agent level must be 1–5.");
             var sde = await sdeService.GetAsync(ct);
             var who = me.ResolveCharacter(character);
+            var page = new ReferencePage(new { tool = "eve_find_agents", pilot = who.CharacterId, grant = who.GrantId, division, level, maxJumps, highSecOnly, detail }, limit, cursor, ct);
             var location = await me.GetAsync<CharLocation>(who, "location", ct)
                            ?? throw new ArgumentException("Could not read the character's location.");
             var standings = await me.GetAsync<List<Standing>>(who, "standings", ct) ?? [];
@@ -161,12 +164,12 @@ public static class StrategyTools
                 locator = x.Agent.IsLocator ? true : (bool?)null
             };
 
-            var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).Take(15).ToList();
+            var now = usable.Where(x => x.Agent.Level == topLevel).OrderBy(x => x.Jumps).ThenByDescending(x => x.Best).ThenBy(x => x.Agent.Id).ToList();
             var next = candidates.Where(x => x.Agent.Level == topLevel + 1 && !x.Blocked && x.Best < RequiredStanding(x.Agent.Level))
-                .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).Take(8)
+                .OrderByDescending(x => x.Best).ThenBy(x => x.Jumps).ThenBy(x => x.Agent.Id)
                 .Select(x => new { gap = Math.Round(RequiredStanding(x.Agent.Level) - x.Best, 2), row = Row(x) }).ToList();
 
-            return new
+            return ToolProjection.Decision(new
             {
                 character = who.Name,
                 from = sde.Systems.GetValueOrDefault(location.SolarSystemId)?.Name,
@@ -175,15 +178,22 @@ public static class StrategyTools
                 level_shown = topLevel,
                 usable_by_level = usable.GroupBy(x => x.Agent.Level).OrderBy(g => g.Key).ToDictionary(g => $"L{g.Key}", g => g.Count()),
                 agents = now.Select(Row).ToList(),
-                next_level_closest_to_unlock = next.Count > 0 ? next : null,
+                next_level_closest_to_unlock = next,
                 skills_applied = new { connections = levels.Active.GetValueOrDefault(connections), diplomacy = levels.Active.GetValueOrDefault(diplomacy) },
                 note = "Standing needed: L2 1.0, L3 3.0, L4 5.0, L5 7.0 (agent, corp or faction). L2–L5 also require each applicable standing above -2."
-            };
-        });
+            }, page, detail, "agents", preview: ["/next_level_closest_to_unlock"]);
+        }, cancellationToken: ct);
 
     // ---- route danger ----
 
-    [McpServerTool(Name = "eve_route_danger"), Description("Plan a stargate route (shortest/secure/insecure) and report recent and typical PvP activity. Gate evidence distinguishes route arrival and departure sides from activity at other gates. Supply character to return a checked_route for eve_set_destination.")]
+    [JsonConverter(typeof(JsonStringEnumConverter<RouteView>))]
+    public enum RouteView
+    {
+        [JsonStringEnumMemberName("risk")] Risk,
+        [JsonStringEnumMemberName("path")] Path
+    }
+
+    [McpServerTool(Name = "eve_route_danger"), Description("Plan a gate path or assess gate risk and coverage. Name the pilot in risk view for a checked route.")]
     public static Task<string> RouteDanger(
         SdeService sdeService,
         InfrastructureService infra,
@@ -192,23 +202,41 @@ public static class StrategyTools
         ZkillClient zkill,
         HazardPriorService hazard,
         CharacterDataService me,
-        [Description("Origin system name or ID")] string origin,
-        [Description("Destination system or NPC station name or ID, or structure ID")] string destination,
-        [Description("'shortest' (default), 'secure' or 'insecure'")] string flag = "shortest",
-        [Description("Hours of kill history to check (1-24, default 3)")] int hours = 3,
-        [Description("Name or ID of the pilot who will fly this route")] string? character = null,
+        [Description("Origin system name or ID.")] string origin,
+        [Description("System or NPC station name or ID, or structure ID in risk view.")] string destination,
+        [Description("shortest (default), secure or insecure.")] string flag = "shortest",
+        [Description("Risk: hours of kill history (default 3, max 24).")] int? hours = null,
+        [Description("Risk: pilot name or ID for a checked route.")] string? character = null,
+        [Description("risk (default) or path.")] RouteView view = RouteView.Risk,
+        [Description("Comma-separated system IDs to avoid (max 100).")] string? avoid = null,
+        [Description("Rows per page (max 100).")] int? limit = null,
+        [Description("next_cursor from the same request.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (view is not (RouteView.Path or RouteView.Risk))
+                throw new ArgumentException("view must be risk or path.", nameof(view));
+            if (view == RouteView.Path && (hours is not null || character is not null))
+                throw new ArgumentException("hours and character require view=risk.");
+            var avoidIds = ToolRunner.ParseIds(avoid, nameof(avoid), 100);
+            flag = flag.Trim().ToLowerInvariant();
+            var pilot = character is null ? null : me.ResolveCharacter(character);
+            var window = Math.Clamp(hours ?? 3, 1, 24);
+            var page = new ReferencePage(new { tool = "eve_route_danger", view, origin, destination, flag, avoidIds,
+                window = view == RouteView.Risk ? window : (int?)null,
+                pilot_id = pilot?.CharacterId, grant = pilot?.GrantId }, limit, cursor, ct);
+
+            if (view == RouteView.Path && long.TryParse(origin, out var startId) && startId > 0
+                && long.TryParse(destination, out var endId) && endId is > 0 and < 60_000_000)
+                return await RoutePath(infra, universe, startId, new(endId, endId, endId.ToString()), flag, avoidIds, page, ct);
+
             var sde = await sdeService.GetAsync(ct);
             var from = sde.ResolveSystem(origin);
-            var pilot = character is null ? null : me.ResolveCharacter(character);
             var target = await RouteService.ResolveAsync(destination, sde, search, requireSystem: true, ct, me, pilot);
-            var to = target.SystemId ?? throw new ArgumentException("Destination system unavailable.");
-            var route = await infra.GetRouteAsync(from, to, flag, null, ct)
-                        ?? throw new ArgumentException("No route between those systems.");
-            var window = Math.Clamp(hours, 1, 24);
+            if (view == RouteView.Path)
+                return await RoutePath(infra, universe, from, target, flag, avoidIds, page, ct);
 
+            var route = await LoadRoute(infra, from, target.SystemId!.Value, flag, avoidIds, ct);
             var hourly = await UniverseService.ActivityAsync(() => universe.GetSystemKillsPageAsync(ct), k => k.SystemId, ct);
             var coverage = await CheckRouteKillsAsync(zkill, sde, route,
                 id => !Galaxy.IsHighSec(sde, id) || HasHourlyKills(hourly?.GetValueOrDefault(id)), window, ct);
@@ -243,8 +271,10 @@ public static class StrategyTools
                 return new
                 {
                     jump = leg.Jumps,
+                    system_id = id,
                     system = s?.Name ?? id.ToString(),
                     security = s is null ? (double?)null : Math.Round(s.Security, 1, MidpointRounding.AwayFromZero),
+                    band = s is null ? null : SecurityBand(s.Security),
                     risk,
                     usually = prior?.Usually(now),
                     usual_kills_per_hour = prior is null ? (double?)null : Math.Round(prior.At(now), 2),
@@ -259,29 +289,83 @@ public static class StrategyTools
                     isk_lost = row.IskLost,
                     attackers = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers)
                         .GroupBy(a => a.AllianceId ?? a.CorporationId ?? 0).Where(g => g.Key > 0)
-                        .OrderByDescending(g => g.Count()).Take(3)
+                        .OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(3)
                         .Select(g => names.GetValueOrDefault(g.Key, g.Key.ToString())).ToList(),
                     attacker_ships = pvp.Count == 0 ? null : pvp.SelectMany(k => k.Attackers).Select(a => a.ShipTypeId ?? 0)
-                        .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).Take(4)
+                        .Where(t => t > 0).GroupBy(t => t).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(4)
                         .Select(g => sde.TypeName(g.Key)).ToList()
                 };
             }).ToList();
 
-            return new
+            var selection = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route);
+            // Leave room for the route summary and a page of evidence next to an inline handoff.
+            var checkedRouteRef = selection is not null && ToolOutput.ByteCount(ToolOutput.Serialize(selection)) > ToolOutput.ByteBudget - 2048
+                ? CheckedRouteReferences.GetOrAdd(selection, pilot!.GrantId) : (Guid?)null;
+            return page.Rows(systems, new
             {
                 from = sde.Systems[from].Name,
+                origin_id = from,
                 to = target.Name,
+                destination_id = target.Id,
+                destination_system_id = target.SystemId,
+                pilot_id = pilot?.CharacterId,
                 flag,
                 jumps = route.Count - 1,
-                checked_route = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route),
+                highsec_systems = systems.Count(s => s.band == "high"),
+                lowsec_systems = systems.Count(s => s.band == "low"),
+                nullsec_systems = systems.Count(s => s.band == "null"),
+                unknown_systems = systems.Count(s => s.band is null),
+                checked_route = checkedRouteRef is null ? selection : null,
+                checked_route_ref = checkedRouteRef,
                 window_hours = window,
+                observed_at = now,
                 kill_feed = hourly is null ? "unavailable" : "available",
-                worst = systems.Where(s => s.risk is "likely gate camp" or "high").Select(s => $"{s.system} ({s.risk})").ToList(),
-                usually_busy_now = systems.Where(s => s.usually == "usually busy at this hour").Select(s => $"{s.system} (about {s.usual_kills_per_hour:0.#} kills an hour)").ToList(),
-                systems,
-                window_coverage = systems.All(s => s.window_coverage == "complete") ? "complete" : "partial"
-            };
+                worst = systems.Where(s => s.risk is "likely gate camp" or "high").OrderBy(s => s.risk == "high")
+                    .Take(5).Select(s => $"{s.system} ({s.risk})").ToArray(),
+                high_risk_systems = systems.Count(s => s.risk is "likely gate camp" or "high"),
+                totals_are_lower_bounds = systems.Any(s => s.totals_are_lower_bounds),
+                usually_busy_systems = systems.Count(s => s.usually == "usually busy at this hour"),
+                window_coverage = systems.All(s => s.window_coverage == "complete") ? "complete" : "partial",
+                coverage_counts = systems.GroupBy(s => s.window_coverage).ToDictionary(group => group.Key, group => group.Count())
+            }, defaultLimit: 5);
         });
+
+    private static async Task<object> RoutePath(InfrastructureService infra, UniverseService universe, long from,
+        RouteService.Destination target, string flag, List<long> avoid, ReferencePage page, CancellationToken ct)
+    {
+        var to = target.SystemId!.Value;
+        var route = await LoadRoute(infra, from, to, flag, avoid, ct);
+        var systems = await Task.WhenAll(route.Select(id => universe.GetSystemAsync(id, ct, details: false)));
+        var hops = route.Zip(systems, (id, system) => new
+        {
+            system_id = id,
+            name = system?.Name,
+            security = system is null ? (double?)null : Math.Round(system.SecurityStatus, 1, MidpointRounding.AwayFromZero),
+            band = system is null ? null : SecurityBand(system.SecurityStatus)
+        }).ToArray();
+        return page.Rows(hops, new
+        {
+            origin_id = from,
+            from = hops[0].name,
+            destination_id = target.Id,
+            destination_system_id = to,
+            to = target.Id == to ? hops[^1].name : target.Name,
+            flag,
+            jumps = hops.Length - 1,
+            highsec_systems = hops.Count(h => h.band == "high"),
+            lowsec_systems = hops.Count(h => h.band == "low"),
+            nullsec_systems = hops.Count(h => h.band == "null"),
+            unknown_systems = hops.Count(h => h.band is null)
+        });
+    }
+
+    private static async Task<List<long>> LoadRoute(InfrastructureService infra, long from, long to, string flag,
+        List<long> avoid, CancellationToken ct)
+        => await infra.GetRouteAsync(from, to, flag, avoid, ct) is { Count: > 0 } route
+            ? route : throw new ToolUserException("Could not calculate route. Check the endpoints, preference and avoid list.");
+
+    internal static string SecurityBand(double security)
+        => security >= 0.45 ? "high" : security > 0.0 ? "low" : "null";
 
     internal sealed record RouteKills(string Coverage, ZkillRecentKills? Page = null)
     {
@@ -373,7 +457,7 @@ public static class StrategyTools
                 var kind = camps.TryGetValue((leg.System, group.Key), out var camp) ? GateReport.CampKind(camp) : "gate_kill";
                 return new RouteGate(group.Key, sde.GateName(group.Key) ?? group.Key.ToString(), leg.Side(sde, group.Key),
                     group.Count(), last, last is { } at ? (int)(now - at).TotalMinutes : null, kind);
-            }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ToArray();
+            }).OrderByDescending(gate => gate.OnCrossing).ThenByDescending(gate => gate.LastKill).ThenBy(gate => gate.Id).ToArray();
 
     internal static string RouteRisk(int pvp, IReadOnlyList<RouteGate> gates, bool complete, SystemKills? hour)
     {
