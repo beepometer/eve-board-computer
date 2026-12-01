@@ -1,4 +1,6 @@
+using System.Text.Json;
 using EveBoardComputer.Computer;
+using EveBoardComputer.Tools;
 using EveBoardComputer.Tests.Computer.Replay;
 using Microsoft.Extensions.DependencyInjection;
 using static EveBoardComputer.Tests.Computer.Replay.ReplayEngine;
@@ -36,7 +38,7 @@ public sealed class AssistantWatchesTests
     }
 
     [Fact]
-    public void OnlyAnArmedRuleMatchesFreshEvidenceOnTheRemainingCrossings()
+    public async Task OnlyAnArmedRuleMatchesFreshEvidenceOnTheRemainingCrossings()
     {
         using var flight = NewFlight();
         var route = SetTrip(flight);
@@ -70,6 +72,11 @@ public sealed class AssistantWatchesTests
         Assert.False(alert.Spoken);
         Assert.Null(watches.CurrentAlert(Pilot, phone: false));
         Assert.Equal(Now, watches.CurrentAlert(Pilot, phone: true)!.LastMatch!.EvidenceAt);
+        using var read = JsonDocument.Parse(await ComputerTools.Computer(flight.Get<IBoardComputerView>(), "watches",
+            characterId: Pilot, tripId: route));
+        var current = Assert.Single(read.RootElement.GetProperty("watches").EnumerateArray());
+        Assert.True(current.GetProperty("armed").GetBoolean());
+        Assert.Equal("Kedama / Okkamon gate", current.GetProperty("LastMatch").GetProperty("Place").GetString());
 
         watches.SetState(Pilot, rule.Id, "armed", "paused");
         Assert.Null(watches.CurrentAlert(Pilot, phone: true));

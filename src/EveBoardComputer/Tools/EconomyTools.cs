@@ -52,7 +52,7 @@ public static class EconomyTools
                 throw new ArgumentOutOfRangeException(nameof(yield), "Yield must be between 0 and 1.");
             var sde = await sdeService.GetAsync(ct);
             var h = MarketAdvisorTools.ResolveHub(hub);
-            var input = MarketAdvisorTools.ParseItems(items, sde);
+            var input = MarketAdvisorTools.ParseItems(items, sde, fuzzy: false, requirePositiveQuantity: true);
             var (lines, unknown, _) = input;
             var skills = await SkillsOrNull(me, character, ct);
             int Lvl(long s) => skills?.Active.GetValueOrDefault(s) ?? 0;
@@ -65,9 +65,12 @@ public static class EconomyTools
 
             var rows = merged.Select(m =>
             {
-                var isOre = sde.Types.TryGetValue(m.Id, out var t) && sde.Groups.TryGetValue(t.GroupId, out var g) && g.CategoryId == 25;
-                var y = isOre ? oreYield : scrapYield;
-                var (leftover, mats) = Refine(sde, m.Id, m.Qty, y);
+                var y = IsOre(sde, m.Id) ? oreYield : scrapYield;
+                var hasRecipe = sde.TypeMaterials.GetValueOrDefault(m.Id) is { Count: > 0 };
+                var portion = Math.Max(1, sde.PortionSizes.GetValueOrDefault(m.Id, 1));
+                var (leftover, mats) = hasRecipe ? Refine(sde, m.Id, m.Qty, y) : (0L, []);
+                var refiningStatus = !hasRecipe ? "no_recipe" : m.Qty < portion ? "insufficient_quantity"
+                    : mats.Count == 0 ? "no_material_yield" : null;
                 var mineralValue = mats.Count == 0 ? null : CompleteValue(mats.Select(x => quotes[x.TypeId].BestBuy * x.Quantity));
                 var rawPrice = quotes[m.Id].BestBuy;
                 var asIs = rawPrice * m.Qty;
@@ -81,7 +84,9 @@ public static class EconomyTools
                     status = priced ? null : "missing_buy_prices",
                     sell_as_is = RoundValue(asIs),
                     reprocessed_value = RoundValue(reprocessed),
-                    better = !priced ? null : mats.Count == 0 ? "sell (does not reprocess)" : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
+                    refining_status = refiningStatus,
+                    portion_size = hasRecipe ? portion : (long?)null,
+                    better = !priced ? null : reprocessed > asIs * 1.02 ? "REPROCESS" : "sell",
                     yield_used = Math.Round(y, 3),
                     leftover = leftover > 0 ? leftover : (long?)null,
                     leftover_proceeds = leftover > 0 ? RoundValue(leftoverValue) : null,
@@ -118,7 +123,10 @@ public static class EconomyTools
             var h = MarketAdvisorTools.ResolveHub(hub);
             var names = (ores ?? "Veldspar,Scordite,Pyroxeres,Plagioclase,Omber,Kernite,Jaspet,Hemorphite,Hedbergite")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var ids = names.Select(n => sde.TryResolveType(n)?.Id ?? 0).Where(i => i > 0).ToList();
+            var resolved = names.Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(name => (Name: name, Type: sde.TryResolveType(name, fuzzy: false))).ToArray();
+            var ids = resolved.Where(x => x.Type is { } type && IsOre(sde, type.Id))
+                .Select(x => x.Type!.Value.Id).Distinct().ToArray();
             var skills = await SkillsOrNull(me, character, ct);
             var y = 0.5 * (1 + 0.03 * (skills?.Active.GetValueOrDefault(Reprocessing) ?? 0)) * (1 + 0.02 * (skills?.Active.GetValueOrDefault(ReprocessingEfficiency) ?? 0));
             var quotes = await MarketQuotes.QuoteAsync(market, h, ids.Concat(ids.SelectMany(i => sde.TypeMaterials.GetValueOrDefault(i) ?? []).Select(m => m.TypeId)), ct);
@@ -140,8 +148,17 @@ public static class EconomyTools
                     best = raw is null || refined is null ? null : refined > raw ? "reprocess" : "sell raw"
                 };
             }).OrderByDescending(r => Math.Max(r.isk_per_m3_raw ?? 0, r.isk_per_m3_reprocessed ?? 0)).ToList();
-            return new { hub = h.Name, yield_used = Math.Round(y, 3), ores = rows, note = "ISK per m³ mined; multiply by your m³/hour. Instant-sell prices." };
+            return new
+            {
+                hub = h.Name, yield_used = Math.Round(y, 3), ores = rows,
+                unresolved = resolved.Where(x => x.Type is null).Select(x => x.Name).ToArray(),
+                non_ore = resolved.Where(x => x.Type is { } type && !IsOre(sde, type.Id)).Select(x => x.Name).ToArray(),
+                note = "Instant-sell prices."
+            };
         });
+
+    private static bool IsOre(SdeLite sde, long id)
+        => sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 25;
 
     private static double? RoundValue(double? value, int digits = 0) => value is { } price ? Math.Round(price, digits) : null;
 

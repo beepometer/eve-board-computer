@@ -457,8 +457,9 @@ public sealed class AbyssTests
         var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
             NullLogger<SdeService>.Instance);
         var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+        var predictions = new AbyssPredictions();
         var (raw, failed) = await ToolRunner.WithErrorTrackingAsync<string>(async () => await AbyssTools.Check(dogma, sde,
-            null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "destroyer", skills: "all5"));
+            null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "destroyer", skills: "all5", predictions: predictions));
         Assert.False(failed);
         using var document = JsonDocument.Parse(raw);
         var result = document.RootElement;
@@ -485,11 +486,13 @@ public sealed class AbyssTests
             weather[1].GetProperty("resist_pct").GetProperty("armor").GetProperty("thermal").GetDouble());
 
         var warnings = result.GetProperty("dangerous_rooms").EnumerateArray().ToArray();
+        Assert.InRange(warnings.Length, 1, 5);
+        Assert.True(result.GetProperty("dangerous_rooms_omitted").GetInt32() > 0);
         Assert.All(warnings, w =>
         {
             Assert.Equal(1, w.GetProperty("pocket").GetInt32());
-            if (w.GetProperty("breakdown").TryGetProperty("last_mode_changes", out var changes))
-                Assert.InRange(changes.GetArrayLength(), 1, 3);
+            Assert.False(w.TryGetProperty("breakdown", out _));
+            Assert.False(w.TryGetProperty("roster", out _));
         });
         var (pinnedSde, dogmaData) = Data.Value;
         using var zip = ZipFile.OpenRead(TestData.SdeZip);
@@ -503,9 +506,13 @@ public sealed class AbyssTests
         Assert.Equal(25, encounter.Neut, 2);
         foreach (var warning in warnings)
         {
-            var breakdown = warning.GetProperty("breakdown");
+            using var detail = JsonDocument.Parse(await AbyssTools.RoomDetail(predictions,
+                result.GetProperty("prediction_id").GetString()!, warning.GetProperty("room_id").GetString()!,
+                warning.GetProperty("case_id").GetInt32()));
+            var roomDetail = detail.RootElement.GetProperty("detail");
+            var breakdown = roomDetail.GetProperty("breakdown");
             Assert.All(breakdown.GetProperty("damage_by_npc").EnumerateArray(), source => Assert.Contains(
-                warning.GetProperty("roster").EnumerateArray(), npc =>
+                roomDetail.GetProperty("roster").EnumerateArray(), npc =>
                     npc.GetProperty("type_id").GetInt64() == source.GetProperty("type_id").GetInt64()));
         }
         Assert.Equal(ToolSafety.ReadOnly, ToolSafetyAttribute.Of(ToolSafetyAttribute.ToolMethods["eve_abyss_check"]));

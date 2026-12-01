@@ -78,7 +78,7 @@ public static partial class Calibration
             var stated = list.Where(o => o.Prediction.Confidence is not null).Select(o => o.Prediction.Confidence!.Value).DefaultIfEmpty(double.NaN).Average();
             // Camp, gang and reporter confidence estimate presence, activity or reliability.
             // The ledger verifies observable signs of those claims rather than measuring those probabilities.
-            var withP = scored.Where(o => o.Prediction.Claim is "duel_win" or "lose_if_stay"
+            var withP = scored.Where(o => o.Prediction.Claim == "lose_if_stay"
                 && o.Prediction.Confidence is not null && o.Happened is not null).ToList();
             double? brier = withP.Count == 0 ? null : withP.Average(o => Math.Pow(o.Prediction.Confidence!.Value - (o.Happened == true ? 1 : 0), 2));
             var sameBand = scored.Where(o => o.Prediction.Band == band).ToList();

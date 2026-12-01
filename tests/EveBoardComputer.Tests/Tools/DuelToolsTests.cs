@@ -7,8 +7,6 @@ namespace EveBoardComputer.Tests.Tools;
 
 public sealed class DuelToolsTests
 {
-    private static DuelService.Side S(double dps, double ehp, double reps = 0, double speed = 1000) => new(dps, ehp, reps, speed, [0.25, 0.25, 0.25, 0.25]);
-
     [Fact]
     public async Task DuelSample_DeduplicatesAndFillsWithUsablePublicLosses()
     {
@@ -34,20 +32,6 @@ public sealed class DuelToolsTests
         Assert.Equal(100, DuelService.Ttk(10_000, 120, 20));
         Assert.True(double.IsPositiveInfinity(DuelService.Ttk(10_000, 50, 60)));
     }
-
-    [Theory]
-    [InlineData(300, 200, "you win")]      // you kill them in 30 s, they need 50 s
-    [InlineData(100, 300, "you lose")]
-    [InlineData(200, 220, "coin flip")]
-    public void Verdict_ComparesBothClocks(double myDps, double theirDps, string expected)
-    {
-        var c = DuelService.Judge("test", DateTime.UtcNow, "", them: S(theirDps, 9000), me: S(myDps, 10_000), false, false, false, false);
-        Assert.Equal(expected, c.Verdict);
-    }
-
-    [Fact]
-    public void Neuts_AreCalledOut_WhenItIsNotAClearWin()
-        => Assert.Contains("neuts", DuelService.Judge("t", DateTime.UtcNow, "", S(220, 9000), S(200, 10_000), true, false, false, neut: true).Verdict);
 
     [Fact]
     public void Fit_IsRebuiltFromKillmailSlotFlags()

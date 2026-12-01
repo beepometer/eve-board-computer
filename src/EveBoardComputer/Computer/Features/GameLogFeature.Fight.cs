@@ -106,10 +106,10 @@ public sealed partial class GameLogFeature
                 lock (state) sameFight = state.Started == started && state.Active(at);
                 if (sameFight && current.Who?.GrantId == who.GrantId && current.SystemId == fix.SystemId)
                     DuelEstimated?.Invoke(new Alert(at, 1, "combat", DuelEstimateText(result), RuleId: "fight.duel",
-                        Confidence: result.PWin, SystemId: fix.SystemId == 0 ? null : fix.SystemId, Subject: pilot,
+                        SystemId: fix.SystemId == 0 ? null : fix.SystemId, Subject: pilot,
                         Payload: JsonSerializer.SerializeToElement(new
                         {
-                            ship = result.Ship, opponent_id = result.OpponentId, fight_start = started
+                            fight_start = started
                         }, AlertJournal.LineJson)) { CharacterId = who.CharacterId });
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -146,7 +146,13 @@ public sealed partial class GameLogFeature
     }
 
     internal static string DuelEstimateText(DuelService.Result result)
-        => $"Win chance vs {result.Pilot} ({result.Ship}) · {result.PWin:P0} ({result.PWinLow:P0}–{result.PWinHigh:P0})";
+    {
+        var fits = result.Fits.Count;
+        var tackle = result.Fits.Count(f => f.Scram || f.Point || f.Web);
+        var neuts = result.Fits.Count(f => f.Neut);
+        return $"{result.Ship} · {fits} loss {(fits == 1 ? "fit" : "fits")}"
+            + (tackle > 0 ? $" · {tackle} with tackle" : "") + (neuts > 0 ? $" · {neuts} with neuts" : "");
+    }
 
     internal void HandleCombat(string line)
     {

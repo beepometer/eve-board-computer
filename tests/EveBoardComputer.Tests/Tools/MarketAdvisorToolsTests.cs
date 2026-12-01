@@ -311,10 +311,36 @@ public sealed class MarketAdvisorToolsTests
     public async Task FitCheck_FlagsUnknownItemsBeforeRequestingQuotes()
     {
         using var data = new FakeSde();
-        using var result = JsonDocument.Parse(await MarketAdvisorTools.FitCheck(data.Service, null!, null!,
-            "[Imaginary Hull, Test]\nRif"));
-        Assert.Equal("2 not recognised; cost and skill checks exclude them", result.RootElement.GetProperty("warning").GetString());
-        Assert.Equal(["Imaginary Hull", "Rif"], result.RootElement.GetProperty("unknown").EnumerateArray().Select(v => v.GetString()));
+        var invalid = await MarketAdvisorTools.FitCheck(data.Service, null!, null!, "[Imaginary Hull, Test]\nRif");
+        Assert.Contains("Unrecognized ship hull 'Imaginary Hull'", invalid);
+        var noHeader = await MarketAdvisorTools.FitCheck(null!, null!, null!, "Tritanium");
+        Assert.Contains("EFT fit", noHeader);
+    }
+
+    [Fact]
+    public async Task FitCheckLeavesEligibilityOpenWhenAComponentIsUnresolved()
+    {
+        using var data = new FakeSde();
+        var (esi, handler) = TestEsiClientFactory.Create();
+        var market = new MarketService(esi);
+        var options = new SsoOptions { ClientId = "test-client", TokenFile = Path.Combine(data.Folder, "tokens") };
+        using var http = new HttpClient();
+        var tokens = new TokenStore(options);
+        tokens.Upsert(new StoredCharacter(1, "Demo Pilot", "refresh", SsoOptions.DefaultReadScopes.ToList(), DateTimeOffset.UtcNow));
+        var auth = new EveSsoService(options, tokens, http, NullLogger<EveSsoService>.Instance);
+        auth.SeedAccessToken(1, "test-token", TimeSpan.FromMinutes(20));
+        var me = new CharacterDataService(esi, auth, new UniverseService(esi), new SearchService(esi), market);
+        handler.QueueJsonResponse(new[] { Order(1, 1000, 1) })
+            .QueueJsonResponse(new { skills = Array.Empty<object>() }).QueueJsonResponse(new { });
+
+        using var result = JsonDocument.Parse(await MarketAdvisorTools.FitCheck(data.Service, market, me,
+            "[Rifter, Demo]\nUnknown Module"));
+        var root = result.RootElement;
+        Assert.Equal("Unknown Module", root.GetProperty("unknown")[0].GetString());
+        var skills = root.GetProperty("skills");
+        Assert.Equal("partial", skills.GetProperty("eligibility_coverage").GetString());
+        Assert.False(skills.TryGetProperty("can_fly_everything_now", out _));
+        Assert.False(skills.TryGetProperty("training_to_fly_all", out _));
     }
 
     [Fact]

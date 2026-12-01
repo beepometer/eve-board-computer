@@ -121,7 +121,7 @@ internal sealed partial class MainWindow
         var status = Theme.Label("", Theme.Small, Theme.Dim);
         status.Margin = new Padding(0, 11, 0, 0);
         var askHaul = AskActions(() => Selected()?.Trip is { Quote: { QuoteId: { } id, HaulRoute: { } route } } trip
-            && CanCheckRoute(trip) ? AssistantQuestions.Haul(trip.PilotId, id, route).Instruction : null, "Ask about this haul");
+            && CanCheckRoute(trip) ? AssistantQuestions.Haul(trip.PilotId, id, route).Instruction : null, "Copy question about this haul");
         askHaul.Margin = Padding.Empty;
         var footer = Row(action, askHaul, status);
         pane.Controls.Add(footer, 0, 4);

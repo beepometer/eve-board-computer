@@ -107,6 +107,7 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
         services.AddSingleton<AbyssHistory>();
+        services.AddSingleton<AbyssPredictions>();
         services.AddSingleton(sp => new AbyssTelemetry(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
             sp.GetRequiredService<ILogger<AbyssTelemetry>>()));

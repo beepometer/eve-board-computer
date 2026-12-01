@@ -6,7 +6,7 @@ namespace EveBoardComputer.Tools;
 
 /// <summary>
 /// Shared execution wrapper for MCP tools: serializes results, maps a null
-/// result (404) to a "not found" message, and converts errors into readable
+/// result (404) to a structured lookup miss, and converts errors into readable
 /// tool output in one place: the pilot's own mistakes and missing logins
 /// (<see cref="ToolUserException"/>), ESI and third-party failures, local files.
 /// This keeps an ESI outage from being reported to the model as "resource does
@@ -70,7 +70,7 @@ internal static class ToolRunner
         {
             var result = await action();
             if (result is null && notFoundMessage is not null)
-                return notFoundMessage;
+                return JsonSerializer.Serialize(new { status = "not_found", message = notFoundMessage }, OutputOptions);
             return JsonSerializer.Serialize(result, OutputOptions);
         }
         catch (Exception ex) when (Describe(ex) is { } message)
