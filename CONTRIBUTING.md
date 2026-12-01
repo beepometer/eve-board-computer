@@ -39,7 +39,7 @@ Use sample data only. Run from a build with `EVEBC_DATA` pointing at an empty te
    Start-Process .\eve-board-computer.exe -ArgumentList '--tray'
    ```
 
-2. Follow an online pilot. The pilot can be docked. Check **Settings → Alerts → Auto reroute**, then set a destination through **Route → Set destination & watch** or `eve_set_destination`. Pick a route with a bypass after the next hop and check the initial path and jump count in EVE.
+2. Follow an online pilot. The pilot can be docked. Check **Route → Auto reroute**, then set a destination through **Route → Set destination & watch** or `eve_set_destination`. Pick a route with a bypass after the next hop and check the initial path and jump count in EVE.
 3. From the same PowerShell session, substitute the followed pilot's character ID and write the jump count (2 or 3).
 
    ```powershell

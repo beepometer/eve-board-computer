@@ -317,10 +317,75 @@ public sealed class MainWindowTests
         var now = oldest.AddMinutes(4);
         var option = new RouteService.Option([1, 2], [new("Alpha", .9, true, oldest), new("Bravo", .8, true, now)], [], true);
 
-        Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option, now));
-        Assert.Equal("Oldest check · just now", MainWindow.RouteCoverageLabel(option, oldest));
-        Assert.Equal("Oldest check · 4 min ago", MainWindow.RouteCoverageLabel(option with { Complete = false }, now));
+        Assert.Equal("2/2 systems checked · oldest 4 min ago", MainWindow.RouteCoverageLabel(option, now));
+        Assert.Equal("2/2 systems checked · oldest just now", MainWindow.RouteCoverageLabel(option, oldest));
+        var partial = option with { Stops = [option.Stops[0], new("Bravo", .8, false)], Complete = false };
+        Assert.Equal("1/2 systems checked · oldest 4 min ago", MainWindow.RouteCoverageLabel(partial, now));
     }
+
+    [Fact]
+    public Task DetourCanBeConfirmedWithItsSecurityAndTheCurrentAutoRerouteSetting() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        var board = replay.Get<BoardComputer>();
+        board.UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowRouteDemo("detour");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Watch only");
+            var toggle = Assert.Single(Descendants(view).OfType<CheckBox>(), b => b.Text == "Auto reroute");
+            Assert.True(toggle.Checked);
+            Assert.True(HasLabel("Auto reroute on"));
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Set destination & watch").PerformClick();
+            Assert.True(HasLabel("Detour · 7 jumps"));
+            Assert.True(HasLabel("5 low-sec"));
+            Assert.True(HasLabel("Auga"));
+            Assert.DoesNotContain(Descendants(view).OfType<Label>(), l => l.Visible && l.Text == "Vard");
+            Assert.Contains(Descendants(view).OfType<Button>(), b => b.Visible && b.Enabled && b.Text == "Replace via low-sec");
+            board.Settings.Freeze(new ComputerConfig { AutoReroute = false });
+            window.RefreshView();
+            Assert.True(HasLabel("Auto reroute off"));
+            window.ShowSetting("Alerts");
+            Assert.DoesNotContain(Descendants(view).OfType<CheckBox>(), b => b.Text == "Auto reroute");
+            return Task.CompletedTask;
+
+            bool HasLabel(string text) => Descendants(view).OfType<Label>().Any(l => l.Visible && l.Text == text);
+        });
+    });
+
+    [Fact]
+    public Task WatchedRouteLeadsWithRemainingJumpsAndKeepsThePlannerBehindAnAction() => RunOnSta(async _ =>
+    {
+        using var http = new MockHttpMessageHandler();
+        using var replay = OfflineDesktopReplay(http);
+        replay.Get<BoardComputer>().UseDemoData();
+        await WithViewAsync(replay.Services, (window, view) =>
+        {
+            window.ShowRouteDemo("watching");
+            var labels = Descendants(view).OfType<Label>().Where(l => l.Visible).Select(l => l.Text).ToList();
+            Assert.Contains("2 jumps · Watch only", labels);
+            Assert.Contains("01", labels);
+            Assert.Contains("02", labels);
+            Assert.DoesNotContain(Descendants(view).OfType<TextBox>(), t => t.Visible && t.AccessibleName == "Destination");
+            Assert.Single(Descendants(view).OfType<Button>(), b => b.Visible && b.Text == "Plan route").PerformClick();
+            Assert.Contains(Descendants(view).OfType<TextBox>(), t => t.Visible && t.AccessibleName == "Destination");
+            return Task.CompletedTask;
+        });
+    });
+
+    [Theory]
+    [InlineData("evidence", RouteFeature.NoSaferRoute)]
+    [InlineData("security", RouteFeature.AddsLowSec)]
+    public Task TrayShowsTheDeclinedReasonImmediatelyBelowTheTitle(string state, string reason) => RunOnSta(_ =>
+    {
+        using var toast = new RerouteNotification(MainWindow.DemoReroute(state), _ => throw new InvalidOperationException());
+        var labels = Descendants(toast).OfType<Label>().Select(l => l.Text).ToArray();
+        Assert.Equal(RouteFeature.NotRerouted, labels[0]);
+        Assert.Equal(reason, labels[1]);
+        Assert.StartsWith("Osoggur / Amamake gate · Demo Pilot · 2 jumps ahead", labels[2]);
+        return Task.CompletedTask;
+    });
 
     [Fact]
     public Task LeavingRouteDuringARecheckPreservesOnlyTheCompletedPreview()
@@ -372,14 +437,14 @@ public sealed class MainWindowTests
                 Assert.Same(handler.Started.Task, await Task.WhenAny(handler.Started.Task, check).WaitAsync(stop));
                 // Let the UI process the preview posted before the HTTP request started.
                 await Task.Yield();
-                Assert.True(TextIs("Kills · 0/2 systems checked"));
+                Assert.True(TextIs("0/2 systems checked"));
             }
 
             window.ShowPage("Ship");
             window.ShowPage("Route");
             Assert.Equal(!fails, TextIs("0 observed gate kills"));
             Assert.False(TextIs("Replace waypoints"));
-            Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text.Contains("systems checked"));
+            Assert.DoesNotContain(ControlsOf<Label>(), label => label.Text == "0/2 systems checked");
             Assert.True(FindButton("Check").Enabled);
             if (fails)
                 Assert.DoesNotContain(ControlsOf<Button>(), button => button.Text is "Watch only" or "Replace & watch" or "Set destination & watch");

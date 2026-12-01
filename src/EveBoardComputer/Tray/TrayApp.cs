@@ -210,6 +210,8 @@ public static class TrayApp
             Capture("route-checking");
             window.ShowRouteDemo("detour");
             Capture("route-detour");
+            window.ShowRouteDemo("confirm-detour");
+            Capture("route-confirm-detour");
             window.ShowRouteDemo("confirm");
             Capture("route-confirm");
             window.ShowRouteDemo("confirm-low-sec");
@@ -289,8 +291,8 @@ public static class TrayApp
                 Capture($"settings-{section.ToLowerInvariant().Replace(' ', '-')}");
             }
             computer.Settings.Freeze(new ComputerConfig { AutoReroute = false });
-            window.ShowSetting("Alerts");
-            Capture("settings-alerts-auto-reroute-off");
+            window.ShowRouteDemo("confirm");
+            Capture("route-confirm-auto-reroute-off");
             computer.Settings.Freeze(new ComputerConfig { IntelAliases = new(StringComparer.OrdinalIgnoreCase) { ["TMA"] = "Tama" } });
             window.ShowIntelTestDemo(expired: false);
             Capture("settings-intel-channels-test");

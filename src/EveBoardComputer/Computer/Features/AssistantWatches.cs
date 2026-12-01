@@ -103,9 +103,14 @@ internal sealed class AssistantWatches(ComputerOptions options, SettingsStore se
             return ForTrip(pilotId, trip, now)
                 .Where(rule => rule.State == "armed" && (id is null || rule.Id == id))
                 .Select(rule => View(rule, fix, trip))
-                .Where(view => (phone ? view.Phone : view.Desktop)
-                    && view.LastMatch is { } hit && Fresh(hit.EvidenceAt, now)
-                    && Crossings(trip.Route, view.MaxJumps).Any(gate => gate.Matches(hit.System, hit.Other)))
+                .Where(view => phone ? view.Phone : view.Desktop)
+                .Select(view =>
+                {
+                    if (view.LastMatch is not { } hit || !Fresh(hit.EvidenceAt, now)) return null;
+                    var crossing = Crossings(trip.Route, view.MaxJumps).FirstOrDefault(gate => gate.Matches(hit.System, hit.Other));
+                    return crossing.Jumps > 0 ? view with { LastMatch = hit with { Jumps = crossing.Jumps } } : null;
+                })
+                .OfType<WatchRuleView>()
                 .MaxBy(view => view.LastMatch!.FiredAt);
         });
 

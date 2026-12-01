@@ -42,15 +42,20 @@ internal static class WebUiDemo
         new("web-flight"),
         new("web-undock-no-charges", "undock-no-charges"),
         new("web-reroute", "reroute"),
+        new("web-reroute-tackle", "reroute-tackle"),
         new("web-camp", "camp"),
+        new("web-reported", "reported"),
         new("web-tackle", "tackle"),
+        new("web-tackle-gate-kill", "tackle-gate-kill"),
         new("web-alt-tackle", "alt-tackle"),
         new("web-alt-reroute", "alt-reroute"),
+        new("web-alt-watch", "alt-watch"),
         new("web-pointed", "pointed"),
         new("web-scrambled-fading", "scrambled-fading"),
         new("web-under-fire", "under-fire"),
         new("web-under-fire-critical", "under-fire-critical"),
         new("web-reroute-failed", "failed"),
+        new("web-reroute-restored", "restored"),
         new("web-reroute-stopped", "reroute-stopped"),
         new("web-event", "event"),
         new("web-offline", "offline"),
@@ -81,7 +86,12 @@ internal static class WebUiDemo
         {
             var sample = demo["phone"]!.DeepClone();
             var states = demo["phone-states"]!.AsObject();
+            var reported = scenario == "reported";
+            var gateKill = scenario is "tackle" or "tackle-gate-kill";
             if (scenario == "reroute-stopped") scenario = "reroute";
+            if (reported) scenario = "camp";
+            if (scenario == "tackle-gate-kill") scenario = "tackle";
+            if (scenario == "reroute-tackle") Overlay(states["reroute"]!.AsObject());
             if (scenario is not null && states[scenario] is JsonObject changes)
                 Overlay(changes);
             else if (scenario is not null && demo["phone-combat-cues"]?[scenario] is JsonObject cue)
@@ -90,6 +100,8 @@ internal static class WebUiDemo
                 sample["Cue"] = cue.DeepClone();
             }
             if (stopped) Overlay(states["stopped"]!.AsObject());
+            if (reported) sample["Route"]!["Gates"]![1] = demo["phone-reported-gate"]!.DeepClone();
+            if (gateKill) sample["Route"]!["Gates"]![3] = demo["phone-kill-gate"]!.DeepClone();
             ResolveTimes(sample, sample["At"]!.GetValue<DateTime>());
             return Results.Json(sample.Deserialize<WebUiEndpoints.PhoneStatus>(WebUiEndpoints.Json), WebUiEndpoints.Json);
 
@@ -116,17 +128,23 @@ internal static class WebUiDemo
             _ => Results.Conflict()
         });
 
-        // Hold the load event until the status and optional Stop response have drawn.
+        // Hold the load event until the status and any sample interaction have drawn.
         app.MapGet("/", async (string? scenario) =>
         {
             await using var stream = typeof(WebUiDemo).Assembly.GetManifestResourceStream("webui/index.html")!;
             var html = await new StreamReader(stream).ReadToEndAsync();
-            if (scenario == "reroute-stopped")
+            var revealSelector = scenario switch
             {
-                html = html.Replace("</body>", """
+                "reroute-stopped" => ".stop",
+                "tackle-gate-kill" => ".strip .kill",
+                _ => null
+            };
+            if (revealSelector is not null)
+            {
+                html = html.Replace("</body>", $$"""
                     <script>
                     const reveal = new MutationObserver(() => {
-                      const control = document.querySelector(".stop");
+                      const control = document.querySelector("{{revealSelector}}");
                       if (control) {
                         reveal.disconnect();
                         control.click();
