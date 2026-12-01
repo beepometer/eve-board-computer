@@ -37,7 +37,7 @@ public sealed partial class GameLogFeature
         {
             if (fix.Who is not null && !_fights.ContainsKey(pilot) && !AbyssHistory.IsPocket(fix.Sde, fix.SystemId)) return;
             var live = LiveFor(fix);
-            SyncAbyssPosition(live, fix, SessionOf(pilot), now);
+            SyncAbyssPosition(live, fix, SessionOf(pilot), now, ActiveRun(pilot, now));
             if (live.Abyss is not { } visit || !_settings.Current.CombatAlerts || now >= visit.Deadline) return;
             if (visit.Timer(now) is { } timer)
             {
@@ -51,13 +51,21 @@ public sealed partial class GameLogFeature
         }
     }
 
-    private static void SyncAbyssPosition(LivePilot live, PilotFix fix, PilotSession session, DateTime through)
+    // The persisted run keeps the real entry time when the Board restarts mid-run.
+    private (DateTime Start, int Room, DateTime? RoomStart)? ActiveRun(long pilot, DateTime now)
+    {
+        try { return _abyss?.ActiveRun(pilot, now); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static void SyncAbyssPosition(LivePilot live, PilotFix fix, PilotSession session, DateTime through,
+        (DateTime Start, int Room, DateTime? RoomStart)? run = null)
     {
         if (fix.SystemChangedAt is { } at && at <= through && fix.SystemId > 0 &&
             (live.Abyss is not null || AbyssHistory.IsPocket(fix.Sde, fix.SystemId)
                 || AbyssHistory.IsPocket(fix.Sde, fix.PreviousSystemId)) && at > live.AbyssPositionAt)
         {
-            MoveAbyss(live, fix.Sde, fix.SystemId, at);
+            MoveAbyss(live, fix.Sde, fix.SystemId, at, run);
             if (fix.SystemName is { } name) session.ObservePosition(name, at, fix.Docked == true);
         }
         // A new log file starts with a fresh session even when the pilot stayed in the pocket.
@@ -65,7 +73,8 @@ public sealed partial class GameLogFeature
             session.ObservePosition(pocket.Name, visit.Entry, docked: false);
     }
 
-    private static void MoveAbyss(LivePilot live, SdeLite? sde, long system, DateTime at)
+    private static void MoveAbyss(LivePilot live, SdeLite? sde, long system, DateTime at,
+        (DateTime Start, int Room, DateTime? RoomStart)? run = null)
     {
         if (at < live.AbyssPositionAt) return;
         var pocket = AbyssHistory.IsPocket(sde, system);
@@ -75,7 +84,10 @@ public sealed partial class GameLogFeature
         if (pocket && live.Abyss is null)
         {
             SealFight(live, null);
-            live.Abyss = new(system, at);
+            // Trust the recorded entry only when it precedes this sighting by less than a run.
+            live.Abyss = run is { } r && r.Start <= at && at - r.Start < TimeSpan.FromMinutes(20)
+                ? new(system, r.Start, r.Room, r.RoomStart)
+                : new(system, at);
         }
     }
 
@@ -84,7 +96,7 @@ public sealed partial class GameLogFeature
         foreach (var e in events)
         {
             if (e.Move is { } move && fix.Sde?.SystemByName.TryGetValue(move.To, out var system) == true)
-                MoveAbyss(live, fix.Sde, system, move.At);
+                MoveAbyss(live, fix.Sde, system, move.At, ActiveRun(pilot, move.At));
         }
         if (live.Abyss is not { } visit || line.Time < visit.Entry) return;
         if (line.Category != "combat")
@@ -134,18 +146,18 @@ public sealed partial class GameLogFeature
             SystemId: visit.System, Subject: place, CharacterId: pilot), delivery: delivery);
     }
 
-    internal sealed class AbyssVisit(long system, DateTime entry)
+    internal sealed class AbyssVisit(long system, DateTime entry, int room = 0, DateTime? roomStart = null)
     {
         internal long System { get; } = system;
         internal DateTime Entry { get; } = entry;
         internal DateTime Deadline { get; } = entry.AddMinutes(20);
-        internal int Room { get; private set; } = 1;
+        internal int Room { get; private set; } = room is >= 1 and <= 3 ? room : 1;
 
         private int _lastMinutes = int.MaxValue;
         private int _pacedRoom;
         private DateTime? _lastHit;
         private bool _boundaryWarned;
-        private DateTime _roomEntry = entry;
+        private DateTime _roomEntry = room is >= 1 and <= 3 && roomStart is { } rs && rs >= entry ? rs : entry;
         private DateTime? _lastHostile;
         private DateTime? _rosterCheckUntil;
         private readonly HashSet<string> _roomHostiles = new(StringComparer.OrdinalIgnoreCase);
@@ -155,10 +167,12 @@ public sealed partial class GameLogFeature
             var minutes = (Deadline - now).TotalMinutes switch { <= 0 => 0, <= 1 => 1, <= 2 => 2, <= 5 => 5, _ => 0 };
             if (minutes == 0 || minutes >= _lastMinutes) return null;
             _lastMinutes = minutes;
+            // A late first sighting (e.g. after a restart) says the real time left, not the bucket.
+            var left = Math.Min(minutes, (int)Math.Ceiling((Deadline - now).TotalMinutes));
             return minutes switch
             {
-                5 => (5, 0, Deadline.AddMinutes(-2)),
-                2 => (2, 1, Deadline.AddMinutes(-1)),
+                5 => (left, 0, Deadline.AddMinutes(-2)),
+                2 => (left, 1, Deadline.AddMinutes(-1)),
                 _ => (1, 2, Deadline)
             };
         }
