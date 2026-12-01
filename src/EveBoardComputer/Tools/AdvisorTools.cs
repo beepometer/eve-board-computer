@@ -523,7 +523,7 @@ public static class AdvisorTools
                 levels = rows,
                 note = "'trained' counts trained levels (what Omega gives you); 'usable_now' uses active levels (Alpha caps apply)."
             }, page, detail, "levels", 5,
-                projectRow: row => ToolProjection.Summary(row, ["/certificates", "/next_steps"]));
+                projectRow: (row, path) => ToolProjection.Summary(row, ["/certificates", "/next_steps"], rowPath: path));
         }, cancellationToken: ct);
 
     // ---- missions ----
@@ -665,7 +665,7 @@ public static class AdvisorTools
                 site_data = variants.All(v => v.site is null) ? "CCP's static data has no site details for this mission; enemy comes from the mission text where possible." : null,
                 note = "Variants are the same mission for different enemy factions/levels; your agent's faction and level decide which you get."
             }, page, detail, "by_variant", 5,
-                projectRow: row => ToolProjection.Summary(row, ["/variant/possible_enemies"]));
+                projectRow: (row, path) => ToolProjection.Summary(row, ["/variant/possible_enemies"], rowPath: path));
         }, cancellationToken: ct);
 
     // ---- killmails ----
@@ -782,7 +782,7 @@ public static class AdvisorTools
                         full_text = n.Text is { Length: > 220 } ? n.Text : null
                     }).ToList()
             }, page, detail, "notifications", untrusted: true, preview: ["/by_type"], detailOnly: ["/by_type"],
-                projectRow: row => ToolProjection.Summary(row));
+                projectRow: (row, path) => ToolProjection.Summary(row, detailOnly: ["/full_text"], rowPath: path));
         }, cancellationToken: ct);
 
     [JsonConverter(typeof(JsonStringEnumConverter<StaticDataView>))]

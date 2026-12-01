@@ -214,6 +214,35 @@ public sealed class ToolCatalogueTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("compact", "99")]
+    [InlineData("compact", "\"99\"")]
+    [InlineData("native", "99")]
+    [InlineData("native", "\"99\"")]
+    public async Task UndefinedViewsAreRejectedBeforeCallingEsiOrResolvingAPilot(string profile, string json)
+    {
+        var (esi, http) = TestEsiClientFactory.Create();
+        using var esiClient = esi;
+        var view = JsonSerializer.Deserialize<JsonElement>(json);
+        await WithClient(Builder(profile), async (client, ct) =>
+        {
+            foreach (var (name, message) in new[]
+            {
+                ("eve_industry_sites", "Use facilities or indices."),
+                ("eve_me_ships", "Use inventory or eligibility."),
+                ("eve_me_orders", "Use open or closed.")
+            })
+            {
+                var response = profile == "native"
+                    ? await client.CallToolAsync(name, Args(("view", view)), cancellationToken: ct)
+                    : await client.CallToolAsync(CatalogueTools.ReadName, Args(("name", name),
+                        ("arguments", new { view })), cancellationToken: ct);
+                Assert.Contains(message, Error(response));
+            }
+            Assert.Empty(http.Requests);
+        }, services => services.AddSingleton(new InfrastructureService(esi)));
+    }
+
+    [Theory]
     [InlineData("compact")]
     [InlineData("native")]
     public async Task PermissionsApplyToListingsAndCalls(string profile)

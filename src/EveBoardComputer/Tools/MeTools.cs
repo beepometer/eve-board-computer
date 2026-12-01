@@ -210,6 +210,8 @@ public static class MeTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!Enum.IsDefined(view))
+                throw new ArgumentException("Use inventory or eligibility.", nameof(view));
             if (itemId is <= 0 || detail is not null && itemId is null)
                 throw new ArgumentException("Give a positive itemId for detail.", nameof(itemId));
             if (detail is not null && (view, detail) is not ((ShipsView.Inventory, "eft") or (ShipsView.Eligibility, "blockers")))
@@ -241,10 +243,12 @@ public static class MeTools
                 return await StrategyTools.ShipEligibilityAsync(sdeService, me, who, ships, fitItems, active,
                     inventory.Complete, complete, coverage, detail, page, ct);
 
+            bool HasEft(CharAsset ship) => inventory.Complete && ship.IsSingleton && fitItems.Contains(ship.ItemId);
+
             if (detail == "eft")
             {
                 var ship = ships.FirstOrDefault();
-                if (ship is null || !inventory.Complete)
+                if (ship is null || !HasEft(ship))
                     return page.Rows(Array.Empty<string>(), new { coverage, available = false }, totalKnown: false);
 
                 var typeName = meta[ship.TypeId].Name;
@@ -280,7 +284,7 @@ public static class MeTools
                     estimated_isk = hasValue ? Math.Round(hullPrice * s.Quantity
                         + items.Sum(i => prices.GetValueOrDefault(i.TypeId) * i.Quantity)) : (double?)null,
                     unpriced_types = unpriced > 0 ? unpriced : (int?)null,
-                    eft_available = inventory.Complete
+                    eft_available = HasEft(s)
                 };
             }).ToArray();
             return page.Rows(rows, new { coverage, observed_stacks = ships.Length,
@@ -403,6 +407,8 @@ public static class MeTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!Enum.IsDefined(view))
+                throw new ArgumentException("Use open or closed.", nameof(view));
             if (view == OrdersView.Closed && (orderId is not null || buyExitPrice is not null))
                 throw new ArgumentException("orderId and buyExitPrice require view=open.");
             if (orderId is <= 0)

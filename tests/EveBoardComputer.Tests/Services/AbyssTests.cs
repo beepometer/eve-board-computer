@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.IO.Compression;
 using System.Net;
 using EveBoardComputer.Auth;
@@ -544,7 +545,9 @@ public sealed class AbyssTests
         var predictionId = result.GetProperty("prediction_id").GetString()!;
         var roomId = warnings[0].GetProperty("room_id").GetString()!;
         var caseId = warnings[0].GetProperty("case_id").GetInt32();
-        var rosterSize = 0;
+        using var cached = JsonDocument.Parse(await AbyssTools.RoomDetail(predictions, predictionId, roomId, caseId));
+        var roster = cached.RootElement.GetProperty("detail").GetProperty("roster").EnumerateArray().Select(Member).ToArray();
+        var pagedRoster = new List<(long TypeId, int Count)>();
         string? cursor = null;
         do
         {
@@ -557,11 +560,14 @@ public sealed class AbyssTests
             Assert.Equal(roomId, root.GetProperty("summary").GetProperty("room_id").GetString());
             Assert.Equal(caseId, root.GetProperty("summary").GetProperty("case_id").GetInt32());
             var member = Assert.Single(root.GetProperty("data").EnumerateArray());
-            Assert.True(member.GetProperty("type_id").GetInt64() > 0);
-            rosterSize++;
+            pagedRoster.Add(Member(member));
+            Assert.Equal(roster.Length, root.GetProperty("total").GetInt32());
             cursor = root.TryGetProperty("next_cursor", out var next) ? next.GetString() : null;
-            if (cursor is null) Assert.Equal(root.GetProperty("total").GetInt32(), rosterSize);
         } while (cursor is not null);
+        Assert.Equal(roster, pagedRoster);
+
+        static (long TypeId, int Count) Member(JsonElement member)
+            => (member.GetProperty("type_id").GetInt64(), member.GetProperty("count").GetInt32());
 
         Assert.Equal(ToolSafety.ReadOnly, ToolSafetyAttribute.Of(ToolSafetyAttribute.ToolMethods["eve_abyss_check"]));
 
@@ -569,6 +575,54 @@ public sealed class AbyssTests
             null!, null!, Confessor, JsonSerializer.SerializeToElement(2), "firestorm", "cruiser", skills: "all5"));
         Assert.True(invalid);
         Assert.Equal("ineligible_hull", JsonDocument.Parse(error).RootElement.GetProperty("code").GetString());
+    }
+
+    [SdeFact]
+    public async Task AssessmentDetailPagesReuseTheCachedPredictionWithoutRerunningSimulations()
+    {
+        var sde = new SdeService(new SdeOptions { Path = Path.GetDirectoryName(TestData.SdeZip) },
+            NullLogger<SdeService>.Instance);
+        var dogma = new DogmaService(sde, NullLogger<DogmaService>.Instance);
+        var predictions = new AbyssPredictions();
+        var tier = JsonSerializer.SerializeToElement(2);
+        var tracking = new AsyncLocal<bool>();
+        long calls = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, owner) =>
+        {
+            if (instrument.Meter.Name == "EveBoardComputer.Abyss" && instrument.Name == "abyss.assessments")
+                owner.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, _, _) =>
+        {
+            if (tracking.Value) calls += count;
+        });
+        listener.Start();
+        tracking.Value = true;
+
+        using var first = await Read();
+        Assert.Equal(AbyssWeather.Rolls(2).Count(), calls);
+        var initialCalls = calls;
+        var page = first.RootElement;
+        var predictionId = page.GetProperty("summary").GetProperty("prediction_id").GetString();
+        var expected = page.GetProperty("summary").GetProperty("coverage").GetProperty("pending").EnumerateArray()
+            .Select(row => row.GetProperty("Name").GetString()).ToArray();
+        Assert.True(expected.Length > 1);
+        Assert.Equal(expected[0], page.GetProperty("data")[0].GetProperty("Name").GetString());
+
+        var cursor = page.GetProperty("next_cursor").GetString();
+        using var second = await Read(cursor);
+        Assert.Equal(initialCalls, calls);
+        Assert.Equal(predictionId, second.RootElement.GetProperty("summary").GetProperty("prediction_id").GetString());
+        Assert.Equal(expected[1], second.RootElement.GetProperty("data")[0].GetProperty("Name").GetString());
+
+        using var invalid = await Read(cursor, detail: "/weather_fit");
+        Assert.Equal("invalid_input", invalid.RootElement.GetProperty("code").GetString());
+        Assert.Equal(initialCalls, calls);
+
+        async Task<JsonDocument> Read(string? cursor = null, string detail = "/coverage/pending") => JsonDocument.Parse(
+            await AbyssTools.Check(dogma, sde, null!, null!, Confessor, tier, "firestorm", "destroyer",
+                skills: "all5", predictions: predictions, detail: detail, limit: 1, cursor: cursor));
     }
 
     [Fact]

@@ -9,9 +9,10 @@ internal sealed class ReferencePage
     private readonly int? _limit;
     private readonly CancellationToken _ct;
 
-    public ReferencePage(object scope, int? limit, string? cursor, CancellationToken ct, bool upstream = false)
+    public ReferencePage(object scope, int? limit, string? cursor, CancellationToken ct,
+        bool upstream = false, string? cursorPrefix = null)
     {
-        _position = new ToolOutput.Cursor(scope, cursor, upstream);
+        _position = new ToolOutput.Cursor(scope, cursor, upstream, cursorPrefix);
         _limit = limit is null ? null : ToolOutput.Limit(limit, 20);
         _ct = ct;
     }

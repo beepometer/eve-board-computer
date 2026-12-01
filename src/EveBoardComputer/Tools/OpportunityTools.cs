@@ -72,6 +72,6 @@ public static class OpportunityTools
                 }
             }, page, detail, k == "freelance" ? "freelance" : "campaigns",
                 5, untrusted: true, preview: ["/notes"],
-                projectRow: row => ToolProjection.Summary(row));
+                projectRow: (row, path) => ToolProjection.Summary(row, rowPath: path));
         }, cancellationToken: ct);
 }

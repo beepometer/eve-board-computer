@@ -140,7 +140,7 @@ public sealed class LogToolsTests : IDisposable
         const string file = "long.txt";
         var text = string.Concat(Enumerable.Repeat("↔😀", 1500));
         var at = Now(4);
-        WriteGamelog(file, "Pilot", $"[ {at} ] (info) {text}", $"[ {at} ] (info) second");
+        WriteGamelog(file, "Pilot", $"[ {at} ] (info) second", $"[ {at} ] (info) {text}");
         Task<string> Read(string? cursor = null) => LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines, file, limit: 1, cursor: cursor);
         var assembled = new StringBuilder();
         string? next = null;
@@ -168,6 +168,60 @@ public sealed class LogToolsTests : IDisposable
 
     // Real chat logs start each line with a literal U+FEFF
     private const char Bom = '﻿';
+
+    [Theory]
+    [InlineData(null, 1000)]
+    [InlineData(25, 25)]
+    public async Task LogMessagesPageBackwardWithEachPageInChronologicalOrder(int? last, int total)
+    {
+        var at = Now(5);
+        var messages = Enumerable.Range(1, 1_000).Select(i => $"Message {i}").ToArray();
+        WriteGamelog("combat.txt", "Pilot", messages.Select(text => $"[ {at} ] (info) {text}").ToArray());
+        WriteLocal("Local_20261128_193506_90000001.txt", messages);
+
+        await Check("lines", "untrusted_log_text", cursor => LogTools.ReadGamelog(_logs, LogTools.GamelogView.Lines,
+            file: "combat.txt", last: last, cursor: cursor));
+        await Check("messages", "untrusted_chat_text", cursor => LogTools.ReadChat(_logs, "Local", last: last, cursor: cursor));
+
+        async Task Check(string table, string column, Func<string?, Task<string>> read)
+        {
+            using var first = JsonDocument.Parse(await read(null));
+            var page = first.RootElement;
+            Assert.Equal(total, page.GetProperty("total").GetInt32());
+            Assert.Equal(messages[980..], page.GetProperty(table).EnumerateArray().Select(row => row.GetProperty(column).GetString()));
+            using var next = JsonDocument.Parse(await read(page.GetProperty("next_cursor").GetString()));
+            Assert.Equal(messages[Math.Max(960, 1_000 - total)..980],
+                next.RootElement.GetProperty(table).EnumerateArray().Select(row => row.GetProperty(column).GetString()));
+        }
+    }
+
+    [Fact]
+    public async Task ChatCursorRejectsANewerLocalSessionAndChangesToTheSelectedFile()
+    {
+        const string firstFile = "Local_20261128_193506_90000001.txt";
+        WriteLocal(firstFile, ["Earlier", "Latest"]);
+        using var first = JsonDocument.Parse(await LogTools.ReadChat(_logs, "Local", limit: 1));
+        var cursor = first.RootElement.GetProperty("next_cursor").GetString();
+        var secondFile = WriteLocal("Local_20261128_203506_90000001.txt", ["Newer", "Newest"]);
+        File.SetLastWriteTimeUtc(secondFile, DateTime.UtcNow.AddMinutes(1));
+        Assert.Contains("cursor", await LogTools.ReadChat(_logs, "Local", cursor: cursor));
+
+        using var named = JsonDocument.Parse(await LogTools.ReadChat(_logs, file: firstFile, limit: 1));
+        var namedCursor = named.RootElement.GetProperty("next_cursor").GetString();
+        using var next = JsonDocument.Parse(await LogTools.ReadChat(_logs, file: firstFile, cursor: namedCursor));
+        Assert.Equal("Earlier", next.RootElement.GetProperty("messages")[0].GetProperty("untrusted_chat_text").GetString());
+        WriteLocal(firstFile, ["Earlier", "Latest", "Appended"]);
+        Assert.Contains("cursor", await LogTools.ReadChat(_logs, file: firstFile, cursor: namedCursor));
+    }
+
+    private string WriteLocal(string file, IEnumerable<string> messages)
+    {
+        var target = Path.Combine(_root, "Chatlogs", file);
+        var at = Now(5);
+        File.WriteAllLines(target, new[] { "Channel Name: Local", "Listener: Test Pilot" }
+            .Concat(messages.Select(message => $"{Bom}[ {at} ] Demo Pilot > {message}")), Encoding.Unicode);
+        return target;
+    }
 
     [Fact]
     public async Task Chat_ReadsUtf16LocalByChannelName()
@@ -225,6 +279,32 @@ public sealed class LogToolsTests : IDisposable
         Assert.Equal(4.0, root.GetProperty("sell").GetProperty("best_price").GetDouble());
         Assert.Equal(3.0, root.GetProperty("buy").GetProperty("best_price").GetDouble());
         Assert.Equal(25.0, root.GetProperty("spread_pct").GetDouble());
+    }
+
+    [Fact]
+    public async Task MarketCursorRejectsANewerExportForAnotherItem()
+    {
+        const string firstFile = "The Forge-Tritanium-2026.11.28 193506.txt";
+        WriteExport(firstFile, 34);
+        using var first = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, limit: 1));
+        Assert.Equal(34, first.RootElement.GetProperty("type_id").GetInt64());
+        var cursor = first.RootElement.GetProperty("next_cursor").GetString();
+        var secondFile = WriteExport("The Forge-Pyerite-2026.11.28 203506.txt", 35);
+        File.SetLastWriteTimeUtc(secondFile, DateTime.UtcNow.AddMinutes(1));
+        Assert.Contains("cursor", await LogTools.ReadMarketExport(_logs, cursor: cursor));
+        using var fresh = JsonDocument.Parse(await LogTools.ReadMarketExport(_logs, limit: 1));
+        Assert.Equal(35, fresh.RootElement.GetProperty("type_id").GetInt64());
+
+        string WriteExport(string file, int typeId)
+        {
+            var target = Path.Combine(_root, "Marketlogs", file);
+            File.WriteAllText(target, $"""
+                price,volRemaining,typeID,range,minVolume,bid,stationID,solarSystemID,jumps,
+                4,500.0,{typeId},32767,1,False,60003760,30000142,0,
+                5,500.0,{typeId},32767,1,False,60003760,30000142,0,
+                """);
+            return target;
+        }
     }
 
     [Fact]

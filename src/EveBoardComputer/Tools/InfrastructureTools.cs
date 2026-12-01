@@ -31,6 +31,8 @@ public static class InfrastructureTools
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            if (!Enum.IsDefined(view))
+                throw new ArgumentException("Use facilities or indices.", nameof(view));
             var ids = ToolRunner.ParseIds(systemIds, nameof(systemIds), 100).Order().ToArray();
             if (ids.Any(id => id <= 0))
                 throw new ArgumentException("Give positive system IDs.", nameof(systemIds));

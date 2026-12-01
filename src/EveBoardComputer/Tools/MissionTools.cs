@@ -26,6 +26,6 @@ public static class MissionTools
             var page = new ReferencePage(new { tool = "eve_mission_plan", name, level, faction, pilotId, detail }, limit, cursor, ct);
             return ToolProjection.Decision(plan, page, detail, pilotId is null ? "variants" : "waves",
                 5, untrusted: true,
-                projectRow: row => ToolProjection.Summary(row, ["/npcs", "/ewar", "/kill_order"]));
+                projectRow: (row, path) => ToolProjection.Summary(row, ["/npcs", "/ewar", "/kill_order"], rowPath: path));
         }, cancellationToken: ct);
 }

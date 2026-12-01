@@ -550,7 +550,11 @@ public sealed class ActionToolsTests : IDisposable
         var bobDestination = await ActionTools.SetDestination(_me, _search, data.Service, "30000142",
             character: "Bob", computer: view, waypointOnly: true);
         Assert.Contains("destination set", bobDestination);
-        Assert.Contains("\"watching\":false", bobDestination);
+        using var acknowledgement = JsonDocument.Parse(bobDestination);
+        var routeWatch = acknowledgement.RootElement.GetProperty("route_watch");
+        Assert.False(routeWatch.GetProperty("watching").GetBoolean());
+        Assert.Equal("unavailable", routeWatch.GetProperty("outcome").GetString());
+        Assert.Equal("Route unverified", routeWatch.GetProperty("note").GetString());
         Assert.Equal("bob-access", _handler.LastRequest.Headers.Authorization!.Parameter);
         Assert.Contains("destination_id=30000142", _handler.LastRequest.RequestUri!.Query);
         Assert.Equal(30002813, pilotView.Route.Watch.Current!.Destinations[^1]);
@@ -865,10 +869,7 @@ public sealed class ActionToolsTests : IDisposable
 
         var inline = new ActionTools.CheckedRoute(pilotId, end, path.ToList());
         Assert.True(ToolOutput.ByteCount(ToolOutput.Serialize(inline)) > ToolOutput.ByteBudget);
-        _handler.QueueJsonResponse(new { route = path }).QueueJsonResponse(Array.Empty<object>());
-        var preview = await StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client),
-            universe, _search, replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me,
-            path[0].ToString(), end.ToString(), character: pilotId.ToString(), avoid: "30002813");
+        var preview = await Read();
         using var routingRequest = JsonDocument.Parse(_handler.RequestBodies[0]!);
         Assert.Equal(new long[] { 30002813 }, routingRequest.RootElement.GetProperty("avoid_systems").Deserialize<long[]>());
         Assert.True(ToolOutput.ByteCount(preview) <= ToolOutput.ByteBudget);
@@ -879,6 +880,16 @@ public sealed class ActionToolsTests : IDisposable
         Assert.False(summary.TryGetProperty("checked_route", out _));
         Assert.Equal(path.Length, summary.GetProperty("highsec_systems").GetInt32());
         Assert.Equal(path.Length, summary.GetProperty("coverage_counts").GetProperty("skipped").GetInt32());
+
+        var cursor = result.RootElement.GetProperty("next_cursor").GetString();
+        for (var page = 2; page <= 65; page++)
+        {
+            using var continuation = JsonDocument.Parse(await Read(cursor));
+            var root = continuation.RootElement;
+            Assert.Equal((page - 1) * 5, root.GetProperty("offset").GetInt32());
+            Assert.Equal(reference, root.GetProperty("summary").GetProperty("checked_route_ref").GetGuid());
+            cursor = root.GetProperty("next_cursor").GetString();
+        }
 
         Assert.Contains("only one", await Set(pilotId, end, inline));
         Assert.Contains("does not match", await Set(pilotId + 1, end));
@@ -896,6 +907,14 @@ public sealed class ActionToolsTests : IDisposable
         Assert.Equal(path, replay.Get<RouteFeature>().Watch.Current!.Systems);
         var post = Assert.Single(_handler.Requests, request => request.RequestUri!.AbsolutePath == "/ui/autopilot/waypoint");
         Assert.Contains($"destination_id={end}", post.RequestUri!.Query);
+
+        Task<string> Read(string? cursor = null)
+        {
+            _handler.QueueJsonResponse(new { route = path }).QueueJsonResponse(Array.Empty<object>());
+            return StrategyTools.RouteDanger(data.Service, new InfrastructureService(me.Client), universe, _search,
+                replay.Get<ZkillClient>(), replay.Get<HazardPriorService>(), me, path[0].ToString(), end.ToString(),
+                character: pilotId.ToString(), avoid: "30002813", cursor: cursor);
+        }
 
         Task<string> Set(long pilot, long destination, ActionTools.CheckedRoute? route = null)
             => ActionTools.SetDestination(me, _search, data.Service, destination.ToString(), character: pilot.ToString(),
@@ -1096,8 +1115,11 @@ public sealed class ActionToolsTests : IDisposable
         int pages = 0;
         do
         {
-            _handler.QueueJsonResponse(new[] { new { item_id = 1, type_id = 587, quantity = 1, is_singleton = true } })
-                .QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = name });
+            _handler.QueueJsonResponse(new[]
+            {
+                new { item_id = 1, type_id = 587, quantity = 1, is_singleton = true, location_id = 60003760L, location_flag = "Hangar" },
+                new { item_id = 2, type_id = 34, quantity = 1, is_singleton = true, location_id = 1L, location_flag = "HiSlot0" }
+            }).QueueJsonResponse(new { ship_item_id = 1, ship_type_id = 587, ship_name = name });
             var payload = await MeTools.Ships(me, data.Service, itemId: 1, detail: "eft", cursor: cursor);
             Assert.True(ToolOutput.ByteCount(payload) <= ToolOutput.ByteBudget);
             using var result = JsonDocument.Parse(payload);
@@ -1110,7 +1132,66 @@ public sealed class ActionToolsTests : IDisposable
         } while (cursor is not null);
 
         Assert.True(pages > 1);
-        Assert.Equal($"[Rifter, {name}]\n", text.ToString());
+        Assert.StartsWith($"[Rifter, {name}]\n", text.ToString());
+        Assert.Contains("Tritanium", text.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task ShipEftRequiresAnAssembledHullWithInstalledItems(bool assembled, bool hasFit, bool available)
+    {
+        using var data = new FakeSde();
+        var me = new CharacterDataService(_me.Client, _sso, new UniverseService(_me.Client, data.Tables, data.Service), _search, _me.Market);
+        var hull = new { item_id = 1, type_id = 587, quantity = assembled ? 1 : 2, is_singleton = assembled,
+            location_id = 60003760L, location_flag = "Hangar" };
+        var item = new { item_id = 2, type_id = 34, quantity = 1, is_singleton = true, location_id = 1L, location_flag = "HiSlot0" };
+        var inventory = hasFit ? new[] { hull, item } : [hull];
+
+        _handler.QueueJsonResponse(inventory).Queue404().QueueJsonResponse(Array.Empty<object>());
+        using var list = JsonDocument.Parse(await MeTools.Ships(me, data.Service));
+        var ship = Assert.Single(list.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Equal(!assembled, ship.GetProperty("packaged").GetBoolean());
+        Assert.Equal(hull.quantity, ship.GetProperty("quantity").GetInt32());
+        Assert.Equal(available, ship.GetProperty("eft_available").GetBoolean());
+
+        _handler.QueueJsonResponse(inventory).Queue404();
+        using var detail = JsonDocument.Parse(await MeTools.Ships(me, data.Service, itemId: 1, detail: "eft"));
+        Assert.Equal(available, detail.RootElement.GetProperty("summary").GetProperty("available").GetBoolean());
+        if (available)
+            Assert.Contains("Tritanium", detail.RootElement.GetProperty("data").GetString());
+        else
+            Assert.Empty(detail.RootElement.GetProperty("data").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task NotificationDetail_UsesThePathAdvertisedOnPageTwo()
+    {
+        var secondText = new string('b', 250);
+        var now = DateTime.UtcNow;
+        var feed = new[]
+        {
+            new { notification_id = 1, type = "test", timestamp = now, sender_type = "character", text = new string('a', 300) },
+            new { notification_id = 2, type = "test", timestamp = now.AddMinutes(-1), sender_type = "character", text = secondText }
+        };
+        using var pageOne = await Read();
+        var cursor = pageOne.RootElement.GetProperty("next_cursor").GetString();
+        using var pageTwo = await Read(cursor: cursor);
+        var row = Assert.Single(pageTwo.RootElement.GetProperty("notifications").EnumerateArray());
+        Assert.Equal(2, row.GetProperty("notification_id").GetInt64());
+        var path = Assert.Single(row.GetProperty("detail_fields").EnumerateObject()).Name;
+        Assert.Equal("/notifications/1/full_text", path);
+        using var detail = await Read(detail: path);
+        Assert.True(detail.RootElement.GetProperty("untrusted").GetBoolean());
+        Assert.Equal(secondText, detail.RootElement.GetProperty("data").GetString());
+
+        async Task<JsonDocument> Read(string? detail = null, string? cursor = null)
+        {
+            _handler.QueueJsonResponse(feed);
+            return JsonDocument.Parse(await AdvisorTools.Notifications(_me, limit: 1, detail: detail, cursor: cursor));
+        }
     }
 
     [Fact]

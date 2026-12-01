@@ -9,13 +9,18 @@ internal static class CheckedRouteReferences
     private static readonly object Gate = new();
     private sealed record Entry(ActionTools.CheckedRoute Route, Guid GrantId, DateTime Expires);
 
-    internal static Guid Add(ActionTools.CheckedRoute route, Guid grantId)
+    internal static Guid GetOrAdd(ActionTools.CheckedRoute route, Guid grantId)
     {
         lock (Gate)
         {
             var now = DateTime.UtcNow;
             foreach (var expired in Routes.Where(pair => pair.Value.Expires <= now).Select(pair => pair.Key).ToArray())
                 Routes.Remove(expired);
+            foreach (var (existingId, entry) in Routes)
+                if (entry.GrantId == grantId && entry.Route.CharacterId == route.CharacterId
+                    && entry.Route.DestinationId == route.DestinationId && entry.Route.Systems.SequenceEqual(route.Systems))
+                    return existingId;
+
             if (Routes.Count >= Capacity)
                 Routes.Remove(Routes.MinBy(pair => pair.Value.Expires).Key);
 

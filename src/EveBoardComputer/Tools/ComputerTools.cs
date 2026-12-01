@@ -104,7 +104,7 @@ public static class ComputerTools
     internal static object RouteAcknowledgement(object route)
     {
         var data = JsonSerializer.SerializeToElement(route, CompactJson.Options);
-        var fields = Select(data, "watching", "state", "pilot_id", "trip_id", "destination", "destination_id", "issue");
+        var fields = Select(data, "watching", "state", "pilot_id", "trip_id", "destination", "destination_id", "issue", "outcome", "note");
         if (data.TryGetProperty("route", out var path) && path.ValueKind == JsonValueKind.Object)
             fields["route"] = Select(path, "jumps_left", "following", "planned", "watch_only");
         if (data.TryGetProperty("auto_reroute", out var reroute) && reroute.ValueKind == JsonValueKind.Object)

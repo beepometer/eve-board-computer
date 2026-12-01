@@ -48,13 +48,21 @@ internal static class ToolOutput
         private const int Size = 24;
         private readonly byte[] _scope;
         private readonly int _scopeStart;
+        private readonly string? _prefix;
 
-        public Cursor(object scope, string? token, bool upstream = false)
+        public Cursor(object scope, string? token, bool upstream = false, string? prefix = null)
         {
-            _scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(scope, CompactJson.Options));
+            _scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(prefix is null ? scope : new { scope, prefix }, CompactJson.Options));
             _scopeStart = upstream ? 12 : 8;
+            _prefix = prefix is null ? null : prefix + ".";
             if (token is null)
                 return;
+            if (_prefix is not null)
+            {
+                if (!token.StartsWith(_prefix, StringComparison.Ordinal))
+                    throw InvalidCursor();
+                token = token[_prefix.Length..];
+            }
 
             Span<byte> bytes = stackalloc byte[Size];
             if (token.Length != 32 || !Convert.TryFromBase64String(token, bytes, out int written)
@@ -81,7 +89,7 @@ internal static class ToolOutput
             if (_scopeStart == 12)
                 BinaryPrimitives.WriteInt32BigEndian(bytes[8..], pageIndex ?? PageIndex);
             _scope.AsSpan(0, Size - _scopeStart).CopyTo(bytes[_scopeStart..]);
-            return Convert.ToBase64String(bytes);
+            return _prefix + Convert.ToBase64String(bytes);
         }
     }
 

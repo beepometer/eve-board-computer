@@ -34,10 +34,13 @@ public static class DuelTools
                 local?.Replace("\r", "").Split(['\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 their_weapon is null && top_hit is null ? null : new DuelModel.Observed(their_weapon, top_hit));
             var r = await DuelService.RunAsync(dogma, sdeService, me, search, gameplay, zkill, pilot, ship, Math.Clamp(fits, 1, 5), who.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture), ct, context);
-            return ToolProjection.Decision(Shape(r), page, detail, "fits", 5,
-                preview: ["/unknown", "/assumptions"],
-                projectRow: row => ToolProjection.Summary(row, ["/tackle", "/unknown"], ["/fit"]));
+            return Project(r, page, detail);
         }, cancellationToken: ct);
+
+    internal static object Project(DuelService.Result result, ReferencePage page, string? detail)
+        => ToolProjection.Decision(Shape(result), page, detail, "fits", 5,
+            preview: ["/unknown", "/assumptions"],
+            projectRow: (row, path) => ToolProjection.Summary(row, ["/tackle", "/unknown"], ["/fit"], rowPath: path));
 
     internal static object Shape(DuelService.Result r)
     {

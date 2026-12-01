@@ -13,9 +13,9 @@ internal static class ToolProjection
     /// <summary>Keep named decision fields at the top level and page the selected collection.</summary>
     internal static object Decision(object record, ReferencePage page, string? detail, string? collection = null,
         int defaultLimit = 10, bool untrusted = false, string[]? preview = null, string[]? detailOnly = null,
-        bool completeWhenSmall = false, int previewBudget = 3072, Func<JsonElement, object>? projectRow = null)
+        bool completeWhenSmall = false, int previewBudget = 3072, Func<JsonElement, string, object>? projectRow = null)
     {
-        var data = JsonSerializer.SerializeToElement(record, CompactJson.Options);
+        var data = record is JsonElement element ? element : JsonSerializer.SerializeToElement(record, CompactJson.Options);
         if (completeWhenSmall && detail is null && ToolOutput.ByteCount(data.GetRawText()) <= ToolOutput.ByteBudget)
             return page.Record(data, untrusted)!;
         var summary = Summary(data, preview, detailOnly, previewBudget);
@@ -26,7 +26,9 @@ internal static class ToolProjection
         }
         if (collection is null || !data.TryGetProperty(collection, out var rows) || rows.ValueKind != JsonValueKind.Array)
             return page.Record(summary, untrusted)!;
-        var items = rows.EnumerateArray().Select(row => projectRow?.Invoke(row) ?? row).ToArray();
+        var collectionPath = "/" + Escape(collection);
+        var items = rows.EnumerateArray().Select((row, index) => projectRow?.Invoke(row,
+            collectionPath + "/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture)) ?? row).ToArray();
         return page.Rows(items, summary, defaultLimit, untrusted, field: collection);
     }
 
@@ -60,7 +62,7 @@ internal static class ToolProjection
     }
 
     internal static Dictionary<string, object?> Summary(JsonElement data, string[]? inlineCollections = null,
-        string[]? detailOnly = null, int previewBudget = int.MaxValue)
+        string[]? detailOnly = null, int previewBudget = int.MaxValue, string rowPath = "")
     {
         var details = new Dictionary<string, int>();
         var summary = Project(data, "");
@@ -84,12 +86,12 @@ internal static class ToolProjection
             var fields = new Dictionary<string, object?>();
             foreach (var property in value.EnumerateObject())
             {
-                var pointer = path + "/" + property.Name.Replace("~", "~0").Replace("/", "~1");
+                var pointer = path + "/" + Escape(property.Name);
                 var field = property.Value;
                 if (Preview(pointer, field))
                     fields[property.Name] = field;
                 else if (detailOnly?.Contains(pointer) == true)
-                    details[pointer] = field.ValueKind switch
+                    details[rowPath + pointer] = field.ValueKind switch
                     {
                         JsonValueKind.Array => field.GetArrayLength(),
                         JsonValueKind.Object => field.EnumerateObject().Count(),
@@ -97,9 +99,9 @@ internal static class ToolProjection
                         _ => 1
                     };
                 else if (field.ValueKind == JsonValueKind.Array)
-                    details[pointer] = field.GetArrayLength();
+                    details[rowPath + pointer] = field.GetArrayLength();
                 else if (field.ValueKind == JsonValueKind.String && field.GetString()!.Length > 256)
-                    details[pointer] = field.GetString()!.Length;
+                    details[rowPath + pointer] = field.GetString()!.Length;
                 else if (field.ValueKind == JsonValueKind.Object)
                     fields[property.Name] = Project(field, pointer);
                 else
@@ -108,4 +110,6 @@ internal static class ToolProjection
             return fields;
         }
     }
+
+    private static string Escape(string segment) => segment.Replace("~", "~0").Replace("/", "~1");
 }

@@ -300,7 +300,7 @@ public static class StrategyTools
             var selection = pilot is null ? null : new ActionTools.CheckedRoute(pilot.CharacterId, target.Id, route);
             // Leave room for the route summary and a page of evidence next to an inline handoff.
             var checkedRouteRef = selection is not null && ToolOutput.ByteCount(ToolOutput.Serialize(selection)) > ToolOutput.ByteBudget - 2048
-                ? CheckedRouteReferences.Add(selection, pilot!.GrantId) : (Guid?)null;
+                ? CheckedRouteReferences.GetOrAdd(selection, pilot!.GrantId) : (Guid?)null;
             return page.Rows(systems, new
             {
                 from = sde.Systems[from].Name,

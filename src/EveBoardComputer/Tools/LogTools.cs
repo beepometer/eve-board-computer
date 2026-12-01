@@ -91,7 +91,7 @@ public static class LogTools
                 .Where(l => contains is null || l.Line.Text.Contains(contains, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(l => l.Line.Time)
                 .ToList();
-            var selected = last is { } count ? matches.TakeLast(count) : matches;
+            var selected = matches.AsEnumerable().Reverse().Take(last ?? matches.Count);
             var rows = selected.Select(l => new
             {
                 time = l.Line.Time,
@@ -101,7 +101,7 @@ public static class LogTools
                 listener = l.Listener
             }).ToArray();
             return Task.FromResult<object?>(page.Rows(rows, new { matching_lines = matches.Count, source_file_limit = sourceLimit },
-                untrusted: true, field: "lines"));
+                untrusted: true, field: "lines", project: slice => slice.Reverse().ToArray()));
         }, cancellationToken: ct);
 
     private static object SummarizeSession(IGrouping<(string File, string? Listener), EveLogService.SourcedLine> lines)
@@ -164,7 +164,8 @@ public static class LogTools
             else
                 throw new ArgumentException("Give a channel name or a file name.");
 
-            var page = new ReferencePage(new { tool = "eve_logs_chat", channel, file, speaker, contains, last, detail }, limit, cursor, ct);
+            var page = new ReferencePage(new { tool = "eve_logs_chat", channel, file, speaker, contains, last, detail,
+                target.FullName, target.Length, target.LastWriteTimeUtc }, limit, cursor, ct);
             var info = logs.Describe(target, LogKind.Chat);
             var messages = logs.ReadEntries(target, LogKind.Chat)
                 .Where(m => speaker is null || string.Equals(m.Speaker, speaker.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -187,9 +188,10 @@ public static class LogTools
                 return Task.FromResult<object?>(page.Rows(speakers, summary, untrusted: true, field: "speakers",
                     project: groups => groups.ToDictionary(g => g.Key, g => g.Count())));
 
-            var selected = last is { } count ? messages.TakeLast(count) : messages;
-            var rows = selected.Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToArray();
-            return Task.FromResult<object?>(page.Rows(rows, summary, untrusted: true, field: "messages"));
+            var rows = messages.OrderBy(m => m.Time).Reverse().Take(last ?? messages.Count)
+                .Select(m => new { time = m.Time, speaker = m.Speaker, untrusted_chat_text = m.Text }).ToArray();
+            return Task.FromResult<object?>(page.Rows(rows, summary, untrusted: true, field: "messages",
+                project: slice => slice.Reverse().ToArray()));
         }, cancellationToken: ct);
 
     [McpServerTool(Name = "eve_logs_market_export"), Description("Read a client market snapshot with prices, volume, spread, orders and recorded jumps.")]
@@ -205,10 +207,11 @@ public static class LogTools
             if (detail is not (null or "/buy" or "/sell"))
                 throw new ArgumentException("Use /buy or /sell.", nameof(detail));
             EnsureFolder(logs);
-            var page = new ReferencePage(new { tool = "eve_logs_market_export", file, detail }, limit, cursor, ct);
             var name = file ?? logs.ListFiles([LogKind.Market], 1).FirstOrDefault()?.File
                 ?? throw new ArgumentException("No market exports yet. In game, select Export to File in the market window.");
             var target = logs.Resolve(LogKind.Market, name);
+            var page = new ReferencePage(new { tool = "eve_logs_market_export", file, detail,
+                target.FullName, target.Length, target.LastWriteTimeUtc }, limit, cursor, ct);
             var info = logs.Describe(target, LogKind.Market);
             var rows = logs.ReadMarketExport(target);
             var sells = rows.Where(r => !r.IsBuy).OrderBy(r => r.Price).ToList();

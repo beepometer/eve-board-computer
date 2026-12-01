@@ -63,7 +63,7 @@ public static class ContractTools
                     "A fitted ship's parts value assumes you would buy every module; modules you would not fit are worth only their resale."
                 }
             }, page, detail, "results", 5, untrusted: true, preview: ["/searched", "/notes", "/needs_items"],
-                projectRow: row => ToolProjection.Summary(row, ["/contains", "/warnings"]));
+                projectRow: (row, path) => ToolProjection.Summary(row, ["/contains", "/warnings"], rowPath: path));
         }, cancellationToken: ct);
 
     private static object Describe(ContractFinder.Deal deal)
