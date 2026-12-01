@@ -1,11 +1,18 @@
+using System.ComponentModel;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using EveBoardComputer.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Xunit.Abstractions;
 
 namespace EveBoardComputer.Tests.Tools;
 
-public sealed class ToolSafetyTests
+public sealed class ToolSafetyTests(ITestOutputHelper output)
 {
     private static HashSet<string> With(ToolSafety safety)
         => ToolSafetyAttribute.ToolMethods.Where(kv => ToolSafetyAttribute.Of(kv.Value) == safety).Select(kv => kv.Key).ToHashSet();
@@ -50,13 +57,16 @@ public sealed class ToolSafetyTests
         b.AddEveCore().AddMcpSurface().AddRemoteBoardComputer();
         using var sp = b.Services.BuildServiceProvider();
         var tools = sp.GetServices<McpServerTool>().ToDictionary(t => t.ProtocolTool.Name);
-        Assert.Equal(ToolSafetyAttribute.ToolMethods.Count, tools.Count);
+        Assert.Equal(ToolSafetyAttribute.ToolMethods.Keys.Order(), tools.Keys.Order());
         foreach (var (name, tool) in tools)
         {
-            var safety = ToolSafetyAttribute.For(ToolSafetyAttribute.ToolMethods[name])!;
+            var method = ToolSafetyAttribute.ToolMethods[name];
+            var safety = ToolSafetyAttribute.For(method)!;
             var readOnly = safety.Safety == ToolSafety.ReadOnly;
             Assert.Equal(readOnly, tool.ProtocolTool.Annotations?.ReadOnlyHint);
             Assert.Equal(!readOnly && safety.Destructive, tool.ProtocolTool.Annotations?.DestructiveHint);
+            Assert.Equal(safety.Idempotent, tool.ProtocolTool.Annotations?.IdempotentHint == true);
+            Assert.Equal(method.GetCustomAttribute<DescriptionAttribute>()?.Description, tool.ProtocolTool.Description);
         }
         Assert.Equal(["eve_auth_logout", "eve_calendar_respond", "eve_computer_write", "eve_fleet_write", "eve_redlist", "eve_send_mail", "eve_set_contact", "eve_set_destination"],
             tools.Where(pair => pair.Value.ProtocolTool.Annotations?.DestructiveHint == true).Select(pair => pair.Key).Order());
@@ -74,5 +84,21 @@ public sealed class ToolSafetyTests
         Assert.True(save.Annotations.IdempotentHint);
         Assert.False(save.InputSchema.GetProperty("properties").TryGetProperty("server", out _));
         Assert.False(tools["eve_save_fitting"].ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("receipts", out _));
+
+        var listing = new ListToolsResult { Tools = tools.Values.Select(tool => tool.ProtocolTool).ToArray() };
+        output.WriteLine($"tools/list result: {JsonSerializer.SerializeToUtf8Bytes(listing, McpJsonUtilities.DefaultOptions).Length:N0} bytes");
+
+        var prompts = sp.GetServices<McpServerPrompt>().ToDictionary(prompt => prompt.ProtocolPrompt.Name);
+        Assert.NotEmpty(prompts);
+        foreach (var method in typeof(EvePrompts).GetMethods())
+        {
+            if (method.GetCustomAttribute<McpServerPromptAttribute>() is not { Name: { } name })
+                continue;
+            Assert.Contains(name, prompts.Keys);
+            var arguments = method.GetParameters().Select(_ => (object)"example").ToArray();
+            var promptText = Assert.IsType<string>(method.Invoke(null, arguments));
+            foreach (Match reference in Regex.Matches(promptText, @"\beve_[a-z0-9_]+\b"))
+                Assert.Contains(reference.Value, tools.Keys);
+        }
     }
 }

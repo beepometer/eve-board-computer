@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using EveBoardComputer.Auth;
 using EveBoardComputer.Computer;
@@ -1212,6 +1213,158 @@ public sealed class ActionToolsTests : IDisposable
 
         Assert.Contains("/corporations/98000001/projects", _handler.LastRequest.RequestUri!.ToString());
     }
+
+    [Fact]
+    public async Task RawEsi_ReconstructsCalendarRowsFromByteBoundedPages()
+    {
+        var events = Enumerable.Range(1, 40).Select(id => new
+        {
+            event_id = id,
+            title = $"Event {id}: " + string.Concat(Enumerable.Repeat("✦🌌\"", 55))
+        }).ToArray();
+        _handler.QueueJsonResponse(events, expiresIn: TimeSpan.FromMinutes(5), pages: 3);
+        const string route = "calendar?page=2";
+        var seen = new List<int>();
+        string? cursor = null;
+        do
+        {
+            using var result = BoundedRawEsi(await MeTools.RawEsi(_me, route, limit: 25, cursor: cursor));
+            var root = result.RootElement;
+            Assert.Equal(3, root.GetProperty("total_pages").GetInt32());
+            Assert.Equal(events.Length, root.GetProperty("total").GetInt32());
+            Assert.Equal(seen.Count, root.GetProperty("offset").GetInt32());
+            Assert.True(root.GetProperty("untrusted").GetBoolean());
+            var data = root.GetProperty("data");
+            Assert.Equal(data.GetArrayLength(), root.GetProperty("returned").GetInt32());
+            Assert.InRange(data.GetArrayLength(), 1, 24);
+            foreach (var row in data.EnumerateArray())
+            {
+                int id = row.GetProperty("event_id").GetInt32();
+                Assert.Equal(events[id - 1].title, row.GetProperty("title").GetString());
+                seen.Add(id);
+            }
+            cursor = NextCursor(root);
+        } while (cursor is not null && seen.Count < events.Length);
+
+        Assert.Null(cursor);
+        Assert.Equal(events.Select(row => row.event_id), seen);
+        Assert.Single(_handler.Requests);
+        Assert.Contains("page=2", _handler.LastRequest.RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task RawEsi_PagesObjectsAndOversizedFieldsWithoutLosingTheNextField()
+    {
+        var text = string.Concat(Enumerable.Repeat("🌌/\n", 2000));
+        var fields = new Dictionary<string, object?>
+        {
+            ["nested/~"] = new { body = text },
+            ["value"] = null
+        };
+        _handler.QueueJsonResponse(fields, expiresIn: TimeSpan.FromMinutes(5));
+        const string route = "projects";
+        using var last = await ReadFragments(detail: null, expectedOffset: 0, outPage =>
+            Assert.Equal(text, outPage.GetProperty("nested/~").GetProperty("body").GetString()));
+        var cursor = NextCursor(last.RootElement);
+        Assert.NotNull(cursor);
+        using var second = BoundedRawEsi(await MeTools.RawEsi(_me, route, cursor: cursor));
+        var field = Assert.Single(second.RootElement.GetProperty("data").EnumerateObject());
+        Assert.Equal("value", field.Name);
+        Assert.Equal(JsonValueKind.Null, field.Value.ValueKind);
+        Assert.Null(NextCursor(second.RootElement));
+
+        using var detailPage = await ReadFragments("/nested~1~0/body", expectedOffset: 0,
+            value => Assert.Equal(text, value.GetString()));
+        Assert.Null(NextCursor(detailPage.RootElement));
+        Assert.Single(_handler.Requests);
+
+        async Task<JsonDocument> ReadFragments(string? detail, int expectedOffset, Action<JsonElement> assertValue)
+        {
+            var fragments = new StringBuilder();
+            string? next = null;
+            for (int i = 0; i < 20; i++)
+            {
+                var result = BoundedRawEsi(await MeTools.RawEsi(_me, route, detail: detail, cursor: next));
+                var root = result.RootElement;
+                Assert.True(root.GetProperty("untrusted").GetBoolean());
+                Assert.Equal(expectedOffset, root.GetProperty("offset").GetInt32());
+                Assert.Equal(fragments.Length, root.GetProperty("fragment_offset").GetInt32());
+                fragments.Append(root.GetProperty("fragment").GetString());
+                if (root.GetProperty("returned").GetInt32() == 1)
+                {
+                    using var assembled = JsonDocument.Parse(fragments.ToString());
+                    assertValue(assembled.RootElement);
+                    return result;
+                }
+                next = NextCursor(root);
+                Assert.NotNull(next);
+                result.Dispose();
+            }
+            throw new InvalidOperationException("The oversized field never completed.");
+        }
+    }
+
+    [Fact]
+    public async Task RawEsi_SeparatesUnavailableDataFromAnEmptyPage()
+    {
+        _handler.Queue404().QueueJsonResponse(Array.Empty<object>());
+        using var unavailable = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar"));
+        Assert.Equal("unavailable", unavailable.RootElement.GetProperty("status").GetString());
+        Assert.False(unavailable.RootElement.TryGetProperty("total", out _));
+        Assert.False(unavailable.RootElement.TryGetProperty("data", out _));
+
+        using var empty = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar"));
+        Assert.Equal(0, empty.RootElement.GetProperty("total").GetInt32());
+        Assert.Empty(empty.RootElement.GetProperty("data").EnumerateArray());
+        Assert.Null(NextCursor(empty.RootElement));
+    }
+
+    [Fact]
+    public async Task RawEsi_RejectsInvalidOrMismatchedPagingArguments()
+    {
+        Assert.Contains("limit", await MeTools.RawEsi(_me, "calendar", limit: 0));
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar", cursor: "garbage"));
+        Assert.Empty(_handler.Requests);
+
+        _handler.QueueJsonResponse(new[] { 1, 2, 3 }, expiresIn: TimeSpan.FromMinutes(5));
+        using var first = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar", limit: 1));
+        var cursor = NextCursor(first.RootElement);
+        Assert.NotNull(cursor);
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar?page=2", cursor: cursor));
+        Assert.Contains("cursor", await MeTools.RawEsi(_me, "calendar", detail: "/0", cursor: cursor));
+        Assert.Contains("detail", await MeTools.RawEsi(_me, "calendar", detail: "/missing"));
+        Assert.Single(_handler.Requests);
+
+        using var second = BoundedRawEsi(await MeTools.RawEsi(_me, "calendar", limit: 2, cursor: cursor));
+        Assert.Equal(new[] { 2, 3 }, second.RootElement.GetProperty("data").EnumerateArray().Select(row => row.GetInt32()));
+        Assert.Null(NextCursor(second.RootElement));
+    }
+
+    [Fact]
+    public async Task RawEsi_PropagatesCancellationWhileReadingEsi()
+    {
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _handler.QueueJsonResponse(Array.Empty<object>());
+        _handler.BeforeResponse = (_, token) =>
+        {
+            requested.SetResult();
+            return Task.Delay(Timeout.Infinite, token);
+        };
+        var pending = MeTools.RawEsi(_me, "calendar", ct: ct.Token);
+        await requested.Task.WaitAsync(ct.Token);
+        await ct.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+    }
+
+    private static JsonDocument BoundedRawEsi(string result)
+    {
+        Assert.InRange(Encoding.UTF8.GetByteCount(result), 1, ToolOutput.ByteBudget);
+        return JsonDocument.Parse(result);
+    }
+
+    private static string? NextCursor(JsonElement page)
+        => page.TryGetProperty("next_cursor", out var cursor) ? cursor.GetString() : null;
 
     /// <summary>A second pilot that granted only read scopes.</summary>
     private sealed class ReadOnlyFixture : IDisposable

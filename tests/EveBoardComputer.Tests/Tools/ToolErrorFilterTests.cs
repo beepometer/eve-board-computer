@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO.Pipelines;
 using EveBoardComputer.Services;
 using EveBoardComputer.Tools;
@@ -30,6 +31,10 @@ public sealed class ToolErrorFilterTests
                     new McpServerToolCreateOptions { Name = "fails" }),
                 McpServerTool.Create(() => ToolRunner.RunAsync<object>(() => Task.FromResult<object?>(new { ok = true })),
                     new McpServerToolCreateOptions { Name = "works" }),
+                McpServerTool.Create(() => ToolRunner.RunAsync<object>(() => throw new HttpRequestException("ESI unavailable.")),
+                    new McpServerToolCreateOptions { Name = "transport_failure" }),
+                McpServerTool.Create(() => new string('a', ToolOutput.ByteBudget + 1),
+                    new McpServerToolCreateOptions { Name = "large_output" }),
                 McpServerTool.Create((string ids) => SearchTools.ResolveIdsToNames(search, ids),
                     new McpServerToolCreateOptions { Name = "eve_resolve_ids_to_names" }),
                 McpServerTool.Create((string characterIds) => CharacterTools.GetCharacterAffiliations(characters, characterIds),
@@ -39,7 +44,7 @@ public sealed class ToolErrorFilterTests
                     new McpServerToolCreateOptions { Name = "eve_get_market_orders" }),
                 McpServerTool.Create((long systemId) => UniverseTools.GetSolarSystem(universe, systemId, default),
                     new McpServerToolCreateOptions { Name = "eve_get_solar_system" }),
-                McpServerTool.Create((string[] entries) => entries.Length.ToString(),
+                McpServerTool.Create([Description("Count the entries.")] ([Description("Entries to count.")] string[] entries) => entries.Length.ToString(),
                     new McpServerToolCreateOptions { Name = "accepts_array" })
             ]
         };
@@ -53,6 +58,11 @@ public sealed class ToolErrorFilterTests
         await using var client = await McpClient.CreateAsync(
             new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream(), NullLoggerFactory.Instance),
             cancellationToken: stop.Token);
+
+        var schema = Assert.Single(await client.ListToolsAsync(cancellationToken: stop.Token), tool => tool.Name == "accepts_array");
+        Assert.Equal("Count the entries.", schema.ProtocolTool.Description);
+        Assert.Equal("Entries to count.", schema.ProtocolTool.InputSchema.GetProperty("properties").GetProperty("entries").GetProperty("description").GetString());
+        Assert.Equal("array", schema.ProtocolTool.InputSchema.GetProperty("properties").GetProperty("entries").GetProperty("type").GetString());
 
         var failed = await client.CallToolAsync("fails", cancellationToken: stop.Token);
         Assert.True(failed.IsError);
@@ -105,6 +115,14 @@ public sealed class ToolErrorFilterTests
         Assert.NotEqual(true, absent.IsError);
         using var absentPayload = System.Text.Json.JsonDocument.Parse(Assert.IsType<TextContentBlock>(absent.Content.Single()).Text);
         Assert.Equal("not_found", absentPayload.RootElement.GetProperty("status").GetString());
+
+        var unavailable = await client.CallToolAsync("transport_failure", cancellationToken: stop.Token);
+        Assert.True(unavailable.IsError);
+        Assert.StartsWith("A web service did not answer", Assert.IsType<TextContentBlock>(Assert.Single(unavailable.Content)).Text);
+
+        var large = await client.CallToolAsync("large_output", cancellationToken: stop.Token);
+        Assert.True(large.IsError);
+        Assert.Equal(ToolOutput.OversizedMessage, Assert.IsType<TextContentBlock>(Assert.Single(large.Content)).Text);
 
         await stop.CancelAsync();
         try { await running; } catch (OperationCanceledException) { }

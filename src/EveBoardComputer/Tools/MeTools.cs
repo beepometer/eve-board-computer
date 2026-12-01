@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Text.Json;
 using EveBoardComputer.Auth;
@@ -642,14 +643,18 @@ public static class MeTools
             return results;
         });
 
-    [McpServerTool(Name = "eve_me_esi"), Description("Escape hatch: GET any authenticated ESI route for the character or their corporation and return its JSON (capped at ~15 KB). Use a suffix like 'contracts', 'killmails/recent', 'notifications', 'mail', 'blueprints', 'contacts', 'fw/stats', or 'corp:projects', 'corp:freelance-jobs', 'corp:wallets'. Read-only; only GET.")]
+    [McpServerTool(Name = "eve_me_esi"), Description("GET a permitted pilot or corporation ESI route. Returns paged JSON and ESI page coverage.")]
     public static Task<string> RawEsi(
         CharacterDataService me,
-        [Description("Route suffix after /characters/{id}/ — or prefix 'corp:' for /corporations/{corpId}/. Query strings allowed.")] string route,
+        [Description("ESI suffix, e.g. calendar or corp:projects. Use ?page=N for upstream pages.")] string route,
         [Description(CharacterParam)] string? character = null,
+        [Description("JSON Pointer to a field or row, e.g. /0/title. Omit for the root.")] string? detail = null,
+        [Description("Maximum rows or fields (default 15, max 100).")] int limit = 15,
+        [Description("next_cursor from the same pilot, route and detail.")] string? cursor = null,
         CancellationToken ct = default)
         => ToolRunner.RunAsync<object>(async () =>
         {
+            int size = ToolOutput.Limit(limit, defaultLimit: 15);
             var r = route.Trim().TrimStart('/');
             // No traversal in any spelling (".." or %2e%2e), no other hosts, no fragments
             var body = r.StartsWith("corp:", StringComparison.OrdinalIgnoreCase) ? r[5..] : r;
@@ -662,17 +667,70 @@ public static class MeTools
             else
                 path = $"/characters/{who.CharacterId}/{r}";
 
-            var page = await me.GetRawAsync(who, path, ct);
-            var json = page.Data.ValueKind == JsonValueKind.Undefined ? "null" : page.Data.GetRawText();
-            const int cap = 15_000;
-            return new
+            var position = new ToolOutput.Cursor(new
             {
-                path,
-                total_pages = page.TotalPages,
-                truncated = json.Length > cap ? true : (bool?)null,
-                data = json.Length > cap ? (object)(json[..cap] + " …") : JsonSerializer.Deserialize<JsonElement>(json)
-            };
-        });
+                tool = "eve_me_esi", path, who.CharacterId, who.GrantId, detail = detail ?? ""
+            }, cursor);
+            var page = await me.GetRawAsync(who, path, ct);
+            if (page.Data.ValueKind == JsonValueKind.Undefined)
+                return new { status = "unavailable", path };
+
+            return PageRawEsi(path, page, ToolOutput.Detail(page.Data, detail), size, position, ct);
+        }, cancellationToken: ct);
+
+    private static ToolOutput.PagePayload PageRawEsi(string path, EsiPage<JsonElement> page, JsonElement data,
+        int limit, ToolOutput.Cursor cursor, CancellationToken ct)
+    {
+        var rows = data.ValueKind == JsonValueKind.Array ? data.EnumerateArray().ToArray() : null;
+        var fields = data.ValueKind == JsonValueKind.Object ? data.EnumerateObject().ToArray() : null;
+        int total = rows?.Length ?? fields?.Length ?? 1;
+        int offset = cursor.Offset;
+
+        object Envelope(int returned, string? next, object? slice = null, string? fragment = null) => new
+        {
+            path,
+            total_pages = page.TotalPages,
+            observed_at = page.ObservedAt,
+            untrusted = true,
+            offset,
+            returned,
+            total,
+            next_cursor = next,
+            data = slice,
+            fragment,
+            fragment_offset = fragment is null ? (int?)null : cursor.FragmentOffset
+        };
+
+        object Slice(int count)
+        {
+            if (offset == 0 && count == total)
+                return data;
+            if (rows is not null)
+                return new ArraySegment<JsonElement>(rows, offset, count);
+
+            // Write the selected fields in ESI order, including explicitly null values.
+            var buffer = new ArrayBufferWriter<byte>();
+            using var writer = new Utf8JsonWriter(buffer);
+            writer.WriteStartObject();
+            foreach (var field in fields.AsSpan(offset, count))
+                field.WriteTo(writer);
+            writer.WriteEndObject();
+            writer.Flush();
+            return JsonElement.Parse(buffer.WrittenSpan);
+        }
+
+        var result = ToolOutput.Page(total, limit, cursor, (count, next) => Envelope(count, next, Slice(count)), ct);
+        if (result is not null)
+            return result;
+        if (total == 0)
+            throw new ToolUserException(ToolOutput.OversizedMessage);
+
+        // Continue a single oversized value as JSON text until the next complete entry can be read.
+        string value = ToolOutput.Serialize(Slice(1));
+        return ToolOutput.TextPage(value, cursor.FragmentOffset, (fragment, end) => end < value.Length
+            ? Envelope(0, cursor.Encode(offset, end), fragment: fragment)
+            : Envelope(1, offset + 1 < total ? cursor.Encode(offset + 1) : null, fragment: fragment), ct);
+    }
 
     // ---- helpers ----
 

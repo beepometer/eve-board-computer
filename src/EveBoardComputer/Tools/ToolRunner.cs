@@ -15,9 +15,6 @@ namespace EveBoardComputer.Tools;
 /// </summary>
 internal static class ToolRunner
 {
-    // Compact output: every byte returned here lands in the model's context window
-    internal static readonly JsonSerializerOptions OutputOptions = Services.CompactJson.Options;
-
     /// <summary>Parse a comma-separated list of numeric IDs (deduplicated, order kept).</summary>
     public static List<long> ParseIds(string? csv, string paramName, int max = 1000)
     {
@@ -61,23 +58,41 @@ internal static class ToolRunner
         return (result, flag.Failed);
     }
 
-    public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null, Func<Exception, object?>? errorPayload = null)
+    public static async Task<string> RunAsync<T>(Func<Task<T?>> action, string? notFoundMessage = null,
+        Func<Exception, object?>? errorPayload = null, CancellationToken cancellationToken = default)
     {
         // Only the outermost run of a call reports: a tool that calls another tool and handles its error has not failed
         var flag = CurrentCall.Value;
         CurrentCall.Value = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var result = await action();
+            cancellationToken.ThrowIfCancellationRequested();
             if (result is null && notFoundMessage is not null)
-                return JsonSerializer.Serialize(new { status = "not_found", message = notFoundMessage }, OutputOptions);
-            return JsonSerializer.Serialize(result, OutputOptions);
+            {
+                var miss = ToolOutput.Serialize(new { status = "not_found", message = notFoundMessage });
+                return ToolOutput.ByteCount(miss) <= ToolOutput.ByteBudget ? miss : """{"status":"not_found"}""";
+            }
+
+            var json = ToolOutput.Serialize(result);
+            // Direct callers can consume the full result. The budget is for the MCP payload.
+            if (flag is null || ToolOutput.ByteCount(json) <= ToolOutput.ByteBudget)
+                return json;
+            flag.Failed = true;
+            return ToolOutput.OversizedMessage;
         }
-        catch (Exception ex) when (Describe(ex) is { } message)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && Describe(ex) is { } message)
         {
             if (flag is not null)
                 flag.Failed = true;
-            return errorPayload?.Invoke(ex) is { } payload ? JsonSerializer.Serialize(payload, OutputOptions) : message;
+            if (errorPayload?.Invoke(ex) is { } payload)
+            {
+                var json = ToolOutput.Serialize(payload);
+                if (ToolOutput.ByteCount(json) <= ToolOutput.ByteBudget)
+                    return json;
+            }
+            return ToolOutput.BoundError(message);
         }
     }
 
