@@ -31,6 +31,8 @@ public interface IBoardComputerView
     Task<object> RouteAsync(RouteRequest? request, CancellationToken ct, long? characterId = null);
     /// <summary>Intel reporter observations (<see cref="ReporterReliability"/>).</summary>
     Task<object> IntelAsync(CancellationToken ct);
+    Task<object> AssistantReadAsync(string action, long pilotId, string? kind, string? objectRef, string? id,
+        Guid? tripId, int count, CancellationToken ct);
     Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct);
     Task<WatchRuleView> WatchProposeAsync(WatchRuleDraft draft, string actor, CancellationToken ct);
     /// <summary>The Trust page (flight assistant phase E): <paramref name="part"/> is trust (calibration, proposals), debriefs, autopsies or all.</summary>
@@ -119,6 +121,44 @@ public sealed class LocalBoardComputerView(BoardComputer computer, RouteFeature?
             return true;
         });
         return Task.CompletedTask;
+    }
+
+    public Task<object> AssistantReadAsync(string action, long pilotId, string? kind, string? objectRef, string? id,
+        Guid? tripId, int count, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (pilotId <= 0) throw new ArgumentException("A positive pilot ID is required.");
+        if (!computer.KnowsPilot(pilotId)) throw new EngineCharacterMismatchException("The pilot is not linked.");
+        count = Math.Clamp(count, 1, 50);
+        Guid? watchId = action == "watches" && id is not null ? ParseId(id) : null;
+        return Task.FromResult<object>(action switch
+        {
+            "board" => new { pilot_id = pilotId, items = BoardItems().Take(count).ToArray() },
+            "receipts" => new { pilot_id = pilotId, receipts = (computer.Receipts
+                ?? throw new InvalidOperationException("Write receipts unavailable."))
+                .For(pilotId, kind, objectRef ?? id).Take(count).ToArray() },
+            "watches" => new { pilot_id = pilotId, watches = (computer.Feature<AssistantWatches>()
+                ?? throw new InvalidOperationException("Assistant watches unavailable."))
+                .Views(pilotId).Where(w => (tripId is null || w.TripId == tripId)
+                    && (watchId is null || w.Id == watchId)).Take(count).Select(w => new
+                    {
+                        w.Id, w.TripId, w.Destination, w.Trigger, w.MaxJumps, w.Delivery, w.ExpiresAt, w.Actor,
+                        w.State, armed = w.State is "armed" or "waiting", w.LastMatch
+                    }).ToArray() },
+            _ => throw new ArgumentException("Use board, receipts or watches.", nameof(action))
+        });
+
+        static Guid ParseId(string value) => Guid.TryParse(value, out var parsed) && parsed != Guid.Empty
+            ? parsed : throw new ArgumentException("Use the board item or watch ID.", "id");
+
+        IReadOnlyList<BoardResultView> BoardItems()
+        {
+            var board = computer.Feature<AssistantBoard>() ?? throw new InvalidOperationException("The Assistant board is unavailable.");
+            if (id is null && objectRef is not null && (kind is null or AssistantBoard.FightDebrief)
+                && computer.Feature<TrustFeature>()?.Review(objectRef) is { } fight && fight.PilotId == pilotId)
+                return board.FightResults(fight);
+            return board.Results(pilotId, kind, objectRef, id is null ? null : ParseId(id));
+        }
     }
 
     public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using EveBoardComputer.Esi;
+using EveBoardComputer.Sde;
+using EveBoardComputer.Services;
 using Microsoft.Extensions.Logging;
 
 namespace EveBoardComputer.Computer;
@@ -22,7 +24,8 @@ public sealed record WriteReceipt(string Actor, long? PilotId, string Kind, stri
     };
 }
 
-public sealed class WriteReceipts(ComputerOptions options, ILogger<WriteReceipts> logger, TimeProvider? time = null)
+public sealed class WriteReceipts(ComputerOptions options, ILogger<WriteReceipts> logger, TimeProvider? time = null,
+    SdeService? sde = null, UniverseService? universe = null)
 {
     private readonly AssistantFile _file = new(options.Folder, "write-receipts.jsonl");
 
@@ -98,7 +101,17 @@ public sealed class WriteReceipts(ComputerOptions options, ILogger<WriteReceipts
     }
 
     private IReadOnlyList<WriteReceipt> Read(Func<WriteReceipt, bool> include, int limit)
-        => _file.Locked(path => Read(path, include, limit));
+    {
+        var receipts = _file.Locked(path => Read(path, include, limit));
+        var map = sde?.Loaded;
+        return receipts.Select(receipt => receipt.Kind is "destination" or "route_watch"
+            && long.TryParse(receipt.ObjectName, out var id)
+            ? receipt with { ObjectName = RouteService.DestinationLabel(id, ReceiptSystem(receipt), null, map, universe) }
+            : receipt).ToArray();
+
+        long? ReceiptSystem(WriteReceipt receipt) => receipt.Kind == "route_watch" && long.TryParse(receipt.ObjectId, out var system)
+            && map?.Systems.ContainsKey(system) == true ? system : null;
+    }
 
     private static IReadOnlyList<WriteReceipt> Read(string path, Func<WriteReceipt, bool> include, int limit)
     {

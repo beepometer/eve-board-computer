@@ -21,12 +21,15 @@ public class SearchToolsTests
     {
         _handler.QueueJsonResponse(new
         {
-            systems = new[] { new { id = 30000142, name = "Jita" } }
+            systems = new[] { new { id = 30000142, name = "Jita" } },
+            corporations = new[] { new { id = 42, name = "Jita Holdings" }, new { id = 44, name = "Other Corporation" } }
         });
 
-        var result = await SearchTools.ResolveNamesToIds(_svc, "Jita, Amarr", CancellationToken.None);
+        using var result = JsonDocument.Parse(await SearchTools.ResolveNamesToIds(_svc, " jita , Amarr, Tritanuim", CancellationToken.None));
 
-        Assert.NotEqual("No matches found.", result);
+        Assert.Equal("Jita", Assert.Single(result.RootElement.GetProperty("systems").EnumerateArray()).GetProperty("name").GetString());
+        Assert.False(result.RootElement.TryGetProperty("corporations", out _));
+        Assert.Equal(["Amarr", "Tritanuim"], result.RootElement.GetProperty("unresolved").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal(HttpMethod.Post, _handler.LastRequest.Method);
     }
 

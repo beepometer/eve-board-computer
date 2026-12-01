@@ -19,6 +19,9 @@ public sealed class ToolErrorFilterTests
         var (esi, handler) = TestEsiClientFactory.Create();
         var search = new SearchService(esi);
         var characters = new CharacterService(esi);
+        var market = new MarketService(esi);
+        using var data = new FakeSde();
+        var universe = new UniverseService(esi, data.Tables);
         var options = new McpServerOptions
         {
             ToolCollection =
@@ -31,6 +34,11 @@ public sealed class ToolErrorFilterTests
                     new McpServerToolCreateOptions { Name = "eve_resolve_ids_to_names" }),
                 McpServerTool.Create((string characterIds) => CharacterTools.GetCharacterAffiliations(characters, characterIds),
                     new McpServerToolCreateOptions { Name = "eve_get_character_affiliations" }),
+                McpServerTool.Create((long regionId, long typeId, long locationId, string orderType) =>
+                    MarketTools.GetMarketOrders(market, regionId, orderType, typeId, locationId: locationId),
+                    new McpServerToolCreateOptions { Name = "eve_get_market_orders" }),
+                McpServerTool.Create((long systemId) => UniverseTools.GetSolarSystem(universe, systemId, default),
+                    new McpServerToolCreateOptions { Name = "eve_get_solar_system" }),
                 McpServerTool.Create((string[] entries) => entries.Length.ToString(),
                     new McpServerToolCreateOptions { Name = "accepts_array" })
             ]
@@ -77,7 +85,27 @@ public sealed class ToolErrorFilterTests
             Assert.True(badShape.IsError);
             Assert.Equal("Invalid argument type or format. Use the tool's input schema.", Assert.IsType<TextContentBlock>(badShape.Content.Single()).Text);
         }
+        var orderArgs = new Dictionary<string, object?>
+        {
+            ["typeId"] = 98137, ["locationId"] = 60003760, ["orderType"] = "buy"
+        };
+        var missing = await client.CallToolAsync("eve_get_market_orders", orderArgs, cancellationToken: stop.Token);
+        Assert.True(missing.IsError);
+        Assert.Contains("regionId", Assert.IsType<TextContentBlock>(missing.Content.Single()).Text);
         Assert.Empty(handler.Requests);
+
+        handler.QueueJsonResponse(Array.Empty<object>());
+        orderArgs["regionId"] = 10000002;
+        var marketResult = await client.CallToolAsync("eve_get_market_orders", orderArgs, cancellationToken: stop.Token);
+        Assert.NotEqual(true, marketResult.IsError);
+        Assert.Contains("/markets/10000002/orders", handler.LastRequest.RequestUri!.AbsolutePath);
+
+        var absent = await client.CallToolAsync("eve_get_solar_system",
+            new Dictionary<string, object?> { ["systemId"] = 1 }, cancellationToken: stop.Token);
+        Assert.NotEqual(true, absent.IsError);
+        using var absentPayload = System.Text.Json.JsonDocument.Parse(Assert.IsType<TextContentBlock>(absent.Content.Single()).Text);
+        Assert.Equal("not_found", absentPayload.RootElement.GetProperty("status").GetString());
+
         await stop.CancelAsync();
         try { await running; } catch (OperationCanceledException) { }
     }

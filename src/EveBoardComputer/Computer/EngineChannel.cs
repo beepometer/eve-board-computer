@@ -181,6 +181,10 @@ public static class EngineChannel
             case "route_watch":
                 return ToNode(await view.RouteAsync(Get<RouteRequest>("request"), ct, Get<long?>("characterId")));
             case "intel": return ToNode(await view.IntelAsync(ct));
+            case "assistant_read":
+                return ToNode(await view.AssistantReadAsync(Get<string>("action") ?? "", Get<long>("pilotId"),
+                    Get<string>("kind"), Get<string>("objectRef"), Get<string>("id"), Get<Guid?>("tripId"),
+                    Get<int>("count"), ct));
             case "board_save":
                 return ToNode(await view.BoardSaveAsync(Get<BoardResultDraft>("draft") ?? throw new ArgumentException("A board result is required."),
                     Get<string>("actor") ?? "Assistant", ct));
@@ -407,6 +411,14 @@ public sealed class RemoteBoardComputer : IBoardComputerView
            ?? (object)new { };
 
     public Task<object> IntelAsync(CancellationToken ct) => RawAsync("intel", ct);
+
+    public async Task<object> AssistantReadAsync(string action, long pilotId, string? kind, string? objectRef, string? id,
+        Guid? tripId, int count, CancellationToken ct)
+        => await GetAsync<JsonElement>("assistant_read", new JsonObject
+        {
+            ["action"] = action, ["pilotId"] = pilotId, ["kind"] = kind, ["objectRef"] = objectRef,
+            ["id"] = id, ["tripId"] = tripId?.ToString("D"), ["count"] = count
+        }, ct);
 
     public Task<Guid> BoardSaveAsync(BoardResultDraft draft, string actor, CancellationToken ct)
         => GetAsync<Guid>("board_save", new JsonObject

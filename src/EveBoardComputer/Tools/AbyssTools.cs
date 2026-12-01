@@ -18,7 +18,7 @@ public static class AbyssTools
     private static readonly string[] Tiers = AbyssData.Tiers;
     private static readonly string[] Sizes = AbyssTrace.All.Select(t => t.Name).ToArray();
 
-    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats, missing charges and modeled hazards in known rooms for one tier and weather.")]
+    [McpServerTool(Name = "eve_abyss_check"), Description("Check solo Abyssal entry rules, weather-adjusted fit stats, missing charges and the worst modeled failures for one tier and weather. Use eve_abyss_room_detail with the prediction ID for diagnostics.")]
     public static Task<string> Check(
         DogmaService dogmaService, SdeService sdeService, CharacterDataService me, EveLogService logs,
         [Description("EFT fit including loaded charges and spare cargo, or 'current'")] string fit,
@@ -32,7 +32,7 @@ public static class AbyssTools
         [Description("Also test hypothetical repeated and mixed three-pocket sequences")] bool stress = false,
         [Description("Optional local gamelog comparison for a modeled room or repeated sequence")] AbyssReviewInput? review = null,
         AbyssHistory? history = null, AbyssTelemetry? telemetry = null,
-        CancellationToken ct = default) => ToolRunner.RunAsync<object>(async () =>
+        CancellationToken ct = default, AbyssPredictions? predictions = null) => ToolRunner.RunAsync<object>(async () =>
     {
         var n = ParseTier(tier.ValueKind switch
         {
@@ -159,14 +159,18 @@ public static class AbyssTools
         var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             loadout.Key, tier = n, weather = w, size, context.SkillSource, pack.ContentHash,
-            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll }), stress, model = "known_rooms_v2"
+            observed_rooms = extra.Select(r => new { r.Id, r.ObservedRoll, roster = Signature(r.Members) }), stress, model = "known_rooms_v3"
         })))[..24].ToLowerInvariant();
 
+        predictions?.Remember(fingerprint, warnings);
+        var fresh = WarningSummary(warnings, stress: false);
+        var multiRoom = WarningSummary(warnings, stress: true);
         return new
         {
+            dangerous_rooms = fresh.Rows, dangerous_rooms_omitted = fresh.Omitted,
+            stress_dangerous_rooms = stress ? multiRoom.Rows : null,
+            stress_dangerous_rooms_omitted = stress ? multiRoom.Omitted : (int?)null,
             missing_charges = missingCharges.Length > 0 ? missingCharges : null,
-            dangerous_rooms = warnings.Where(r => r.Scenario.Plan == AbyssPlan.Fresh).Select(Warning),
-            stress_dangerous_rooms = stress ? warnings.Where(r => r.Scenario.Plan != AbyssPlan.Fresh).Select(Warning) : null,
             tier = n, weather = w, hull = engine.Ship.Name, solo_viability = "unknown",
             entry = new
             {
@@ -223,6 +227,59 @@ public static class AbyssTools
             review = review is null ? null : AbyssReview.Compare(logs, fingerprint, review, scenarios, context.Listener)
         };
     }, errorPayload: Error);
+
+    [McpServerTool(Name = "eve_abyss_room_detail"), Description("Read diagnostics for a modeled failure in a recent eve_abyss_check prediction from this session.")]
+    public static Task<string> RoomDetail(AbyssPredictions predictions,
+        [Description("Prediction ID from eve_abyss_check")] string predictionId,
+        [Description("Failing room ID from eve_abyss_check")] string roomId,
+        [Description("Optional case ID from the warning summary")] int? caseId = null)
+        => ToolRunner.RunAsync<object>(() =>
+        {
+            var rows = predictions.Find(predictionId.Trim());
+            if (rows is null)
+                throw new ArgumentException("Prediction unavailable. Run eve_abyss_check again.", nameof(predictionId));
+            var matches = rows.Select((warning, i) => (Warning: warning, Id: i + 1))
+                .Where(row => row.Warning.Room.Encounter.Room.Id == roomId.Trim()).ToArray();
+            var match = matches.FirstOrDefault(row => caseId is null || row.Id == caseId);
+            return Task.FromResult<object?>(match.Warning is null ? null : new
+            {
+                prediction_id = predictionId.Trim(),
+                case_id = match.Id,
+                detail = Warning(match.Warning),
+                other_case_ids = matches.Where(row => row.Id != match.Id).Select(row => row.Id).ToArray()
+            });
+        }, "No modeled failure matches this room and case.");
+
+    [McpServerTool(Name = "eve_abyss_last_run"), Description("Read the latest locally observed Abyss run and its observed room splits for a logged-in pilot.")]
+    public static Task<string> LastRun(AbyssHistory history, CharacterDataService me,
+        [Description("Optional character name or ID, required when several are logged in")] string? character = null)
+        => ToolRunner.RunAsync<object>(() =>
+        {
+            var who = me.ResolveCharacter(character);
+            var run = history.LastRun(who.CharacterId);
+            return Task.FromResult<object?>(run is null ? null : new { pilot_id = who.CharacterId, run });
+        }, "No Abyss run recorded for this pilot.");
+
+    internal static (object[] Rows, int Omitted) WarningSummary(AbyssWarning[] warnings, bool stress)
+    {
+        var cases = warnings.Select((warning, i) => (Warning: warning, Id: i + 1))
+            .Where(c => stress == (c.Warning.Scenario.Plan != AbyssPlan.Fresh)).ToArray();
+        // Reserve space for each failure type, then fill any remaining slots in severity order.
+        var selected = cases.DistinctBy(c => c.Warning.Room.Outcome).Concat(cases).DistinctBy(c => c.Id)
+            .Take(5).OrderBy(c => c.Id).ToArray();
+        return (selected.Select(c =>
+        {
+            var r = c.Warning.Room;
+            return (object)new
+            {
+                case_id = c.Id, room_id = r.Encounter.Room.Id, room = r.Encounter.Room.Label ?? r.Encounter.Room.Id,
+                failure = r.Outcome == "timeout" ? "timer_exceeded" : r.Outcome, pocket = c.Warning.Pocket,
+                pocket_elapsed_s = r.Elapsed, roll_pct = c.Warning.Scenario.Roll,
+                failed_cases = c.Warning.FailedCases, tested_cases = c.Warning.TestedCases,
+                stress = c.Warning.Scenario.Plan == AbyssPlan.Fresh ? null : c.Warning.Scenario.Plan.ToString().ToLowerInvariant()
+            };
+        }).ToArray(), cases.Length - selected.Length);
+    }
 
     private static object Stats(AbyssWeather weather, AbyssFit ship)
     {

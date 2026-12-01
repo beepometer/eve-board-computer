@@ -220,7 +220,7 @@ public sealed partial class EsiClient : IDisposable
                 continue;
             }
 
-            if (response.StatusCode == HttpStatusCode.NotFound)
+            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NoContent)
             {
                 return null;
             }

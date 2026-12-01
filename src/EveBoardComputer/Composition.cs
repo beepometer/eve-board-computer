@@ -108,6 +108,7 @@ public static class Composition
         services.AddSingleton(computerOptions);
         services.AddSingleton<HistoryStore>();
         services.AddSingleton<AbyssHistory>();
+        services.AddSingleton<AbyssPredictions>();
         services.AddSingleton(sp => new AbyssTelemetry(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient(ThirdPartyHttp.Name), computerOptions,
             sp.GetRequiredService<ILogger<AbyssTelemetry>>()));
@@ -252,6 +253,8 @@ public static class Composition
     /// </summary>
     public static IHostApplicationBuilder AddRemoteBoardComputer(this IHostApplicationBuilder builder)
     {
+        builder.Services.AddSingleton(sp => new SettingsStore(Path.Combine(sp.GetRequiredService<ComputerOptions>().Folder, "computer.json"),
+            sp.GetRequiredService<ILogger<SettingsStore>>(), engineOwned: true));
         builder.Services.AddSingleton<IBoardComputerView>(sp => new RemoteBoardComputer(
             EngineChannel.PipeName, () => RemoteBoardComputer.StartEngineProcess(
                 sp.GetService<DataPathOptions>() ?? DataPaths.Current, sp.GetRequiredService<ComputerOptions>()),

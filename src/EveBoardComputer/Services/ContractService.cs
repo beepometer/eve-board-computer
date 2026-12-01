@@ -58,8 +58,11 @@ public sealed class ContractService
         _cacheFile = Path.Combine(folder ?? DataPaths.Root, "contract-items.json.gz");
     }
 
-    public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool Complete,
-        DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil);
+    public sealed record Scan(List<(PublicContract Contract, List<ContractItem> Items)> Contracts, int Listed, int Known, bool ListingsComplete,
+        int CappedRegions, int RetryableContents, DateTimeOffset? ObservedAt, DateTimeOffset? FreshUntil)
+    {
+        public bool Complete => ListingsComplete && Known == Listed;
+    }
 
     /// <summary>
     /// Item-exchange contracts (and auctions with a buyout) in these regions, with contents for as
@@ -75,6 +78,7 @@ public sealed class ContractService
             Load();
             var listed = new List<PublicContract>();
             var listingsComplete = true;
+            var cappedRegions = 0;
             DateTimeOffset? observed = null, expires = null;
             void Observe(EsiPage<List<PublicContract>> page)
             {
@@ -86,15 +90,22 @@ public sealed class ContractService
             }
             foreach (var region in regionIds.Distinct())
             {
-                var first = await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page=1", ct);
+                var first = await CharacterDataService.TryReadAsync(
+                    () => _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page=1", ct), ct);
+                if (first?.Data is null)
+                {
+                    listingsComplete = false;
+                    continue;
+                }
+                if (first.TotalPages > 60) cappedRegions++;
                 Observe(first);
                 listed.AddRange(first.Data ?? []);
                 listingsComplete &= first.Data is not null && first.TotalPages <= 60;
                 for (var p = 2; p <= Math.Min(first.TotalPages, 60); p++)
                 {
-                    var next = await _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page={p}", ct);
-                    if (next.Data is null || next.TotalPages != first.TotalPages ||
-                        first.ModifiedAt is { } at && next.ModifiedAt is { } modified && at != modified)
+                    var next = await CharacterDataService.TryReadAsync(
+                        () => _esi.GetPageAsync<List<PublicContract>>($"/contracts/public/{region}?page={p}", ct), ct);
+                    if (next?.Data is null || next.TotalPages != first.TotalPages || first.ModifiedAt != next.ModifiedAt)
                     {
                         listingsComplete = false;
                         break;
@@ -114,6 +125,7 @@ public sealed class ContractService
                 .OrderBy(c => priority?.Invoke(c) ?? 0).ThenByDescending(c => c.DateIssued).ToList();
             var deadline = DateTime.UtcNow + budget;
             var fetched = 0;
+            var cappedContents = 0;
             using var gate = new SemaphoreSlim(8);
             var tasks = missing.Select(async c =>
             {
@@ -127,7 +139,12 @@ public sealed class ContractService
                         var endpoint = $"/contracts/public/items/{c.ContractId}";
                         var first = await _esi.GetPageAsync<List<ContractItem>>(endpoint, ct);
                         items = first.Data?.ToList() ?? [];
-                        if (first.TotalPages > 20) return;
+                        if (first.TotalPages > 20)
+                        {
+                            Interlocked.Increment(ref cappedContents);
+                            return;
+                        }
+                        if (first.Data is null && first.ObservedAt is not null) return;
                         for (var page = 2; page <= first.TotalPages; page++)
                         {
                             var next = await _esi.GetPageAsync<List<ContractItem>>($"{endpoint}?page={page}", ct);
@@ -137,7 +154,9 @@ public sealed class ContractService
                         }
                         if (items.Where(i => i.RecordId > 0).GroupBy(i => i.RecordId).Any(g => g.Count() > 1)) return;
                     }
-                    catch (Exception ex) when (ex is JsonException || ex is EsiApiException api && api.StatusCode is not (403 or 404))
+                    catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException
+                        || ex is OperationCanceledException && !ct.IsCancellationRequested
+                        || ex is EsiApiException api && api.StatusCode is not (403 or 404))
                     {
                         return; // ESI hiccup: try this contract again on the next scan, don't remember it as empty
                     }
@@ -159,7 +178,8 @@ public sealed class ContractService
             var result = wanted.Where(c => _items.TryGetValue(c.ContractId, out var x) && x.Items.Count > 0)
                 .Select(c => (c, _items[c.ContractId].Items)).ToList();
             var known = wanted.Count(c => _items.ContainsKey(c.ContractId));
-            return new Scan(result, wanted.Count, known, listingsComplete && known == wanted.Count, observed, expires);
+            return new Scan(result, wanted.Count, known, listingsComplete && (expires is null || expires > DateTimeOffset.UtcNow),
+                cappedRegions, wanted.Count - known - cappedContents, observed, expires);
         }
         finally
         {

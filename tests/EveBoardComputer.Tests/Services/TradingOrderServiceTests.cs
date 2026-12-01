@@ -76,11 +76,14 @@ public sealed class TradingOrderServiceTests
         Assert.Equal(TradingBookCoverage.Unchecked, TradingOrderService.Compare(Pilot, order, book, own, Now).Coverage);
     }
 
-    [Fact]
-    public async Task ReviewWithholdsVerdictWhenAFlightOnlyAltMayOwnTheRival()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FlightAltBlocksRivalVerdictOnlyWhenEnrolled(bool enrolled)
     {
         using var fixture = new TradingFixture();
-        fixture.Store.Upsert(new(2, "Flight alt", "refresh-alt", SsoOptions.DefaultScopes.ToList(), Now));
+        fixture.Store.Upsert(new(2, "Demo Scout", "refresh-alt", SsoOptions.DefaultScopes.ToList(), Now));
+        if (enrolled) fixture.Settings.Update(c => c.TradingAlts.Add(2));
         var issued = DateTime.UtcNow.AddHours(-1);
         var order = Sell();
         order.Issued = issued;
@@ -94,12 +97,41 @@ public sealed class TradingOrderServiceTests
 
         var row = Assert.Single(review.Orders);
         Assert.Equal(TradingBookCoverage.Complete, row.Coverage);
-        Assert.False(row.OwnershipComplete);
-        Assert.Equal(TradingOrderStatus.Unknown, row.Status);
-        Assert.Null(row.RivalPrice);
-        Assert.Null(row.UnitsAhead);
-        Assert.Equal(TradingVerdict.Hold, row.Suggest(DateTimeOffset.UtcNow).Verdict);
+        Assert.Equal(!enrolled, row.OwnershipComplete);
+        Assert.Equal(enrolled ? TradingOrderStatus.Unknown : TradingOrderStatus.Undercut, row.Status);
+        Assert.Equal(enrolled ? null : 90m, row.RivalPrice);
+        Assert.Equal(enrolled ? 90m : null, row.PublicPrice);
+        Assert.Equal(enrolled ? null : 100L, row.UnitsAhead);
+        Assert.Equal(TradingVerdict.Unchecked, row.Suggest(DateTimeOffset.UtcNow).Verdict);
         Assert.DoesNotContain(fixture.Esi.Requests, r => r.RequestUri!.AbsolutePath.Contains("/characters/2/"));
+    }
+
+    [Fact]
+    public async Task BriefingUsesConfirmedRivalsAndDisclosesUncheckedOrders()
+    {
+        using var fixture = new TradingFixture();
+        var now = DateTimeOffset.UtcNow;
+        var own = Sell();
+        own.Issued = now.UtcDateTime.AddMinutes(-5);
+        own.RegionId = 10000002;
+        var second = Sell();
+        second.OrderId = 2;
+        second.Price = 99;
+        second.RegionId = own.RegionId;
+        second.Issued = own.Issued;
+        var uncheckedOrder = Sell();
+        uncheckedOrder.OrderId = 3;
+        uncheckedOrder.Issued = own.Issued;
+        uncheckedOrder.LocationId = SearchService.FirstPlayerItemId;
+        var listings = new[] { Listing(1, 100), Listing(2, 99) };
+        foreach (var listing in listings) listing.Issued = own.Issued;
+        fixture.Esi.QueueJsonResponse(new[] { own, second, uncheckedOrder }).QueueJsonResponse(listings)
+            .Queue404(); // structure name
+        var review = await fixture.Service.ReviewAsync([fixture.Pilot], default, includePricing: false);
+
+        var market = AdvisorTools.BriefingMarket.From(review, now);
+        Assert.Equal(new AdvisorTools.BriefingMarket(3, 2, 2, 0), market);
+        Assert.Null(fixture.History.ReadRestingOrders(fixture.Pilot.CharacterId));
     }
 
     [Fact]
@@ -113,9 +145,9 @@ public sealed class TradingOrderServiceTests
         order.RegionId = 10000002;
         order.IsBuyOrder = true;
         order.VolumeTotal = 100;
-        fixture.History.MergeTradingArchive(fixture.Pilot.CharacterId,
+        fixture.History.Wallet(fixture.Pilot.CharacterId).Merge(
             [new() { Id = 1, JournalRefId = 2, TypeId = 34, LocationId = order.LocationId, Date = now.AddDays(-1),
-                IsPersonal = true, IsBuy = true, Quantity = 7_000, UnitPrice = 100 }], new(now.AddDays(-8), now), null);
+                IsPersonal = true, IsBuy = true, Quantity = 7_000, UnitPrice = 100 }], new(now.AddDays(-8), now), [], null);
         fixture.Esi.QueueJsonResponse(new[] { order });
         var listings = new[] { Listing(1, 100, buy: true), Listing(2, 105, buy: true) };
         foreach (var listing in listings) listing.Issued = order.Issued;
@@ -130,7 +162,7 @@ public sealed class TradingOrderServiceTests
     }
 
     [Fact]
-    public async Task LegacySalesLedgerLoadsInMcpAndDesktopSummary()
+    public async Task PublishedSalesLedgerLoadsInMcpAndDesktopSummary()
     {
         using var fixture = new TradingFixture();
         var now = DateTime.UtcNow;
@@ -147,15 +179,10 @@ public sealed class TradingOrderServiceTests
         {
             Id = i, Date = today.AddHours(-2), RefType = "bounty_prizes", Amount = 200
         })).Append(new() { Id = 500, Date = today.AddHours(-3), RefType = "brokers_fee", Amount = -25 }).ToArray();
-        LedgerSpan[] coverage = [new(today.AddDays(-30), now)];
-        var folder = Directory.CreateDirectory(Path.Combine(fixture.Sde.Folder, "history"));
-        File.WriteAllText(Path.Combine(folder.FullName, $"{fixture.Pilot.CharacterId}-trades.json"), JsonSerializer.Serialize(new
-        {
-            Transactions = trades.ToDictionary(t => t.Id), Fills = coverage, Journal = coverage
-        }));
+        var coverage = new LedgerSpan(today.AddDays(-30), now);
+        fixture.History.Wallet(fixture.Pilot.CharacterId).Merge(trades, coverage, journal, coverage);
         fixture.History.Add(new(now, fixture.Pilot.CharacterId, 1_099_968_329.73, null, null, 20_000, null, null,
             BuyEscrow: 0, SellStock: 0));
-        fixture.Esi.QueueJsonResponse(trades).QueueJsonResponse(journal);
 
         var reply = await EconomyTools.Trading(fixture.Me, new(fixture.Me, fixture.History), fixture.Sde.Service);
         using var json = JsonDocument.Parse(reply);
@@ -172,7 +199,7 @@ public sealed class TradingOrderServiceTests
         sell.Issued = now.AddMinutes(-1);
         sell.RegionId = 10000002;
         fixture.Esi.QueueJsonResponse(new[] { sell }).QueueJsonResponse(Array.Empty<object>())
-            .QueueJsonResponse(trades).QueueJsonResponse(journal).QueueJsonResponse(1_099_968_329.73m);
+            .QueueJsonResponse(1_099_968_329.73m);
         var desktop = await fixture.Service.ReviewAsync([fixture.Pilot], default, includeSummary: true, days: 7);
         var summary = Assert.IsType<TradingSummary>(desktop.Summary);
         Assert.Equal(1_099_968_329.73m, summary.Wallet);
@@ -201,8 +228,7 @@ public sealed class TradingOrderServiceTests
             Date = today.AddDays(-2), Quantity = 2, UnitPrice = 25, LocationId = 60003760
         };
         var span = new LedgerSpan(today.AddDays(-30), today.AddHours(1));
-        fixture.History.MergeTradingArchive(fixture.Pilot.CharacterId, [buy, sale], span, span);
-        fixture.Esi.QueueJsonResponse(new[] { buy, sale }).QueueJsonResponse(Array.Empty<object>());
+        fixture.History.Wallet(fixture.Pilot.CharacterId).Merge([buy, sale], span, [], span);
 
         using var response = JsonDocument.Parse(await EconomyTools.Trading(fixture.Me,
             new(fixture.Me, fixture.History), fixture.Sde.Service, days: 3650));
@@ -244,16 +270,16 @@ public sealed class TradingOrderServiceTests
         var fees = new TradingFees(0.03m, 0.5m, 0.075m);
         var row = TradingOrderService.Compare(Pilot, order, book, new HashSet<long> { 1 }, Now) with { Fees = fees, RecentFills = new(70) };
         Assert.Equal(100, row.UnitsAhead);
-        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold, RelistFee: 134.985m), row.Suggest(Now));
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Unchecked, RelistFee: 134.985m), row.Suggest(Now));
         var profitable = row with { SellBasis = 7_000m };
         Assert.Equal(new TradingSuggestion(TradingVerdict.Reprice, 89.99m, 134.985m, 1189.09m, 2250m), profitable.Suggest(Now));
         Assert.Equal(TradingVerdict.Wait, (profitable with { RecentFills = new(1400) }).Suggest(Now).Verdict);
         Assert.Equal(TradingVerdict.Hold, (profitable with { RecentFills = null }).Suggest(Now).Verdict);
         Assert.Equal(TradingVerdict.Hold, (row with { SellBasis = 9_000m }).Suggest(Now).Verdict);
-        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold), profitable.Suggest(Now.AddMinutes(5)));
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Unchecked), profitable.Suggest(Now.AddMinutes(5)));
 
         var partial = row with { Coverage = TradingBookCoverage.Partial, SellBasis = 7_000m };
-        Assert.Equal(new TradingSuggestion(TradingVerdict.Hold), partial.Suggest(Now));
+        Assert.Equal(new TradingSuggestion(TradingVerdict.Unchecked), partial.Suggest(Now));
 
         var buy = row with { Buy = true, Status = TradingOrderStatus.Outbid, Price = 85m };
         Assert.Null(buy.Suggest(Now).Price);
@@ -316,6 +342,7 @@ public sealed class TradingOrderServiceTests
         internal readonly HistoryStore History;
         internal readonly CharacterDataService Me;
         internal readonly TradingOrderService Service;
+        internal readonly SettingsStore Settings = new(null);
         private readonly HttpClient _ssoHttp = new();
 
         internal TradingFixture()
@@ -330,11 +357,12 @@ public sealed class TradingOrderServiceTests
             Me = new CharacterDataService(client, sso, new UniverseService(client, Sde.Tables, Sde.Service),
                 new SearchService(client), new MarketService(client));
             History = new HistoryStore(new ComputerOptions { DataPath = Sde.Folder });
-            Service = new(Me, sso, History);
+            Service = new(Me, sso, History, settings: Settings);
         }
 
         public void Dispose()
         {
+            Settings.Dispose();
             _ssoHttp.Dispose();
             Sde.Dispose();
         }

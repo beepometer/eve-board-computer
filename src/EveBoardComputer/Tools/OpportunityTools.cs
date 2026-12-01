@@ -31,14 +31,25 @@ public static class OpportunityTools
             var k = kind.Trim().ToLowerInvariant();
             if (k is not ("all" or "campaigns" or "freelance"))
                 throw new ArgumentException("kind must be campaigns, freelance or all.", nameof(kind));
+            fit = OpportunityService.ParseFit(fit);
             top = Math.Clamp(top, 1, 30);
             var pilot = await OpportunityService.PilotAsync(esi, me, character, ct);
             var campaigns = k is "all" or "campaigns" ? await OpportunityService.CampaignsAsync(esi, tables, fit, pilot.EmpireFaction, ct) : [];
-            var freelance = k is "all" or "freelance" ? await OpportunityService.FreelanceAsync(esi, fit, pilot.AgeDays, ct) : [];
+            var freelance = k is "all" or "freelance" ? await OpportunityService.FreelanceAsync(esi, fit, pilot.AgeDays, ct) : null;
             return new
             {
                 campaigns = campaigns.OrderByDescending(r => r.Value).Take(top).Select(r => r.Row).ToList(),
-                freelance = freelance.OrderByDescending(r => r.Value).Take(top).Select(r => r.Row).ToList(),
+                freelance = freelance?.Rows.OrderByDescending(r => r.Value).Take(top).Select(r => r.Row).ToList(),
+                freelance_coverage = freelance is null ? null : new
+                {
+                    listings_complete = freelance.ListingsComplete,
+                    pages_read = freelance.PagesRead,
+                    jobs_observed = freelance.Observed,
+                    candidates = freelance.Candidates,
+                    details_checked = freelance.Checked,
+                    details_failed = freelance.Failed,
+                    complete = freelance.ListingsComplete && freelance.Checked == freelance.Candidates
+                },
                 notes = new[]
                 {
                     "Campaign rewards are per contribution interval; max_per_pilot is the most one pilot can earn from that objective.",

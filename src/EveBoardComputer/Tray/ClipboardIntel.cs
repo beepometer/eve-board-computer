@@ -177,14 +177,17 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
             {
                 var sde = await s.GetRequiredService<SdeService>().GetAsync(stop);
                 var report = DScanAnalyzer.Analyze(text, sde);
+                var hullCounts = DScanShipLines(text, sde).ToArray();
                 var threats = report.Threats.Select(t => t.Threat.StartsWith("probes out", StringComparison.OrdinalIgnoreCase)
                     ? result.Warning ? null : "Scanner probes" : t.Threat).OfType<string>();
                 result = result with
                 {
-                    Summary = report.UnknownTypes is null ? $"{report.Ships:N0} ships copied" : "Unclassified contacts",
+                    Summary = $"{report.Ships:N0} {(report.Ships == 1 ? "ship" : "ships")}",
+                    HullCounts = hullCounts,
                     Warning = result.Warning || report.Urgent,
-                    Findings = [.. result.Findings, .. threats.Take(4)],
-                    ShareLines = [.. result.ShareLines, .. DScanShipLines(text, sde),
+                    Findings = [.. result.Findings, .. threats.Take(4),
+                        .. (report.UnknownTypes is null ? Array.Empty<string>() : new[] { "Unclassified contacts" })],
+                    ShareLines = [.. result.ShareLines, .. hullCounts,
                         .. (report.UnknownTypes is null ? Array.Empty<string>() : new[] { "Unclassified contacts" })]
                 };
             }
@@ -197,7 +200,7 @@ internal sealed partial class ClipboardIntel : NativeWindow, IDisposable
         _computer.Scans.RecordResult(scope, result);
     }
 
-    private static IEnumerable<string> DScanShipLines(string text, SdeLite sde)
+    internal static IEnumerable<string> DScanShipLines(string text, SdeLite sde)
     {
         var hulls = DScanParser.Parse(text).Select(e => sde.TypeByName.TryGetValue(e.Type, out var id)
                 && sde.Types.TryGetValue(id, out var type) && sde.Groups.GetValueOrDefault(type.GroupId)?.CategoryId == 6

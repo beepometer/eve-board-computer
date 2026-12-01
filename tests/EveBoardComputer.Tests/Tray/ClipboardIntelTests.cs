@@ -24,6 +24,22 @@ public sealed class ClipboardIntelTests
     }
 
     [Fact]
+    public void HullCountsShowFiveHullTypesAndTheRemainingIdentifiedShips()
+    {
+        var sde = new EveBoardComputer.Sde.SdeLite();
+        sde.Groups[1] = new("Frigate", 6);
+        sde.Groups[2] = new("Scanner Probe", 90);
+        sde.Types[10] = new("Combat Scanner Probe", 2, true, 1);
+        for (var i = 1; i <= 7; i++) sde.Types[i] = new($"Hull {i}", 1, true, 1);
+        sde.Index();
+        var rows = Enumerable.Range(1, 7).Select(i => $"Contact {i}\tHull {i}\t-")
+            .Concat(["Second contact\tHull 1\t-", "Probe\tCombat Scanner Probe\t-", "Unknown\tUnclassified\t-"]);
+
+        Assert.Equal(["2 × Hull 1", "1 × Hull 2", "1 × Hull 3", "1 × Hull 4", "1 × Hull 5", "2 other identified ships"],
+            ClipboardIntel.DScanShipLines(string.Join("\n", rows), sde));
+    }
+
+    [Fact]
     public void ProbeScanner_IsRecognised()
     {
         const string probe = "ABC-123\tCosmic Signature\tWormhole\tUnstable Wormhole\t100.0%\t4.32 AU\nDEF-456\tCosmic Signature\t\t\t0.0%\t12.1 AU";

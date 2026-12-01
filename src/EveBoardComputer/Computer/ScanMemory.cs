@@ -21,6 +21,7 @@ public sealed class ScanMemory
         public string? Pilot { get; init; }
         public string? Ship { get; init; }
         public IReadOnlyList<string> ShareLines { get; init; } = [];
+        public IReadOnlyList<string> HullCounts { get; init; } = [];
 
         internal ShareReport Share() => new(Kind, ShareReport.Stamp(At), ShareReport.Clean(Pilot), ShareReport.Clean(Ship),
             ShareReport.Clean(System), ShareLines);
